@@ -9,15 +9,11 @@ export function createCollectionCounts(request) {
     controller = new AbortController()
     if (reset) publish({ favorites: null, installed: null })
     try {
-      const [favorites, cloud] = await Promise.all([
-        request('/api/enterprise.workbenches/favorites', undefined, controller.signal),
-        request('/api/enterprise.workbenches/cloud', { operation: 'state' }, controller.signal)
-      ])
+      const favorites = await request('/api/enterprise.workbenches/favorites', undefined, controller.signal)
       if (disposed || ticket !== generation) return
-      if (favorites.accountKey !== cloud.connectionKey || !Array.isArray(favorites.items)) throw Object.assign(new Error('Workbench count identity mismatch.'), { status: 409 })
-      const state = cloud.state || {}
-      const installed = new Set((state.added || []).filter(id => state.cloudWorkbenches?.[id])).size
-      publish({ favorites: favorites.items.length, installed })
+      if (typeof favorites.accountKey !== 'string' || !favorites.accountKey || !Array.isArray(favorites.items)) throw Object.assign(new Error('Workbench count identity mismatch.'), { status: 409 })
+      // F009: cloud workbenches install like any enterprise workbench, so the host's native count already includes them.
+      publish({ favorites: favorites.items.length, installed: 0 })
     } catch (error) {
       if (disposed || ticket !== generation || controller.signal.aborted) return
       if (error.status === 401) { publish({ favorites: 0, installed: 0 }); return }

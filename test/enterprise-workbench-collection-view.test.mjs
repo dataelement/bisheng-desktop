@@ -8,7 +8,7 @@ const key = 'a'.repeat(16), id = '1'.repeat(32)
 const item = { id, displayName: 'Finance', packageName: 'finance', description: 'Reports', currentVersion: { version: '1.0.0' } }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 afterEach(async () => { if (root) await act(async () => root.unmount()); dom?.window.close(); vi.unstubAllGlobals() })
-async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, installedOnly = false, defaultContent, revoked = [], kind = 'enterprise', cloud = [], market = [], marketFavorites = [], favoritesOnly = false, data = [item], saved = [], installResult = { application: 'restart-required', result: { application: 'restart-required', bundle: 'finance' } } } = {}) {
+async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, installedOnly = false, defaultContent, revoked = [], kind = 'enterprise', market = [], marketFavorites = [], favoritesOnly = false, data = [item], saved = [], installResult = { application: 'restart-required', result: { application: 'restart-required', bundle: 'finance' } } } = {}) {
   dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'http://localhost' })
   vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   if (bridge) dom.window.dshEnterpriseChat = bridge
@@ -16,8 +16,6 @@ async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, i
   const calls = []
   const fetcher = vi.fn(async (path, options) => {
     calls.push([path, options?.body])
-    if (path.endsWith('/cloud') && JSON.parse(options.body).operation === 'state') return Response.json({ state: {}, connectionKey: key })
-    if (path.endsWith('/cloud')) return Response.json({ items: cloud, connectionKey: key })
     if (path.endsWith('/enterprise-access-check')) return Response.json({ status: accessStatus, revoked })
     if (path.endsWith('/catalog')) return Response.json({ data, accountKey: key })
     if (path.endsWith('/favorites')) return Response.json({ items: saved, accountKey: key, revision })
@@ -56,10 +54,9 @@ it('clears the previous account immediately when logout refresh fails', async ()
   expect(document.body.textContent).toContain('请先登录企业账号')
 })
 
-it('combines three favorite sources and filters without changing another source', async () => {
-  const cloudId = '2'.repeat(32)
-  const { service } = await mount({ kind: 'all', favoritesOnly: true, cloud: [{ id: cloudId, name: 'Cloud board' }], market: [{ id: 'team/market', title: 'Market board' }], marketFavorites: ['team/market'], saved: [{ kind: 'enterprise', id, title: 'Finance', at: 1 }, { kind: 'cloud', id: cloudId, title: 'Cloud board', at: 2 }] })
-  expect(document.querySelectorAll('article')).toHaveLength(3)
+it('combines enterprise and market favorites and filters without changing another source', async () => {
+  const { service } = await mount({ kind: 'all', favoritesOnly: true, market: [{ id: 'team/market', title: 'Market board' }], marketFavorites: ['team/market'], saved: [{ kind: 'enterprise', id, title: 'Finance', at: 1 }] })
+  expect(document.querySelectorAll('article')).toHaveLength(2)
   const filter = document.querySelector('[aria-label="全部来源"]')
   await act(async () => { filter.value = 'market'; filter.dispatchEvent(new window.Event('change', { bubbles: true })); await tick() })
   expect(document.querySelectorAll('article')).toHaveLength(1)
@@ -76,8 +73,8 @@ it('explains revoked installed workbenches while retaining their content', async
   expect(document.body.textContent).toContain('finance')
 })
 
-for (const kind of ['enterprise', 'cloud']) it(`filters ${kind} with the header query and restores rows when cleared`, async () => {
-  const view = await mount({ kind, search: '', cloud: [{ id, name: 'Finance', description: 'Reports' }] })
+it('filters enterprise with the header query and restores rows when cleared', async () => {
+  const view = await mount({ kind: 'enterprise', search: '' })
   expect(document.querySelector('[aria-label="搜索工作台"]')).toBeNull()
   expect(document.querySelectorAll('article')).toHaveLength(1)
   await view.search(' Finance ')
@@ -110,7 +107,7 @@ it('filters combined favorites using the host header without a second search inp
 })
 
 it('keeps native installed content without adding a second toolbar or empty message', async () => {
-  await mount({ kind: 'cloud', installedOnly: true, search: '', defaultContent: React.createElement('div', { 'data-native-installed': true }, 'Native card') })
+  await mount({ kind: 'enterprise', installedOnly: true, search: '', defaultContent: React.createElement('div', { 'data-native-installed': true }, 'Native card') })
   expect(document.querySelector('[data-native-installed]').textContent).toBe('Native card')
   expect(document.querySelector('.bishengWorkbenchTools')).toBeNull()
   expect(document.body.textContent).not.toContain('企业暂未提供工作台')
@@ -139,11 +136,13 @@ it('does not reset favorites for native focus notifications from the same accoun
   expect(fetcher.mock.calls.length).toBeGreaterThan(reads)
 })
 
-it('does not render a numeric zero for a cloud workbench with no saved sessions', async () => {
-  await mount({ kind: 'cloud', cloud: [{ id, name: 'Cloud board', sessions: [] }] })
-  const actions = document.querySelector('.bishengWorkbenchActions')
-  expect([...actions.childNodes].filter(node => node.nodeType === 3).map(node => node.textContent).join('')).not.toContain('0')
-  expect(actions.textContent).toBe('加载到工作台')
+it('tags a cloud workbench inside the enterprise source and installs it like any other (F009)', async () => {
+  await mount({ data: [{ ...item, source: 'cloud', cloud: { slug: 'finance', state: 'online' } }, { ...item, id: '3'.repeat(32), displayName: 'Local HR', packageName: 'hr', source: 'enterprise' }] })
+  const cards = [...document.querySelectorAll('article')]
+  expect(cards).toHaveLength(2)
+  expect(cards[0].querySelector('.bishengWorkbenchCategory').textContent).toBe('云端')
+  expect(cards[1].querySelector('.bishengWorkbenchCategory')).toBeNull()
+  expect([...cards[0].querySelectorAll('button')].map(button => button.textContent)).toContain('安装')
 })
 
 it('uses the V1.3.1 uninstall title and action footer and cancels without removing data', async () => {
@@ -160,8 +159,8 @@ it('uses the V1.3.1 uninstall title and action footer and cancels without removi
   expect(calls.some(([path]) => path.includes('remove'))).toBe(false)
 })
 
-it.each(['enterprise', 'cloud', 'all'])('keeps %s controls before status and content, with accessible icon refresh', async kind => {
-  const { fetcher } = await mount({ kind, search: '', favoritesOnly: kind === 'all', data: [], cloud: [] })
+it.each(['enterprise', 'all'])('keeps %s controls before status and content, with accessible icon refresh', async kind => {
+  const { fetcher } = await mount({ kind, search: '', favoritesOnly: kind === 'all', data: [] })
   const collection = document.querySelector('.bishengWorkbenchCollection')
   expect(collection.hasAttribute('data-inline-tools')).toBe(true)
   expect([...collection.children].map(node => node.className)).toEqual(['bishengWorkbenchTools', 'bishengWorkbenchContent'])
@@ -182,8 +181,8 @@ it('keeps authorization checking and cached content without the transient author
   expect(document.body.textContent).not.toContain('暂时无法确认企业工作台授权')
 })
 
-it.each(['enterprise', 'cloud', 'all'])('retains %s cards and their nodes while refreshing', async kind => {
-  const { fetcher } = await mount({ kind, search: '', cloud: [{ id, name: 'Finance', description: 'Reports' }], favoritesOnly: kind === 'all', saved: [{ kind: 'enterprise', id, title: 'Finance', at: 1 }] })
+it.each(['enterprise', 'all'])('retains %s cards and their nodes while refreshing', async kind => {
+  const { fetcher } = await mount({ kind, search: '', favoritesOnly: kind === 'all', saved: [{ kind: 'enterprise', id, title: 'Finance', at: 1 }] })
   const card = document.querySelector('article')
   expect(card).not.toBeNull()
   const original = fetcher.getMockImplementation()
