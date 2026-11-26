@@ -25,7 +25,8 @@ import { applyWorkbenchFavorites } from './workbench-favorites.js'
 import { applyEnterpriseWorkbenchAccess } from './workbench-access.js'
 import { applyEnterpriseWorkbenchInstall } from './workbench-install.js'
 import { readScreenshotResponse } from './workbench-screenshots.js'
-import { applyEnterpriseAuth, createEnterpriseAuthTransport } from './enterprise-auth.js'
+import { applyEnterpriseAuth, createEnterpriseAuthTransport, createWorkbenchCloudTransport } from './enterprise-auth.js'
+import { applyWorkbenchCloud } from './workbench-cloud.js'
 import {
   API_PATHS,
   CLIENT_ID,
@@ -790,6 +791,10 @@ export function apply(ctx, config) {
   }
   workbenches = applyEnterpriseWorkbenchMarket(ctx, accountController)
   const workbenchAccess = applyEnterpriseWorkbenchAccess(ctx, { root: join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'desktop-workbenches'), account: accountController, market: workbenches })
+  if (broker && typeof ctx.provide === 'function' && typeof ctx.inject === 'function') {
+    // F009: installed enterprise workbenches call their own cloud service through the Desktop main process.
+    applyWorkbenchCloud(ctx, { transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs() })
+  }
   applyEnterpriseWorkbenchInstall(ctx)
   if (typeof ctx.provide === 'function') {
     ctx.provide('enterpriseWorkbenchPackages', {

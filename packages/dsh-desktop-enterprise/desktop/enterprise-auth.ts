@@ -72,7 +72,8 @@ export function parseEnterpriseAuthRequest(input: unknown): EnterpriseAuthReques
   return { path, method, headers, ...(body === undefined ? {} : { body }), sessionVersion }
 }
 
-const RESPONSE_HEADERS = new Set(['content-type', 'content-language', 'content-disposition', 'cache-control', 'expires', 'last-modified', 'etag', 'retry-after', 'x-request-id', 'request-id'])
+// `x-bisheng-access-level` is the entrance's verdict for a cloud workbench visitor (F005); a workbench reads it to shape its UI.
+const RESPONSE_HEADERS = new Set(['content-type', 'content-language', 'content-disposition', 'cache-control', 'expires', 'last-modified', 'etag', 'retry-after', 'x-request-id', 'request-id', 'x-bisheng-access-level'])
 
 function safeError(error: unknown): EnterpriseAuthError {
   return error instanceof EnterpriseAuthError ? error : new EnterpriseAuthError('request_failed', 502)
@@ -96,10 +97,15 @@ export class EnterpriseAuthTransport {
 
   async request(plugin: { pluginId: string; instanceId: string }, input: unknown, signal: AbortSignal, options: {
     assertSession: (version: string) => void
-    access: (request: EnterpriseAuthRequest) => Promise<{ endpoint: string; accessToken: string }>
+    /** `headers` lets a channel add its own credential form (a session cookie) next to the bearer token. */
+    access: (request: EnterpriseAuthRequest) => Promise<{ endpoint: string; accessToken: string; headers?: Record<string, string> }>
     fetch: EnterpriseFetch
     audit: (entry: { pluginId: string; path: string; status: number; duration: number }) => void
+    limits?: { totalTimeoutMs?: number; idleTimeoutMs?: number; maxResponseBytes?: number }
   }): Promise<Response> {
+    const totalTimeoutMs = options.limits?.totalTimeoutMs ?? AUTH_TOTAL_TIMEOUT_MS
+    const idleTimeoutMs = options.limits?.idleTimeoutMs ?? AUTH_IDLE_TIMEOUT_MS
+    const maxResponseBytes = options.limits?.maxResponseBytes ?? AUTH_MAX_RESPONSE_BYTES
     const audit = (entry: { pluginId: string; path: string; status: number; duration: number }) => {
       try { options.audit(entry) } catch {
         // Telemetry failure must not interrupt body cleanup or reveal diagnostics.
@@ -159,15 +165,15 @@ export class EnterpriseAuthTransport {
     this.active.set(controller, plugin.instanceId)
     controller.signal.addEventListener('abort', onAbort, { once: true })
     signal.addEventListener('abort', onCallerAbort, { once: true })
-    timer(AUTH_TOTAL_TIMEOUT_MS)
+    timer(totalTimeoutMs)
     const headerTimer = timer(AUTH_HEADER_TIMEOUT_MS)
     if (signal.aborted) onCallerAbort()
     try {
       guard()
-      const { endpoint, accessToken } = await abortable(options.access(request), controller.signal)
+      const { endpoint, accessToken, headers: accessHeaders } = await abortable(options.access(request), controller.signal)
       guard()
       const upstreamPromise = options.fetch(endpoint, {
-        method: request.method, headers: { ...request.headers, authorization: `Bearer ${accessToken}`, 'x-dsh-plugin-id': plugin.pluginId, 'x-dsh-plugin-instance-id': plugin.instanceId },
+        method: request.method, headers: { ...request.headers, ...accessHeaders, authorization: `Bearer ${accessToken}`, 'x-dsh-plugin-id': plugin.pluginId, 'x-dsh-plugin-instance-id': plugin.instanceId },
         ...(request.body === undefined ? {} : { body: Buffer.from(request.body) }),
         signal: controller.signal, redirect: 'error', credentials: 'omit'
       })
@@ -193,7 +199,7 @@ export class EnterpriseAuthTransport {
       reader = upstream.body.getReader()
       const responseReader = reader
       let bytes = 0
-      let idleTimer = timer(AUTH_IDLE_TIMEOUT_MS)
+      let idleTimer = timer(idleTimeoutMs)
       const body = new ReadableStream<Uint8Array>({
         start: stream => { output = stream },
         pull: async stream => {
@@ -205,9 +211,9 @@ export class EnterpriseAuthTransport {
             timers.delete(idleTimer)
             if (chunk.done) { stream.close(); responseReader.releaseLock(); finish(); return }
             bytes += chunk.value.byteLength
-            if (bytes > AUTH_MAX_RESPONSE_BYTES) throw new EnterpriseAuthError('response_too_large', 413)
+            if (bytes > maxResponseBytes) throw new EnterpriseAuthError('response_too_large', 413)
             stream.enqueue(chunk.value)
-            idleTimer = timer(AUTH_IDLE_TIMEOUT_MS)
+            idleTimer = timer(idleTimeoutMs)
           } catch (error) {
             if (!controller.signal.aborted) controller.abort(safeError(error))
           }

@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { SlidingWindowLimiter } from './enterprise-rate-limit'
 import type { EnterpriseService } from './enterprise-service'
-import { createEnterpriseAuthBroker } from './enterprise-auth-broker'
+import { createEnterpriseAuthBroker, WORKBENCH_CLOUD_ROUTE } from './enterprise-auth-broker'
 
 export const ENTERPRISE_BROKER_HOST = '127.0.0.1'
 export const ENTERPRISE_BROKER_JSON_LIMIT = 256 * 1024
@@ -83,7 +83,8 @@ export async function startEnterpriseCredentialBroker(
       sendJson(response, 400, { error: 'Invalid request.' })
       return
     }
-    if (path.startsWith('/v1/auth/')) {
+    // F009: the cloud workbench channel streams like a plugin auth request but is asserted by the owner.
+    if (path.startsWith('/v1/auth/') || path === WORKBENCH_CLOUD_ROUTE) {
       await authBroker.handle(request, response, path, authorize(request, capability))
       return
     }

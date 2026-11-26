@@ -11,6 +11,10 @@ import { parseEnterpriseResponsesPayload } from './enterprise-responses'
 import { discardWorkbenchArtifact, rememberWorkbenchArtifact, releaseWorkbenchArtifact as releaseRetainedWorkbenchArtifact, verifyWorkbenchArtifactResponse, WORKBENCH_ARTIFACT_LIMIT } from './workbench-artifact'
 import { randomUUID } from 'node:crypto'
 import { EnterpriseAuthError, EnterpriseAuthTransport, type EnterpriseAuthState } from './enterprise-auth'
+import {
+  parseWorkbenchCloudEnvelope, workbenchServicePath, WorkbenchSlugCache,
+  WORKBENCH_CLOUD_IDLE_TIMEOUT_MS, WORKBENCH_CLOUD_MAX_RESPONSE_BYTES, WORKBENCH_CLOUD_SESSION_MARGIN_MS, WORKBENCH_CLOUD_TOTAL_TIMEOUT_MS
+} from './workbench-cloud'
 import { createEnterpriseFetch } from './platform-fetch'
 import { resolveEnterpriseEndpoint } from './enterprise-request'
 import type { ServerResponse } from 'node:http'
@@ -196,6 +200,10 @@ export class EnterpriseService {
   private readonly authenticatedControllers = new Set<AbortController>()
   private allowPrivateHttpForSession = false
   private readonly authTransport = new EnterpriseAuthTransport()
+  // F009: the cloud workbench channel has its own in-flight set so a logout cuts hosted-service streams too.
+  private readonly workbenchCloudTransport = new EnterpriseAuthTransport()
+  private readonly workbenchSlugs = new WorkbenchSlugCache(() => this.now())
+  private workbenchWebSession: { connectionKey: string; epoch: number; session?: EnterpriseWebSession; inFlight?: Promise<EnterpriseWebSession> } | undefined
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
   private authEnabled = false
@@ -978,7 +986,92 @@ export class EnterpriseService {
     for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.authEnabled = false
     this.authTransport.invalidate()
+    this.workbenchCloudTransport.invalidate()
+    this.workbenchSlugs.clear()
+    this.workbenchWebSession = undefined
     this.publishMobileAccessAccount()
+  }
+
+  /**
+   * F009 A1: a workbench package calls the hosted service of its own cloud workbench
+   * as the signed-in employee. The main process resolves the slug from the package
+   * name, attaches the employee's web session and streams the answer back.
+   */
+  async workbenchCloud(input: unknown, signal: AbortSignal): Promise<Response> {
+    const envelope = parseWorkbenchCloudEnvelope(input)
+    const epoch = this.epoch
+    const assertAccount = () => {
+      if (!this.authState().connected || !this.snapshot().connected) throw new EnterpriseAuthError('not_connected', 401)
+      if (this.epoch !== epoch || this.connectionKey() !== envelope.connectionKey) throw new EnterpriseAuthError('session_changed', 409)
+    }
+    assertAccount()
+    const sessionVersion = this.authState().sessionVersion
+    const assertSession = (version: string) => {
+      if (version !== sessionVersion) throw new EnterpriseAuthError('session_changed', 409)
+      assertAccount()
+    }
+    const plugin = { pluginId: `workbench:${envelope.packageName}`, instanceId: envelope.packageName }
+    const attempt = (freshSession: boolean) => this.workbenchCloudTransport.request(plugin, { ...envelope.request, sessionVersion }, signal, {
+      assertSession,
+      access: async request => {
+        const slug = await this.workbenchSlugs.resolve(envelope.connectionKey, envelope.packageName, {
+          page: (page, size) => this.listEnterpriseWorkbenches(epoch, envelope.connectionKey, page, size, signal)
+        })
+        assertAccount()
+        const path = workbenchServicePath(slug, request.path)
+        const session = await this.workbenchSession(epoch, envelope.connectionKey, freshSession)
+        assertAccount()
+        const { endpoint } = await resolveEnterpriseEndpoint(session.base, path,
+          this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
+        if (endpoint.origin !== new URL(session.base).origin) throw new EnterpriseAuthError('invalid_request', 400)
+        // The entrance proxy reads the session cookie; the bearer form carries the same credential for gateways that prefer it.
+        return { endpoint: endpoint.toString(), accessToken: session.cookie, headers: { cookie: `${session.cookieName}=${session.cookie}` } }
+      },
+      fetch: this.options.fetchImpl,
+      audit: entry => this.note('workbench_cloud_request', entry),
+      limits: {
+        totalTimeoutMs: WORKBENCH_CLOUD_TOTAL_TIMEOUT_MS,
+        idleTimeoutMs: WORKBENCH_CLOUD_IDLE_TIMEOUT_MS,
+        maxResponseBytes: WORKBENCH_CLOUD_MAX_RESPONSE_BYTES
+      }
+    })
+    const first = await attempt(false)
+    if (first.status !== 401) return first
+    // "Sign in again" from the entrance: the web session expired early or was revoked. Exchange once more.
+    await first.body?.cancel().catch(() => undefined)
+    return attempt(true)
+  }
+
+  private async workbenchSession(epoch: number, connectionKey: string, fresh: boolean): Promise<EnterpriseWebSession> {
+    const cached = this.workbenchWebSession
+    if (cached && cached.connectionKey === connectionKey && cached.epoch === epoch) {
+      if (!fresh && cached.session && cached.session.expiresAt - this.now() > WORKBENCH_CLOUD_SESSION_MARGIN_MS) return cached.session
+      if (cached.inFlight) return cached.inFlight
+    }
+    const entry: NonNullable<typeof this.workbenchWebSession> = { connectionKey, epoch }
+    entry.inFlight = this.webSession(connectionKey).then(session => {
+      entry.session = session
+      entry.inFlight = undefined
+      return session
+    }, (error: unknown) => {
+      if (this.workbenchWebSession === entry) this.workbenchWebSession = undefined
+      if (error instanceof EnterpriseAuthError) throw error
+      if (error instanceof Error && error.message === 'Enterprise account changed.') throw new EnterpriseAuthError('session_changed', 409)
+      if (error instanceof EnterprisePlatformError && error.status === 401) throw new EnterpriseAuthError('not_connected', 401)
+      throw new EnterpriseAuthError('request_failed', 502)
+    })
+    this.workbenchWebSession = entry
+    return entry.inFlight
+  }
+
+  private async listEnterpriseWorkbenches(epoch: number, connectionKey: string, page: number, size: number, signal: AbortSignal): Promise<unknown> {
+    const accessToken = await this.ensureAccess(epoch)
+    const base = this.session?.base
+    if (!base || this.epoch !== epoch || this.connectionKey() !== connectionKey) throw new EnterpriseAuthError('session_changed', 409)
+    const result = await requestEnterpriseJson(this.options.fetchImpl, base, `/api/v1/dsh/market/workbenches?page=${page}&size=${size}`, {
+      ...this.platformRequestOptions(), accessToken, signal, timeoutMs: 15_000
+    })
+    return result.body
   }
 
   async authRequest(plugin: { pluginId: string; instanceId: string }, input: unknown, signal: AbortSignal): Promise<Response> {

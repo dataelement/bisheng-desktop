@@ -13,10 +13,13 @@ type ReadBody = (request: IncomingMessage, limit: number) => Promise<unknown>
 type SendJson = (response: ServerResponse, status: number, body: unknown) => void
 const WIRE_LIMIT = 6 * 1024 * 1024
 const MAX_GRANTS = 256
+export const WORKBENCH_CLOUD_ROUTE = '/v1/workbench-cloud'
 
 /** Only the trusted market owner can mint/revoke instance-scoped capabilities. */
 export function createEnterpriseAuthBroker(service: EnterpriseService, readBody: ReadBody, sendJson: SendJson) {
   const grants = new Map<string, Grant>()
+  // F009: hosted-service streams of the cloud workbench channel, cut together with the grants.
+  const channelControllers = new Set<AbortController>()
   const revoke = (key: string) => {
     const grant = grants.get(key)
     grants.delete(key)
@@ -27,16 +30,20 @@ export function createEnterpriseAuthBroker(service: EnterpriseService, readBody:
   return {
     revokeAll() {
       for (const key of grants.keys()) revoke(key)
+      for (const controller of channelControllers) controller.abort(new EnterpriseAuthError('authorization_denied', 403))
+      channelControllers.clear()
     },
     async handle(request: IncomingMessage, response: ServerResponse, path: string, owner: boolean): Promise<void> {
       let controller: AbortController | undefined
       let grant: Grant | undefined
+      let key = ''
       let bodyTimer: ReturnType<typeof setTimeout> | undefined
       let abortUpload: (() => void) | undefined
       const abort = () => controller?.abort(new EnterpriseAuthError('request_aborted', 499))
+      const channel = path === WORKBENCH_CLOUD_ROUTE
       try {
         const expectedMethod = path === '/v1/auth/state' ? 'GET' : 'POST'
-        if (!['/v1/auth/grant', '/v1/auth/revoke', '/v1/auth/state', '/v1/auth/request'].includes(path)) {
+        if (!['/v1/auth/grant', '/v1/auth/revoke', '/v1/auth/state', '/v1/auth/request', WORKBENCH_CLOUD_ROUTE].includes(path)) {
           throw new EnterpriseAuthError('invalid_request', 404)
         }
         if (request.method !== expectedMethod) throw new EnterpriseAuthError('invalid_request', 405)
@@ -61,21 +68,27 @@ export function createEnterpriseAuthBroker(service: EnterpriseService, readBody:
           for (const existing of grants.values()) {
             if (existing.instanceId === body.instanceId) throw new EnterpriseAuthError('invalid_request', 409)
           }
-          const key = randomBytes(32).toString('base64url')
-          grants.set(key, { pluginId: body.pluginId, instanceId: body.instanceId, controllers: new Set() })
-          sendJson(response, 200, { capability: key })
+          const minted = randomBytes(32).toString('base64url')
+          grants.set(minted, { pluginId: body.pluginId, instanceId: body.instanceId, controllers: new Set() })
+          sendJson(response, 200, { capability: minted })
           return
         }
-        const header = request.headers.authorization
-        const key = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
-        grant = grants.get(key)
-        if (!grant) throw new EnterpriseAuthError('authorization_denied', 403)
-        if (path === '/v1/auth/state') {
-          sendJson(response, 200, service.authState())
-          return
+        if (channel) {
+          // The enterprise plugin asserts the calling workbench package itself; only the owner may do so.
+          if (!owner) throw new EnterpriseAuthError('authorization_denied', 403)
+        } else {
+          const header = request.headers.authorization
+          key = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
+          grant = grants.get(key)
+          if (!grant) throw new EnterpriseAuthError('authorization_denied', 403)
+          if (path === '/v1/auth/state') {
+            sendJson(response, 200, service.authState())
+            return
+          }
         }
         controller = new AbortController()
-        grant.controllers.add(controller)
+        if (grant) grant.controllers.add(controller)
+        else channelControllers.add(controller)
         request.once('aborted', abort)
         response.once('close', abort)
         abortUpload = () => request.destroy()
@@ -87,10 +100,13 @@ export function createEnterpriseAuthBroker(service: EnterpriseService, readBody:
         const body = await readBody(request, WIRE_LIMIT)
         clearTimeout(bodyTimer)
         controller.signal.removeEventListener('abort', abortUpload)
-        if (grants.get(key) !== grant) throw new EnterpriseAuthError('authorization_denied', 403)
-        const upstream = await service.authRequest({ pluginId: grant.pluginId, instanceId: grant.instanceId }, body, controller.signal)
+        if (grant && grants.get(key) !== grant) throw new EnterpriseAuthError('authorization_denied', 403)
+        const upstream = grant
+          ? await service.authRequest({ pluginId: grant.pluginId, instanceId: grant.instanceId }, body, controller.signal)
+          : await service.workbenchCloud(body, controller.signal)
         const assertCurrent = () => {
           controller?.signal.throwIfAborted()
+          if (!grant) return
           if (grants.get(key) !== grant) throw new EnterpriseAuthError('authorization_denied', 403)
           if (!isRecord(body) || body.sessionVersion !== service.authState().sessionVersion) throw new EnterpriseAuthError('session_changed', 409)
         }
@@ -132,7 +148,10 @@ export function createEnterpriseAuthBroker(service: EnterpriseService, readBody:
         if (abortUpload) controller?.signal.removeEventListener('abort', abortUpload)
         request.off('aborted', abort)
         response.off('close', abort)
-        if (controller) grant?.controllers.delete(controller)
+        if (controller) {
+          grant?.controllers.delete(controller)
+          channelControllers.delete(controller)
+        }
       }
     }
   }

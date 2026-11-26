@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { EnterpriseAuth } from './enterprise-auth.js'
+import type { EnterpriseAuth, WorkbenchCloud } from './enterprise-auth.js'
 import type { AuditContextField } from './contract.js'
 export { EnterpriseAuthError } from './enterprise-auth.js'
-export type { EnterpriseAuth, EnterpriseAuthState, EnterpriseAuthRequestInit, EnterpriseAuthErrorCode } from './enterprise-auth.js'
+export type { EnterpriseAuth, EnterpriseAuthState, EnterpriseAuthRequestInit, EnterpriseAuthErrorCode, WorkbenchCloud, WorkbenchCloudState } from './enterprise-auth.js'
 
 export interface EnterpriseAuditCapability {
   fields: AuditContextField[]
@@ -22,6 +22,8 @@ export interface EnterpriseBrokerInput {
 declare module '@deepseek-ai/cordis' {
   interface Context {
     enterpriseAuth: EnterpriseAuth
+    /** F009: available to installed enterprise workbench packages whose workbench has a cloud service. */
+    workbenchCloud: WorkbenchCloud
     enterpriseBroker?: EnterpriseBrokerEndpoint
   }
 }
