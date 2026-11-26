@@ -18,6 +18,12 @@ import {
 } from './workbench-cloud'
 import { createEnterpriseFetch } from './platform-fetch'
 import { resolveEnterpriseEndpoint } from './enterprise-request'
+import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
+import {
+  CLOUD_MENU_KEY, CLOUD_MENU_NAME, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
+  readPublishProgress, temporaryArchivePath, validDeploymentIdentity, writePublishProgress, type PublishProgress
+} from './cloud-publish'
 import type { ServerResponse } from 'node:http'
 import type { AuditContextField } from 'dsh-desktop-enterprise/contract'
 import {
@@ -1072,6 +1078,193 @@ export class EnterpriseService {
         maxResponseBytes: WORKBENCH_CLOUD_MAX_RESPONSE_BYTES
       }
     })
+  }
+
+  /**
+   * F009 C1: the publish tool's actions. The confirmation already happened in the
+   * conversation (owner plugin); this side reads the project, packs it, submits as
+   * the employee and keeps `.bisheng/desktop-publish.json` current.
+   */
+  async cloudPublish(input: unknown, signal?: AbortSignal): Promise<unknown> {
+    const invalid = (message: string) => new CloudPublishError(message, 'invalid_request', 400)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Invalid cloud publish request.')
+    const request = input as Record<string, unknown>
+    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason']
+    if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
+    const action = request.action
+    if (!['guide', 'inspect', 'publish', 'status', 'apply'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
+    if (request.notes !== undefined && (typeof request.notes !== 'string' || request.notes.length > 2000)) throw invalid('The release note must be a short text.')
+    if (request.reason !== undefined && (typeof request.reason !== 'string' || request.reason.length > 500)) throw invalid('The application reason must be a short text.')
+    const connectionKey = request.connectionKey
+    const epoch = this.epoch
+    const assertCurrent = () => {
+      if (!this.snapshot().connected || this.connectionKey() !== connectionKey || this.epoch !== epoch) {
+        throw new CloudPublishError('Enterprise account changed.', 'session_changed', 409)
+      }
+      signal?.throwIfAborted()
+    }
+    assertCurrent()
+    const base = this.session?.base
+    if (!base) throw new CloudPublishError('Enterprise login required.', 'not_connected', 401)
+    const options = this.platformRequestOptions()
+    const fetchEnterprise = createEnterpriseFetch(this.options.fetchImpl)
+    const endpointOf = async (path: string) => {
+      const { endpoint } = await resolveEnterpriseEndpoint(base, path, this.options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
+      return endpoint.toString()
+    }
+    const bearerJson = async (path: string, init: RequestInit = {}) => {
+      const accessToken = await this.ensureAccess(epoch)
+      assertCurrent()
+      const response = await fetchEnterprise(await endpointOf(path), {
+        ...init, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
+        headers: { accept: 'application/json', 'x-request-id': randomUUID(), ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${accessToken}` }
+      })
+      assertCurrent()
+      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+    }
+    // Approval-center routes take the employee's web login, the same session the cloud channel uses.
+    const webJson = async (path: string, body?: unknown) => {
+      const session = await this.workbenchSession(epoch, connectionKey, false)
+      assertCurrent()
+      const response = await fetchEnterprise(await endpointOf(path), {
+        method: body === undefined ? 'GET' : 'POST', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
+        headers: { accept: 'application/json', cookie: `${session.cookieName}=${session.cookie}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+      })
+      assertCurrent()
+      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+    }
+    const envelopeData = (answer: { status: number; body: Record<string, unknown> }, what: string) => {
+      const body = answer.body
+      if (answer.status === 200 && body.status_code === 200 && body.data && typeof body.data === 'object') return body.data as Record<string, unknown>
+      const error = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : undefined
+      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? String(body.status_code) : typeof error?.code === 'string' ? error.code : `http_${answer.status}`
+      const message = typeof body.status_message === 'string' ? body.status_message : typeof error?.message === 'string' ? error.message : `${what} failed (${answer.status}).`
+      throw new CloudPublishError(message, code, answer.status >= 400 ? answer.status : 400)
+    }
+    const now = () => new Date(this.now()).toISOString()
+    const platformError = (error: unknown): CloudPublishError => error instanceof CloudPublishError ? error
+      : error instanceof EnterpriseAuthError ? new CloudPublishError(error.message, error.code, error.status)
+      : new CloudPublishError(error instanceof Error ? error.message : 'Cloud publish failed.', 'request_failed', 502)
+
+    if (action === 'guide') {
+      const response = await fetchEnterprise(await endpointOf('/api/v1/dev-toolkit/cloud-workbench-guide.md'), {
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000), headers: { accept: 'text/markdown, text/plain' }
+      })
+      assertCurrent()
+      const markdown = await response.text()
+      if (!response.ok || !/^(?:text\/markdown|text\/plain)(?:;|$)/iu.test(response.headers.get('content-type') || '') || !markdown.trim()) {
+        throw new CloudPublishError(`The cloud workbench guide is not available on this server (HTTP ${response.status}).`, 'guide_unavailable', 502)
+      }
+      if (Buffer.byteLength(markdown) > 2 * 1024 * 1024) throw new CloudPublishError('The cloud workbench guide is too large.', 'guide_unavailable', 502)
+      const version = /^版本：\s*(.+?)\s*$/mu.exec(markdown)?.[1] ?? /^Version:\s*(.+?)\s*$/mu.exec(markdown)?.[1] ?? null
+      this.note('cloud_guide_read', { status: response.status })
+      return { url: await endpointOf('/api/v1/dev-toolkit/cloud-workbench-guide.md'), version, markdown, sha256: createHash('sha256').update(markdown).digest('hex') }
+    }
+    if (action === 'apply') {
+      const pending = envelopeData(await webJson(`/api/v1/approval/menu-access/pending-check?menu_key=${CLOUD_MENU_KEY}`), 'Pending check')
+      let result: Record<string, unknown>
+      if (pending.has_pending === true) result = { state: 'already_pending', instanceId: pending.instance_id ?? null, status: pending.status ?? null }
+      else {
+        const answer = await webJson('/api/v1/approval/menu-access/apply', {
+          menu_key: CLOUD_MENU_KEY, menu_name: CLOUD_MENU_NAME, reason: typeof request.reason === 'string' && request.reason.trim() ? request.reason.trim() : '制作带云端能力的工作台需要'
+        })
+        if (answer.body.status_code === 18111) result = { state: 'not_allowed' }
+        else {
+          const data = envelopeData(answer, 'Menu access application')
+          const instanceId = data.instance_id ?? data.id ?? null
+          result = { state: 'pending', instanceId, approvers: Array.isArray(data.approver_names) ? data.approver_names : [] }
+        }
+      }
+      this.note('cloud_menu_apply', { code: String(result.state) })
+      if (typeof request.path === 'string') {
+        const previous = await readPublishProgress(request.path).catch(() => null)
+        await writePublishProgress(request.path, {
+          action: 'apply', state: String(result.state), stage: null, approvers: Array.isArray(result.approvers) ? result.approvers as string[] : [], server: base,
+          slug: previous?.slug ?? null, packageVersion: previous?.packageVersion ?? null, application: null, rejectReason: null, failure: null, updatedAt: now()
+        }).catch(() => undefined)
+      }
+      return { ...result, menuKey: CLOUD_MENU_KEY }
+    }
+    const project = await inspectCloudProject(request.path)
+    assertCurrent()
+    if (action === 'inspect') return { project, server: base, connectionKey }
+    const previous = await readPublishProgress(project.path)
+    const progress = (state: string, extra: Partial<PublishProgress> = {}): PublishProgress => ({
+      action: 'publish', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion,
+      ...(previous?.appId ? { appId: previous.appId } : {}), application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
+    })
+    const readStatus = async (appId: string, deploymentId: string) => {
+      const data = envelopeData(await bearerJson(`/api/v1/dsh/apps/${appId}/deployments/${deploymentId}`), 'Deployment status')
+      return { data, mapped: publishStateOf(data) }
+    }
+    if (action === 'status') {
+      if (!previous) return { state: 'none', server: base, slug: project.manifest.slug, packageVersion: project.packageVersion }
+      if (previous.action === 'publish' && validDeploymentIdentity(previous.appId) && validDeploymentIdentity(previous.deploymentId)) {
+        try {
+          const { data, mapped } = await readStatus(previous.appId, previous.deploymentId)
+          const next = { ...previous, ...mapped, versionId: typeof data.version_id === 'string' ? data.version_id : previous.versionId, updatedAt: now() }
+          await writePublishProgress(project.path, next)
+          return { ...next, entryUrl: typeof data.entry_url === 'string' ? data.entry_url : null }
+        } catch (error) {
+          const failure = platformError(error)
+          if (failure.code === 'session_changed') throw failure
+          return { ...previous, serverError: failure.message, serverErrorCode: failure.code }
+        }
+      }
+      return previous
+    }
+    // publish
+    const archive = temporaryArchivePath(tmpdir())
+    try {
+      const packed = await packCloudProject(project, archive)
+      assertCurrent()
+      const form = new FormData()
+      form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
+      if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
+      if (previous?.appId && validDeploymentIdentity(previous.appId)) {
+        form.set('app_id', previous.appId)
+        // The server requires the version the employee saw as the base; the last known deployment tells it.
+        if (validDeploymentIdentity(previous.deploymentId)) {
+          try {
+            const { data } = await readStatus(previous.appId, previous.deploymentId)
+            if (typeof data.version_id === 'string') form.set('base_version_id', data.version_id)
+          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        }
+      }
+      const accessToken = await this.ensureAccess(epoch)
+      assertCurrent()
+      const response = await fetchEnterprise(await endpointOf('/api/v1/dsh/apps/deploy'), {
+        method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
+      })
+      assertCurrent()
+      const body = await response.json().catch(() => ({})) as Record<string, unknown>
+      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
+        : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
+      if (code === 16234 || code === 'cloud_workbench_permission') {
+        await writePublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
+        this.note('cloud_publish_refused', { code: 'need_permission' })
+        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+      }
+      let accepted: Record<string, unknown>
+      try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
+        const failure = platformError(error)
+        await writePublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message } }))
+        this.note('cloud_publish_refused', { code: failure.code })
+        return { state: 'failed', reason: failure.code, message: failure.message, server: base }
+      }
+      if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
+      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received' })
+      await writePublishProgress(project.path, next)
+      this.note('cloud_publish_submitted', { status: response.status })
+      try {
+        const { mapped } = await readStatus(accepted.app_id, accepted.deployment_id)
+        next = { ...next, ...mapped, updatedAt: now() }
+        await writePublishProgress(project.path, next)
+      } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+      return { ...next, digest: packed.digest, entries: packed.entries }
+    } finally { await rm(archive, { force: true }) }
   }
 
   /** F009: whether this employee may build cloud workbenches here, for the development instruction. */
