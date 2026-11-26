@@ -42,7 +42,12 @@ export function parseWorkbenchListItem(value) {
     verificationLevel: text(source.verification_level),
     updatedAt: text(source.updated_at),
     screenshots: parseWorkbenchScreenshots(source.screenshots, source.id, version.id),
-    currentVersion: { id: version.id, version: version.version }
+    currentVersion: { id: version.id, version: version.version },
+    // F009: a workbench published from the Desktop carries its hosted service; the card shows a cloud tag.
+    source: source.source === 'cloud' ? 'cloud' : 'enterprise',
+    disabled: source.disabled === true,
+    ...(source.source === 'cloud' && source.cloud && typeof source.cloud === 'object' && !Array.isArray(source.cloud)
+      ? { cloud: { slug: text(source.cloud.slug), state: text(source.cloud.state) } } : {})
   }
 }
 

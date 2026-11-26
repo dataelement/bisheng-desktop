@@ -35,11 +35,11 @@ export function createWorkbenchCard(React, t) {
         h('div', { className: 'bishengWorkbenchPreviewBar', 'aria-hidden': true }, '•••'),
         h('div', { className: 'bishengWorkbenchPreviewCanvas', 'aria-hidden': true }, [t('chat'), item.displayName].map((title, index) => h('div', { key: index }, h('em'), title, h('i'), h('i')))))
     const version = item.currentVersion?.version || item.version
-    const author = typeof item.author === 'string' ? item.author : kind === 'cloud' ? t('hosted') : t(kind === 'market' ? 'market' : 'enterprise')
+    const author = typeof item.author === 'string' ? item.author : t(kind === 'market' ? 'market' : 'enterprise')
     return h('article', { className: 'bishengWorkbenchCard' },
       h('div', { className: 'bishengWorkbenchMedia' }, h('button', { type: 'button', className: 'bishengWorkbenchMediaOpen', 'aria-label': `${t('details')} · ${item.displayName}`, onClick: () => setDetail(true) }, preview)),
       h('div', { className: 'bishengWorkbenchCardBody' },
-        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), kind === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloud'))),
+        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), item.source === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloudTag'))),
         h('div', { className: 'bishengWorkbenchAuthor' }, author, version && h('span', null, ` · v${version}`)),
         h('p', { className: 'bishengWorkbenchDescription', title: description }, description),
         h('div', { className: 'bishengWorkbenchActions' },

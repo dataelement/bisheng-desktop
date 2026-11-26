@@ -1,5 +1,4 @@
 import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
-import type { CloudAuthorize } from './cloud-workbench'
 import type { EnterpriseWebSession } from './web-session'
 import { join } from 'node:path'
 import { parseThirdPartyPolicy } from 'dsh-desktop-enterprise/contract'
@@ -19,7 +18,6 @@ import {
 export interface EnterpriseDesktopRuntime {
   readMobileAccessAccount(): MobileAccessAccount
   subscribeMobileAccessAccount(listener: (account: MobileAccessAccount) => void): () => void
-  cloudRequest(input: unknown): Promise<unknown>
   profileUpdated(connectionKey: string): Promise<void>
   profileWindowFocused(): Promise<void>
   snapshot(): EnterprisePublicState
@@ -32,7 +30,6 @@ export interface EnterpriseDesktopRuntime {
 }
 
 export async function startEnterpriseDesktop(options: {
-  confirmCloudEffect?: CloudAuthorize
   desktopVersion?: string
   productName?: string
   activateDesktop?: () => Promise<void> | void
@@ -55,8 +52,6 @@ export async function startEnterpriseDesktop(options: {
         catch { options.note?.('[enterprise] state_listener_failed') }
       }
     },
-    cloudRoot: join(options.userDataPath, 'cloud-development'),
-    confirmCloudEffect: options.confirmCloudEffect,
     desktopVersion: options.desktopVersion,
     productName: options.productName,
     activateDesktop: options.activateDesktop,
@@ -96,7 +91,6 @@ export async function startEnterpriseDesktop(options: {
   return {
     readMobileAccessAccount: () => service.readMobileAccessAccount(),
     subscribeMobileAccessAccount: listener => service.subscribeMobileAccessAccount(listener),
-    cloudRequest: input => service.cloudRequest(input),
     profileUpdated: key => service.profileUpdated(key),
     profileWindowFocused: () => service.profileWindowFocused(),
     snapshot: () => service.snapshot(),
