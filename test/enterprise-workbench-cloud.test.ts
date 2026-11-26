@@ -6,7 +6,7 @@ import { createEnterpriseFetch, type EnterpriseFetch } from '../packages/dsh-des
 import { EnterpriseService, type EnterpriseServiceNote } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
 import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterprise/desktop/credential-broker'
 import { ENTERPRISE_VAULT_FILENAME, SecureEnterpriseCredentialVault, type SafeStorageCryptoAdapter } from '../packages/dsh-desktop-enterprise/desktop/secure-credential-vault'
-import { parseWorkbenchCloudEnvelope, resolveWorkbenchSlug, WorkbenchSlugCache, workbenchServicePath } from '../packages/dsh-desktop-enterprise/desktop/workbench-cloud'
+import { parseWorkbenchCloudContext, parseWorkbenchCloudEnvelope, resolveWorkbenchSlug, WorkbenchSlugCache, workbenchServicePath } from '../packages/dsh-desktop-enterprise/desktop/workbench-cloud'
 import { createWorkbenchCloudTransport } from '../packages/dsh-desktop-enterprise/enterprise-auth.js'
 import { createMockEnterpriseServer } from '../scripts/mock-bisheng-enterprise.mjs'
 
@@ -27,6 +27,15 @@ describe('cloud workbench channel primitives', () => {
     for (const input of [null, [], { packageName: BOARD }, { packageName: 'Bad Name', connectionKey: KEY, path: '/' },
       { packageName: BOARD, connectionKey: 'short', path: '/' }, { packageName: BOARD, connectionKey: KEY, path: '/', slug: 'x' }]) {
       expect(() => parseWorkbenchCloudEnvelope(input)).toThrow(expect.objectContaining({ code: 'invalid_request', status: 400 }))
+    }
+  })
+
+  it('reads the development context facts and rejects malformed answers', () => {
+    expect(parseWorkbenchCloudContext({ runtime_enabled: true, administrator: false, cloud_allowed: false, menu_key: 'plugin_workbench_cloud', can_apply: true, pending_application: { instance_id: 51, status: 'pending' } }))
+      .toEqual({ runtimeEnabled: true, administrator: false, cloudAllowed: false, canApply: true, pendingApplication: { instanceId: 51, status: 'pending' } })
+    expect(parseWorkbenchCloudContext({ runtime_enabled: true, administrator: true, cloud_allowed: true, can_apply: false, pending_application: null }).pendingApplication).toBeNull()
+    for (const input of [null, [], {}, { runtime_enabled: 'yes', administrator: false, cloud_allowed: false, can_apply: false }, { runtime_enabled: true, administrator: false, cloud_allowed: false, can_apply: false, pending_application: { instance_id: 'x', status: 'pending' } }]) {
+      expect(() => parseWorkbenchCloudContext(input)).toThrow(expect.objectContaining({ status: 502 }))
     }
   })
 

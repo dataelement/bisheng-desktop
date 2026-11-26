@@ -14,6 +14,7 @@ export const ENTERPRISE_ALLOW_INSECURE_LOOPBACK_ENV = 'DSH_DESKTOP_ENTERPRISE_AL
 const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/state', 'GET'],
   ['/v1/profile/refresh', 'POST'],
+  ['/v1/workbench-cloud/context', 'POST'],
   ['/v1/login/start', 'POST'],
   ['/v1/login/manual', 'POST'],
   ['/v1/refresh', 'POST'],
@@ -108,6 +109,10 @@ export async function startEnterpriseCredentialBroker(
     try {
       if (path === '/v1/state') {
         sendJson(response, 200, await service.readState())
+        return
+      }
+      if (path === '/v1/workbench-cloud/context') {
+        sendJson(response, 200, await service.workbenchCloudContext(await readJsonBody(request, ENTERPRISE_BROKER_JSON_LIMIT)))
         return
       }
       if (path === '/v1/chat' || path === '/v1/responses') {
