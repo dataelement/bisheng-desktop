@@ -196,5 +196,5 @@ export function applyEnterpriseWorkbenchAccess(ctx, { root, account, market }) {
     try { return Response.json(await refresh(), { headers: { 'cache-control': 'no-store' } }) }
     catch (error) { return Response.json({ status: 'unknown', error: error.message }, { status: 503, headers: { 'cache-control': 'no-store' } }) }
   } })
-  return { record: install => installs.record(install), refresh }
+  return { record: install => installs.record(install), refresh, installs: () => installs.read() }
 }
