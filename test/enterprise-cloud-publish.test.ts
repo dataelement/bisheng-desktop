@@ -1,0 +1,258 @@
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import { t as listTar } from 'tar'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createEnterpriseFetch, type EnterpriseFetch } from '../packages/dsh-desktop-enterprise/desktop/platform-fetch'
+import { EnterpriseService, type EnterpriseServiceNote } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
+import { ENTERPRISE_VAULT_FILENAME, SecureEnterpriseCredentialVault, type SafeStorageCryptoAdapter } from '../packages/dsh-desktop-enterprise/desktop/secure-credential-vault'
+import {
+  CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf, readPublishProgress, writePublishProgress, type PublishProgress
+} from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
+import { createMockEnterpriseServer } from '../scripts/mock-bisheng-enterprise.mjs'
+
+const roots: string[] = []
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()?.()
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+
+const MANIFEST = `manifest_version: 1
+kind: workbench
+name: 客户回访台账
+slug: customer-visits
+runtime: python3.12
+port: 8000
+workbench:
+  package: workbench
+  service: service
+database:
+  tables:
+    - name: visits
+`
+
+async function project(overrides: { manifest?: string; skipPackage?: boolean; skipService?: boolean } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'cloud-publish-'))
+  roots.push(root)
+  await writeFile(join(root, 'bisheng-app.yaml'), overrides.manifest ?? MANIFEST)
+  if (!overrides.skipPackage) {
+    await mkdir(join(root, 'workbench'))
+    await writeFile(join(root, 'workbench', 'package.json'), JSON.stringify({ name: '@acme/customer-visits', version: '0.1.0' }))
+    await writeFile(join(root, 'workbench', 'server.js'), 'export function apply() {}\n')
+  }
+  if (!overrides.skipService) {
+    await mkdir(join(root, 'service'))
+    await writeFile(join(root, 'service', 'main.py'), 'print("hi")\n')
+    await writeFile(join(root, 'service', 'app.db'), 'binary')
+    await mkdir(join(root, 'service', '__pycache__'))
+    await writeFile(join(root, 'service', '__pycache__', 'x.pyc'), 'x')
+  }
+  await mkdir(join(root, '.local')); await writeFile(join(root, '.local', 'app.db'), 'local data')
+  await mkdir(join(root, '.bisheng')); await writeFile(join(root, '.bisheng', 'desktop-publish.json'), '{}')
+  await mkdir(join(root, '.git')); await writeFile(join(root, '.git', 'HEAD'), 'ref')
+  await writeFile(join(root, '.env'), 'SECRET=1')
+  await writeFile(join(root, 'notes.md'), 'ok')
+  return root
+}
+
+describe('cloud workbench project inspection and packaging', () => {
+  it('reads the confirmation facts from the project and nothing else', async () => {
+    const root = await project()
+    const summary = await inspectCloudProject(root)
+    expect(summary).toMatchObject({
+      manifest: { name: '客户回访台账', slug: 'customer-visits', kind: 'workbench', package: 'workbench', service: 'service', runtime: 'python3.12', port: 8000 },
+      packageName: '@acme/customer-visits', packageVersion: '0.1.0', serviceFiles: 1, tables: ['visits']
+    })
+    expect(summary.serviceBytes).toBe('print("hi")\n'.length)
+  })
+
+  it('refuses anything that is not a cloud workbench project', async () => {
+    await expect(inspectCloudProject('relative/path')).rejects.toMatchObject({ code: 'invalid_path' })
+    const plain = await mkdtemp(join(tmpdir(), 'cloud-publish-plain-')); roots.push(plain)
+    await expect(inspectCloudProject(plain)).rejects.toMatchObject({ code: 'missing_manifest' })
+    await expect(inspectCloudProject(await project({ manifest: MANIFEST.replace('kind: workbench', 'kind: app') }))).rejects.toMatchObject({ code: 'not_workbench' })
+    await expect(inspectCloudProject(await project({ manifest: MANIFEST.replace('package: workbench', 'package: ../outside') }))).rejects.toMatchObject({ code: 'invalid_manifest' })
+    await expect(inspectCloudProject(await project({ skipService: true }))).rejects.toMatchObject({ code: 'invalid_project' })
+    await expect(inspectCloudProject(await project({ skipPackage: true }))).rejects.toMatchObject({ code: 'invalid_project' })
+    const escaping = await project()
+    await rm(join(escaping, 'service'), { recursive: true })
+    await symlink(tmpdir(), join(escaping, 'service'))
+    await expect(inspectCloudProject(escaping)).rejects.toMatchObject({ code: 'invalid_project' })
+    await expect(inspectCloudProject(await project({ manifest: MANIFEST.replace('slug: customer-visits', 'slug: Bad_Slug') }))).rejects.toMatchObject({ code: 'invalid_manifest' })
+  })
+
+  it('packs the manifest, workbench and service without data, secrets, local records or ignored files', async () => {
+    const root = await project()
+    await writeFile(join(root, '.bishengignore'), 'notes.md\n')
+    const summary = await inspectCloudProject(root)
+    const archive = join(root, '..', `cloud-publish-test-${Date.now()}.tar.gz`)
+    cleanups.push(() => rm(archive, { force: true }))
+    const packed = await packCloudProject(summary, archive)
+    expect(packed.entries).toEqual(['bisheng-app.yaml', 'service', 'workbench'])
+    expect(packed.digest).toMatch(/^[a-f0-9]{64}$/u)
+    const names: string[] = []
+    await new Promise<void>((resolve, reject) => {
+      const parser = listTar({ onReadEntry: entry => { names.push(entry.path) } })
+      parser.once('error', reject); parser.once('end', resolve)
+      parser.end(gunzipSync(packed.bytes))
+    })
+    const files = names.map(name => name.replace(/^\.\//u, '').replace(/\/$/u, '')).filter(Boolean)
+    expect(files).toEqual(expect.arrayContaining(['bisheng-app.yaml', 'workbench/package.json', 'workbench/server.js', 'service/main.py']))
+    for (const forbidden of ['service/app.db', 'service/__pycache__', '.local/app.db', '.bisheng/desktop-publish.json', '.git/HEAD', '.env', 'notes.md']) {
+      expect(files.some(file => file === forbidden || file.startsWith(`${forbidden}/`))).toBe(false)
+    }
+  })
+
+  it('writes and reads the progress file atomically and maps server status to the documented states', async () => {
+    const root = await project()
+    const progress: PublishProgress = { action: 'publish', state: 'submitted', stage: 'received', approvers: [], server: 'https://e', slug: 'customer-visits', packageVersion: '0.1.0', appId: 'a'.repeat(32), deploymentId: 'b'.repeat(32), application: null, rejectReason: null, failure: null, updatedAt: '2026-11-27T00:00:00.000Z' }
+    await writePublishProgress(root, progress)
+    expect(JSON.parse(await readFile(join(root, '.bisheng', 'desktop-publish.json'), 'utf8'))).toEqual(progress)
+    expect(await readPublishProgress(root)).toEqual(progress)
+    expect(await readPublishProgress(join(root, 'workbench'))).toBeNull()
+    expect(publishStateOf({ status: 'running', stage: 'received' })).toMatchObject({ state: 'submitted', stage: 'received' })
+    expect(publishStateOf({ status: 'running', stage: 'precheck_build' })).toMatchObject({ state: 'checking' })
+    expect(publishStateOf({ status: 'waiting_approval', stage: 'approval_created', approval: { status: 'pending', approver_names: ['王五'] } })).toMatchObject({ state: 'waiting_approval', approvers: ['王五'] })
+    expect(publishStateOf({ status: 'succeeded', stage: 'online' })).toMatchObject({ state: 'online' })
+    expect(publishStateOf({ status: 'succeeded', stage: 'pending_online' })).toMatchObject({ state: 'checking', stage: 'pending_online' })
+    expect(publishStateOf({ status: 'failed', stage: 'approval_created', approval: { status: 'rejected', reject_reason: '再改改' } })).toMatchObject({ state: 'rejected', rejectReason: '再改改' })
+    expect(publishStateOf({ status: 'failed', stage: 'publishing', failure: { code: 'x' } })).toMatchObject({ state: 'failed', failure: { code: 'x' } })
+  })
+})
+
+function memorySafeStorage(): SafeStorageCryptoAdapter {
+  return { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'keychain', encryptString: plainText => Buffer.from(plainText, 'utf8'), decryptString: encrypted => Buffer.from(encrypted as Buffer).toString('utf8') }
+}
+async function completeBrowserLogin(origin: string, authorizationUrl: string) {
+  const authId = new URL(authorizationUrl).searchParams.get('auth_id')
+  const html = await (await fetch(`${origin}/__mock/authorize`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ auth_id: authId ?? '', email: 'alice@demo.bisheng.local', password: 'WorkBuddy123!', decision: 'allow' }) })).text()
+  const literal = /location\.replace\((".*?")\)/u.exec(html)?.[1]
+  expect(literal).toBeTruthy()
+  expect(await fetch(new URL(JSON.parse(literal!))).then(response => response.status)).toBe(200)
+}
+async function waitFor(check: () => boolean) {
+  for (let i = 0; i < 400 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 25))
+  expect(check()).toBe(true)
+}
+
+interface Platform {
+  origin: string
+  deploys: Array<{ fields: Record<string, string>; packageBytes: number; authorization: string | null }>
+  deployAnswer: () => { status: number; body: unknown }
+  statusAnswer: () => unknown
+  applyCalls: Array<{ path: string; cookie: string | null; body: unknown }>
+  pending: boolean
+  applyStatusCode: number
+}
+
+async function connectedService() {
+  const mock = createMockEnterpriseServer({ port: 0 })
+  const origin = await mock.listen()
+  cleanups.push(() => mock.close())
+  const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
+  const platform: Platform = {
+    origin, deploys: [], applyCalls: [], pending: false, applyStatusCode: 200,
+    deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
+    statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
+  }
+  const fetchImpl: EnterpriseFetch = createEnterpriseFetch(async (input, init) => {
+    const url = new URL(input)
+    const headers = new Headers(init?.headers)
+    if (url.pathname === '/api/v1/dsh/web-session') return Response.json({ cookie: 'web-session-cookie-' + 'x'.repeat(24), cookie_name: 'bs_session', expires_in: 300 })
+    if (url.pathname === '/api/v1/dev-toolkit/cloud-workbench-guide.md') return new Response('# 「云端工作台」规范\n\n版本：2026-11-27（v1）\n\n正文', { headers: { 'content-type': 'text/markdown; charset=utf-8' } })
+    if (url.pathname === '/api/v1/dsh/apps/deploy') {
+      const form = init?.body as FormData
+      const fields: Record<string, string> = {}
+      let packageBytes = 0
+      for (const [key, value] of form.entries()) { if (value instanceof Blob) packageBytes = value.size; else fields[key] = String(value) }
+      platform.deploys.push({ fields, packageBytes, authorization: headers.get('authorization') })
+      const answer = platform.deployAnswer()
+      return Response.json(answer.body, { status: answer.status })
+    }
+    if (url.pathname === `/api/v1/dsh/apps/${app}/deployments/${deployment}`) return Response.json(platform.statusAnswer())
+    if (url.pathname.startsWith('/api/v1/approval/menu-access/')) {
+      platform.applyCalls.push({ path: url.pathname + url.search, cookie: headers.get('cookie'), body: init?.body ? JSON.parse(init.body as string) : undefined })
+      if (url.pathname.endsWith('/pending-check')) return Response.json({ status_code: 200, data: { has_pending: platform.pending, instance_id: platform.pending ? 51 : null, status: platform.pending ? 'pending' : null } })
+      if (platform.applyStatusCode !== 200) return Response.json({ status_code: platform.applyStatusCode, status_message: 'disabled', data: null })
+      return Response.json({ status_code: 200, data: { instance_id: 52, approver_names: ['王五'] } })
+    }
+    return fetch(input, init)
+  })
+  const directory = await mkdtemp(join(tmpdir(), 'cloud-publish-service-')); roots.push(directory)
+  const entries: EnterpriseServiceNote[] = []
+  const service = new EnterpriseService({ vault: new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage()), fetchImpl, allowInsecureLoopback: true, note: entry => { entries.push(entry) } })
+  await service.restore()
+  cleanups.push(() => service.stop())
+  await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+  await waitFor(() => service.snapshot().connected)
+  const connectionKey = service.snapshot().connectionKey!
+  return { service, platform, entries, connectionKey, ids: { app, deployment, version }, call: (body: Record<string, unknown>) => service.cloudPublish({ connectionKey, ...body }) }
+}
+
+describe('cloud workbench publishing through the enterprise service', () => {
+  it('publishes as the employee, records the receipt and the first status in the progress file', async () => {
+    const { platform, call, ids, entries } = await connectedService()
+    const root = await project()
+    const result = await call({ action: 'publish', path: root, notes: '首次发布' }) as Record<string, unknown>
+    expect(result).toMatchObject({ state: 'waiting_approval', appId: ids.app, deploymentId: ids.deployment, versionId: ids.version, approvers: ['王五'], slug: 'customer-visits', packageVersion: '0.1.0' })
+    expect(platform.deploys).toHaveLength(1)
+    expect(platform.deploys[0]!.authorization).toMatch(/^Bearer .+/u)
+    expect(platform.deploys[0]!.fields).toEqual({ release_notes: '首次发布' })
+    expect(platform.deploys[0]!.packageBytes).toBeGreaterThan(100)
+    const saved = await readPublishProgress(root)
+    expect(saved).toMatchObject({ action: 'publish', state: 'waiting_approval', stage: 'approval_created', approvers: ['王五'], server: platform.origin, appId: ids.app, deploymentId: ids.deployment })
+    expect(entries.map(entry => entry.event)).toContain('cloud_publish_submitted')
+    // A second publish of the same project updates the known app with the last known version as base.
+    await call({ action: 'publish', path: root })
+    expect(platform.deploys[1]!.fields).toEqual({ app_id: ids.app, base_version_id: ids.version })
+  })
+
+  it('turns the missing-permission refusal into need_permission and other refusals into failed, both recorded', async () => {
+    const { platform, call } = await connectedService()
+    const root = await project()
+    platform.deployAnswer = () => ({ status: 400, body: { status_code: 16234, status_message: 'Publishing a cloud workbench requires the permission' } })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'need_permission', menuKey: 'plugin_workbench_cloud' })
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'need_permission' })
+    platform.deployAnswer = () => ({ status: 400, body: { status_code: 16202, status_message: 'kind_mismatch' } })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'failed', reason: '16202', message: 'kind_mismatch' })
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'failed', failure: { code: '16202' } })
+  })
+
+  it('reports status from the progress file plus the server, and reads the guide with its version', async () => {
+    const { platform, call, ids } = await connectedService()
+    const root = await project()
+    expect(await call({ action: 'status', path: root })).toMatchObject({ state: 'none', slug: 'customer-visits' })
+    await call({ action: 'publish', path: root })
+    platform.statusAnswer = () => ({ status_code: 200, data: { deployment_id: ids.deployment, app_id: ids.app, version_id: ids.version, stage: 'online', status: 'succeeded', approval: { status: 'approved', approver_names: ['王五'] }, entry_url: 'https://e/apps/customer-visits/' } })
+    expect(await call({ action: 'status', path: root })).toMatchObject({ state: 'online', stage: 'online', entryUrl: 'https://e/apps/customer-visits/' })
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'online' })
+    const guide = await call({ action: 'guide' }) as Record<string, unknown>
+    expect(guide).toMatchObject({ version: '2026-11-27（v1）', url: `${platform.origin}/api/v1/dev-toolkit/cloud-workbench-guide.md` })
+    expect(String(guide.markdown)).toContain('正文')
+  })
+
+  it('applies for the cloud menu with the web session, once, and reports the role setting honestly', async () => {
+    const { platform, call } = await connectedService()
+    const root = await project()
+    expect(await call({ action: 'apply', path: root, reason: '做共享台账' })).toMatchObject({ state: 'pending', instanceId: 52, approvers: ['王五'], menuKey: 'plugin_workbench_cloud' })
+    expect(platform.applyCalls.map(entry => entry.path)).toEqual(['/api/v1/approval/menu-access/pending-check?menu_key=plugin_workbench_cloud', '/api/v1/approval/menu-access/apply'])
+    expect(platform.applyCalls[1]!.cookie).toBe('bs_session=web-session-cookie-' + 'x'.repeat(24))
+    expect(platform.applyCalls[1]!.body).toEqual({ menu_key: 'plugin_workbench_cloud', menu_name: '插件和工作台 → 使用云端服务', reason: '做共享台账' })
+    expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'pending', approvers: ['王五'] })
+    platform.pending = true
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'already_pending', instanceId: 51 })
+    platform.pending = false; platform.applyStatusCode = 18111
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'not_allowed' })
+  })
+
+  it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {
+    const { platform, call, service } = await connectedService()
+    await expect(call({ action: 'deploy' })).rejects.toBeInstanceOf(CloudPublishError)
+    await expect(call({ action: 'publish', path: tmpdir() })).rejects.toMatchObject({ code: 'missing_manifest' })
+    await expect(service.cloudPublish({ connectionKey: 'd'.repeat(16), action: 'guide' })).rejects.toMatchObject({ code: 'session_changed', status: 409 })
+    expect(platform.deploys).toHaveLength(0)
+  })
+})

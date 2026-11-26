@@ -23,6 +23,7 @@ import { applyEnterpriseWorkbenchInstall } from './workbench-install.js'
 import { readScreenshotResponse } from './workbench-screenshots.js'
 import { applyEnterpriseAuth, createEnterpriseAuthTransport, createWorkbenchCloudTransport } from './enterprise-auth.js'
 import { applyWorkbenchCloud } from './workbench-cloud.js'
+import { registerCloudPublishTool } from './cloud-publish-tools.js'
 import {
   API_PATHS,
   CLIENT_ID,
@@ -767,6 +768,8 @@ export function apply(ctx, config) {
   if (broker && typeof ctx.provide === 'function' && typeof ctx.inject === 'function') {
     // F009: installed enterprise workbenches call their own cloud service through the Desktop main process.
     applyWorkbenchCloud(ctx, { transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs() })
+    // F009 C1: the Agent's publish tool; confirmations happen in the conversation, packaging and submission in the main process.
+    registerCloudPublishTool(ctx, { request: body => brokerJson('/v1/cloud-publish', body), account: accountController })
   }
   applyEnterpriseWorkbenchInstall(ctx)
   if (typeof ctx.provide === 'function') {

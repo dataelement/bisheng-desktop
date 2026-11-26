@@ -15,6 +15,7 @@ const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/state', 'GET'],
   ['/v1/profile/refresh', 'POST'],
   ['/v1/workbench-cloud/context', 'POST'],
+  ['/v1/cloud-publish', 'POST'],
   ['/v1/login/start', 'POST'],
   ['/v1/login/manual', 'POST'],
   ['/v1/refresh', 'POST'],
@@ -108,6 +109,17 @@ export async function startEnterpriseCredentialBroker(
     try {
       if (path === '/v1/state') {
         sendJson(response, 200, await service.readState())
+        return
+      }
+      if (path === '/v1/cloud-publish') {
+        // F009 C1: packaging and the deploy upload take a while; let a closed client abort them.
+        const body = await readJsonBody(request, ENTERPRISE_BROKER_JSON_LIMIT)
+        const controller = new AbortController()
+        const abort = () => { if (!response.writableFinished) controller.abort() }
+        request.on('aborted', abort)
+        response.on('close', abort)
+        try { sendJson(response, 200, await service.cloudPublish(body, controller.signal)) }
+        finally { request.off('aborted', abort); response.off('close', abort) }
         return
       }
       if (path === '/v1/workbench-cloud/context') {
