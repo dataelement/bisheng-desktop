@@ -128,3 +128,35 @@ export class WorkbenchSlugCache {
     this.entries.clear()
   }
 }
+
+/** What the Desktop needs before it writes a workbench development instruction (plan v1.4 §4.9.1). */
+export interface WorkbenchCloudContext {
+  runtimeEnabled: boolean
+  administrator: boolean
+  cloudAllowed: boolean
+  canApply: boolean
+  pendingApplication: { instanceId: number; status: string } | null
+}
+
+export function parseWorkbenchCloudContext(value: unknown): WorkbenchCloudContext {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Object.assign(new Error('Invalid workbench cloud context.'), { status: 502 })
+  const body = value as Record<string, unknown>
+  for (const key of ['runtime_enabled', 'administrator', 'cloud_allowed', 'can_apply']) {
+    if (typeof body[key] !== 'boolean') throw Object.assign(new Error('Invalid workbench cloud context.'), { status: 502 })
+  }
+  const pending = body.pending_application
+  let pendingApplication: WorkbenchCloudContext['pendingApplication'] = null
+  if (pending !== null && pending !== undefined) {
+    if (!pending || typeof pending !== 'object' || Array.isArray(pending)) throw Object.assign(new Error('Invalid workbench cloud context.'), { status: 502 })
+    const row = pending as Record<string, unknown>
+    if (!Number.isSafeInteger(row.instance_id) || typeof row.status !== 'string') throw Object.assign(new Error('Invalid workbench cloud context.'), { status: 502 })
+    pendingApplication = { instanceId: row.instance_id as number, status: row.status }
+  }
+  return {
+    runtimeEnabled: body.runtime_enabled as boolean,
+    administrator: body.administrator as boolean,
+    cloudAllowed: body.cloud_allowed as boolean,
+    canApply: body.can_apply as boolean,
+    pendingApplication
+  }
+}

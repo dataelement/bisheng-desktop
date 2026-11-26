@@ -751,6 +751,19 @@ export function apply(ctx, config) {
   applyWorkbenchFavorites(ctx, accountController, join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'desktop-workbenches'))
   workbenches = applyEnterpriseWorkbenchMarket(ctx, accountController)
   const workbenchAccess = applyEnterpriseWorkbenchAccess(ctx, { root: join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'desktop-workbenches'), account: accountController, market: workbenches })
+  // F009: the workbench page asks whether this employee may build a cloud workbench before it writes the instruction.
+  connection.fetch.register({ path: '/api/enterprise.workbenches/development-context', methods: ['GET'], requestBody: 'buffered', async fetch() {
+    const headers = { 'cache-control': 'no-store' }
+    try {
+      await readBrokerState()
+      if (!broker || !account.connected || !account.connectionKey) return Response.json({ connected: false }, { headers })
+      const context = await brokerJson('/v1/workbench-cloud/context', { connectionKey: account.connectionKey })
+      if (!account.connected || account.connectionKey !== context.connectionKey) return Response.json({ connected: false }, { headers })
+      return Response.json({ connected: true, ...context }, { headers })
+    } catch (error) {
+      return Response.json({ connected: false, error: error.message }, { status: 503, headers })
+    }
+  } })
   if (broker && typeof ctx.provide === 'function' && typeof ctx.inject === 'function') {
     // F009: installed enterprise workbenches call their own cloud service through the Desktop main process.
     applyWorkbenchCloud(ctx, { transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs() })

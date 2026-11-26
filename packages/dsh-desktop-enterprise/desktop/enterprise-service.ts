@@ -11,7 +11,7 @@ import { discardWorkbenchArtifact, rememberWorkbenchArtifact, releaseWorkbenchAr
 import { randomUUID } from 'node:crypto'
 import { EnterpriseAuthError, EnterpriseAuthTransport, type EnterpriseAuthState } from './enterprise-auth'
 import {
-  parseWorkbenchCloudEnvelope, workbenchServicePath, WorkbenchSlugCache,
+  parseWorkbenchCloudContext, parseWorkbenchCloudEnvelope, workbenchServicePath, WorkbenchSlugCache,
   WORKBENCH_CLOUD_IDLE_TIMEOUT_MS, WORKBENCH_CLOUD_MAX_RESPONSE_BYTES, WORKBENCH_CLOUD_SESSION_MARGIN_MS, WORKBENCH_CLOUD_TOTAL_TIMEOUT_MS
 } from './workbench-cloud'
 import { createEnterpriseFetch } from './platform-fetch'
@@ -1036,6 +1036,31 @@ export class EnterpriseService {
     // "Sign in again" from the entrance: the web session expired early or was revoked. Exchange once more.
     await first.body?.cancel().catch(() => undefined)
     return attempt(true)
+  }
+
+  /** F009: whether this employee may build cloud workbenches here, for the development instruction. */
+  async workbenchCloudContext(input: unknown): Promise<unknown> {
+    const invalid = () => Object.assign(new Error('Invalid workbench cloud context request.'), { status: 400 })
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid()
+    const request = input as Record<string, unknown>
+    if (Object.keys(request).some(key => key !== 'connectionKey') || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid()
+    const connectionKey = request.connectionKey
+    const epoch = this.epoch
+    const assertCurrent = () => {
+      if (!this.snapshot().connected || this.connectionKey() !== connectionKey || this.epoch !== epoch) {
+        throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+      }
+    }
+    assertCurrent()
+    const accessToken = await this.ensureAccess(epoch)
+    assertCurrent()
+    const base = this.session?.base
+    if (!base) throw Object.assign(new Error('Enterprise login required.'), { status: 401 })
+    const result = await requestEnterpriseJson(this.options.fetchImpl, base, '/api/v1/dsh/workbench-cloud/context', {
+      ...this.platformRequestOptions(), accessToken, timeoutMs: 15_000
+    })
+    assertCurrent()
+    return { ...parseWorkbenchCloudContext(result.body), base, connectionKey }
   }
 
   private async workbenchSession(epoch: number, connectionKey: string, fresh: boolean): Promise<EnterpriseWebSession> {
