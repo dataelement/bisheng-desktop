@@ -176,6 +176,8 @@ export interface PublishProgress {
   slug: string | null
   packageVersion: string | null
   packageName?: string | null
+  /** Menu-access approval instance for an `apply` record. */
+  instanceId?: number | null
   appId?: string
   deploymentId?: string
   versionId?: string

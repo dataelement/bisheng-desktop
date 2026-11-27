@@ -25,7 +25,7 @@ import { readScreenshotResponse } from './workbench-screenshots.js'
 import { applyEnterpriseAuth, createEnterpriseAuthTransport, createWorkbenchCloudTransport, EnterpriseAuthError } from './enterprise-auth.js'
 import { createWebEnterpriseAuth } from './web-auth.js'
 import { applyWorkbenchCloud } from './workbench-cloud.js'
-import { installDevelopmentPackage, registerCloudPublishTool } from './cloud-publish-tools.js'
+import { installDevelopmentPackage, registerCloudPublishTool, replaceDevelopmentWithEnterprise } from './cloud-publish-tools.js'
 import { installEnterpriseWorkbench } from './workbench-install.js'
 import {
   API_PATHS,
@@ -835,8 +835,25 @@ export function apply(ctx, config) {
     registerCloudPublishTool(ctx, { request: body => brokerJson('/v1/cloud-publish', body), account: accountController, market: () => workbenches, installEnterprise: (manager, packages, id) => installEnterpriseWorkbench(manager, packages, id) })
   }
   // F009 E1: a link-started local trial; the main process minted the ticket after the employee confirmed in the native box.
-  let trialManager
+  let trialManager, trialPackages
   ctx.inject(['pluginManager'], scoped => { trialManager = scoped.pluginManager; return () => { if (trialManager === scoped.pluginManager) trialManager = undefined } })
+  ctx.inject(['enterpriseWorkbenchPackages'], scoped => { trialPackages = scoped.enterpriseWorkbenchPackages; return () => { if (trialPackages === scoped.enterpriseWorkbenchPackages) trialPackages = undefined } })
+  // F009 F1: the tracker saw the publish go online; swap the development version for the enterprise version (AC-07).
+  connection.fetch.register({ path: '/api/enterprise.workbenches/dev-replace', methods: ['POST'], requestBody: 'buffered', async fetch(request) {
+    const headers = { 'cache-control': 'no-store' }
+    try {
+      const text = await request.text()
+      if (text.length > 4096) return Response.json({ error: 'Request is too large.' }, { status: 413, headers })
+      const body = JSON.parse(text)
+      if (!body || typeof body.path !== 'string' || typeof body.packageName !== 'string') return Response.json({ error: 'A project path and package name are required.' }, { status: 400, headers })
+      if (!account.connected || !account.connectionKey) return Response.json({ error: 'Sign in first.' }, { status: 401, headers })
+      const call = value => brokerJson('/v1/cloud-publish', { ...value, connectionKey: account.connectionKey })
+      const result = await replaceDevelopmentWithEnterprise({ manager: trialManager, packages: trialPackages, market: () => workbenches, packageName: body.packageName, call, path: body.path, install: (manager, packages, id) => installEnterpriseWorkbench(manager, packages, id) })
+      return Response.json(result ?? { state: 'not_development' }, { headers })
+    } catch (error) {
+      return Response.json({ error: error.message }, { status: 500, headers })
+    }
+  } })
   connection.fetch.register({ path: '/api/enterprise.workbenches/dev-install', methods: ['POST'], requestBody: 'buffered', async fetch(request) {
     const headers = { 'cache-control': 'no-store' }
     try {

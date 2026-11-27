@@ -1,7 +1,8 @@
 import { createEnterpriseMobileExtension } from './mobile/mobile-extension'
 import { join } from 'node:path'
 import { adoptLegacyCloudState } from '../legacy-cloud-state.js'
-import { app, ipcMain, net, safeStorage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, ipcMain, net, Notification, safeStorage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { PublishTracker, type TrackerEvent } from './publish-tracker'
 import { startEnterpriseDesktop } from './enterprise-desktop'
 import { EnterpriseChatView } from './chat-view'
 import { createElectronEnterpriseFetch } from './platform-fetch'
@@ -46,9 +47,57 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     allowInsecureLoopback: allowInsecureEnterpriseLoopback(),
     note: line => console.info(line)
   })
+  // F009 F1: follow in-flight publishes and applications; notify on change; hand "online" to the Harness for the version swap.
+  const chinese = () => app.getLocale().startsWith('zh')
+  const pendingOnline: Array<{ path: string; packageName: string }> = []
+  const relayOnline = (): void => {
+    if (!mainWindow || mainWindow.isDestroyed() || !isEnterpriseAppUrl(mainWindow.webContents.getURL())) return
+    for (const item of pendingOnline.splice(0)) mainWindow.webContents.send('enterprise:workbench-publish-online', item)
+  }
+  const notifyPublishChange = (event: TrackerEvent): void => {
+    const zh = chinese()
+    const name = event.item.name || event.item.packageName || (zh ? '工作台' : 'Workbench')
+    const approvers = Array.isArray(event.progress.approvers) ? (event.progress.approvers as unknown[]).filter((value): value is string => typeof value === 'string') : []
+    const reason = typeof event.progress.rejectReason === 'string' ? event.progress.rejectReason : ''
+    const labels: Record<string, [string, string]> = event.item.action === 'apply'
+      ? { approved: ['权限申请已通过', 'Permission application approved'], rejected: ['权限申请被驳回', 'Permission application rejected'], cancelled: ['权限申请已取消', 'Permission application cancelled'], failed: ['权限申请出错', 'Permission application failed'] }
+      : { waiting_approval: ['等待审批', 'Waiting for approval'], online: ['已上线', 'Online'], rejected: ['被驳回', 'Rejected'], failed: ['上线失败', 'Failed to go online'], checking: ['平台检查中', 'Platform checks running'] }
+    const label = labels[event.item.state]
+    if (!label) return
+    const body = reason ? (zh ? `原因：${reason}` : `Reason: ${reason}`) : approvers.length ? (zh ? `审批人：${approvers.join('、')}` : `Approvers: ${approvers.join(', ')}`) : undefined
+    if (typeof Notification?.isSupported === 'function' && !Notification.isSupported()) return
+    try {
+      const notification = new Notification({ title: `${name} · ${label[zh ? 0 : 1]}`, ...(body ? { body } : {}) })
+      notification.on('click', () => { mainWindow?.show(); mainWindow?.focus() })
+      notification.show()
+    } catch (error) { console.warn('[enterprise] publish notification failed', error) }
+  }
+  const tracker = new PublishTracker({
+    file: join(context.userDataPath, 'cloud-publish-tracking.json'),
+    poll: async item => {
+      const state = enterpriseDesktop.snapshot()
+      if (!state.connected || !state.connectionKey) return null
+      const result = await enterpriseDesktop.cloudPublish({ action: 'status', path: item.path, connectionKey: state.connectionKey })
+      return result && typeof result === 'object' ? result as Record<string, unknown> : null
+    },
+    changed: event => {
+      notifyPublishChange(event)
+      if (event.item.action === 'publish' && event.item.state === 'online' && event.item.packageName) {
+        pendingOnline.push({ path: event.item.path, packageName: event.item.packageName })
+        relayOnline()
+      }
+    },
+    log: line => console.warn(line)
+  })
+  const unsubscribePublish = enterpriseDesktop.onCloudPublish(({ path, progress }) => {
+    if (progress.action !== 'publish' && progress.action !== 'apply') return
+    void tracker.track(path, progress.action, progress.state, { ...(progress.slug ? { name: progress.slug } : {}), ...(progress.packageName ? { packageName: progress.packageName } : {}) })
+  })
+  void tracker.restore()
   // A missing broker must not silently activate Web/session authentication in Desktop.
   const environment = enterpriseDesktop.harnessEnvironment()
   if (!environment.DSH_DESKTOP_ENTERPRISE_BROKER_URL || !environment.DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY) {
+    unsubscribePublish(); tracker.stop()
     await enterpriseDesktop.stop()
     throw new Error('Enterprise desktop broker failed to initialize.')
   }
@@ -62,6 +111,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   }
   function deliverPendingEnterpriseLogin(): void {
     drainWorkbenchLinks()
+    relayOnline()
     if (!pendingLoginUrl || !mainWindow || mainWindow.isDestroyed()) return
     if (!isEnterpriseAppUrl(mainWindow.webContents.getURL())) return
     mainWindow.webContents.send('enterprise:login-link', pendingLoginUrl)
@@ -203,6 +253,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     if (workbenchLink) pendingWorkbenchLinks.push(workbenchLink)
   } catch (error) {
     for (const channel of channels) ipcMain.removeHandler(channel)
+    unsubscribePublish(); tracker.stop()
     await enterpriseDesktop.stop()
     throw error
   }
@@ -241,6 +292,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       mainWindow?.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
       mainWindow?.removeListener('closed', closeWindow)
       closeWindow()
+      unsubscribePublish(); tracker.stop()
       await enterpriseDesktop.stop()
     }
   }

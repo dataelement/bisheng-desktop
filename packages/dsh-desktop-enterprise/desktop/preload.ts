@@ -85,6 +85,16 @@ if (isEnterpriseAppUrl(location.href) && !process.argv.includes('--dsh-desktop-s
         ipcRenderer.on('enterprise:workbench-dev-install', receive)
         return () => ipcRenderer.removeListener('enterprise:workbench-dev-install', receive)
       },
+      // F009 F1: a tracked publish went online; the Harness swaps the development version for the enterprise one.
+      onWorkbenchPublishOnline: (listener: (value: { path: string; packageName: string }) => void): (() => void) => {
+        if (typeof listener !== 'function') throw new TypeError('Workbench publish listener must be a function.')
+        const receive = (_event: Electron.IpcRendererEvent, value: unknown): void => {
+          const row = value as { path?: unknown; packageName?: unknown } | null
+          if (row && typeof row.path === 'string' && typeof row.packageName === 'string') listener({ path: row.path, packageName: row.packageName })
+        }
+        ipcRenderer.on('enterprise:workbench-publish-online', receive)
+        return () => ipcRenderer.removeListener('enterprise:workbench-publish-online', receive)
+      },
       onLoginLink: (listener: (url: string) => void): (() => void) => {
         if (typeof listener !== 'function') {
           throw new TypeError('Enterprise login listener must be a function.')

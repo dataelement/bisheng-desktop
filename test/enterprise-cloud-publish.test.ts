@@ -149,6 +149,7 @@ interface Platform {
   credentialRequests: Array<{ authorization: string | null; body: unknown }>
   pending: boolean
   applyStatusCode: number
+  instanceStatus: string
 }
 
 async function connectedService() {
@@ -157,7 +158,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], pending: false, applyStatusCode: 200,
+    origin, deploys: [], applyCalls: [], credentialRequests: [], pending: false, applyStatusCode: 200, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -180,6 +181,10 @@ async function connectedService() {
       return Response.json(answer.body, { status: answer.status })
     }
     if (url.pathname === `/api/v1/dsh/apps/${app}/deployments/${deployment}`) return Response.json(platform.statusAnswer())
+    if (/^\/api\/v1\/approval\/instances\/\d+$/u.test(url.pathname)) {
+      platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
+      return Response.json({ status_code: 200, data: { id: 52, status: platform.instanceStatus, current_approver_names: '王五', tasks: platform.instanceStatus === 'rejected' ? [{ status: 'rejected', comment: '先不开' }] : [] } })
+    }
     if (url.pathname.startsWith('/api/v1/approval/menu-access/')) {
       platform.applyCalls.push({ path: url.pathname + url.search, cookie: headers.get('cookie'), body: init?.body ? JSON.parse(init.body as string) : undefined })
       if (url.pathname.endsWith('/pending-check')) return Response.json({ status_code: 200, data: { has_pending: platform.pending, instance_id: platform.pending ? 51 : null, status: platform.pending ? 'pending' : null } })
@@ -242,13 +247,24 @@ describe('cloud workbench publishing through the enterprise service', () => {
   })
 
   it('applies for the cloud menu with the web session, once, and reports the role setting honestly', async () => {
-    const { platform, call } = await connectedService()
+    const { platform, call, service } = await connectedService()
     const root = await project()
     expect(await call({ action: 'apply', path: root, reason: '做共享台账' })).toMatchObject({ state: 'pending', instanceId: 52, approvers: ['王五'], menuKey: 'plugin_workbench_cloud' })
     expect(platform.applyCalls.map(entry => entry.path)).toEqual(['/api/v1/approval/menu-access/pending-check?menu_key=plugin_workbench_cloud', '/api/v1/approval/menu-access/apply'])
     expect(platform.applyCalls[1]!.cookie).toBe('bs_session=web-session-cookie-' + 'x'.repeat(24))
     expect(platform.applyCalls[1]!.body).toEqual({ menu_key: 'plugin_workbench_cloud', menu_name: '插件和工作台 → 使用云端服务', reason: '做共享台账' })
-    expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'pending', approvers: ['王五'] })
+    expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'pending', approvers: ['王五'], instanceId: 52 })
+    // Status for an application reads the approval instance with the web session and records the outcome.
+    const events: Array<{ path: string; state: string }> = []
+    const off = service.onCloudPublish(event => { events.push({ path: event.path, state: event.progress.state }) })
+    expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'pending' })
+    platform.instanceStatus = 'approved'
+    expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'approved' })
+    expect(platform.applyCalls.filter(entry => entry.path === '/api/v1/approval/instances/52').every(entry => entry.cookie?.startsWith('bs_session='))).toBe(true)
+    platform.instanceStatus = 'rejected'
+    expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'rejected', rejectReason: '先不开' })
+    expect(events.map(event => event.state)).toEqual(['approved', 'rejected'])
+    off()
     platform.pending = true
     expect(await call({ action: 'apply' })).toMatchObject({ state: 'already_pending', instanceId: 51 })
     platform.pending = false; platform.applyStatusCode = 18111

@@ -223,6 +223,8 @@ export class EnterpriseService {
   // F009 E1: cloud services started for a local trial, keyed by the development package they serve.
   private readonly cloudDev = new LocalCloudServices()
   private workbenchWebSession: { connectionKey: string; epoch: number; session?: EnterpriseWebSession; inFlight?: Promise<EnterpriseWebSession> } | undefined
+  // F009 F1: every progress record this service writes is announced so the tracker and notifications can follow.
+  private readonly cloudPublishListeners = new Set<(event: { path: string; progress: PublishProgress }) => void>()
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
   private authEnabled = false
@@ -1099,6 +1101,18 @@ export class EnterpriseService {
     })
   }
 
+  onCloudPublish(listener: (event: { path: string; progress: PublishProgress }) => void): () => void {
+    this.cloudPublishListeners.add(listener)
+    return () => { this.cloudPublishListeners.delete(listener) }
+  }
+
+  private async recordPublishProgress(path: string, progress: PublishProgress): Promise<void> {
+    await writePublishProgress(path, progress)
+    for (const listener of this.cloudPublishListeners) {
+      try { listener({ path, progress }) } catch { /* a listener must not break the publish */ }
+    }
+  }
+
   /**
    * F009 C1: the publish tool's actions. The confirmation already happened in the
    * conversation (owner plugin); this side reads the project, packs it, submits as
@@ -1199,9 +1213,10 @@ export class EnterpriseService {
       this.note('cloud_menu_apply', { code: String(result.state) })
       if (typeof request.path === 'string') {
         const previous = await readPublishProgress(request.path).catch(() => null)
-        await writePublishProgress(request.path, {
+        await this.recordPublishProgress(request.path, {
           action: 'apply', state: String(result.state), stage: null, approvers: Array.isArray(result.approvers) ? result.approvers as string[] : [], server: base,
-          slug: previous?.slug ?? null, packageVersion: previous?.packageVersion ?? null, application: null, rejectReason: null, failure: null, updatedAt: now()
+          slug: previous?.slug ?? null, packageVersion: previous?.packageVersion ?? null, packageName: previous?.packageName ?? null,
+          instanceId: Number.isSafeInteger(result.instanceId) ? result.instanceId as number : null, application: null, rejectReason: null, failure: null, updatedAt: now()
         }).catch(() => undefined)
       }
       return { ...result, menuKey: CLOUD_MENU_KEY }
@@ -1229,7 +1244,7 @@ export class EnterpriseService {
         const running = this.cloudDev.forProject(project.path)
         const application = typeof request.application === 'string' ? request.application : null
         const saved = trialProgress('installed', { application, ...(running ? { localUrl: running.url, logs: running.logPath } : {}) })
-        await writePublishProgress(project.path, saved)
+        await this.recordPublishProgress(project.path, saved)
         this.note('cloud_trial_installed', { code: application ?? undefined })
         return saved
       }
@@ -1276,11 +1291,28 @@ export class EnterpriseService {
     }
     if (action === 'status') {
       if (!previous) return { state: 'none', server: base, slug: project.manifest.slug, packageVersion: project.packageVersion }
+      if (previous.action === 'apply' && Number.isSafeInteger(previous.instanceId)) {
+        try {
+          const detail = envelopeData(await webJson(`/api/v1/approval/instances/${previous.instanceId}`), 'Approval status')
+          const status = typeof detail.status === 'string' ? detail.status : 'pending'
+          const state = status === 'pending' ? 'pending' : ['approved', 'executing', 'executed'].includes(status) ? 'approved' : status === 'rejected' ? 'rejected' : ['withdrawn', 'cancelled'].includes(status) ? 'cancelled' : 'failed'
+          const names = typeof detail.current_approver_names === 'string' ? detail.current_approver_names.split('、').filter(Boolean) : previous.approvers
+          const reason = Array.isArray(detail.tasks) ? (detail.tasks as Array<Record<string, unknown>>).map(task => typeof task.comment === 'string' && task.status === 'rejected' ? task.comment : '').find(Boolean) ?? null : null
+          const next = { ...previous, state, approvers: names, rejectReason: reason, updatedAt: now() }
+          if (next.state !== previous.state || next.rejectReason !== previous.rejectReason) await this.recordPublishProgress(project.path, next)
+          return next
+        } catch (error) {
+          const failure = platformError(error)
+          if (failure.code === 'session_changed') throw failure
+          return { ...previous, serverError: failure.message, serverErrorCode: failure.code }
+        }
+      }
       if (previous.action === 'publish' && validDeploymentIdentity(previous.appId) && validDeploymentIdentity(previous.deploymentId)) {
         try {
           const { data, mapped } = await readStatus(previous.appId, previous.deploymentId)
           const next = { ...previous, ...mapped, versionId: typeof data.version_id === 'string' ? data.version_id : previous.versionId, updatedAt: now() }
-          await writePublishProgress(project.path, next)
+          if (next.state !== previous.state || next.stage !== previous.stage) await this.recordPublishProgress(project.path, next)
+          else await writePublishProgress(project.path, next)
           return { ...next, entryUrl: typeof data.entry_url === 'string' ? data.entry_url : null }
         } catch (error) {
           const failure = platformError(error)
@@ -1319,25 +1351,25 @@ export class EnterpriseService {
       const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
         : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
       if (code === 16234 || code === 'cloud_workbench_permission') {
-        await writePublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
+        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
         this.note('cloud_publish_refused', { code: 'need_permission' })
         return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
       }
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
         const failure = platformError(error)
-        await writePublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message } }))
+        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message } }))
         this.note('cloud_publish_refused', { code: failure.code })
         return { state: 'failed', reason: failure.code, message: failure.message, server: base }
       }
       if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
       let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received' })
-      await writePublishProgress(project.path, next)
+      await this.recordPublishProgress(project.path, next)
       this.note('cloud_publish_submitted', { status: response.status })
       try {
         const { mapped } = await readStatus(accepted.app_id, accepted.deployment_id)
         next = { ...next, ...mapped, updatedAt: now() }
-        await writePublishProgress(project.path, next)
+        await this.recordPublishProgress(project.path, next)
       } catch (error) { if (platformError(error).code === 'session_changed') throw error }
       return { ...next, digest: packed.digest, entries: packed.entries }
     } finally { await rm(archive, { force: true }) }

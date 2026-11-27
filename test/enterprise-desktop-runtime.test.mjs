@@ -23,7 +23,7 @@ beforeEach(async () => {
   const views = []
   const environment = { DSH_DESKTOP_ENTERPRISE_BROKER_URL: 'http://127.0.0.1:1', DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY: 'test-only-capability' }
   const accountListeners = new Set()
-  const desktop = { snapshot: () => ({ connected: true, connectionKey: 'account' }), subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) }, harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {}) }
+  const desktop = { snapshot: () => ({ connected: true, connectionKey: 'account' }), cloudPublish: vi.fn(async () => ({})), onCloudPublish: vi.fn(() => () => {}), subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) }, harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {}) }
   const start = vi.fn(async () => desktop)
   const ipcMain = {
     handle: vi.fn((channel, handler) => { if (handlers.has(channel)) throw new Error('duplicate handler'); handlers.set(channel, handler) }),
@@ -51,7 +51,8 @@ beforeEach(async () => {
   const argvLink = vi.fn(async () => undefined)
   const protocol = vi.fn()
   const harnessVersion = vi.fn(() => '0.2.2-test')
-  vi.doMock('electron', () => ({ app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {} }))
+  class FakeNotification { static isSupported() { return false } constructor() {} on() {} show() {} }
+  vi.doMock('electron', () => ({ app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {}, Notification: FakeNotification }))
   vi.doMock(root + 'enterprise-desktop', () => ({ startEnterpriseDesktop: start }))
   vi.doMock(root + 'chat-view', () => ({ EnterpriseChatView: Chat }))
   vi.doMock(root + 'platform-fetch', () => ({ createElectronEnterpriseFetch: () => vi.fn() }))
