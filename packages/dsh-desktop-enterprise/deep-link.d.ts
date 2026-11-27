@@ -26,3 +26,12 @@ export declare function enterpriseLoginDeepLinkFromArgv(
   argv: readonly string[],
   options?: EnterpriseUrlOptions
 ): EnterpriseLoginDeepLink | undefined
+export type WorkbenchLinkAction = 'try' | 'publish' | 'status' | 'apply'
+export declare const WORKBENCH_LINK_ACTIONS: readonly WorkbenchLinkAction[]
+export interface WorkbenchDeepLink {
+  url: string
+  action: WorkbenchLinkAction
+  path: string
+}
+export declare function parseWorkbenchDeepLink(value: string, options?: EnterpriseUrlOptions): WorkbenchDeepLink
+export declare function workbenchDeepLinkFromArgv(argv: readonly string[], options?: EnterpriseUrlOptions): WorkbenchDeepLink | undefined

@@ -18,6 +18,9 @@ import {
 export interface EnterpriseDesktopRuntime {
   readMobileAccessAccount(): MobileAccessAccount
   subscribeMobileAccessAccount(listener: (account: MobileAccessAccount) => void): () => void
+  /** F009: publish-tool actions and the development-instruction facts, for the link handler. */
+  cloudPublish(input: unknown, signal?: AbortSignal): Promise<unknown>
+  workbenchCloudContext(input: unknown): Promise<unknown>
   profileUpdated(connectionKey: string): Promise<void>
   profileWindowFocused(): Promise<void>
   snapshot(): EnterprisePublicState
@@ -91,6 +94,8 @@ export async function startEnterpriseDesktop(options: {
   return {
     readMobileAccessAccount: () => service.readMobileAccessAccount(),
     subscribeMobileAccessAccount: listener => service.subscribeMobileAccessAccount(listener),
+    cloudPublish: (input, signal) => service.cloudPublish(input, signal),
+    workbenchCloudContext: input => service.workbenchCloudContext(input),
     profileUpdated: key => service.profileUpdated(key),
     profileWindowFocused: () => service.profileWindowFocused(),
     snapshot: () => service.snapshot(),

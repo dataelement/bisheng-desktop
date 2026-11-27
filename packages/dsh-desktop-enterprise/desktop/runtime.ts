@@ -8,7 +8,9 @@ import { createElectronEnterpriseFetch } from './platform-fetch'
 import { assertEnterpriseSender, isEnterpriseAppUrl } from './ipc-policy'
 import { parseDesktopSettingsAction } from './shared/desktop-settings'
 import { bundledHarnessVersion } from '../../../src/main/version-info'
-import { allowInsecureEnterpriseLoopback, enterpriseLoginFromArgv, parseEnterpriseLoginLink, registerEnterpriseLoginProtocol } from './login-link'
+import { allowInsecureEnterpriseLoopback, enterpriseLoginFromArgv, parseEnterpriseLoginLink, parseWorkbenchLink, registerEnterpriseLoginProtocol, workbenchLinkFromArgv } from './login-link'
+import { handleWorkbenchLink } from './workbench-link'
+import type { WorkbenchDeepLink } from 'dsh-desktop-enterprise/deep-link'
 import { appendWindowLayoutLog, startWindowLayoutProbe } from './window-layout-probe'
 
 export interface EnterpriseProductContext {
@@ -59,10 +61,24 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     return assertEnterpriseSender(mainWindow, event)
   }
   function deliverPendingEnterpriseLogin(): void {
+    drainWorkbenchLinks()
     if (!pendingLoginUrl || !mainWindow || mainWindow.isDestroyed()) return
     if (!isEnterpriseAppUrl(mainWindow.webContents.getURL())) return
     mainWindow.webContents.send('enterprise:login-link', pendingLoginUrl)
     pendingLoginUrl = undefined
+  }
+  // F009 D1: one link at a time, only with a live main window to host the native confirmation.
+  let drainingWorkbenchLinks = false
+  function drainWorkbenchLinks(): void {
+    if (drainingWorkbenchLinks || disposed || !mainWindow || mainWindow.isDestroyed() || !pendingWorkbenchLinks.length) return
+    const link = pendingWorkbenchLinks.shift() as WorkbenchDeepLink
+    const parent = mainWindow
+    drainingWorkbenchLinks = true
+    parent.show(); parent.focus()
+    void handleWorkbenchLink(link, { desktop: enterpriseDesktop, parent, chinese: app.getLocale().startsWith('zh') })
+      .then(outcome => console.info(`[enterprise] workbench link ${link.action}: ${outcome.outcome}`))
+      .catch(error => console.warn('[enterprise] workbench link failed', error))
+      .finally(() => { drainingWorkbenchLinks = false; drainWorkbenchLinks() })
   }
   function registerEnterpriseChatHandlers(): void {
     for (const channel of [
@@ -180,6 +196,8 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     registerEnterpriseLoginProtocol()
     const link = await enterpriseLoginFromArgv(process.argv)
     if (link) pendingLoginUrl = link.url
+    const workbenchLink = await workbenchLinkFromArgv(process.argv)
+    if (workbenchLink) pendingWorkbenchLinks.push(workbenchLink)
   } catch (error) {
     for (const channel of channels) ipcMain.removeHandler(channel)
     await enterpriseDesktop.stop()
@@ -220,13 +238,16 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       mainWindow?.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
       mainWindow?.removeListener('closed', closeWindow)
       closeWindow()
-        await enterpriseDesktop.stop()
+      await enterpriseDesktop.stop()
     }
   }
 }
 
 // Capture deep links before Electron ready; no credentials or native runtime are created here.
 let pendingLoginUrl: string | undefined
+const pendingWorkbenchLinks: WorkbenchDeepLink[] = []
+const recentWorkbenchLinks = new Map<string, number>()
+const MAX_PENDING_WORKBENCH_LINKS = 8
 const loginListeners = new Set<() => void>()
 async function acceptLogin(value: string): Promise<void> {
   try {
@@ -236,7 +257,29 @@ async function acceptLogin(value: string): Promise<void> {
     console.warn('[enterprise] invalid login link rejected')
   }
 }
-app.on('open-url', (event, value) => { event.preventDefault(); void acceptLogin(value) })
+async function acceptWorkbenchLink(value: string): Promise<boolean> {
+  let link: WorkbenchDeepLink
+  try { link = await parseWorkbenchLink(value) } catch { return false }
+  // A burst of identical links (double click, retrying tool) asks once.
+  const now = Date.now()
+  const last = recentWorkbenchLinks.get(link.url)
+  if (pendingWorkbenchLinks.some(pending => pending.url === link.url) || (last !== undefined && now - last < 3_000)) return true
+  recentWorkbenchLinks.set(link.url, now)
+  for (const [url, seen] of recentWorkbenchLinks) if (now - seen >= 3_000) recentWorkbenchLinks.delete(url)
+  if (pendingWorkbenchLinks.length >= MAX_PENDING_WORKBENCH_LINKS) { console.warn('[enterprise] workbench link dropped: queue full'); return true }
+  pendingWorkbenchLinks.push(link)
+  for (const listener of loginListeners) listener()
+  return true
+}
+async function acceptDeepLink(value: string): Promise<void> {
+  if (await acceptWorkbenchLink(value)) return
+  await acceptLogin(value)
+}
+app.on('open-url', (event, value) => { event.preventDefault(); void acceptDeepLink(value) })
 app.on('second-instance', (_event, argv) => {
-  void enterpriseLoginFromArgv(argv).then(link => { if (link) return acceptLogin(link.url) }).catch(() => { console.warn('[enterprise] invalid login arguments rejected') })
+  void workbenchLinkFromArgv(argv).then(async link => {
+    if (link) { await acceptWorkbenchLink(link.url); return }
+    const login = await enterpriseLoginFromArgv(argv)
+    if (login) await acceptLogin(login.url)
+  }).catch(() => { console.warn('[enterprise] invalid link arguments rejected') })
 })
