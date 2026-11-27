@@ -1089,7 +1089,7 @@ export class EnterpriseService {
     const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application']
     if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
     const action = request.action
-    if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
+    if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
     if (request.notes !== undefined && (typeof request.notes !== 'string' || request.notes.length > 2000)) throw invalid('The release note must be a short text.')
     if (request.reason !== undefined && (typeof request.reason !== 'string' || request.reason.length > 500)) throw invalid('The application reason must be a short text.')
     const connectionKey = request.connectionKey
@@ -1189,6 +1189,11 @@ export class EnterpriseService {
       const payload = this.cloudDev.claim(request.ticket)
       if (!payload) throw new CloudPublishError('The local trial ticket is unknown or expired.', 'invalid_ticket', 404)
       return payload
+    }
+    if (action === 'trials') {
+      // The Harness forgets which packages came from a local trial when it restarts (a replaced
+      // package needs exactly that restart); the services this Desktop still runs are the truth.
+      return { trials: this.cloudDev.list().map(item => ({ packageName: item.packageName, slug: item.slug, projectPath: item.projectPath, localUrl: item.url })) }
     }
     const project = await inspectCloudProject(request.path)
     assertCurrent()

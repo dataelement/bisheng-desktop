@@ -768,7 +768,15 @@ export function apply(ctx, config) {
   } })
   if (broker && typeof ctx.provide === 'function' && typeof ctx.inject === 'function') {
     // F009: installed enterprise workbenches call their own cloud service through the Desktop main process.
-    applyWorkbenchCloud(ctx, { transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs() })
+    applyWorkbenchCloud(ctx, {
+      transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs(),
+      trials: async () => {
+        const state = accountController.state()
+        if (!state?.connected || !state.connectionKey) return []
+        const answer = await brokerJson('/v1/cloud-publish', { action: 'trials', connectionKey: state.connectionKey })
+        return Array.isArray(answer?.trials) ? answer.trials : []
+      }
+    })
     // F009 C1: the Agent's publish tool; confirmations happen in the conversation, packaging and submission in the main process.
     registerCloudPublishTool(ctx, { request: body => brokerJson('/v1/cloud-publish', body), account: accountController, market: () => workbenches, installEnterprise: (manager, packages, id) => installEnterpriseWorkbench(manager, packages, id) })
   }

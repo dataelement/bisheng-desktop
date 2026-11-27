@@ -10,14 +10,14 @@ const BOARD = '@acme/board'
 const ID = 'a'.repeat(32)
 const KEY = 'c'.repeat(16)
 
-async function fixture({ installs, bundles, state } = {}) {
+async function fixture({ installs, bundles, state, trials } = {}) {
   const ctx = new Context()
   cleanup.push(() => ctx.fiber.dispose())
   ctx.provide('pluginManager', { listBundles: vi.fn(async () => bundles ?? [{ name: BOARD, installed: true }, { name: '@acme/board-extras', installed: true }, { name: 'local-thing', installed: true }]) })
   const transport = { request: vi.fn(async (identity, path, init = {}) => Response.json({ identity, path, method: init.method ?? 'GET', headers: Object.fromEntries(new Headers(init.headers)) })) }
   const account = { state: () => state ?? { connected: true, connectionKey: KEY, user: { id: 7 }, tenant: { id: 2 } } }
   // The enterprise plugin applies inside its own fiber, like the real Loader entry does.
-  await ctx.plugin(scope => applyWorkbenchCloud(scope, { transport, account, installs: async () => installs ?? { [ID]: { id: ID, pluginName: BOARD, version: '1.0.0' } } }))
+  await ctx.plugin(scope => applyWorkbenchCloud(scope, { transport, account, installs: async () => installs ?? { [ID]: { id: ID, pluginName: BOARD, version: '1.0.0' } }, trials }))
   await ctx.parallel('internal/runtime')
   const caller = name => ctx.extend({ fiber: { uid: 1, entry: { options: { id: 'entry', name } } } })
   return { ctx, transport, caller }
@@ -65,6 +65,21 @@ describe('workbenchCloud SDK', () => {
       expect(transport.request).toHaveBeenCalledTimes(1)
     } finally { forgetDevPackage('local-thing') }
     await expect(caller('local-thing/server').workbenchCloud.request('/api/visits')).rejects.toMatchObject({ errorCode: 'authorization_denied' })
+  })
+
+  it('re-admits a trial package after a Harness restart by asking the Desktop which trials still run', async () => {
+    const trials = vi.fn(async () => [{ packageName: 'local-thing', slug: 'local-thing' }])
+    const { transport, caller } = await fixture({ installs: {}, trials })
+    try {
+      const response = await caller('local-thing/server').workbenchCloud.request('/api/visits')
+      expect(await response.json()).toMatchObject({ identity: { packageName: 'local-thing' } })
+      await caller('local-thing/server').workbenchCloud.request('/api/visits')
+      expect(trials).toHaveBeenCalledTimes(1)                                   // remembered after the first answer
+      expect(transport.request).toHaveBeenCalledTimes(2)
+      await expect(caller('other-thing/server').workbenchCloud.request('/api/visits')).rejects.toMatchObject({ errorCode: 'authorization_denied' })
+      trials.mockRejectedValueOnce(new Error('offline'))
+      await expect(caller('other-thing/server').workbenchCloud.request('/api/visits')).rejects.toMatchObject({ errorCode: 'authorization_denied' })
+    } finally { forgetDevPackage('local-thing') }
   })
 
   it('denies a workbench whose enterprise grant was revoked and reports a signed-out account', async () => {

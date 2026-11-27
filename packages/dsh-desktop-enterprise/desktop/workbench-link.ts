@@ -133,7 +133,12 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
     case 'checking': return copy.checking()
     case 'online': return copy.online()
     case 'rejected': return copy.rejected(typeof result.rejectReason === 'string' ? result.rejectReason : '')
-    case 'failed': return copy.failed(typeof result.message === 'string' ? result.message : typeof result.reason === 'string' ? result.reason : '')
+    case 'failed': {
+      // A fresh refusal carries `message`; a recorded publish (status) nests the platform failure.
+      const failure = result.failure && typeof result.failure === 'object' ? result.failure as Record<string, unknown> : undefined
+      const message = [result.message, failure?.message, result.reason, failure?.code].find((value): value is string => typeof value === 'string' && value.length > 0) ?? ''
+      return copy.failed(message)
+    }
     case 'need_permission': return copy.need_permission()
     case 'pending': return copy.pending(approvers)
     case 'already_pending': return copy.already_pending()

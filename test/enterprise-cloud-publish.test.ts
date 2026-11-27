@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { realpath, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -322,8 +322,14 @@ describe('local trial through the enterprise service and the cloud channel', () 
       const ticket = String(started.ticket)
       expect(await call({ action: 'claimTry', ticket })).toMatchObject({ packageName: '@acme/customer-visits', spec: started.spec })
       await expect(call({ action: 'claimTry', ticket })).rejects.toMatchObject({ code: 'invalid_ticket' })
+      // What a restarted Harness asks for: the trials this Desktop still runs.
+      const trials = (await call({ action: 'trials' }) as { trials: Array<Record<string, unknown>> }).trials
+      expect(trials).toHaveLength(1)
+      expect(trials[0]).toMatchObject({ packageName: '@acme/customer-visits', slug: 'customer-visits', localUrl: started.localUrl })
+      expect(await realpath(String(trials[0]?.projectPath))).toBe(await realpath(root))
     } finally {
       expect(await call({ action: 'stopTry', path: root })).toMatchObject({ state: 'stopped', wasRunning: true })
+      expect(await call({ action: 'trials' })).toEqual({ trials: [] })
       await rm(String(started.spec), { force: true }).catch(() => undefined)
     }
   })
