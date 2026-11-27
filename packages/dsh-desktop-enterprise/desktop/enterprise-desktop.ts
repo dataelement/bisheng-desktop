@@ -1,5 +1,6 @@
 import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
 import type { EnterpriseWebSession } from './web-session'
+import type { PublishProgress } from './cloud-publish'
 import { join } from 'node:path'
 import { parseThirdPartyPolicy } from 'dsh-desktop-enterprise/contract'
 import { sweepWorkbenchVerifyDirectory } from './workbench-artifact'
@@ -21,6 +22,7 @@ export interface EnterpriseDesktopRuntime {
   /** F009: publish-tool actions and the development-instruction facts, for the link handler. */
   cloudPublish(input: unknown, signal?: AbortSignal): Promise<unknown>
   workbenchCloudContext(input: unknown): Promise<unknown>
+  onCloudPublish(listener: (event: { path: string; progress: PublishProgress }) => void): () => void
   profileUpdated(connectionKey: string): Promise<void>
   profileWindowFocused(): Promise<void>
   snapshot(): EnterprisePublicState
@@ -85,6 +87,7 @@ export async function startEnterpriseDesktop(options: {
     readMobileAccessAccount: () => service.readMobileAccessAccount(),
     subscribeMobileAccessAccount: listener => service.subscribeMobileAccessAccount(listener),
     cloudPublish: (input, signal) => service.cloudPublish(input, signal),
+    onCloudPublish: listener => service.onCloudPublish(listener),
     workbenchCloudContext: input => service.workbenchCloudContext(input),
     profileUpdated: key => service.profileUpdated(key),
     profileWindowFocused: () => service.profileWindowFocused(),

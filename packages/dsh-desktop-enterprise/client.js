@@ -1358,8 +1358,13 @@ window.__ModuleLoader__.load({
           void fetch('/api/enterprise.workbenches/dev-install', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) })
             .catch(error => console.warn('[enterprise] local trial install request failed', error))
         })
+        const unsubscribeOnline = bridge?.onWorkbenchPublishOnline?.(({ path, packageName }) => {
+          void fetch('/api/enterprise.workbenches/dev-replace', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path, packageName }) })
+            .catch(error => console.warn('[enterprise] enterprise version replacement request failed', error))
+        })
         return () => {
           current.alive = false; current.revision++; accountActionEpoch++; current.request?.abort()
+          unsubscribeOnline?.()
           unsubscribeTrial?.()
           unsubscribeAccount?.()
           unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
