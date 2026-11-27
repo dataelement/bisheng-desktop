@@ -55,10 +55,14 @@ beforeEach(async () => {
   vi.doMock(root + 'enterprise-desktop', () => ({ startEnterpriseDesktop: start }))
   vi.doMock(root + 'chat-view', () => ({ EnterpriseChatView: Chat }))
   vi.doMock(root + 'platform-fetch', () => ({ createElectronEnterpriseFetch: () => vi.fn() }))
-  vi.doMock(root + 'login-link', () => ({ allowInsecureEnterpriseLoopback: () => false, enterpriseLoginFromArgv: argvLink, parseEnterpriseLoginLink: parseLink, registerEnterpriseLoginProtocol: protocol }))
+  const parseWorkbench = vi.fn(async value => { const url = new URL(value); if (url.hostname !== 'workbench') throw new Error('not a workbench link'); return { url: value, action: url.pathname.slice(1), path: url.searchParams.get('path') } })
+  const workbenchArgv = vi.fn(async () => undefined)
+  const handleWorkbench = vi.fn(async () => ({ outcome: 'done' }))
+  vi.doMock(root + 'login-link', () => ({ allowInsecureEnterpriseLoopback: () => false, enterpriseLoginFromArgv: argvLink, parseEnterpriseLoginLink: parseLink, registerEnterpriseLoginProtocol: protocol, parseWorkbenchLink: parseWorkbench, workbenchLinkFromArgv: workbenchArgv }))
+  vi.doMock(root + 'workbench-link', () => ({ handleWorkbenchLink: handleWorkbench }))
   vi.doMock('../src/main/version-info', () => ({ bundledHarnessVersion: harnessVersion }))
   createRuntime = (await import('../packages/dsh-desktop-enterprise/desktop/runtime')).createEnterpriseProductRuntime
-  mocks = { accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
+  mocks = { handleWorkbench, parseWorkbench, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
 })
 afterEach(async () => {
   for (const runtime of runtimes) await runtime.dispose()
@@ -282,6 +286,28 @@ describe('enterprise desktop product runtime', () => {
     await tick()
     expect(window.webContents.send).toHaveBeenCalledOnce()
   })
+})
+
+it('runs workbench links one at a time against the attached window and keeps login links separate', async () => {
+  const runtime = await startRuntime()
+  const preventDefault = vi.fn()
+  mocks.app.emit('open-url', { preventDefault }, 'bisheng://workbench/publish?path=%2Fp')
+  await tick()
+  expect(mocks.handleWorkbench).not.toHaveBeenCalled()
+  const { window } = attach(runtime)
+  await tick()
+  expect(mocks.handleWorkbench).toHaveBeenCalledOnce()
+  expect(mocks.handleWorkbench.mock.calls[0][0]).toMatchObject({ action: 'publish', path: '/p' })
+  expect(mocks.handleWorkbench.mock.calls[0][1]).toMatchObject({ parent: window, chinese: false })
+  expect(window.show).toHaveBeenCalled()
+  // The same link twice in a burst asks once; a different one queues behind it.
+  mocks.app.emit('open-url', { preventDefault }, 'bisheng://workbench/status?path=%2Fp')
+  mocks.app.emit('open-url', { preventDefault }, 'bisheng://workbench/status?path=%2Fp')
+  await tick()
+  expect(mocks.handleWorkbench).toHaveBeenCalledTimes(2)
+  expect(mocks.handleWorkbench.mock.calls[1][0]).toMatchObject({ action: 'status' })
+  expect(window.webContents.send).not.toHaveBeenCalled()
+  await runtime.dispose()
 })
 
 it('releases account listeners on dispose', async () => {
