@@ -173,7 +173,8 @@ export class EnterpriseAuthTransport {
       const { endpoint, accessToken, headers: accessHeaders } = await abortable(options.access(request), controller.signal)
       guard()
       const upstreamPromise = options.fetch(endpoint, {
-        method: request.method, headers: { ...request.headers, ...accessHeaders, authorization: `Bearer ${accessToken}`, 'x-dsh-plugin-id': plugin.pluginId, 'x-dsh-plugin-instance-id': plugin.instanceId },
+        // An empty token means the channel authenticates another way (a local trial injects identity headers instead).
+        method: request.method, headers: { ...request.headers, ...accessHeaders, ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}), 'x-dsh-plugin-id': plugin.pluginId, 'x-dsh-plugin-instance-id': plugin.instanceId },
         ...(request.body === undefined ? {} : { body: Buffer.from(request.body) }),
         signal: controller.signal, redirect: 'error', credentials: 'omit'
       })

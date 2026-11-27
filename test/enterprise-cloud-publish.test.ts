@@ -11,6 +11,8 @@ import {
   CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf, readPublishProgress, writePublishProgress, type PublishProgress
 } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 import { createMockEnterpriseServer } from '../scripts/mock-bisheng-enterprise.mjs'
+import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterprise/desktop/credential-broker'
+import { createWorkbenchCloudTransport } from '../packages/dsh-desktop-enterprise/enterprise-auth.js'
 
 const roots: string[] = []
 const cleanups: Array<() => Promise<void> | void> = []
@@ -144,6 +146,7 @@ interface Platform {
   deployAnswer: () => { status: number; body: unknown }
   statusAnswer: () => unknown
   applyCalls: Array<{ path: string; cookie: string | null; body: unknown }>
+  credentialRequests: Array<{ authorization: string | null; body: unknown }>
   pending: boolean
   applyStatusCode: number
 }
@@ -154,7 +157,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], pending: false, applyStatusCode: 200,
+    origin, deploys: [], applyCalls: [], credentialRequests: [], pending: false, applyStatusCode: 200,
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -163,6 +166,10 @@ async function connectedService() {
     const headers = new Headers(init?.headers)
     if (url.pathname === '/api/v1/dsh/web-session') return Response.json({ cookie: 'web-session-cookie-' + 'x'.repeat(24), cookie_name: 'bs_session', expires_in: 300 })
     if (url.pathname === '/api/v1/dev-toolkit/cloud-workbench-guide.md') return new Response('# 「云端工作台」规范\n\n版本：2026-11-27（v1）\n\n正文', { headers: { 'content-type': 'text/markdown; charset=utf-8' } })
+    if (url.pathname === '/api/v1/dsh/apps/dev-credential') {
+      platform.credentialRequests.push({ authorization: headers.get('authorization'), body: JSON.parse(init?.body as string) })
+      return Response.json({ status_code: 200, data: { credential_id: 'c1', token: 'bs-dev-secret', expires_at: 'later', access_token: 'obo-token', capability_ref: 'dev:visits', env: { OPENAI_API_KEY: 'bs-dev-secret', BISHENG_PLATFORM_API_BASE: origin }, declaration: { models: ['Qwen'], knowledge: [] } } })
+    }
     if (url.pathname === '/api/v1/dsh/apps/deploy') {
       const form = init?.body as FormData
       const fields: Record<string, string> = {}
@@ -254,5 +261,66 @@ describe('cloud workbench publishing through the enterprise service', () => {
     await expect(call({ action: 'publish', path: tmpdir() })).rejects.toMatchObject({ code: 'missing_manifest' })
     await expect(service.cloudPublish({ connectionKey: 'd'.repeat(16), action: 'guide' })).rejects.toMatchObject({ code: 'session_changed', status: 409 })
     expect(platform.deploys).toHaveLength(0)
+  })
+})
+
+const TRIAL_SERVICE = `
+const http = require('node:http')
+http.createServer((request, response) => {
+  if (request.url === '/') { response.writeHead(200); response.end('ok'); return }
+  let body = ''
+  request.on('data', chunk => { body += chunk })
+  request.on('end', () => { response.writeHead(200, { 'content-type': 'application/json', 'x-bisheng-access-level': request.headers['x-bisheng-access-level'] || '' }); response.end(JSON.stringify({ url: request.url, body, headers: request.headers, key: process.env.OPENAI_API_KEY })) })
+}).listen(Number(process.env.PORT), '127.0.0.1')
+`
+
+describe('local trial through the enterprise service and the cloud channel', () => {
+  it('issues a development credential, starts the service, packs the package and forwards channel calls with identity headers', async () => {
+    const { service, platform, call, connectionKey } = await connectedService()
+    const root = await project({ manifest: MANIFEST.replace('runtime: python3.12', 'runtime: node20').replace('port: 8000\n', '') + 'capabilities:\n  models:\n    - name: Qwen\n' })
+    await rm(join(root, 'service', 'main.py'))
+    await writeFile(join(root, 'service', 'server.js'), TRIAL_SERVICE)
+    const started = await call({ action: 'try', path: root }) as Record<string, unknown>
+    try {
+      expect(started).toMatchObject({ state: 'started', packageName: '@acme/customer-visits', version: '0.1.0' })
+      expect(String(started.spec)).toMatch(/workbench\.tgz$/u)
+      expect(platform.credentialRequests).toHaveLength(1)
+      expect(platform.credentialRequests[0]!.body).toEqual({ slug: 'customer-visits', capabilities: { models: [{ name: 'Qwen' }] } })
+      expect(platform.credentialRequests[0]!.authorization).toMatch(/^Bearer /u)
+      expect(await call({ action: 'tryInstalled', path: root, application: 'applied' })).toMatchObject({ action: 'try', state: 'installed', application: 'applied', localUrl: started.localUrl })
+      expect(await readPublishProgress(root)).toMatchObject({ action: 'try', state: 'installed' })
+      expect((await call({ action: 'inspect', path: root }) as Record<string, unknown>).localTrial).toMatchObject({ packageName: '@acme/customer-visits' })
+      // The channel now reaches the local service as the employee, no enterprise slug lookup involved.
+      const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
+      cleanups.push(() => broker.stop())
+      const transport = createWorkbenchCloudTransport(broker.url, broker.capability)
+      const response = await transport.request({ packageName: '@acme/customer-visits', connectionKey }, '/api/visits?x=1', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'hi' })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-bisheng-access-level')).toBe('owner')
+      const echo = await response.json() as { url: string; body: string; headers: Record<string, string>; key: string }
+      expect(echo).toMatchObject({ url: '/api/visits?x=1', body: 'hi', key: 'bs-dev-secret' })
+      expect(echo.headers).toMatchObject({ 'x-bisheng-subject-kind': 'human', 'x-bisheng-access-level': 'owner', 'x-bisheng-app-id': 'dev:customer-visits', 'x-bisheng-access-token': 'obo-token' })
+      expect(echo.headers['x-bisheng-user-id']).toBeTruthy()
+      expect(echo.headers.authorization).toBeUndefined()
+      await expect(transport.request({ packageName: '@acme/customer-visits', connectionKey }, '/../escape')).rejects.toMatchObject({ errorCode: 'invalid_request' })
+      const ticket = String(started.ticket)
+      expect(await call({ action: 'claimTry', ticket })).toMatchObject({ packageName: '@acme/customer-visits', spec: started.spec })
+      await expect(call({ action: 'claimTry', ticket })).rejects.toMatchObject({ code: 'invalid_ticket' })
+    } finally {
+      expect(await call({ action: 'stopTry', path: root })).toMatchObject({ state: 'stopped', wasRunning: true })
+      await rm(String(started.spec), { force: true }).catch(() => undefined)
+    }
+  })
+
+  it('records a service that cannot start as a failed trial', async () => {
+    const { call } = await connectedService()
+    const root = await project({ manifest: MANIFEST.replace('runtime: python3.12', 'runtime: node20').replace('port: 8000\n', '') })
+    await rm(join(root, 'service', 'main.py'))
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node nope.js\n')
+    await writeFile(join(root, 'service', 'nope.js'), 'process.exit(2)\n')
+    const result = await call({ action: 'try', path: root }) as Record<string, unknown>
+    expect(result).toMatchObject({ state: 'failed', reason: 'service_exited' })
+    expect(String(result.logs)).toContain('.local')
+    expect(await readPublishProgress(root)).toMatchObject({ action: 'try', state: 'failed' })
   })
 })

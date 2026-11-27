@@ -22,6 +22,8 @@ import {
   CLOUD_MENU_KEY, CLOUD_MENU_NAME, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
   readPublishProgress, temporaryArchivePath, validDeploymentIdentity, writePublishProgress, type PublishProgress
 } from './cloud-publish'
+import { LocalCloudServices, packWorkbenchPackage } from './cloud-dev'
+import { join } from 'node:path'
 import type { ServerResponse } from 'node:http'
 import type { AuditContextField } from 'dsh-desktop-enterprise/contract'
 import {
@@ -205,6 +207,8 @@ export class EnterpriseService {
   // F009: the cloud workbench channel has its own in-flight set so a logout cuts hosted-service streams too.
   private readonly workbenchCloudTransport = new EnterpriseAuthTransport()
   private readonly workbenchSlugs = new WorkbenchSlugCache(() => this.now())
+  // F009 E1: cloud services started for a local trial, keyed by the development package they serve.
+  private readonly cloudDev = new LocalCloudServices()
   private workbenchWebSession: { connectionKey: string; epoch: number; session?: EnterpriseWebSession; inFlight?: Promise<EnterpriseWebSession> } | undefined
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
@@ -623,6 +627,7 @@ export class EnterpriseService {
   }
 
   async stop(): Promise<void> {
+    await this.cloudDev.stopAll().catch(() => undefined)
     this.invalidateAuthSession()
     this.revokeAuditCapability()
     await this.cancelPendingLogin()
@@ -1016,6 +1021,20 @@ export class EnterpriseService {
     const attempt = (freshSession: boolean) => this.workbenchCloudTransport.request(plugin, { ...envelope.request, sessionVersion }, signal, {
       assertSession,
       access: async request => {
+        // E1: a package installed by a local trial talks to the service this Desktop started, with the identity headers the entrance would inject.
+        const trial = this.cloudDev.lookup(envelope.packageName)
+        if (trial) {
+          const path = workbenchServicePath(trial.slug, request.path).slice(`/apps/${trial.slug}`.length)
+          const user = this.session?.user
+          const name = user?.display_name || user?.name || user?.username || ''
+          const headers: Record<string, string> = {
+            'x-bisheng-user-id': String(user?.id ?? ''), 'x-bisheng-user-name': encodeURIComponent(name),
+            'x-bisheng-subject-kind': 'human', 'x-bisheng-access-level': 'owner', 'x-bisheng-app-id': `dev:${trial.slug}`, 'x-bisheng-request-id': randomUUID()
+          }
+          if (this.session?.tenant?.id) headers['x-bisheng-tenant-id'] = String(this.session.tenant.id)
+          if (trial.accessToken) headers['x-bisheng-access-token'] = trial.accessToken
+          return { endpoint: new URL(path, `${trial.url}/`).toString(), accessToken: '', headers }
+        }
         const slug = await this.workbenchSlugs.resolve(envelope.connectionKey, envelope.packageName, {
           page: (page, size) => this.listEnterpriseWorkbenches(epoch, envelope.connectionKey, page, size, signal)
         })
@@ -1053,10 +1072,10 @@ export class EnterpriseService {
     const invalid = (message: string) => new CloudPublishError(message, 'invalid_request', 400)
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Invalid cloud publish request.')
     const request = input as Record<string, unknown>
-    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason']
+    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application']
     if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
     const action = request.action
-    if (!['guide', 'inspect', 'publish', 'status', 'apply'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
+    if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
     if (request.notes !== undefined && (typeof request.notes !== 'string' || request.notes.length > 2000)) throw invalid('The release note must be a short text.')
     if (request.reason !== undefined && (typeof request.reason !== 'string' || request.reason.length > 500)) throw invalid('The application reason must be a short text.')
     const connectionKey = request.connectionKey
@@ -1107,6 +1126,7 @@ export class EnterpriseService {
       throw new CloudPublishError(message, code, answer.status >= 400 ? answer.status : 400)
     }
     const now = () => new Date(this.now()).toISOString()
+    const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
     const platformError = (error: unknown): CloudPublishError => error instanceof CloudPublishError ? error
       : error instanceof EnterpriseAuthError ? new CloudPublishError(error.message, error.code, error.status)
       : new CloudPublishError(error instanceof Error ? error.message : 'Cloud publish failed.', 'request_failed', 502)
@@ -1150,12 +1170,68 @@ export class EnterpriseService {
       }
       return { ...result, menuKey: CLOUD_MENU_KEY }
     }
+    if (action === 'claimTry') {
+      const payload = this.cloudDev.claim(request.ticket)
+      if (!payload) throw new CloudPublishError('The local trial ticket is unknown or expired.', 'invalid_ticket', 404)
+      return payload
+    }
     const project = await inspectCloudProject(request.path)
     assertCurrent()
-    if (action === 'inspect') return { project, server: base, connectionKey }
+    if (action === 'inspect') return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null }
+    if (action === 'stopTry') {
+      const running = this.cloudDev.forProject(project.path)
+      if (running) await this.cloudDev.stop(running.packageName)
+      return { state: 'stopped', wasRunning: Boolean(running) }
+    }
+    if (action === 'try' || action === 'tryInstalled') {
+      if (!project.packageName || !project.packageVersion) throw new CloudPublishError('The workbench package.json needs a name and a version.', 'invalid_project')
+      const trialProgress = (state: string, extra: Record<string, unknown> = {}): PublishProgress => ({
+        action: 'try', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, packageName: project.packageName,
+        application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
+      })
+      if (action === 'tryInstalled') {
+        const running = this.cloudDev.forProject(project.path)
+        const application = typeof request.application === 'string' ? request.application : null
+        const saved = trialProgress('installed', { application, ...(running ? { localUrl: running.url, logs: running.logPath } : {}) })
+        await writePublishProgress(project.path, saved)
+        this.note('cloud_trial_installed', { code: application ?? undefined })
+        return saved
+      }
+      // try: a development credential when the manifest declares platform capabilities (F006), then the service, then the package.
+      let credentialEnv: Record<string, string> = {}
+      let accessToken: string | undefined
+      const declared = project.capabilities && Object.values(project.capabilities).some(value => Array.isArray(value) && value.length > 0)
+      if (declared) {
+        const answer = await bearerJson('/api/v1/dsh/apps/dev-credential', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: project.manifest.slug ?? 'dev', capabilities: project.capabilities })
+        })
+        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code : undefined
+        if (code === 16234) {
+          await writePublishProgress(project.path, trialProgress('need_permission'))
+          return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+        }
+        const data = envelopeData(answer, 'Development credential')
+        credentialEnv = Object.fromEntries(Object.entries(record(data.env)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+        if (typeof data.access_token === 'string') accessToken = data.access_token
+        this.note('cloud_dev_credential_issued', { status: answer.status })
+      }
+      let service
+      try {
+        service = await this.cloudDev.start(project, { packageName: project.packageName, credentialEnv, ...(accessToken ? { accessToken } : {}) })
+      } catch (error) {
+        const failure = platformError(error)
+        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message } }))
+        return { state: 'failed', reason: failure.code, message: failure.message, logs: join(project.path, '.local', 'logs', 'service.log') }
+      }
+      assertCurrent()
+      const packed = await packWorkbenchPackage(project)
+      const payload = { packageName: packed.name, version: packed.version, spec: packed.spec, projectPath: project.path, localUrl: service.url, logs: service.logPath }
+      this.note('cloud_trial_started', { code: service.command.source })
+      return { state: 'started', ...payload, ticket: this.cloudDev.mint(payload), port: service.port }
+    }
     const previous = await readPublishProgress(project.path)
     const progress = (state: string, extra: Partial<PublishProgress> = {}): PublishProgress => ({
-      action: 'publish', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion,
+      action: 'publish', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, packageName: project.packageName,
       ...(previous?.appId ? { appId: previous.appId } : {}), application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
     })
     const readStatus = async (appId: string, deploymentId: string) => {

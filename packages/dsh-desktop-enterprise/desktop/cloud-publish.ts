@@ -41,6 +41,10 @@ export interface CloudProjectSummary {
   serviceBytes: number
   /** Tables declared in the manifest; the server decides whether a change is destructive. */
   tables: string[]
+  /** Raw `capabilities` block, forwarded verbatim when a development credential is requested (F006). */
+  capabilities: Record<string, unknown> | null
+  /** `delivery.startup.command` when the manifest pins one (deploy-hosting §启动命令). */
+  startupCommand?: string[]
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -116,10 +120,14 @@ export async function inspectCloudProject(input: unknown): Promise<CloudProjectS
   if (service.files === 0) throw new CloudPublishError('The cloud service directory is empty.', 'invalid_project')
   const tables = (Array.isArray(record(manifest.database).tables) ? record(manifest.database).tables as unknown[] : [])
     .map(table => record(table).name).filter((name): name is string => typeof name === 'string')
+  const capabilities = manifest.capabilities && typeof manifest.capabilities === 'object' && !Array.isArray(manifest.capabilities) ? manifest.capabilities as Record<string, unknown> : null
+  const startup = record(record(manifest.delivery).startup).command
+  const startupCommand = Array.isArray(startup) && startup.length && startup.every(part => typeof part === 'string') ? startup as string[] : undefined
   return {
     path: root,
     manifest: { name: manifest.name.trim(), slug, kind: 'workbench', package: packageDirectory, service: serviceDirectory, runtime: manifest.runtime, port },
-    packageName, packageVersion, serviceFiles: service.files, serviceBytes: service.bytes, tables
+    packageName, packageVersion, serviceFiles: service.files, serviceBytes: service.bytes, tables, capabilities,
+    ...(startupCommand ? { startupCommand } : {})
   }
 }
 
@@ -167,6 +175,7 @@ export interface PublishProgress {
   server: string | null
   slug: string | null
   packageVersion: string | null
+  packageName?: string | null
   appId?: string
   deploymentId?: string
   versionId?: string

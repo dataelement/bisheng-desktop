@@ -2,23 +2,34 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyConfirmation, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
+import { applyConfirmation, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
+import { isDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
 
 const roots = []
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
 
 const summary = { server: 'https://bisheng.example.com', project: { path: '/p', manifest: { name: '客户回访台账', slug: 'customer-visits', kind: 'workbench', package: 'workbench', service: 'service', runtime: 'python3.12', port: 8000 }, packageName: '@acme/customer-visits', packageVersion: '0.1.0', serviceFiles: 3, serviceBytes: 2048, tables: ['visits'] } }
 
-function fixture({ mode = 'workspace-write', connected = true, answer, request } = {}) {
+function fixture({ mode = 'workspace-write', connected = true, answer, request, installResult, catalog, installEnterprise } = {}) {
   let tool
-  const ask = vi.fn(async () => answer ?? { answers: [{ id: 'publish', selected: ['发布（推荐）'] }, { id: 'apply', selected: ['申请（推荐）'] }] })
+  const ask = vi.fn(async () => answer ?? { answers: [{ id: 'publish', selected: ['发布（推荐）'] }, { id: 'apply', selected: ['申请（推荐）'] }, { id: 'try', selected: ['试用（推荐）'] }] })
   const calls = []
-  const requestMock = vi.fn(async body => { calls.push(body); return request ? request(body) : body.action === 'inspect' ? summary : { state: 'ok', action: body.action } })
+  const requestMock = vi.fn(async body => {
+    calls.push(body)
+    if (request) return request(body)
+    if (body.action === 'inspect') return summary
+    if (body.action === 'try') return { state: 'started', packageName: '@acme/customer-visits', version: '0.1.0', spec: '/tmp/dev.tgz', projectPath: body.path, localUrl: 'http://127.0.0.1:8000', logs: '/p/.local/logs/service.log', ticket: 't' }
+    if (body.action === 'tryInstalled') return { action: 'try', state: 'installed', updatedAt: 'now' }
+    return { state: 'ok', action: body.action }
+  })
+  const pluginManager = { installBundle: vi.fn(async () => installResult ?? { application: 'applied', bundle: '@acme/customer-visits', stage: 'enable' }), cancelInstall: vi.fn(async () => {}) }
   const workspaceRoot = roots[roots.length - 1]
-  const scoped = { tools: { register: value => { tool = value } }, sandboxPolicy: { resolve: () => ({ mode, workspaceRoot }) }, userQuestions: { ask } }
-  registerCloudPublishTool({ inject: (_names, callback) => callback(scoped) }, { request: requestMock, account: { state: () => connected ? { connected: true, connectionKey: 'k'.repeat(16) } : { connected: false } } })
+  const enterpriseWorkbenchPackages = { open: vi.fn() }
+  const scoped = { tools: { register: value => { tool = value } }, sandboxPolicy: { resolve: () => ({ mode, workspaceRoot }) }, userQuestions: { ask }, pluginManager, enterpriseWorkbenchPackages }
+  const installEnterpriseMock = installEnterprise ?? vi.fn(async (_manager, _packages, id) => ({ status: 200, body: { application: 'restart-required', restartRequired: true, install: { id } } }))
+  registerCloudPublishTool({ inject: (_names, callback) => callback(scoped) }, { request: requestMock, account: { state: () => connected ? { connected: true, connectionKey: 'k'.repeat(16) } : { connected: false } }, market: () => ({ catalog: async () => ({ data: catalog ?? [{ id: 'e'.repeat(32), packageName: '@acme/customer-visits', currentVersion: { version: '0.1.0' } }] }) }), installEnterprise: installEnterpriseMock })
   const exec = { signal: new AbortController().signal, callId: 'call-1', agent: { id: 'agent', session: {} } }
-  return { tool, ask, calls, exec, requestMock }
+  return { tool, ask, calls, exec, requestMock, pluginManager, installEnterpriseMock, enterpriseWorkbenchPackages }
 }
 async function workspace() { const root = await mkdtemp(join(tmpdir(), 'cloud-tool-')); roots.push(root); return root }
 
@@ -89,8 +100,43 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(await tool.execute({ action: 'apply', path: root, reason: '做共享台账' }, exec)).toEqual({ state: 'ok', action: 'apply' })
     expect(calls[0]).toMatchObject({ action: 'apply', path: root, reason: '做共享台账' })
     expect(await tool.execute({ action: 'guide' }, exec)).toEqual({ state: 'ok', action: 'guide' })
-    expect(await tool.execute({ action: 'try', path: root }, exec)).toMatchObject({ state: 'failed', reason: 'try_unavailable' })
+    const trial = fixture()
+    const installed = await trial.tool.execute({ action: 'try', path: root }, exec)
+    expect(installed).toMatchObject({ state: 'installed', application: 'applied', packageName: '@acme/customer-visits', localUrl: 'http://127.0.0.1:8000', restartRequired: false })
+    expect(trial.calls.map(call => call.action)).toEqual(['inspect', 'try', 'tryInstalled'])
+    expect(trial.pluginManager.installBundle).toHaveBeenCalledWith('/tmp/dev.tgz', expect.objectContaining({ expectedName: '@acme/customer-visits', expectedVersion: '0.1.0', replace: true }))
+    expect(trial.ask.mock.calls[0][0].questions[0]).toMatchObject({ id: 'try', question: '把「客户回访台账」装到这台 BISHENG 试用？' })
+    expect(isDevPackage('@acme/customer-visits')).toBe(true)
+    const declined = fixture({ answer: { answers: [{ id: 'try', selected: ['取消'] }] } })
+    expect(await declined.tool.execute({ action: 'try', path: root }, exec)).toEqual({ state: 'cancelled' })
+    expect(declined.pluginManager.installBundle).not.toHaveBeenCalled()
+    // A failed install stops the service it started and reports the log location.
+    const broken = fixture({ installResult: { application: 'failed', error: { message: 'bad bundle' } } })
+    expect(await broken.tool.execute({ action: 'try', path: root }, exec)).toMatchObject({ state: 'failed', reason: 'install_failed', message: 'bad bundle', logs: '/p/.local/logs/service.log' })
+    expect(broken.calls.map(call => call.action)).toEqual(['inspect', 'try', 'stopTry'])
+    expect(tryConfirmation({ project: summary.project, localTrial: { url: 'x' } }).detail).toContain('会先停掉再重启')
+    expect(await installDevelopmentPackage(undefined, { spec: '/x' }, async () => ({}), root, exec)).toMatchObject({ state: 'failed', reason: 'plugin_manager_unavailable' })
     const failing = fixture({ request: async () => { throw Object.assign(new Error('boom'), { code: 'request_failed' }) } })
     expect(await failing.tool.execute({ action: 'status', path: root }, exec)).toEqual({ state: 'failed', reason: 'request_failed', message: 'boom' })
+  })
+
+
+  it('replaces the development version with the enterprise version once the publish is online', async () => {
+    const root = await workspace()
+    const online = fixture({ request: async body => body.action === 'status' ? { action: 'publish', state: 'online', packageName: '@acme/customer-visits', slug: 'customer-visits' } : { state: 'stopped' } })
+    registerDevPackage('@acme/customer-visits')
+    const result = await online.tool.execute({ action: 'status', path: root }, online.exec)
+    expect(result).toMatchObject({ state: 'online', enterpriseVersion: { state: 'replaced', catalogId: 'e'.repeat(32), application: 'restart-required', restartRequired: true } })
+    expect(online.installEnterpriseMock).toHaveBeenCalledWith(online.pluginManager, online.enterpriseWorkbenchPackages, 'e'.repeat(32))
+    expect(online.calls.map(call => call.action)).toEqual(['status', 'stopTry'])
+    expect(isDevPackage('@acme/customer-visits')).toBe(false)
+    // Not yet visible in the enterprise catalog: keep the development version and say so.
+    registerDevPackage('@acme/customer-visits')
+    const hidden = fixture({ catalog: [], request: async body => body.action === 'status' ? { state: 'online', packageName: '@acme/customer-visits' } : {} })
+    expect(await hidden.tool.execute({ action: 'status', path: root }, hidden.exec)).toMatchObject({ enterpriseVersion: { state: 'pending', reason: 'enterprise_not_visible' } })
+    expect(isDevPackage('@acme/customer-visits')).toBe(true)
+    // A package that was never a local trial is left alone.
+    const plain = fixture({ request: async body => body.action === 'status' ? { state: 'online', packageName: 'other' } : {} })
+    expect(await plain.tool.execute({ action: 'status', path: root }, plain.exec)).not.toHaveProperty('enterpriseVersion')
   })
 })

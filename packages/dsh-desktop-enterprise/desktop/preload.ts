@@ -76,6 +76,15 @@ if (isEnterpriseAppUrl(location.href) && !process.argv.includes('--dsh-desktop-s
         ipcRenderer.on('enterprise-chat:settings-focus', receive)
         return () => ipcRenderer.removeListener('enterprise-chat:settings-focus', receive)
       },
+      // F009 E1: a link-started local trial hands its install ticket to the Harness through the page.
+      onWorkbenchDevInstall: (listener: (value: { ticket: string }) => void): (() => void) => {
+        if (typeof listener !== 'function') throw new TypeError('Workbench trial listener must be a function.')
+        const receive = (_event: Electron.IpcRendererEvent, value: unknown): void => {
+          if (value && typeof value === 'object' && typeof (value as { ticket?: unknown }).ticket === 'string') listener({ ticket: (value as { ticket: string }).ticket })
+        }
+        ipcRenderer.on('enterprise:workbench-dev-install', receive)
+        return () => ipcRenderer.removeListener('enterprise:workbench-dev-install', receive)
+      },
       onLoginLink: (listener: (url: string) => void): (() => void) => {
         if (typeof listener !== 'function') {
           throw new TypeError('Enterprise login listener must be a function.')

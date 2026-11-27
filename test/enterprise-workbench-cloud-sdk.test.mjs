@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyWorkbenchCloud, bundleForEntry, callerEntry } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
+import { applyWorkbenchCloud, bundleForEntry, callerEntry, forgetDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
 import { createWorkbenchCloudTransport, EnterpriseAuthError } from '../packages/dsh-desktop-enterprise/enterprise-auth.js'
 
 const cleanup = []
@@ -53,6 +53,18 @@ describe('workbenchCloud SDK', () => {
     await expect(caller('@acme/unknown/server').workbenchCloud.request('/api/visits')).rejects.toMatchObject({ errorCode: 'authorization_denied' })
     const stopped = ctx.extend({ fiber: { uid: null, entry: { options: { name: BOARD } } } })
     await expect(stopped.workbenchCloud.request('/api/visits')).rejects.toMatchObject({ errorCode: 'authorization_denied' })
+  })
+
+  it('lets a package installed by a confirmed local trial call through without an enterprise record', async () => {
+    const { transport, caller } = await fixture({ installs: {} })
+    await expect(caller('local-thing/server').workbenchCloud.request('/api/visits')).rejects.toMatchObject({ errorCode: 'authorization_denied' })
+    registerDevPackage('local-thing')
+    try {
+      const response = await caller('local-thing/server').workbenchCloud.request('/api/visits')
+      expect(await response.json()).toMatchObject({ identity: { packageName: 'local-thing' } })
+      expect(transport.request).toHaveBeenCalledTimes(1)
+    } finally { forgetDevPackage('local-thing') }
+    await expect(caller('local-thing/server').workbenchCloud.request('/api/visits')).rejects.toMatchObject({ errorCode: 'authorization_denied' })
   })
 
   it('denies a workbench whose enterprise grant was revoked and reports a signed-out account', async () => {

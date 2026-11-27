@@ -72,7 +72,10 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     const parent = mainWindow
     drainingWorkbenchLinks = true
     parent.show(); parent.focus()
-    void handleWorkbenchLink(link, { desktop: enterpriseDesktop, parent, chinese: app.getLocale().startsWith('zh') })
+    void handleWorkbenchLink(link, {
+      desktop: enterpriseDesktop, parent, chinese: app.getLocale().startsWith('zh'),
+      notifyDevInstall: ticket => { if (!parent.isDestroyed() && isEnterpriseAppUrl(parent.webContents.getURL())) parent.webContents.send('enterprise:workbench-dev-install', { ticket }) }
+    })
       .then(outcome => console.info(`[enterprise] workbench link ${link.action}: ${outcome.outcome}`))
       .catch(error => console.warn('[enterprise] workbench link failed', error))
       .finally(() => { drainingWorkbenchLinks = false; drainWorkbenchLinks() })

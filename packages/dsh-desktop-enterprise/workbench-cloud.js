@@ -32,6 +32,12 @@ export function bundleForEntry(entryName, bundleNames) {
 
 const denied = message => new EnterpriseAuthError('authorization_denied', message, 403)
 
+/** Packages installed by a confirmed local trial (F009 E1); the main process forwards their calls to the local service. */
+const devPackages = new Set()
+export function registerDevPackage(packageName) { if (typeof packageName === 'string' && packageName) devPackages.add(packageName) }
+export function forgetDevPackage(packageName) { devPackages.delete(packageName) }
+export function isDevPackage(packageName) { return devPackages.has(packageName) }
+
 /**
  * @param ctx Enterprise plugin context (provides the service for every plugin).
  * @param options.transport `createWorkbenchCloudTransport(...)`.
@@ -52,10 +58,12 @@ export function applyWorkbenchCloud(ctx, { transport, account, installs }) {
     const packageName = bundleForEntry(entry.name, (Array.isArray(bundles) ? bundles : [])
       .filter(bundle => bundle && bundle.installed !== false).map(bundle => bundle.name))
     if (!packageName) throw denied('This context does not belong to an installed workbench.')
-    const records = Object.values(await installs())
-    const record = records.find(item => item?.pluginName === packageName)
-    if (!record) throw denied('Only enterprise workbenches may use the cloud workbench service.')
-    if (record.revoked) throw denied('This workbench is no longer authorized for the current account.')
+    if (!devPackages.has(packageName)) {
+      const records = Object.values(await installs())
+      const record = records.find(item => item?.pluginName === packageName)
+      if (!record) throw denied('Only enterprise workbenches may use the cloud workbench service.')
+      if (record.revoked) throw denied('This workbench is no longer authorized for the current account.')
+    }
     // A stopped fiber must not keep calling through a captured context.
     if (entry.fiber.uid == null) throw denied('This workbench instance was stopped.')
     return packageName
