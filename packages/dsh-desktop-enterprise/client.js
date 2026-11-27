@@ -1379,19 +1379,8 @@ window.__ModuleLoader__.load({
           bridge.consumeLoginLink?.()
           void inspectDeepLink(url)
         })
-        // F009 E1: the main process started a local trial from a bisheng:// link; the Harness installs its package.
-        const unsubscribeTrial = bridge?.onWorkbenchDevInstall?.(({ ticket }) => {
-          void fetch('/api/enterprise.workbenches/dev-install', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) })
-            .catch(error => console.warn('[enterprise] local trial install request failed', error))
-        })
-        const unsubscribeOnline = bridge?.onWorkbenchPublishOnline?.(({ path, packageName }) => {
-          void fetch('/api/enterprise.workbenches/dev-replace', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path, packageName }) })
-            .catch(error => console.warn('[enterprise] enterprise version replacement request failed', error))
-        })
         return () => {
           current.alive = false; current.revision++; accountActionEpoch++; current.request?.abort()
-          unsubscribeOnline?.()
-          unsubscribeTrial?.()
           unsubscribeAccount?.()
           unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
           window.removeEventListener(ACCOUNT_CHANGED_EVENT, observeAction)
@@ -1963,6 +1952,28 @@ window.__ModuleLoader__.load({
         window.dispatchEvent(new CustomEvent('dsh-desktop:settings-focus', { detail: { section: value.section, direction: value.direction } }))
       })
       return () => { close?.(); focus?.() }
+    }
+
+    /**
+     * F009: the main process asks the Harness to install a local trial package (E1) or to
+     * replace a development package with the enterprise version once it is online (F1).
+     * Bound for the life of the page, not of the account section: the trial ticket arrives
+     * whether or not the settings page is open.
+     */
+    function bindWorkbenchDesktopEvents() {
+      const bridge = window.dshDesktopEnterprise
+      const post = (path, body, failure) => fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+        .then(response => { if (!response.ok) return response.text().then(text => { console.warn(failure, response.status, text) }) })
+        .catch(error => console.warn(failure, error))
+      const trial = bridge?.onWorkbenchDevInstall?.(value => {
+        if (!value || typeof value.ticket !== 'string' || !value.ticket) return
+        void post('/api/enterprise.workbenches/dev-install', { ticket: value.ticket }, '[enterprise] local trial install request failed')
+      })
+      const online = bridge?.onWorkbenchPublishOnline?.(value => {
+        if (!value || typeof value.path !== 'string' || !value.path) return
+        void post('/api/enterprise.workbenches/dev-replace', { path: value.path, packageName: value.packageName }, '[enterprise] enterprise version replacement request failed')
+      })
+      return () => { trial?.(); online?.() }
     }
 
     function About({ t }) {
@@ -2567,6 +2578,7 @@ window.__ModuleLoader__.load({
       }, 'enterprise: claimed inbox echo')
       ctx.effect(bindWorkToolChanges, 'enterprise: refresh saved tool availability')
       ctx.effect(bindDesktopSettingsEvents, 'enterprise: desktop settings events')
+      ctx.effect(bindWorkbenchDesktopEvents, 'enterprise: local trial install and enterprise replacement')
       installStyles()
       installMarketStyles()
       ctx.effect(

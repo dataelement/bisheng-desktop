@@ -394,3 +394,32 @@ describe('enterprise client desktop bridge behavior', () => {
     expect(() => client.effects.get('enterprise: desktop settings events')()()).not.toThrow()
   })
 })
+
+describe('enterprise client workbench desktop events (F009)', () => {
+  it('forwards a local trial ticket and an online replacement to the Harness for the life of the page', async () => {
+    const install = new Set(), online = new Set()
+    const client = loadClient({ dshDesktopEnterprise: {
+      onWorkbenchDevInstall: listener => { install.add(listener); return () => install.delete(listener) },
+      onWorkbenchPublishOnline: listener => { online.add(listener); return () => online.delete(listener) }
+    } })
+    const setup = client.effects.get('enterprise: local trial install and enterprise replacement')
+    expect(setup).toBeTypeOf('function')
+    const dispose = setup()
+    expect(install.size).toBe(1)
+    expect(online.size).toBe(1)
+    for (const listener of install) listener({ ticket: 'ticket-1' })
+    for (const listener of install) listener({})
+    for (const listener of online) listener({ path: '/p/visits', packageName: '@acme/visits' })
+    for (const listener of online) listener({ packageName: 'no-path' })
+    await tick()
+    const calls = client.fetch.mock.calls.map(([path, init]) => [path, JSON.parse(init.body)])
+    expect(calls).toEqual([
+      ['/api/enterprise.workbenches/dev-install', { ticket: 'ticket-1' }],
+      ['/api/enterprise.workbenches/dev-replace', { path: '/p/visits', packageName: '@acme/visits' }]
+    ])
+    expect(client.fetch.mock.calls[0][1]).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store' })
+    dispose()
+    expect(install.size).toBe(0)
+    expect(online.size).toBe(0)
+  })
+})

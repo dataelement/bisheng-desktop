@@ -108,6 +108,8 @@ describe('bisheng://workbench links', () => {
     expect(describeResult({ state: 'need_permission' }, true)).toContain('使用云端服务')
     expect(describeResult({ state: 'rejected', rejectReason: '再改改' }, true)).toBe('被驳回：再改改。')
     expect(describeResult({ state: 'failed', message: 'kind_mismatch' }, false)).toBe('Publishing failed: kind_mismatch.')
+    expect(describeResult({ state: 'failed', failure: { code: 16121, message: 'The application runtime is unavailable' } }, false)).toBe('Publishing failed: The application runtime is unavailable.')
+    expect(describeResult({ state: 'failed', failure: { code: 'precheck' } }, true)).toBe('发布失败：precheck。')
     expect(describeResult({ state: 'online' }, false)).toBe('Online.')
     expect(describeResult({ state: 'weird' }, true)).toBe('当前状态：weird。')
   })

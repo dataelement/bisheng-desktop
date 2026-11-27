@@ -43,13 +43,23 @@ export function isDevPackage(packageName) { return devPackages.has(packageName) 
  * @param options.transport `createWorkbenchCloudTransport(...)`.
  * @param options.account `{ state() }` — the enterprise plugin's cached account state.
  * @param options.installs `() => Promise<Record<string, { pluginName, revoked? }>>` — enterprise install provenance.
+ * @param options.trials `() => Promise<Array<{ packageName }>>` — local trials the Desktop is still running
+ *   (optional). A Harness restart — which applying a replaced package requires — empties the in-memory
+ *   list of trial packages; a caller unknown to both lists is checked against the Desktop once.
  */
-export function applyWorkbenchCloud(ctx, { transport, account, installs }) {
+export function applyWorkbenchCloud(ctx, { transport, account, installs, trials }) {
   let manager
   ctx.inject(['pluginManager'], scoped => {
     manager = scoped.pluginManager
     return () => { if (manager === scoped.pluginManager) manager = undefined }
   })
+  async function runningTrial(packageName) {
+    if (typeof trials !== 'function') return false
+    try {
+      const list = await trials()
+      return Array.isArray(list) && list.some(item => item && item.packageName === packageName)
+    } catch { return false }
+  }
   async function resolveCaller(caller) {
     const entry = callerEntry(caller)
     if (!entry) throw denied('This context does not belong to an installed workbench.')
@@ -61,8 +71,11 @@ export function applyWorkbenchCloud(ctx, { transport, account, installs }) {
     if (!devPackages.has(packageName)) {
       const records = Object.values(await installs())
       const record = records.find(item => item?.pluginName === packageName)
-      if (!record) throw denied('Only enterprise workbenches may use the cloud workbench service.')
-      if (record.revoked) throw denied('This workbench is no longer authorized for the current account.')
+      if (record?.revoked) throw denied('This workbench is no longer authorized for the current account.')
+      if (!record) {
+        if (!(await runningTrial(packageName))) throw denied('Only enterprise workbenches may use the cloud workbench service.')
+        registerDevPackage(packageName)
+      }
     }
     // A stopped fiber must not keep calling through a captured context.
     if (entry.fiber.uid == null) throw denied('This workbench instance was stopped.')
