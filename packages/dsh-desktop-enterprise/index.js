@@ -25,7 +25,8 @@ import { readScreenshotResponse } from './workbench-screenshots.js'
 import { applyEnterpriseAuth, createEnterpriseAuthTransport, createWorkbenchCloudTransport, EnterpriseAuthError } from './enterprise-auth.js'
 import { createWebEnterpriseAuth } from './web-auth.js'
 import { applyWorkbenchCloud } from './workbench-cloud.js'
-import { registerCloudPublishTool } from './cloud-publish-tools.js'
+import { installDevelopmentPackage, registerCloudPublishTool } from './cloud-publish-tools.js'
+import { installEnterpriseWorkbench } from './workbench-install.js'
 import {
   API_PATHS,
   CLIENT_ID,
@@ -831,8 +832,27 @@ export function apply(ctx, config) {
     // F009: installed enterprise workbenches call their own cloud service through the Desktop main process.
     applyWorkbenchCloud(ctx, { transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs() })
     // F009 C1: the Agent's publish tool; confirmations happen in the conversation, packaging and submission in the main process.
-    registerCloudPublishTool(ctx, { request: body => brokerJson('/v1/cloud-publish', body), account: accountController })
+    registerCloudPublishTool(ctx, { request: body => brokerJson('/v1/cloud-publish', body), account: accountController, market: () => workbenches, installEnterprise: (manager, packages, id) => installEnterpriseWorkbench(manager, packages, id) })
   }
+  // F009 E1: a link-started local trial; the main process minted the ticket after the employee confirmed in the native box.
+  let trialManager
+  ctx.inject(['pluginManager'], scoped => { trialManager = scoped.pluginManager; return () => { if (trialManager === scoped.pluginManager) trialManager = undefined } })
+  connection.fetch.register({ path: '/api/enterprise.workbenches/dev-install', methods: ['POST'], requestBody: 'buffered', async fetch(request) {
+    const headers = { 'cache-control': 'no-store' }
+    try {
+      const text = await request.text()
+      if (text.length > 4096) return Response.json({ error: 'Request is too large.' }, { status: 413, headers })
+      const body = JSON.parse(text)
+      if (!body || typeof body.ticket !== 'string' || !body.ticket) return Response.json({ error: 'A trial ticket is required.' }, { status: 400, headers })
+      if (!account.connected || !account.connectionKey) return Response.json({ error: 'Sign in first.' }, { status: 401, headers })
+      const call = value => brokerJson('/v1/cloud-publish', { ...value, connectionKey: account.connectionKey })
+      const payload = await call({ action: 'claimTry', ticket: body.ticket })
+      const result = await installDevelopmentPackage(trialManager, payload, call, payload.projectPath)
+      return Response.json(result, { status: result.state === 'installed' ? 200 : 409, headers })
+    } catch (error) {
+      return Response.json({ error: error.message }, { status: [400, 401, 404, 409].includes(error.status) ? error.status : 500, headers })
+    }
+  } })
   applyEnterpriseWorkbenchInstall(ctx)
   if (typeof ctx.provide === 'function') {
     ctx.provide('enterpriseWorkbenchPackages', {

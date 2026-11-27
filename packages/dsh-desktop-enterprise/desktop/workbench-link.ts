@@ -28,7 +28,11 @@ const COPY = {
   zh: {
     title: 'BISHENG 客户端', confirmTitle: 'BISHENG 客户端确认', ok: '好', cancel: '取消', publish: '发布', apply: '申请',
     notConnected: '客户端还没登录企业账号。请先在客户端登录，再重新打开这个链接。',
-    tryUnsupported: '本机试用链接将在后续版本提供。现在可以在 BISHENG 的开发对话里让 AI 用 install_local_workbench 安装工作台包。',
+    tryUnsupported: '这个版本的 BISHENG 不能从链接启动本机试用。请在 BISHENG 的开发对话里让 AI 调用 bisheng_cloud_workbench 的 try 操作。',
+    tryQuestion: (name: string) => `把「${name}」装到这台 BISHENG 试用？`, try: '试用',
+    tryFacts: { local: '数据与日志：项目目录下的 .local/（不会上传）', identity: '以谁的身份访问：当前登录的企业账号（等级 owner）' },
+    tryStarted: '本机云端服务已启动，开发版工作台包正在安装。装好后在左上角「工作台」里切换；结果写在项目的 .bisheng/desktop-publish.json。',
+    tryLogs: (logs: string) => `服务日志：${logs}`,
     notProject: (reason: string) => `这个目录不能发布：${reason}`,
     runtimeOff: '公司服务器还没开通云端服务，暂时不能发布带云端能力的工作台。',
     noPermission: (canApply: boolean) => `你的角色还没有开通「插件和工作台 → 使用云端服务」。${canApply ? '可以打开 bisheng://workbench/apply?path=… 链接申请，审批通过后再发布。' : '请联系管理员在角色里开通。'}`,
@@ -38,6 +42,8 @@ const COPY = {
     applyDetail: '通过后你可以发布带云端能力的工作台。审批人由企业的审批流程指定。',
     facts: { type: '类型：云端工作台（工作台包 + 云端服务）', pkg: (name: string, version: string) => `工作台包：${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `云端服务：${files} 个文件，${size}`, server: (base: string) => `发布到：${base}`, approvers: '审批人：由企业的审批流程指定，提交后可查', visibility: '谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事', identity: '以谁的身份：当前登录的企业账号' },
     result: {
+      started: () => '本机云端服务已启动。',
+      installed: () => '开发版已装到本机。',
       submitted: (approvers: string[]) => `已提交，正在平台检查${approvers.length ? `；审批人：${approvers.join('、')}` : ''}。进度写在项目的 .bisheng/desktop-publish.json。`,
       waiting_approval: (approvers: string[]) => `已提交，等待审批${approvers.length ? `：${approvers.join('、')}` : ''}。进度写在项目的 .bisheng/desktop-publish.json。`,
       checking: () => '已提交，平台检查中。进度写在项目的 .bisheng/desktop-publish.json。',
@@ -64,7 +70,11 @@ const COPY = {
   en: {
     title: 'BISHENG', confirmTitle: 'BISHENG confirmation', ok: 'OK', cancel: 'Cancel', publish: 'Publish', apply: 'Apply',
     notConnected: 'The client is not signed in to an enterprise account. Sign in first, then open the link again.',
-    tryUnsupported: 'Local trial links arrive in a later version. For now, ask the AI in a BISHENG development conversation to install the workbench package with install_local_workbench.',
+    tryUnsupported: 'This BISHENG cannot start a local trial from a link. Ask the AI in a BISHENG development conversation to run the try action of bisheng_cloud_workbench.',
+    tryQuestion: (name: string) => `Install “${name}” into this BISHENG for a local trial?`, try: 'Try',
+    tryFacts: { local: 'Data and logs: .local/ inside the project (never uploaded)', identity: 'Accessed as: the signed-in enterprise account (level owner)' },
+    tryStarted: 'The local cloud service is running and the development workbench package is being installed. Switch to it under “Workbenches” once installed; the outcome is written to .bisheng/desktop-publish.json.',
+    tryLogs: (logs: string) => `Service log: ${logs}`,
     notProject: (reason: string) => `This directory cannot be published: ${reason}`,
     runtimeOff: 'The company server has not enabled the cloud service, so cloud-capable workbenches cannot be published yet.',
     noPermission: (canApply: boolean) => `Your role does not have “Plugins and workbenches → Use cloud service”. ${canApply ? 'Open bisheng://workbench/apply?path=… to apply, then publish after approval.' : 'Ask an administrator to enable it for your role.'}`,
@@ -74,6 +84,8 @@ const COPY = {
     applyDetail: 'Once approved you can publish cloud-capable workbenches. The approvers are set by the enterprise approval flow.',
     facts: { type: 'Type: cloud workbench (workbench package + cloud service)', pkg: (name: string, version: string) => `Workbench package: ${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `Cloud service: ${files} files, ${size}`, server: (base: string) => `Publish to: ${base}`, approvers: 'Approvers: set by the enterprise approval flow, visible after submission', visibility: 'Who sees it: only you at first; as owner you can authorize colleagues in the admin console', identity: 'As: the signed-in enterprise account' },
     result: {
+      started: () => 'The local cloud service is running.',
+      installed: () => 'The development version is installed locally.',
       submitted: (approvers: string[]) => `Submitted; platform checks are running${approvers.length ? `; approvers: ${approvers.join(', ')}` : ''}. Progress is written to .bisheng/desktop-publish.json in the project.`,
       waiting_approval: (approvers: string[]) => `Submitted and waiting for approval${approvers.length ? `: ${approvers.join(', ')}` : ''}. Progress is written to .bisheng/desktop-publish.json in the project.`,
       checking: () => 'Submitted; platform checks are running. Progress is written to .bisheng/desktop-publish.json in the project.',
@@ -114,6 +126,8 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
   const approvers = Array.isArray(result.approvers) ? (result.approvers as unknown[]).filter((name): name is string => typeof name === 'string') : []
   const state = String(result.state ?? '')
   switch (state) {
+    case 'started': return copy.started()
+    case 'installed': return copy.installed()
     case 'submitted': return copy.submitted(approvers)
     case 'waiting_approval': return copy.waiting_approval(approvers)
     case 'checking': return copy.checking()
@@ -138,6 +152,8 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
   parent: BrowserWindow
   chinese: boolean
   dialog?: WorkbenchLinkDialog
+  /** Hands a link-started trial's ticket to the page so the Harness installs the development package. */
+  notifyDevInstall?: (ticket: string) => void
 }): Promise<WorkbenchLinkOutcome> {
   const dialog = deps.dialog ?? electronDialog
   const copy = COPY[deps.chinese ? 'zh' : 'en']
@@ -147,10 +163,6 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
   const refuse = async (reason: string, message: string): Promise<WorkbenchLinkOutcome> => {
     await inform(message)
     return { outcome: 'refused', action: link.action, reason }
-  }
-  if (link.action === 'try') {
-    await inform(copy.tryUnsupported)
-    return { outcome: 'unsupported', action: link.action }
   }
   const state = deps.desktop.snapshot()
   if (!state.connected || !state.connectionKey) return refuse('not_connected', copy.notConnected)
@@ -164,6 +176,32 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
   const project = record(summary.project)
   const manifest = record(project.manifest)
   const server = typeof summary.server === 'string' ? summary.server : state.base ?? ''
+  if (link.action === 'try') {
+    if (!deps.notifyDevInstall) {
+      await inform(copy.tryUnsupported)
+      return { outcome: 'unsupported', action: link.action }
+    }
+    const facts = [
+      copy.facts.pkg(typeof project.packageName === 'string' ? project.packageName : '—', typeof project.packageVersion === 'string' ? project.packageVersion : ''),
+      copy.facts.service(Number(project.serviceFiles ?? 0), sizeText(Number(project.serviceBytes ?? 0))), copy.tryFacts.local, copy.tryFacts.identity
+    ]
+    const answer = await dialog.showMessageBox(deps.parent, {
+      type: 'question', title: copy.confirmTitle, message: copy.tryQuestion(String(manifest.name ?? '')), detail: facts.join('\n'),
+      buttons: [copy.cancel, copy.try], defaultId: 1, cancelId: 0, noLink: true
+    })
+    if (deps.parent.isDestroyed() || answer.response !== 1) {
+      await writePublishProgress(link.path, { action: 'try', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
+      return { outcome: 'cancelled', action: link.action }
+    }
+    const result: Record<string, unknown> = await call({ action: 'try', path: link.path }).catch(error => ({ state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+    if (result.state === 'started' && typeof result.ticket === 'string') {
+      deps.notifyDevInstall(result.ticket)
+      await inform(copy.tryStarted, typeof result.logs === 'string' ? copy.tryLogs(result.logs) : undefined)
+      return { outcome: 'done', action: link.action, result }
+    }
+    await inform(describeResult(result, deps.chinese))
+    return { outcome: 'done', action: link.action, result }
+  }
   if (link.action === 'status') {
     const result = await call({ action: 'status', path: link.path }).catch(error => ({ state: 'failed', message: error instanceof Error ? error.message : String(error) }))
     await inform(describeResult(result, deps.chinese), result.state === 'none' || result.state === 'failed' ? undefined : copy.statusLine(result))

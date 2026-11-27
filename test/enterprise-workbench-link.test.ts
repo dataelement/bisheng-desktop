@@ -25,6 +25,7 @@ function fixture({ connected = true, context = { runtimeEnabled: true, cloudAllo
       if (body.action === 'publish') return publish
       if (body.action === 'status') return { state: 'waiting_approval', stage: 'approval_created', approvers: ['王五'], updatedAt: '2026-11-27T00:00:00Z', action: 'publish' }
       if (body.action === 'apply') return { state: 'pending', approvers: ['王五'] }
+      if (body.action === 'try') return { state: 'started', ticket: 'ticket-1', localUrl: 'http://127.0.0.1:8123', logs: '/p/.local/logs/service.log' }
       return {}
     }),
     workbenchCloudContext: vi.fn(async () => context)
@@ -75,7 +76,7 @@ describe('bisheng://workbench links', () => {
     expect(runtimeOff.boxes[0]!.message).toContain('cloud service')
   })
 
-  it('shows status without changing anything, applies after confirmation and declines try for now', async () => {
+  it('shows status without changing anything, applies after confirmation and starts a trial through the page relay', async () => {
     const root = await project()
     const status = fixture()
     const shown = await handleWorkbenchLink({ url: '', action: 'status', path: root }, { desktop: status.desktop, parent, chinese: true, dialog: status.dialog })
@@ -87,9 +88,20 @@ describe('bisheng://workbench links', () => {
     expect(await handleWorkbenchLink({ url: '', action: 'apply', path: root }, { desktop: apply.desktop, parent, chinese: true, dialog: apply.dialog })).toMatchObject({ outcome: 'done', result: { state: 'pending' } })
     expect(apply.boxes[0]).toMatchObject({ type: 'question', message: '申请「插件和工作台 → 使用云端服务」权限？', buttons: ['取消', '申请'] })
     expect(apply.boxes[1]!.message).toBe('申请已提交，审批人：王五。')
+    const noRelay = fixture()
+    expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: noRelay.desktop, parent, chinese: true, dialog: noRelay.dialog })).toEqual({ outcome: 'unsupported', action: 'try' })
+    expect(noRelay.calls.map(call => call.action)).toEqual(['inspect'])
     const trial = fixture()
-    expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: trial.desktop, parent, chinese: true, dialog: trial.dialog })).toEqual({ outcome: 'unsupported', action: 'try' })
-    expect(trial.desktop.cloudPublish).not.toHaveBeenCalled()
+    const notify = vi.fn()
+    const started = await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: trial.desktop, parent, chinese: true, dialog: trial.dialog, notifyDevInstall: notify })
+    expect(started).toMatchObject({ outcome: 'done', action: 'try', result: { state: 'started' } })
+    expect(trial.calls.map(call => call.action)).toEqual(['inspect', 'try'])
+    expect(trial.boxes[0]).toMatchObject({ type: 'question', message: '把「客户回访台账」装到这台 BISHENG 试用？', buttons: ['取消', '试用'] })
+    expect(notify).toHaveBeenCalledWith('ticket-1')
+    expect(trial.boxes[1]).toMatchObject({ type: 'info', message: expect.stringContaining('本机云端服务已启动'), detail: '服务日志：/p/.local/logs/service.log' })
+    const declinedTrial = fixture({ answer: 0 })
+    expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: declinedTrial.desktop, parent, chinese: true, dialog: declinedTrial.dialog, notifyDevInstall: vi.fn() })).toEqual({ outcome: 'cancelled', action: 'try' })
+    expect(await readPublishProgress(root)).toMatchObject({ action: 'try', state: 'cancelled' })
   })
 
   it('describes every documented state in both languages', () => {

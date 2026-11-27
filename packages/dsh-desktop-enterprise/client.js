@@ -1379,8 +1379,14 @@ window.__ModuleLoader__.load({
           bridge.consumeLoginLink?.()
           void inspectDeepLink(url)
         })
+        // F009 E1: the main process started a local trial from a bisheng:// link; the Harness installs its package.
+        const unsubscribeTrial = bridge?.onWorkbenchDevInstall?.(({ ticket }) => {
+          void fetch('/api/enterprise.workbenches/dev-install', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) })
+            .catch(error => console.warn('[enterprise] local trial install request failed', error))
+        })
         return () => {
           current.alive = false; current.revision++; accountActionEpoch++; current.request?.abort()
+          unsubscribeTrial?.()
           unsubscribeAccount?.()
           unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
           window.removeEventListener(ACCOUNT_CHANGED_EVENT, observeAction)
