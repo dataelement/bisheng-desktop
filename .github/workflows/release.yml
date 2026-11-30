@@ -4,9 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       mode:
@@ -263,13 +260,23 @@ jobs:
       - name: Build signed ${{ matrix.label }} package
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'signed' || inputs.mode == 'prerelease'))
         env:
+          DSH_OFFICE_SMOKE_DIAGNOSTICS_DIR: ${{ runner.temp }}/office-smoke-diagnostics
           CSC_KEYCHAIN: ${{ steps.signing_keychain.outputs.keychain }}
         run: node scripts/verify/verify-target.mjs darwin ${{ matrix.arch }} && npx --no-install electron-builder --mac --${{ matrix.arch }} --publish never
       - name: Build isolated ${{ matrix.label }} development package
         if: ${{ !startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'workflow_dispatch' || inputs.mode == 'development') }}
         env:
+          DSH_OFFICE_SMOKE_DIAGNOSTICS_DIR: ${{ runner.temp }}/office-smoke-diagnostics
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: node scripts/verify/verify-target.mjs darwin ${{ matrix.arch }} && npx --no-install electron-builder --mac --${{ matrix.arch }} --publish never --config electron-builder.dev.cjs
+      - name: Preserve failed Office smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: office-smoke-diagnostics-${{ matrix.arch }}
+          path: ${{ runner.temp }}/office-smoke-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Preserve ${{ matrix.label }} update metadata
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'signed' || inputs.mode == 'prerelease'))
         run: mv dist/latest-mac.yml dist/latest-mac-${{ matrix.arch }}.yml
@@ -1038,21 +1045,13 @@ jobs:
 
           import sys
           sys.path.insert(0, ".github/scripts")
-          from append_version_index import append_version_index
+          from bisheng_append_version_index import append_version_index
           append_version_index(api, repo_id, token, version)
           print("✅ Appended release to releases/versions.json")
           PY
 
-      - name: Configure initial 5% rollout on crash service
-        env:
-          CRASH_ADMIN_TOKEN: ${{ secrets.CRASH_ADMIN_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${CRASH_ADMIN_TOKEN:-}" ]; then
-            echo "⚠️ CRASH_ADMIN_TOKEN secret not set; skipping rollout configuration."
-            exit 0
-          fi
-          node scripts/release/configure-rollout.mjs "${RELEASE_TAG#v}" 5
+      # BiSheng follows its product feed, matching historical installers.
+      # Do not configure rollout in the upstream DSH policy service.
 
       - name: Build Feishu release note prompt
         run: |
