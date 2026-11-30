@@ -225,7 +225,7 @@ describe('cloud workbench publishing through the enterprise service', () => {
   })
 
   it('submits a project without a local record as an update of the employee\'s own application, never of a colleague\'s', async () => {
-    const { platform, call, service } = await connectedService()
+    const { platform, call, service, ids } = await connectedService()
     const me = service.snapshot().user?.id
     const cloudRow = (publisher: unknown) => ({ id: 'w1', package_name: '@acme/customer-visits', display_name: '客户回访台账', source: 'cloud', disabled: false, publisher_user_id: publisher,
       current_version: { id: 'm'.repeat(32), version: '1.0.0' }, cloud: { app_id: 'f'.repeat(32), slug: 'customer-visits', state: 'online', current_version_id: 'e'.repeat(32) } })
@@ -234,6 +234,14 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'inspect', path: root })).toMatchObject({ existing: { appId: 'f'.repeat(32), currentVersionId: 'e'.repeat(32), packageVersion: '1.0.0', mine: true } })
     await call({ action: 'publish', path: root })
     expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32), base_version_id: 'e'.repeat(32) })
+    // A failed attempt leaves the record with the application but no deployment: the base comes from the catalog.
+    platform.market = [cloudRow(me)]
+    platform.deployAnswer = () => ({ status: 400, body: { status_code: 16102, status_message: 'The published version changed. Fetch source again and merge your changes.' } })
+    const again = await project()
+    await writePublishProgress(again, { action: 'publish', state: 'failed', stage: null, approvers: [], server: platform.origin, slug: 'customer-visits', packageVersion: '0.1.0', packageName: '@acme/customer-visits', appId: 'f'.repeat(32), application: null, rejectReason: null, failure: { code: '16102', message: 'x' }, updatedAt: 'then' })
+    await call({ action: 'publish', path: again })
+    expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32), base_version_id: 'e'.repeat(32) })
+    platform.deployAnswer = () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: ids.app, deployment_id: ids.deployment, version_id: ids.version } } })
     // A draft whose first attempt failed (no online version): addressed by id, without a base.
     platform.market = [{ ...cloudRow(me), cloud: { app_id: 'f'.repeat(32), slug: 'customer-visits', state: 'draft', current_version_id: null } }]
     const retry = await project()
