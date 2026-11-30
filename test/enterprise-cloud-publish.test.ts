@@ -234,6 +234,12 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'inspect', path: root })).toMatchObject({ existing: { appId: 'f'.repeat(32), currentVersionId: 'e'.repeat(32), packageVersion: '1.0.0', mine: true } })
     await call({ action: 'publish', path: root })
     expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32), base_version_id: 'e'.repeat(32) })
+    // A draft whose first attempt failed (no online version): addressed by id, without a base.
+    platform.market = [{ ...cloudRow(me), cloud: { app_id: 'f'.repeat(32), slug: 'customer-visits', state: 'draft', current_version_id: null } }]
+    const retry = await project()
+    await call({ action: 'publish', path: retry })
+    expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32) })
+    platform.market = [cloudRow(me)]
     // Once recorded, the project's own record wins over the catalog.
     expect(await call({ action: 'inspect', path: root })).toMatchObject({ existing: null })
     // A colleague's application under the same slug: reported, but never addressed.

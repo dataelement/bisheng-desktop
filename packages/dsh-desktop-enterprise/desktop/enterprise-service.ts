@@ -1343,9 +1343,11 @@ export class EnterpriseService {
       const form = new FormData()
       form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
-      if (!previous?.appId && existing?.mine && validDeploymentIdentity(existing.appId) && existing.currentVersionId) {
+      if (!previous?.appId && existing?.mine && validDeploymentIdentity(existing.appId)) {
+        // The employee's own application: a new version of it. A draft whose first attempt
+        // failed has no online version yet, and the platform expects no base in that case.
         form.set('app_id', existing.appId)
-        form.set('base_version_id', existing.currentVersionId)
+        if (existing.currentVersionId) form.set('base_version_id', existing.currentVersionId)
       } else if (previous?.appId && validDeploymentIdentity(previous.appId)) {
         form.set('app_id', previous.appId)
         // The server requires the version the employee saw as the base; the last known deployment tells it.
