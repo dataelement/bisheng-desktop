@@ -47,7 +47,8 @@ export function parseWorkbenchListItem(value) {
     source: source.source === 'cloud' ? 'cloud' : 'enterprise',
     disabled: source.disabled === true,
     ...(source.source === 'cloud' && source.cloud && typeof source.cloud === 'object' && !Array.isArray(source.cloud)
-      ? { cloud: { slug: text(source.cloud.slug), state: text(source.cloud.state) } } : {})
+      ? { cloud: { slug: text(source.cloud.slug), state: text(source.cloud.state), appId: text(source.cloud.app_id), currentVersionId: text(source.cloud.current_version_id) } } : {}),
+    ...(Number.isSafeInteger(source.publisher_user_id) ? { publisherUserId: source.publisher_user_id } : {})
   }
 }
 

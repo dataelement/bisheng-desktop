@@ -24,7 +24,7 @@ import { applyEnterpriseWorkbenchInstall } from './workbench-install.js'
 import { readScreenshotResponse } from './workbench-screenshots.js'
 import { applyEnterpriseAuth, createEnterpriseAuthTransport, createWorkbenchCloudTransport, EnterpriseAuthError } from './enterprise-auth.js'
 import { createWebEnterpriseAuth } from './web-auth.js'
-import { applyWorkbenchCloud } from './workbench-cloud.js'
+import { applyWorkbenchCloud, configureDevPackageStore } from './workbench-cloud.js'
 import { installDevelopmentPackage, registerCloudPublishTool, replaceDevelopmentWithEnterprise } from './cloud-publish-tools.js'
 import { installEnterpriseWorkbench } from './workbench-install.js'
 import {
@@ -830,6 +830,8 @@ export function apply(ctx, config) {
   } })
   if (broker && typeof ctx.provide === 'function' && typeof ctx.inject === 'function') {
     // F009: installed enterprise workbenches call their own cloud service through the Desktop main process.
+    // Development packages survive a restart of the Harness (which applying a replaced package needs) and of the Desktop.
+    void configureDevPackageStore(join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'desktop-workbenches', 'dev-packages.json'))
     applyWorkbenchCloud(ctx, {
       transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs(),
       trials: async () => {

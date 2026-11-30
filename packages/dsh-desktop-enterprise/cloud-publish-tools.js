@@ -33,6 +33,11 @@ export function publishConfirmation(summary, server, notes) {
     `- 工作台包：${project.packageName || '（未命名）'}${project.packageVersion ? ` v${project.packageVersion}` : ''}`,
     `- 云端服务：${project.serviceFiles} 个文件，${sizeText(project.serviceBytes)}`,
     project.tables.length ? `- 数据表：${project.tables.join('、')}（删表、删列由平台预检判定，有则会再确认）` : '- 数据表：清单未声明',
+    ...(summary.existing && typeof summary.existing === 'object'
+      ? [summary.existing.mine === true
+        ? `- 更新：企业里已有这个工作台${summary.existing.packageVersion ? `（线上 v${summary.existing.packageVersion}）` : ''}，这次作为新版本提交`
+        : `- 注意：标识 ${project.manifest.slug || ''} 已被同事的工作台占用，平台会拒绝`]
+      : []),
     `- 发布到：${server}`,
     `- 发布说明：${notes && notes.trim() ? notes.trim() : '（无）'}`,
     '- 审批人：由企业的审批流程指定，提交后可查',

@@ -14,7 +14,8 @@ import { randomUUID } from 'node:crypto'
 import { EnterpriseAuthError, EnterpriseAuthTransport, type EnterpriseAuthState } from './enterprise-auth'
 import {
   parseWorkbenchCloudContext, parseWorkbenchCloudEnvelope, workbenchServicePath, WorkbenchSlugCache,
-  WORKBENCH_CLOUD_IDLE_TIMEOUT_MS, WORKBENCH_CLOUD_MAX_RESPONSE_BYTES, WORKBENCH_CLOUD_SESSION_MARGIN_MS, WORKBENCH_CLOUD_TOTAL_TIMEOUT_MS
+  WORKBENCH_CLOUD_IDLE_TIMEOUT_MS, WORKBENCH_CLOUD_MAX_RESPONSE_BYTES, WORKBENCH_CLOUD_SESSION_MARGIN_MS, WORKBENCH_CLOUD_TOTAL_TIMEOUT_MS,
+  resolveCloudAppBySlug, type OwnCloudApp
 } from './workbench-cloud'
 import { createEnterpriseFetch } from './platform-fetch'
 import { resolveEnterpriseEndpoint } from './enterprise-request'
@@ -1233,7 +1234,14 @@ export class EnterpriseService {
     }
     const project = await inspectCloudProject(request.path)
     assertCurrent()
-    if (action === 'inspect') return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null }
+    const previousRecord = await readPublishProgress(project.path).catch(() => null)
+    // F009: a project without a local publish record may still be the employee's own, already
+    // published cloud workbench (a fresh checkout, a copy made by the Agent); the platform refuses a
+    // second application under the same slug, so publishing must address the existing one.
+    const existing = (action === 'inspect' || action === 'publish') && !previousRecord?.appId && typeof project.manifest.slug === 'string'
+      ? await this.findCloudAppBySlug(epoch, connectionKey, project.manifest.slug, signal ?? new AbortController().signal)
+      : undefined
+    if (action === 'inspect') return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null }
     if (action === 'stopTry') {
       const running = this.cloudDev.forProject(project.path)
       if (running) await this.cloudDev.stop(running.packageName)
@@ -1335,7 +1343,10 @@ export class EnterpriseService {
       const form = new FormData()
       form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
-      if (previous?.appId && validDeploymentIdentity(previous.appId)) {
+      if (!previous?.appId && existing?.mine && validDeploymentIdentity(existing.appId) && existing.currentVersionId) {
+        form.set('app_id', existing.appId)
+        form.set('base_version_id', existing.currentVersionId)
+      } else if (previous?.appId && validDeploymentIdentity(previous.appId)) {
         form.set('app_id', previous.appId)
         // The server requires the version the employee saw as the base; the last known deployment tells it.
         if (validDeploymentIdentity(previous.deploymentId)) {
@@ -1425,6 +1436,20 @@ export class EnterpriseService {
     })
     this.workbenchWebSession = entry
     return entry.inFlight
+  }
+
+  /** The cloud workbench already published under `slug`, tagged with whether the signed-in employee published it. Best effort. */
+  private async findCloudAppBySlug(epoch: number, connectionKey: string, slug: string, signal: AbortSignal): Promise<(OwnCloudApp & { mine: boolean }) | undefined> {
+    try {
+      const found = await resolveCloudAppBySlug(slug, { page: (page, size) => this.listEnterpriseWorkbenches(epoch, connectionKey, page, size, signal) })
+      if (!found) return undefined
+      const me = this.session?.user?.id
+      return { ...found, mine: found.publisherUserId !== null && me !== undefined && me !== null && String(found.publisherUserId) === String(me) }
+    } catch (error) {
+      if (error instanceof EnterpriseAuthError && error.code === 'session_changed') throw error
+      this.note('cloud_publish_lookup_failed', { code: error instanceof Error ? error.message : String(error) })
+      return undefined
+    }
   }
 
   private async listEnterpriseWorkbenches(epoch: number, connectionKey: string, page: number, size: number, signal: AbortSignal): Promise<unknown> {

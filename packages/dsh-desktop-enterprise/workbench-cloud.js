@@ -32,10 +32,44 @@ export function bundleForEntry(entryName, bundleNames) {
 
 const denied = message => new EnterpriseAuthError('authorization_denied', message, 403)
 
-/** Packages installed by a confirmed local trial (F009 E1); the main process forwards their calls to the local service. */
+/**
+ * Packages installed by a confirmed local trial (F009 E1); the main process forwards their calls to
+ * the local service. Remembered in a small file so a Harness or Desktop restart — applying a replaced
+ * package needs the former — does not turn a development package back into "an unknown bundle"
+ * (the online swap and the channel both ask this set).
+ */
 const devPackages = new Set()
-export function registerDevPackage(packageName) { if (typeof packageName === 'string' && packageName) devPackages.add(packageName) }
-export function forgetDevPackage(packageName) { devPackages.delete(packageName) }
+let devPackageFile
+let devPackageWrite = Promise.resolve()
+function persistDevPackages() {
+  if (!devPackageFile) return
+  const rows = [...devPackages]
+  const file = devPackageFile
+  devPackageWrite = devPackageWrite.then(async () => {
+    const { mkdir, rename, rm, writeFile } = await import('node:fs/promises')
+    const { dirname } = await import('node:path')
+    await mkdir(dirname(file), { recursive: true })
+    if (!rows.length) { await rm(file, { force: true }); return }
+    const temporary = `${file}.${process.pid}.tmp`
+    await writeFile(temporary, JSON.stringify(rows, null, 2), 'utf8')
+    await rename(temporary, file)
+  }).catch(error => { console.warn('[enterprise] development package list not saved', error) })
+}
+/** Point the set at its file and load what the previous process left (best effort). */
+export async function configureDevPackageStore(file) {
+  devPackageFile = file
+  try {
+    const { readFile } = await import('node:fs/promises')
+    const parsed = JSON.parse(await readFile(file, 'utf8'))
+    if (Array.isArray(parsed)) for (const name of parsed) if (typeof name === 'string' && name) devPackages.add(name)
+  } catch (error) { if (error?.code !== 'ENOENT') console.warn('[enterprise] development package list unreadable', error) }
+  return [...devPackages]
+}
+/** Tests: forget the file and every remembered package. */
+export function resetDevPackageStore() { devPackageFile = undefined; devPackages.clear() }
+export function devPackagesSettled() { return devPackageWrite }
+export function registerDevPackage(packageName) { if (typeof packageName === 'string' && packageName && !devPackages.has(packageName)) { devPackages.add(packageName); persistDevPackages() } }
+export function forgetDevPackage(packageName) { if (devPackages.delete(packageName)) persistDevPackages() }
 export function isDevPackage(packageName) { return devPackages.has(packageName) }
 
 /**

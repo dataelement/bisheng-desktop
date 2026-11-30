@@ -6,7 +6,7 @@ import { createEnterpriseFetch, type EnterpriseFetch } from '../packages/dsh-des
 import { EnterpriseService, type EnterpriseServiceNote } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
 import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterprise/desktop/credential-broker'
 import { ENTERPRISE_VAULT_FILENAME, SecureEnterpriseCredentialVault, type SafeStorageCryptoAdapter } from '../packages/dsh-desktop-enterprise/desktop/secure-credential-vault'
-import { parseWorkbenchCloudContext, parseWorkbenchCloudEnvelope, resolveWorkbenchSlug, WorkbenchSlugCache, workbenchServicePath } from '../packages/dsh-desktop-enterprise/desktop/workbench-cloud'
+import { parseWorkbenchCloudContext, parseWorkbenchCloudEnvelope, resolveCloudAppBySlug, resolveWorkbenchSlug, WorkbenchSlugCache, workbenchServicePath } from '../packages/dsh-desktop-enterprise/desktop/workbench-cloud'
 import { createWorkbenchCloudTransport } from '../packages/dsh-desktop-enterprise/enterprise-auth.js'
 import { createMockEnterpriseServer } from '../scripts/mock-bisheng-enterprise.mjs'
 
@@ -46,6 +46,21 @@ describe('cloud workbench channel primitives', () => {
       expect(() => workbenchServicePath('board', path)).toThrow(expect.objectContaining({ code: 'invalid_request' }))
     }
     expect(() => workbenchServicePath('Bad Slug', '/')).toThrow(expect.objectContaining({ code: 'workbench_unbound' }))
+  })
+
+  it('finds the application already published under a slug, with who published it (F009 update path)', async () => {
+    const mine = { ...cloudRow, publisher_user_id: 7, current_version: { id: 'v'.repeat(32), version: '1.0.0' }, cloud: { ...((cloudRow as Record<string, unknown>).cloud as Record<string, unknown>), current_version_id: 'e'.repeat(32) } }
+    const pages: number[] = []
+    const source = { page: async (page: number) => { pages.push(page); return { status_code: 200, data: { data: page === 1 ? [row('other')] : [mine], total: 101 } } } }
+    expect(await resolveCloudAppBySlug('board', source)).toEqual({
+      appId: 'd'.repeat(32), currentVersionId: 'e'.repeat(32), state: 'online', packageName: BOARD, packageVersion: '1.0.0', publisherUserId: 7, disabled: false
+    })
+    expect(pages).toEqual([1, 2])
+    expect(await resolveCloudAppBySlug('elsewhere', { page: async () => ({ status_code: 200, data: { data: [mine], total: 1 } }) })).toBeUndefined()
+    expect(await resolveCloudAppBySlug('board', { page: async () => ({ status_code: 200, data: { data: [row(BOARD, { source: 'enterprise', cloud: { slug: 'board' } })], total: 1 } }) })).toBeUndefined()
+    // A disabled or still-staged application is reported as such; the caller decides.
+    expect(await resolveCloudAppBySlug('board', { page: async () => ({ status_code: 200, data: { data: [{ ...mine, disabled: true, cloud: { ...mine.cloud, state: 'stopped', current_version_id: null } }], total: 1 } }) })).toMatchObject({ disabled: true, state: 'stopped', currentVersionId: null })
+    await expect(resolveCloudAppBySlug('board', { page: async () => ({ status_code: 500, data: null }) })).rejects.toMatchObject({ code: 'request_failed' })
   })
 
   it('resolves the slug by paging the employee list and refuses non-cloud or disabled workbenches', async () => {

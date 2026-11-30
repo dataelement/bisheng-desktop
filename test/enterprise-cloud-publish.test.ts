@@ -147,6 +147,7 @@ interface Platform {
   statusAnswer: () => unknown
   applyCalls: Array<{ path: string; cookie: string | null; body: unknown }>
   credentialRequests: Array<{ authorization: string | null; body: unknown }>
+  market: unknown[]
   pending: boolean
   applyStatusCode: number
   instanceStatus: string
@@ -158,7 +159,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], pending: false, applyStatusCode: 200, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, applyStatusCode: 200, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -171,6 +172,7 @@ async function connectedService() {
       platform.credentialRequests.push({ authorization: headers.get('authorization'), body: JSON.parse(init?.body as string) })
       return Response.json({ status_code: 200, data: { credential_id: 'c1', token: 'bs-dev-secret', expires_at: 'later', access_token: 'obo-token', capability_ref: 'dev:visits', env: { OPENAI_API_KEY: 'bs-dev-secret', BISHENG_PLATFORM_API_BASE: origin }, declaration: { models: ['Qwen'], knowledge: [] } } })
     }
+    if (url.pathname === '/api/v1/dsh/market/workbenches') return Response.json({ status_code: 200, status_message: 'SUCCESS', data: { data: platform.market, total: platform.market.length } })
     if (url.pathname === '/api/v1/dsh/apps/deploy') {
       const form = init?.body as FormData
       const fields: Record<string, string> = {}
@@ -220,6 +222,30 @@ describe('cloud workbench publishing through the enterprise service', () => {
     // A second publish of the same project updates the known app with the last known version as base.
     await call({ action: 'publish', path: root })
     expect(platform.deploys[1]!.fields).toEqual({ app_id: ids.app, base_version_id: ids.version })
+  })
+
+  it('submits a project without a local record as an update of the employee\'s own application, never of a colleague\'s', async () => {
+    const { platform, call, service } = await connectedService()
+    const me = service.snapshot().user?.id
+    const cloudRow = (publisher: unknown) => ({ id: 'w1', package_name: '@acme/customer-visits', display_name: '客户回访台账', source: 'cloud', disabled: false, publisher_user_id: publisher,
+      current_version: { id: 'm'.repeat(32), version: '1.0.0' }, cloud: { app_id: 'f'.repeat(32), slug: 'customer-visits', state: 'online', current_version_id: 'e'.repeat(32) } })
+    platform.market = [cloudRow(me)]
+    const root = await project()
+    expect(await call({ action: 'inspect', path: root })).toMatchObject({ existing: { appId: 'f'.repeat(32), currentVersionId: 'e'.repeat(32), packageVersion: '1.0.0', mine: true } })
+    await call({ action: 'publish', path: root })
+    expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32), base_version_id: 'e'.repeat(32) })
+    // Once recorded, the project's own record wins over the catalog.
+    expect(await call({ action: 'inspect', path: root })).toMatchObject({ existing: null })
+    // A colleague's application under the same slug: reported, but never addressed.
+    platform.market = [cloudRow('someone-else')]
+    const other = await project()
+    expect(await call({ action: 'inspect', path: other })).toMatchObject({ existing: { appId: 'f'.repeat(32), mine: false } })
+    await call({ action: 'publish', path: other })
+    expect(platform.deploys.at(-1)!.fields).toEqual({})
+    // No catalog at all: still publishes, as a new application.
+    platform.market = []
+    const third = await project()
+    expect(await call({ action: 'inspect', path: third })).toMatchObject({ existing: null })
   })
 
   it('turns the missing-permission refusal into need_permission and other refusals into failed, both recorded', async () => {

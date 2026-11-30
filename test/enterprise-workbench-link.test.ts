@@ -12,7 +12,7 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 const parent = { isDestroyed: () => false } as BrowserWindow
 const summary = { server: 'https://bisheng.example.com', project: { manifest: { name: '客户回访台账', slug: 'customer-visits' }, packageName: '@acme/customer-visits', packageVersion: '0.1.0', serviceFiles: 3, serviceBytes: 2048 } }
 
-function fixture({ connected = true, context = { runtimeEnabled: true, cloudAllowed: true, canApply: false }, answer = 1, publish = { state: 'waiting_approval', approvers: ['王五'] } } = {}) {
+function fixture({ connected = true, context = { runtimeEnabled: true, cloudAllowed: true, canApply: false }, answer = 1, publish = { state: 'waiting_approval', approvers: ['王五'] }, inspect = summary as Record<string, unknown> } = {}) {
   const boxes: Array<Record<string, unknown>> = []
   const dialog = { showMessageBox: vi.fn(async (_window: BrowserWindow, options: MessageBoxOptions) => { boxes.push(options as unknown as Record<string, unknown>); return { response: options.type === 'question' ? answer : 0, checkboxChecked: false } }) }
   const calls: Array<Record<string, unknown>> = []
@@ -21,7 +21,7 @@ function fixture({ connected = true, context = { runtimeEnabled: true, cloudAllo
     cloudPublish: vi.fn(async (input: unknown) => {
       const body = input as Record<string, unknown>
       calls.push(body)
-      if (body.action === 'inspect') { if (body.path === '/not-a-project') throw new CloudPublishError('bisheng-app.yaml must declare kind: workbench.', 'not_workbench'); return summary }
+      if (body.action === 'inspect') { if (body.path === '/not-a-project') throw new CloudPublishError('bisheng-app.yaml must declare kind: workbench.', 'not_workbench'); return inspect }
       if (body.action === 'publish') return publish
       if (body.action === 'status') return { state: 'waiting_approval', stage: 'approval_created', approvers: ['王五'], updatedAt: '2026-11-27T00:00:00Z', action: 'publish' }
       if (body.action === 'apply') return { state: 'pending', approvers: ['王五'] }
@@ -35,6 +35,19 @@ function fixture({ connected = true, context = { runtimeEnabled: true, cloudAllo
 async function project() { const root = await mkdtemp(join(tmpdir(), 'wb-link-')); roots.push(root); await mkdir(join(root, 'workbench')); await writeFile(join(root, 'bisheng-app.yaml'), 'kind: workbench\n'); return root }
 
 describe('bisheng://workbench links', () => {
+  it('tells the employee when the publish updates their own application or collides with a colleague\'s slug (F009)', async () => {
+    const root = await project()
+    const own = fixture({ inspect: { ...summary, existing: { appId: 'a'.repeat(32), mine: true, packageVersion: '1.0.0' } } })
+    await handleWorkbenchLink({ url: 'bisheng://workbench/publish?path=x', action: 'publish', path: root }, { desktop: own.desktop, parent, chinese: true, dialog: own.dialog })
+    expect(String(own.boxes[0]!.detail)).toContain('更新：企业里已有这个工作台（线上 v1.0.0），这次作为新版本提交')
+    const taken = fixture({ inspect: { ...summary, existing: { appId: 'a'.repeat(32), mine: false } } })
+    await handleWorkbenchLink({ url: 'bisheng://workbench/publish?path=x', action: 'publish', path: root }, { desktop: taken.desktop, parent, chinese: false, dialog: taken.dialog })
+    expect(String(taken.boxes[0]!.detail)).toContain("Note: the slug customer-visits belongs to a colleague's workbench; the platform will refuse")
+    const fresh = fixture()
+    await handleWorkbenchLink({ url: 'bisheng://workbench/publish?path=x', action: 'publish', path: root }, { desktop: fresh.desktop, parent, chinese: true, dialog: fresh.dialog })
+    expect(String(fresh.boxes[0]!.detail)).not.toContain('更新：')
+  })
+
   it('publishes only after the native question is confirmed, with facts read by the main process', async () => {
     const root = await project()
     const { dialog, desktop, boxes, calls } = fixture()
