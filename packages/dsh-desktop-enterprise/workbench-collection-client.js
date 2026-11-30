@@ -218,9 +218,9 @@ export function mountCollections(React, ctx, service) {
 export function registerCollectionTabs(service, t, render, publicMarket = true, labels = {}) {
   const disposers = []
   try {
-    disposers.push(service.registerMarketCollection({ id: 'enterprise', label: t('enterprise'), order: -20, controls: false, search: true, render: ({ search } = {}) => render({ search: service.collectionSearch ? search : undefined }) }))
+    disposers.push(service.registerMarketCollection({ id: 'enterprise', label: t('enterprise'), renderLabel: () => t('enterprise'), order: -20, controls: false, search: true, render: ({ search } = {}) => render({ search: service.collectionSearch ? search : undefined }) }))
     if (typeof service.getMarketTabs === 'function') {
-      disposers.push(service.registerMarketCollection({ id: 'market', replace: true, label: t('market'), order: 0, visible: publicMarket }))
+      disposers.push(service.registerMarketCollection({ id: 'market', replace: true, label: t('market'), renderLabel: () => t('market'), order: 0, visible: publicMarket }))
       disposers.push(service.registerMarketCollection({ id: 'favorites', replace: true, label: t('allFavorites'), renderLabel: labels.favorites, order: 10, controls: false, search: true, render: ({ search } = {}) => render({ kind: 'all', favoritesOnly: true, publicMarket, search: service.collectionSearch ? search : undefined }) }))
       disposers.push(service.registerMarketCollection({ id: 'mine', replace: true, label: t('installed'), renderLabel: labels.mine, order: 20, render: ({ renderDefault, search }) => render({ kind: 'enterprise', installedOnly: true, defaultContent: renderDefault(), search: service.collectionSearch ? search : undefined }) }))
     } else {
