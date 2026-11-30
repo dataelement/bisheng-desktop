@@ -40,7 +40,7 @@ const COPY = {
     publishDetail: (facts: string[]) => facts.join('\n'),
     applyQuestion: '申请「插件和工作台 → 使用云端服务」权限？',
     applyDetail: '通过后你可以发布带云端能力的工作台。审批人由企业的审批流程指定。',
-    facts: { type: '类型：云端工作台（工作台包 + 云端服务）', pkg: (name: string, version: string) => `工作台包：${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `云端服务：${files} 个文件，${size}`, server: (base: string) => `发布到：${base}`, approvers: '审批人：由企业的审批流程指定，提交后可查', visibility: '谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事', identity: '以谁的身份：当前登录的企业账号' },
+    facts: { type: '类型：云端工作台（工作台包 + 云端服务）', pkg: (name: string, version: string) => `工作台包：${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `云端服务：${files} 个文件，${size}`, server: (base: string) => `发布到：${base}`, update: (version: string) => `更新：企业里已有这个工作台${version ? `（线上 v${version}）` : ''}，这次作为新版本提交`, conflict: (slug: string) => `注意：标识 ${slug} 已被同事的工作台占用，平台会拒绝`, approvers: '审批人：由企业的审批流程指定，提交后可查', visibility: '谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事', identity: '以谁的身份：当前登录的企业账号' },
     result: {
       started: () => '本机云端服务已启动。',
       installed: () => '开发版已装到本机。',
@@ -82,7 +82,7 @@ const COPY = {
     publishDetail: (facts: string[]) => facts.join('\n'),
     applyQuestion: 'Apply for “Plugins and workbenches → Use cloud service”?',
     applyDetail: 'Once approved you can publish cloud-capable workbenches. The approvers are set by the enterprise approval flow.',
-    facts: { type: 'Type: cloud workbench (workbench package + cloud service)', pkg: (name: string, version: string) => `Workbench package: ${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `Cloud service: ${files} files, ${size}`, server: (base: string) => `Publish to: ${base}`, approvers: 'Approvers: set by the enterprise approval flow, visible after submission', visibility: 'Who sees it: only you at first; as owner you can authorize colleagues in the admin console', identity: 'As: the signed-in enterprise account' },
+    facts: { type: 'Type: cloud workbench (workbench package + cloud service)', pkg: (name: string, version: string) => `Workbench package: ${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `Cloud service: ${files} files, ${size}`, server: (base: string) => `Publish to: ${base}`, update: (version: string) => `Update: the enterprise already has this workbench${version ? ` (online v${version})` : ''}; this is submitted as a new version`, conflict: (slug: string) => `Note: the slug ${slug} belongs to a colleague's workbench; the platform will refuse`, approvers: 'Approvers: set by the enterprise approval flow, visible after submission', visibility: 'Who sees it: only you at first; as owner you can authorize colleagues in the admin console', identity: 'As: the signed-in enterprise account' },
     result: {
       started: () => 'The local cloud service is running.',
       installed: () => 'The development version is installed locally.',
@@ -119,6 +119,14 @@ function sizeText(bytes: number): string {
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+/** The line about an application that already exists under the project's slug (F009). */
+function existingFact(existing: unknown, slug: string, facts: { update: (version: string) => string; conflict: (slug: string) => string }): string[] {
+  if (!existing || typeof existing !== 'object') return []
+  const record = existing as Record<string, unknown>
+  if (record.mine === true) return [facts.update(typeof record.packageVersion === 'string' ? record.packageVersion : '')]
+  return [facts.conflict(slug)]
 }
 
 export function describeResult(result: Record<string, unknown>, chinese: boolean): string {
@@ -220,6 +228,7 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
       copy.facts.type,
       copy.facts.pkg(typeof project.packageName === 'string' ? project.packageName : '—', typeof project.packageVersion === 'string' ? project.packageVersion : ''),
       copy.facts.service(Number(project.serviceFiles ?? 0), sizeText(Number(project.serviceBytes ?? 0))),
+      ...existingFact(summary.existing, String(manifest.slug ?? ''), copy.facts),
       copy.facts.server(server), copy.facts.approvers, copy.facts.visibility, copy.facts.identity
     ]
     const answer = await dialog.showMessageBox(deps.parent, {

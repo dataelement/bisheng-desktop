@@ -1,6 +1,9 @@
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyWorkbenchCloud, bundleForEntry, callerEntry, forgetDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
+import { applyWorkbenchCloud, bundleForEntry, callerEntry, configureDevPackageStore, devPackagesSettled, forgetDevPackage, isDevPackage, registerDevPackage, resetDevPackageStore } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createWorkbenchCloudTransport, EnterpriseAuthError } from '../packages/dsh-desktop-enterprise/enterprise-auth.js'
 
 const cleanup = []
@@ -108,5 +111,27 @@ describe('workbenchCloud SDK', () => {
     const failure = await transport.request({ packageName: BOARD, connectionKey: KEY }, '/api/visits').catch(error => error)
     expect(failure).toBeInstanceOf(EnterpriseAuthError)
     expect(failure).toMatchObject({ errorCode: 'workbench_unbound', status: 404 })
+  })
+})
+
+describe('development package memory', () => {
+  it('remembers trial packages in a file and reloads them after a restart', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dev-packages-'))
+    cleanup.push(() => rm(root, { recursive: true, force: true }))
+    const file = join(root, 'nested', 'dev-packages.json')
+    resetDevPackageStore()
+    try {
+      expect(await configureDevPackageStore(file)).toEqual([])                       // no file yet
+      registerDevPackage('local-thing'); registerDevPackage('local-thing'); registerDevPackage('@acme/other')
+      await devPackagesSettled()
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(['local-thing', '@acme/other'])
+      resetDevPackageStore()
+      expect(isDevPackage('local-thing')).toBe(false)
+      expect((await configureDevPackageStore(file)).sort()).toEqual(['@acme/other', 'local-thing'])  // the restart
+      expect(isDevPackage('local-thing')).toBe(true)
+      forgetDevPackage('local-thing'); forgetDevPackage('@acme/other')
+      await devPackagesSettled()
+      await expect(readFile(file, 'utf8')).rejects.toThrow()                            // empty set → no file
+    } finally { resetDevPackageStore() }
   })
 })

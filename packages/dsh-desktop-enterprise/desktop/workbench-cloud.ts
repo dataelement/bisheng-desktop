@@ -85,6 +85,45 @@ export async function resolveWorkbenchSlug(packageName: string, source: Workbenc
   return undefined
 }
 
+export interface OwnCloudApp { appId: string; currentVersionId: string | null; state: string | null; packageName: string | null; packageVersion: string | null; publisherUserId: number | string | null; disabled: boolean }
+
+/**
+ * The cloud workbench already published under this slug, if any (F009): a project without a
+ * local publish record — a fresh checkout, a copy made by the Agent — must still be submitted as
+ * an update of the employee's own application, because the platform treats a second application
+ * with the same slug as a conflict (16103).
+ */
+export async function resolveCloudAppBySlug(slug: string, source: WorkbenchCloudSlugSource): Promise<OwnCloudApp | undefined> {
+  const size = 100
+  let total = Number.POSITIVE_INFINITY
+  for (let page = 1; (page - 1) * size < total && page <= 50; page++) {
+    const result = await source.page(page, size)
+    const data = unwrap(result)
+    const rows = Array.isArray(data.data) ? data.data : []
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
+      const item = row as Record<string, unknown>
+      const cloud = item.cloud
+      if (item.source !== 'cloud' || !cloud || typeof cloud !== 'object') continue
+      const record = cloud as Record<string, unknown>
+      if (record.slug !== slug || typeof record.app_id !== 'string' || !record.app_id) continue
+      const version = item.current_version && typeof item.current_version === 'object' ? item.current_version as Record<string, unknown> : {}
+      return {
+        appId: record.app_id,
+        currentVersionId: typeof record.current_version_id === 'string' ? record.current_version_id : null,
+        state: typeof record.state === 'string' ? record.state : null,
+        packageName: typeof item.package_name === 'string' ? item.package_name : null,
+        packageVersion: typeof version.version === 'string' ? version.version : null,
+        publisherUserId: (typeof item.publisher_user_id === 'number' && Number.isSafeInteger(item.publisher_user_id)) || (typeof item.publisher_user_id === 'string' && item.publisher_user_id.length > 0) ? item.publisher_user_id : null,
+        disabled: item.disabled === true
+      }
+    }
+    total = typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : rows.length < size ? 0 : total
+    if (!rows.length) break
+  }
+  return undefined
+}
+
 function unwrap(result: unknown): Record<string, unknown> {
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new EnterpriseAuthError('request_failed', 502)
   const body = result as Record<string, unknown>
