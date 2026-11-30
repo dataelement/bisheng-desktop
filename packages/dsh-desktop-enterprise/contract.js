@@ -135,7 +135,7 @@ export function parseAuthorization(value, base) {
   const authId = requiredString(value.auth_id, 'authorization id', 256)
   const authorizeUrl = new URL(requiredString(value.authorize_url, 'authorization URL', 4096))
   if (authorizeUrl.origin !== base || authorizeUrl.pathname !== '/desktop-login') {
-    throw new Error('BiSheng authorization URL left the confirmed platform origin.')
+    throw new Error(`BiSheng authorization URL left the confirmed platform origin: the server's login page is at ${authorizeUrl.origin}, you entered ${base}. Use the address the platform is published under.`)
   }
   if (authorizeUrl.searchParams.get('auth_id') !== authId) {
     throw new Error('BiSheng authorization URL does not match its authorization id.')
