@@ -1202,7 +1202,10 @@ export class EnterpriseService {
     // F009: a project without a local publish record may still be the employee's own, already
     // published cloud workbench (a fresh checkout, a copy made by the Agent); the platform refuses a
     // second application under the same slug, so publishing must address the existing one.
-    const existing = (action === 'inspect' || action === 'publish') && !previousRecord?.appId && typeof project.manifest.slug === 'string'
+    // Also consulted when the record names the application but not the deployment the online
+    // version came from (a failed attempt leaves it that way): the base version then comes from the catalog.
+    const existing = (action === 'inspect' || action === 'publish') && typeof project.manifest.slug === 'string'
+      && (!previousRecord?.appId || !validDeploymentIdentity(previousRecord.deploymentId))
       ? await this.findCloudAppBySlug(epoch, connectionKey, project.manifest.slug, signal ?? new AbortController().signal)
       : undefined
     if (action === 'inspect') return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null }
@@ -1307,20 +1310,25 @@ export class EnterpriseService {
       const form = new FormData()
       form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
-      if (!previous?.appId && existing?.mine && validDeploymentIdentity(existing.appId)) {
+      if (previous?.appId && validDeploymentIdentity(previous.appId)) {
+        form.set('app_id', previous.appId)
+        // The server requires the version the employee saw as the base: the last known
+        // deployment tells it; failing that (a failed attempt recorded no deployment), the
+        // catalog's current version of the same application does.
+        let baseVersion: string | undefined
+        if (validDeploymentIdentity(previous.deploymentId)) {
+          try {
+            const { data } = await readStatus(previous.appId, previous.deploymentId)
+            if (typeof data.version_id === 'string') baseVersion = data.version_id
+          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        }
+        if (!baseVersion && existing?.appId === previous.appId && existing.currentVersionId) baseVersion = existing.currentVersionId
+        if (baseVersion) form.set('base_version_id', baseVersion)
+      } else if (existing?.mine && validDeploymentIdentity(existing.appId)) {
         // The employee's own application: a new version of it. A draft whose first attempt
         // failed has no online version yet, and the platform expects no base in that case.
         form.set('app_id', existing.appId)
         if (existing.currentVersionId) form.set('base_version_id', existing.currentVersionId)
-      } else if (previous?.appId && validDeploymentIdentity(previous.appId)) {
-        form.set('app_id', previous.appId)
-        // The server requires the version the employee saw as the base; the last known deployment tells it.
-        if (validDeploymentIdentity(previous.deploymentId)) {
-          try {
-            const { data } = await readStatus(previous.appId, previous.deploymentId)
-            if (typeof data.version_id === 'string') form.set('base_version_id', data.version_id)
-          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
-        }
       }
       const accessToken = await this.ensureAccess(epoch)
       assertCurrent()
