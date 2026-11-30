@@ -1359,6 +1359,13 @@ export class EnterpriseService {
           } catch (error) { if (platformError(error).code === 'session_changed') throw error }
         }
         if (!baseVersion && existing?.appId === previous.appId && existing.currentVersionId) baseVersion = existing.currentVersionId
+        if (!baseVersion) {
+          // Not in the catalog either (never registered, or registration failed): ask the platform directly.
+          try {
+            const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${previous.appId}`, { method: 'GET' }), 'Application')
+            if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
+          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        }
         if (baseVersion) form.set('base_version_id', baseVersion)
       } else if (existing?.mine && validDeploymentIdentity(existing.appId)) {
         // The employee's own application: a new version of it. A draft whose first attempt
