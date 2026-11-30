@@ -172,6 +172,7 @@ async function connectedService() {
       platform.credentialRequests.push({ authorization: headers.get('authorization'), body: JSON.parse(init?.body as string) })
       return Response.json({ status_code: 200, data: { credential_id: 'c1', token: 'bs-dev-secret', expires_at: 'later', access_token: 'obo-token', capability_ref: 'dev:visits', env: { OPENAI_API_KEY: 'bs-dev-secret', BISHENG_PLATFORM_API_BASE: origin }, declaration: { models: ['Qwen'], knowledge: [] } } })
     }
+    if (url.pathname === `/api/v1/dsh/apps/${'f'.repeat(32)}` && init?.method === 'GET') return Response.json({ status_code: 200, data: { app_id: 'f'.repeat(32), slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: 'g'.repeat(32), pending_version_id: null } })
     if (url.pathname === '/api/v1/dsh/market/workbenches') return Response.json({ status_code: 200, status_message: 'SUCCESS', data: { data: platform.market, total: platform.market.length } })
     if (url.pathname === '/api/v1/dsh/apps/deploy') {
       const form = init?.body as FormData
@@ -241,6 +242,12 @@ describe('cloud workbench publishing through the enterprise service', () => {
     await writePublishProgress(again, { action: 'publish', state: 'failed', stage: null, approvers: [], server: platform.origin, slug: 'customer-visits', packageVersion: '0.1.0', packageName: '@acme/customer-visits', appId: 'f'.repeat(32), application: null, rejectReason: null, failure: { code: '16102', message: 'x' }, updatedAt: 'then' })
     await call({ action: 'publish', path: again })
     expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32), base_version_id: 'e'.repeat(32) })
+    // Not in the catalog (registration failed or never happened): the platform's own answer is the base.
+    platform.market = []
+    const unlisted = await project()
+    await writePublishProgress(unlisted, { action: 'publish', state: 'failed', stage: null, approvers: [], server: platform.origin, slug: 'customer-visits', packageVersion: '0.1.0', packageName: '@acme/customer-visits', appId: 'f'.repeat(32), application: null, rejectReason: null, failure: { code: '16102', message: 'x' }, updatedAt: 'then' })
+    await call({ action: 'publish', path: unlisted })
+    expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32), base_version_id: 'g'.repeat(32) })
     platform.deployAnswer = () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: ids.app, deployment_id: ids.deployment, version_id: ids.version } } })
     // A draft whose first attempt failed (no online version): addressed by id, without a base.
     platform.market = [{ ...cloudRow(me), cloud: { app_id: 'f'.repeat(32), slug: 'customer-visits', state: 'draft', current_version_id: null } }]
