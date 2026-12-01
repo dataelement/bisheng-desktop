@@ -42,6 +42,38 @@ it('does not change mode when a required template is missing or selection is can
   expect(ctx.connection.rpc.call).toHaveBeenCalledTimes(1)
 })
 
+it('applies the welcome scroll offset in both Work hero structures only', async () => {
+  const { JSDOM } = await import('jsdom')
+  const { mountWelcomeCases } = await import('../packages/dsh-desktop-enterprise/welcome-cases-client.js')
+  const scrollport = id => `<div id="${id}" data-conversation-scroll><div data-composer-seat></div></div>`
+  const framedScrollport = id => `<div data-slot="conversation.hero.frame" style="display:contents">${scrollport(id)}</div>`
+  const dom = new JSDOM(`
+    <main class="dshWorkContent">
+      <section data-content-phase="hero">${scrollport('legacy')}</section>
+      <section data-content-phase="hero">${framedScrollport('framed')}</section>
+      <section data-content-phase="active">${framedScrollport('active')}</section>
+    </main>
+    <section data-content-phase="hero">${framedScrollport('outside-work')}</section>
+  `)
+  vi.stubGlobal('document', dom.window.document)
+  const ctx = fixture()
+  ctx.locale.register = () => () => {}
+  ctx.slots = { inject: (_seat, run) => run(), register: () => () => {} }
+  let dispose
+  try {
+    dispose = mountWelcomeCases({}, ctx, catalog)
+    const padding = id => dom.window.getComputedStyle(document.getElementById(id)).paddingBlockEnd
+    expect(padding('legacy')).toBe('96px')
+    expect(padding('framed')).toBe('96px')
+    expect(padding('active')).toBe('0')
+    expect(padding('outside-work')).toBe('0')
+  } finally {
+    dispose?.()
+    dom.window.close()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('mounts through the existing hero slot and preserves drafts edited during template loading', async () => {
   const { JSDOM } = await import('jsdom')
   const React = await import('react')

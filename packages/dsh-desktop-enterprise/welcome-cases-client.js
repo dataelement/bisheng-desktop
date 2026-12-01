@@ -325,7 +325,8 @@ export function mountWelcomeCases(React, ctx, catalog) {
 .bsw-quick-status{min-height:18px;padding-top:9px;font-size:11px;color:var(--dsw-alias-label-secondary)}.bsw-reference{margin-top:6px;padding-top:12px}.bsw-reference-toggle{border:0;background:transparent;padding:0;font:inherit;line-height:18px;font-size:11px;white-space:nowrap;color:var(--dsw-alias-label-secondary);cursor:pointer}.bsw-reference-toggle:hover{text-decoration:underline}
 
 /* Match Chat's welcome scrollport and keep the title reachable in short windows. */
-.dshWorkContent [data-content-phase=hero] > [data-conversation-scroll]:has(> [data-composer-seat]) {
+/* The hero frame slot still wraps the scrollport in the DOM with display:contents. */
+.dshWorkContent :is([data-content-phase=hero], [data-content-phase=hero] > [data-slot="conversation.hero.frame"]) > [data-conversation-scroll]:has(> [data-composer-seat]) {
   justify-content: safe center;
   padding-block-end: 96px;
 }

@@ -98,7 +98,7 @@ async function runElectron(executable, fixture, environment) {
   }
 }
 
-it.skipIf(!supported)('opens enterprise account settings through the real Electron UI and closes them with native Escape', async () => {
+it.skipIf(!supported)('opens settings and the Repair Agent from the real Electron account menu', async () => {
   const executable = createRequire(import.meta.url)('electron')
   if (typeof executable !== 'string') throw new Error('Run this suite in ordinary Node with the native Electron dependency installed')
   const fixture = await realpath(await mkdtemp(join(tmpdir(), 'dsh-enterprise-ui-')))
@@ -158,7 +158,8 @@ it.skipIf(!supported)('opens enterprise account settings through the real Electr
     const proof = JSON.parse(marker.slice(SUCCESS.length))
     expect(proof).toEqual({
       signedOut: true, bridge: true, securePreferences: true, hostEndpoint: 200, accountConnected: false,
-      accountPhase: 'idle', desktopVersion: version, harnessVersion: expect.any(String), loginForm: true, workModeMounted: true, escapeClosed: true
+      accountPhase: 'idle', desktopVersion: version, harnessVersion: expect.any(String), loginForm: true, workModeMounted: true,
+      escapeClosed: true, repairEntries: 1, phoneEntries: 1, utilityButtonsMounted: false, repairDraftOpened: true
     })
     expect(proof.harnessVersion.length).toBeGreaterThan(0)
   } finally {
@@ -231,14 +232,19 @@ function electronFixture() {
           const trigger = launcher.querySelector('button[aria-haspopup="menu"]')
           if (!trigger || trigger.disabled) throw new Error('Account launcher is unavailable')
           trigger.click()
-          await waitFor('[role="menu"]')
-          const signIn = Array.from(document.querySelectorAll('[role="menu"] button')).find(button => /登录企业账号|^Sign in$/.test(button.innerText.trim()))
+          const menu = await waitFor('.dshAccountMenu[role="menu"]')
+          const buttons = Array.from(menu.querySelectorAll('button'))
+          const repairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim())).length
+          const phoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(button.innerText.trim())).length
+          const utilityButtonsMounted = Boolean(document.querySelector('[data-dsh-desktop-utilities]'))
+          const signIn = buttons.find(button => /登录企业账号|^Sign in$/.test(button.innerText.trim()))
           if (!signIn) throw new Error('Enterprise Sign in menu item missing')
           signIn.click()
           await waitFor('[data-shortcut-modal="settings"]')
           await waitFor('.dshEnterprise input[placeholder="https://bisheng.example.com"]')
           return { signedOut: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,
-            desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm: true, workModeMounted: true }
+            desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm: true, workModeMounted: true,
+            repairEntries, phoneEntries, utilityButtonsMounted }
         }.toString() + ')()')
         await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         window.webContents.focus()
@@ -254,7 +260,31 @@ function electronFixture() {
             observer.observe(document.documentElement, { childList: true, subtree: true })
           })
         }.toString() + ')()')
-        finish(null, { ...result, securePreferences: true, escapeClosed: true })
+        const repairPageLoaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve))
+        await window.webContents.executeJavaScript('(' + async function () {
+          const trigger = document.querySelector('[data-dsh-account-launcher] button[aria-haspopup="menu"]')
+          if (!trigger || trigger.disabled) throw new Error('Account launcher is unavailable after closing settings')
+          trigger.click()
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const menu = document.querySelector('.dshAccountMenu[role="menu"]')
+          const repair = Array.from(menu?.querySelectorAll('button') ?? []).find(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim()))
+          if (!repair || repair.disabled) throw new Error('Repair Agent menu item is unavailable')
+          repair.click()
+        }.toString() + ')()')
+        await repairPageLoaded
+        await window.webContents.executeJavaScript('(' + async function () {
+          const hasRepairDraft = () => Array.from(document.querySelectorAll('#dsh-panel-work [contenteditable="true"]')).some(editor =>
+            /请协助排查使用中的问题|Help diagnose a problem during use/.test(editor.textContent))
+          if (hasRepairDraft()) return
+          await new Promise((resolve, reject) => {
+            const observer = new MutationObserver(() => {
+              if (hasRepairDraft()) { observer.disconnect(); clearTimeout(timer); resolve() }
+            })
+            const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Repair Agent draft did not appear in the work composer')) }, 15_000)
+            observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true })
+          })
+        }.toString() + ')()')
+        finish(null, { ...result, securePreferences: true, escapeClosed: true, repairDraftOpened: true })
       } catch (error) { finish(error) }
     })
   })

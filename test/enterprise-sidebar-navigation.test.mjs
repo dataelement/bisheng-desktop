@@ -12,13 +12,15 @@ let root
 let host
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 afterEach(() => { if (root) act(() => root.unmount()); root = undefined; document.body.replaceChildren() })
-function mount({ panels = [], connected = true, wide = true, actualMenu } = {}) {
+function mount({ panels = [], connected = true, wide = true, primitives = {} } = {}) {
   const state = { mode: 'work', connected, epoch: 1, activePanelId: 'tools', navigation: { entries: [{ id: 'knowledge', label: 'Knowledge' }] } }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
-  const context = vm.createContext({ React, window, CustomEvent, NavigationIcon: () => null,
-    Menu: actualMenu || (({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
-      open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label))))) })
+  const context = vm.createContext({ React, window, CustomEvent,
+    IconPluginPinwheelOutlineRegular: undefined, IconClockOutlineRegular: undefined,
+    Menu: ({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
+      open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label)))),
+    ...primitives })
   vm.runInContext(source.slice(source.indexOf('const NAV_ICON_PATHS ='), source.indexOf('function PrimaryNavigation(')), context)
   vm.runInContext(source.slice(source.indexOf('function PrimaryNavigation('), source.indexOf('function installDesktopModes(')), context)
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -72,15 +74,23 @@ it('allows the account settings bridge to open the Plugins section', async () =>
   expect(openSettingsSection).toHaveBeenCalledWith('plugins')
 })
 
-it('renders More with the installed primitive Menu rather than a menu mock', async () => {
+it.each([false, true])('renders native icons in More (legacy Plugins panel: %s)', async hasPluginPanel => {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js', 'utf8')
-  const context = vm.createContext({ ...React, ...jsxRuntime, createPortal, window, document, navigator, Element, HTMLElement, Node, getComputedStyle, setTimeout, clearTimeout,
+  const context = vm.createContext({ ...React, ...jsxRuntime, createPortal, window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, getComputedStyle, setTimeout, clearTimeout,
     clsx: (...args) => args.filter(Boolean).join(' ') })
   for (const match of primitives.matchAll(/import (css[\w$]*) from/g)) context[match[1]] = new Proxy({}, { get: (_, key) => String(key) })
-  vm.runInContext(shippedFixture(primitives).declarations('Menu'), context)
-  mount({ connected: false, actualMenu: context.Menu })
-  expect(host.querySelector('[data-action="more"]')).not.toBeNull()
+  vm.runInContext(shippedFixture(primitives).declarations('Menu', 'IconPluginPinwheelOutlineRegular', 'IconClockOutlineRegular'), context)
+  const panels = [{ id: 'schedules', label: 'Schedules' }]
+  if (hasPluginPanel) panels.unshift({ id: 'plugins', label: 'plugins' })
+  const nativePrimitives = vm.runInContext('({ Menu, IconPluginPinwheelOutlineRegular, IconClockOutlineRegular })', context)
+  const { open } = mount({ connected: false, panels, primitives: nativePrimitives })
+  open()
+  const rows = [...document.querySelectorAll('.dshNavigationMenuList [role="menuitem"]')]
+  expect(rows.map(row => row.textContent)).toEqual(['plugins', 'Schedules'])
+  expect(rows.map(row => row.querySelector('svg[data-icon] use')?.getAttribute('href'))).toEqual([
+    '#dsw-icon-plugin-pinwheel-outline-regular', '#dsw-icon-clock-outline-regular'
+  ])
 })
 
 it('places the legacy More launcher in the rc.5 navigation grid seat rather than the gutter', async () => {

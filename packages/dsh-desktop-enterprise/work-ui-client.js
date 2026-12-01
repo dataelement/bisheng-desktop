@@ -1,8 +1,9 @@
 /** Enterprise Chat/Work composition migrated from V1.3.1; public desktop UI remains upstream-owned. */
 export function createWorkUi(React, primitives = {}) {
   const { Menu, MenuItemButton, Modal, Button, HoverCard, StateDot, relativeTime, ReferenceIconRegular,
-    IconChevronRightOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
-    IconNewChatOutlineRegular, IconPlusOutlineRegular, IconTrashOutlineRegular, IconTriangleRightFillRegular } = primitives
+    IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
+    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconTrashOutlineRegular,
+    IconTriangleRightFillRegular } = primitives
     // Paths are copied from build/bisheng-logo-mark.svg. Keeping the browser
     // occupant self-contained makes it replayable when Harness loads plugins
     // from an installed Profile rather than the repository.
@@ -2003,6 +2004,16 @@ function NavigationIcon({ id, size = 16 }) {
         React.createElement('path', { d: NAV_ICON_PATHS[id === 'capabilities' ? 'skills' : id] || NAV_ICON_PATHS.apps }))
     }
 
+const NATIVE_PANEL_ICONS = new Map([
+      ['plugins', IconPluginPinwheelOutlineRegular],
+      ['schedules', IconClockOutlineRegular]
+    ])
+
+function PanelNavigationIcon({ id }) {
+      const Icon = NATIVE_PANEL_ICONS.get(id)
+      return Icon ? React.createElement(Icon, { size: 16 }) : React.createElement(NavigationIcon, { id })
+    }
+
 function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPanel, navigation, t }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
       const [menuOpen, setMenuOpen] = React.useState(false)
@@ -2020,12 +2031,10 @@ function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPa
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
       const hasPluginPanel = panels.some(panel => panel.id === 'plugins')
-      // Panel icons belong to a host factory slot; the legacy callback cannot render
-      // them from this entry's child scope. Keep menu-owned icons independent.
       const items = [
         ...entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) })),
-        ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(NavigationIcon, { id: 'apps' }) }] : []),
-        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(NavigationIcon, { id: panel.id }) }))
+        ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(PanelNavigationIcon, { id: 'plugins' }) }] : []),
+        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
       ]
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
         items.length > 0 && React.createElement(Menu, {
