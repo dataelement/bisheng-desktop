@@ -1,0 +1,83 @@
+# V1.4.0 客户端使用分析采集
+
+本实现对应 BiSheng 服务端 `features/v3.1.0-alpha2/001-client-usage-telemetry/` 的已确认 S1/D1 与 T021～T027。只修改企业插件、企业测试及本文档；不修改 Host、Electron 底座、公共插件或 patches。
+
+## 实际入口与凭证
+
+`packages/dsh-desktop-enterprise/index.js` 的 `apply()` 独立装配采集器，不依赖企业模型已配置或被选中。`usage-harness.js` 观察 Harness 0.2.2-rc.5 的公开事件，`usage-telemetry.js` 管理内存队列、契约校验及 Headless 传输。
+
+| 运行形态 | 实际路径 | 身份边界 |
+| --- | --- | --- |
+| Desktop | Host 企业插件 → 本地 broker `POST /v1/usage/events` → `EnterpriseService.reportUsageEvents()` → 服务端 | broker capability 仅授权本地调用；上游沿用主进程持有的原 Desktop bearer，前后校验 connectionKey/epoch |
+| Headless Web | Host 企业插件 → 原有 `ensureValidSessionAuth()` / `refreshWebSession()` → 服务端 | 沿用当前 enterprise-session 对应的 Desktop bearer，不兑换 Web bridge cookie |
+
+两端均发送 `POST /api/v1/dsh/telemetry/events`。body 只有 `{version:1,events:[...]}`，不传 user_id、tenant_id、正文、工具参数、审批问题或回答。归属由服务端实际 bearer principal 注入。服务端 `resp_200` 的 `data.accepted_count/ingest_status` 解包后才确认发送成功；`queued` 是普通服务端接收确认。
+
+只有 `/dsh/config` 广告 `usage_telemetry:{version:1}` 后才启用。缺失或不支持该字段的旧服务端保持关闭；既有合同版本 `0.5.0` 不变。Desktop 沿用既有元数据刷新，Headless 在建立连接时发现能力。采集器每 30 秒检查当前连接状态；运行中修改服务端能力应触发现有元数据刷新或重新登录。
+
+## 采集事实
+
+| 事件 | 来源 / 必要字段 | 用途 |
+| --- | --- | --- |
+| `dsh_user_submission` | fresh `agent/inbox/inserted`；submission_id、agent_session_id、accepted_at_ms，能确定时附 root_session_id | 仅统计 source.kind=user 且有新非空文本或附件的接受输入；优先 rpcId，否则 message.id，同 ID 去重。子任务内部 user-shaped 委派输入无 rpcId，不计轮或授予 owner 身份；人工 subagent Remote.prompt 有 rpcId 仍可计数。排队或取消不撤销已接受提交；空 retry、内部消息和纯问答不加轮数 |
+| `dsh_agent_span` | span_id、agent_session_id、span_type、observed_at_ms、boundary_kind；已闭合段有 started_at_ms/ended_at_ms | driver/model/tool/wait_user/retry_backoff 分路记录；turn/step/callId/seq 只作关联。不由客户端直接累加绝对或相对时长 |
+| `dsh_client_capture` | collector_instance_id、observed_at_ms、runtime=desktop/web | 每个采集实例每日的支持证据，不表示持续在线 |
+
+所有事件带 schema_version=1、capture_version=1。只有 origin=subagent 沿 parentSession 查主根；普通 fork 自成根。冷父会话只通过公开 sessionQuery 获取 header 并释放 lease，不读或重放完整日志。根无法确定时保留 root_unresolved，不猜根。
+
+公开 Session 事件建立 turn、model、tool、retry 区间；公开 pre-step 的 abort signal 截断取消。approval/request、user-questions/request 通过 Cordis prepend observer 及 next/finally 透明观察等待，保持原结果、错误和调用次数。等待带 callId 时只关联该工具，其他并行工具仍保留运行事实。缺 callId 用 wait_unresolved 标记。
+
+上海午夜为仍开放的区间发送已确认前缀 day_split，保留后段起点。挂起、午夜 timer 延迟超过 5 秒、时钟逆跳等产生 gap，不把未知尾段延长到当前时间。gap 只带观察点和已知起点，不带断言的 ended_at_ms。T+1 中间表据此归并主子执行并扣除等待/退避，再按根累加绝对时长、按成员跨根归并相对时长。
+
+## Host owner 与账号切换
+
+当前 Headless 企业插件只有一份 account/sessionAuth。`web-auth.js` 的 grant 是同一 Host 企业账户下的插件实例能力，不是每位访问者的企业凭证。公开协议中 owner 表示 Host 的本地拥有者；SessionController 对非 owner Remote 输入记录 source.principal。没有把这种 Remote principal 换成其 Desktop bearer 的现有接缝。
+
+因此只接受已在当前采集世代观察到的 owner 输入，或可追溯到已知 owner 根的执行。显式 foreign principal、未知执行和无法证明归属的 liveshare 不用 Host 账号代发，仅记录本地原因和数量。混合 owner/foreign 的 turn 可以确认 owner 提交；其执行归属不明时发送 metadata-only capture_gap，不能把缺失时长解释为精确零。同根后续明确 owner 的新 turn 可继续采集，保守标记 capture_gap；该共享根下归属不明的子执行仍不采集。不新增多用户凭证池。
+
+换账号、服务器、连接或认证世代时清 pending 和开放 operation，取消在途发送，旧根解析/发送完成不能进入新队列。旧 running turn、旧已接受但稍后才 claim 的消息通过有界内存世代和 ID 记录隔离；旧 turn 结束后，当前 owner 的新接受输入及明确 claim 可继续统计。不把账号间隔离记录落盘。
+
+## 有界发送与失败处理
+
+- 每个实例最多 256 条 / 512 KiB 内存；单批最多 32 条 / 256 KiB。
+- 1 秒 flush、5 秒超时、60 秒 TTL；网络/429/5xx 最多两次重试，复用原事件 ID。
+- 原凭证 401 仅通过既有鉴权路径刷新一次；第二次拒绝直接失败。身份/内容额外字段、过期连接等不重试。
+- 溢出、过期、认证变化、未知归属只汇总诊断计数；不阻塞模型、工具或回答流程。
+- 插件卸载清订阅、等待监听、timer、队列和 operation；不保存本地遥测文件。
+
+## 实际验证（2026-12-02）
+
+开发基线为 V1.4.0 `25173d401471f6e15e5b8cfe3d1d03d913a8ed24`，分支 `codex/v140-client-usage-telemetry`。依赖通过独立工作树完整 `npm ci` 安装，postinstall 的补丁、品牌与 Electron 步骤完成。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 新行为先红再绿 | 初始模块不存在、身份交错及子任务内部 user-shaped 输入断言均复现失败后完成实现；最终专项 20 Hook + 7 队列 + 6 Desktop 传输通过 |
+| 真公开 Hook | 真 Cordis、SessionStore、AgentLoop 与合成第三方 LlmAdapter 运行产生 submission/model/driver；不选企业模型，不访问真实模型服务 |
+| 真企业 apply / Headless owner | 临时 DSH_HOME、Vitest 进程内真实 index.apply + Cordis/AgentLoop，connection 路由注册器及上游 HTTP 是合成 fixture；原 Desktop bearer 发三类事件、runtime=web，卸载后新输入不再上报；未启动完整 Headless 子进程/浏览器 |
+| Desktop broker | 临时 vault 与真实随机回环 HTTP：授权/白名单/32 条/256 KiB、一次刷新、二次 401 拒绝、注销取消和迟到结果隔离通过 |
+| 类型与语法 | typecheck、三个变更 JS 的 node --check、git diff --check 通过；typecheck 本身不覆盖 JS 实现 |
+| Desktop build | npm run build 通过；darwin/arm64，未进行安装包/UI 验收 |
+| Web pack | 最终源码使用脚本要求的普通 Node 24.15.0；完整离线 Web 包与 launcher --version 预检通过；归档 SHA256 为 `7ea1aa93e8a2d0b0c92c31557d40e3fe5b35bfebf0b2ef2fff06480eed8dc5df`。一次重跑因 ENOSPC 失败，清理本任务生成的旧 staging 后重试成功，失败日志保留 |
+| 完整 npm test 首轮 | Node24.15.0，515 文件：508 通过 / 4 跳过 / 3 失败；5245 用例：5231 通过 / 11 跳过 / 3 失败。系统 Python3.9 缺 contextlib.chdir、缺 upstream/V0.14.1 ref，以及未改动的原生截图路径 UnknownVizError |
+| 验证环境修正 | Python3.12.14 下 signed-test-build 的 4 项通过；CAS 新增指向 CI approved SHA 的远端跟踪 ref，不移动任何现有引用/分支/HEAD；第二轮完整结果为 515 文件：510 通过 / 4 跳过 / 1 失败；5245 用例：5233 通过 / 11 跳过 / 1 失败，仅原生截图路径 UnknownVizError |
+| 最终源码复验 | 子任务内部来源及其账号交错修正后 typecheck、build、web pack 已通过。最终完整回归：515 文件，510 通过 / 4 跳过 / 1 失败；5248 用例，5236 通过 / 11 跳过 / 1 失败，仅原生截图路径 UnknownVizError。清理 staging 后分发目录仍可导入 enterprise.apply，五个采集相关实现/声明逐一与最终源码字节一致 |
+| 原生截图失败复现 | 相关测试、work-ui-client.js helper 和 package-lock.json 相对 25173d40 无差异，完整 npm ci 后独立运行仍为 WebContentsView.capturePage UnknownVizError / Native screenshot backing missing；属于未改动路径独立复现的环境失败，未声称在干净基线跑过全量 |
+| 下游边界 | 按 ops/ci/upstream-baseline.json 的 `64c72122a08bf0b2392c62f47a80aadb8b30226f` 运行，唯一失败为 V1.4.0 既有删除 `.tmp-work/create_holiday_notice.py`；不恢复该脚本、不改门禁，本次增量另查白名单 |
+
+本次只完成本地实现和验证。Windows、真实 Electron 用户发送/审批 UI、正式安装产物、生产后端及真实模型网络尚未验收；合成适配器与本地回环验证不能替代这些验收。
+
+## T021～T027 L1 回执
+
+依据服务端 task-review 七项清单执行；本仓库为独立 Node 企业插件，后端分层/ORM/数据库及两套 SPA 专属条款不适用。前置任务 T006/T020 的 DTO、HTTP 和能力已由服务端 Owner 实现；总 tasks 勾选及 design 汇总由主 Owner 维护。
+
+| 任务 | 1 架构分层 | 2 命名 | 3 序列化 | 4 数据库 | 5 前端约定 | 6 信息泄漏 | 7 设计同步 | 证据 / 元数据 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T021 企业采集器测试 | N/A | PASS | N/A | N/A | N/A | PASS | N/A | 两个声明的企业测试文件；合成 fixture、AC 标注；缺模块/交错红测后绿；无范围越界 |
+| T022 公开运行适配 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | usage-harness.js + .d.ts；公开 rc.5 hook、透明 next、根/午夜/gap/归属；配对 T021 已通过，D1 §4.3/§5/修订历史已同步内部委派与 owner 边界 |
+| T023 内存批次 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | usage-telemetry.js + .d.ts；协商、capture、界限/TTL/重试/世代；配对 T021 已通过，符合 D1 §4.4 |
+| T024 传输 DTO | N/A | PASS | N/A | N/A | N/A | PASS | PASS | contract.js + .d.ts；严格 allowlist 与可选能力、旧版本字段保留；与 Python DTO 对齐 |
+| T025 凭证测试 | N/A | PASS | N/A | N/A | N/A | PASS | N/A | enterprise-usage-transport.test.ts；AC 标注；真实 broker 回环与临时 vault、合成上游 |
+| T026 Desktop 上报 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | credential-broker.ts + enterprise-service.ts；原 bearer、世代、取消/5s/401；配对 T025 已通过，符合 D1 §4.4 |
+| T027 双运行装配 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | index.js + .d.ts；独立于企业模型装配；真 apply/owner/卸载已验，D1 §4.3/§5/修订历史已同步单 Host 企业账户边界 |
+
+文件范围均在任务声明和企业文档白名单内；未改底座。T021～T027 L1 均 PASS，配对测试及实现依赖有运行证据；总 tasks 勾选由主 Owner 维护。完整回归仍有上述未改动原生路径的环境失败，全分支边界也有既有失败，不能称所有门禁通过。环境验收及特性级审查由主 Owner 合并上述证据。

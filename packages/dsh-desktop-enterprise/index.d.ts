@@ -3,6 +3,7 @@ import type { EnterpriseAuth } from './enterprise-auth.js'
 import type { AuditContextField } from './contract.js'
 export { EnterpriseAuthError } from './enterprise-auth.js'
 export type { EnterpriseAuth, EnterpriseAppClient, EnterpriseAuthState, EnterpriseAuthRequestInit, EnterpriseAuthErrorCode } from './enterprise-auth.js'
+export type { UsageEvent, UsageEventBatch, UsageAccepted } from './usage-telemetry.js'
 
 export interface EnterpriseAuditCapability {
   fields: AuditContextField[]
