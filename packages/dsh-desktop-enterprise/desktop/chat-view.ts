@@ -27,6 +27,7 @@ const LANDING_CASE_PREPARE_TIMEOUT_MS = 70
 const LANDING_TEXT_MOTION_TIMEOUT_MS = 155
 const INITIAL_BACKOFF_MS = [2_000, 5_000, 10_000]
 const RENEWAL_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000]
+const PROFILE_FOCUS_FLOOR_MS = 1_000
 const PROFILE_WRITE_METHODS = new Map([
   ['/api/v1/user/avatar', 'POST'],
   ['/api/v1/user/profile/nickname', 'PATCH']
@@ -105,9 +106,13 @@ export class EnterpriseChatView {
   private projectsRequested = false
   // Projects have no server push; re-read when any Desktop window regains focus.
   private readonly refreshProjectsOnFocus = (): void => { this.projects?.refreshIfStale() }
+  private profileFocusAt = -Infinity
+  // The short floor only absorbs focus bursts, the same way refreshIfStale does for projects.
   private readonly refreshProfileOnFocus = (_event: Electron.Event, window: BrowserWindow): void => {
     const main = this.notificationWindow?.()
     if (main !== window || window.isDestroyed()) return
+    if (Date.now() - this.profileFocusAt < PROFILE_FOCUS_FLOOR_MS) return
+    this.profileFocusAt = Date.now()
     void this.enterprise.profileWindowFocused().catch(() => this.note('[enterprise-chat] foreground_profile_refresh_failed'))
   }
   private projectFocusBound = false
@@ -1164,6 +1169,8 @@ export class EnterpriseChatView {
 
   private clear(): void {
     this.connectionError = undefined
+    // A new account must not inherit the previous session's focus floor.
+    this.profileFocusAt = -Infinity
     if (this.projectFocusBound) { app.removeListener('browser-window-focus', this.refreshProjectsOnFocus); this.projectFocusBound = false }
     this.projects?.dispose()
     this.projects = undefined
