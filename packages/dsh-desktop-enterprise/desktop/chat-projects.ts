@@ -1,7 +1,7 @@
 import {
   parseProjectAction, parseProjectConversationRows, parseProjectPage, parseProjectResult,
-  parseProjectSnapshot, projectRecord,
-  projectUuid, type ChatProjectsState, type ProjectActionResult, type ProjectConversationPage
+  parseProjectSnapshot, projectRecord, projectUuid,
+  type ChatProjectsState, type ProjectActionResult, type ProjectConversationPage
 } from './shared/chat-projects'
 import { parseChatId } from './shared/enterprise-chat-view'
 
