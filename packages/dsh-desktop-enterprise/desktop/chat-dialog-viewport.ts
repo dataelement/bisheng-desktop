@@ -8,6 +8,7 @@ interface ContentBounds {
   background: string
   followNativeView?: boolean
   landingComposerWidth?: number
+  landingComposerCenter?: number
 }
 
 /** The app keeps its chat-region geometry while body portals use the full native window. */
@@ -35,6 +36,18 @@ export function chatDialogViewportScript(bounds: ContentBounds | undefined): str
     html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing :is(.dsh-chat-hero, .dsh-chat-welcome-hero, .chat-welcome-examples) {
       max-width: min(100%, var(--dsh-welcome-max-width));
     }
+    ${bounds.landingComposerCenter === undefined ? '' : `
+    /* Keep the shared center even when the native view leaves room for the resize handle. */
+    html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing {
+      overflow-x: hidden;
+    }
+    html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing > .dsh-chat-welcome-grid {
+      /* A narrow view may clip the layout's outer insets, while the card still fits. */
+      width: max(100%, var(--dsh-welcome-max-width));
+      position: relative;
+      left: calc(${bounds.landingComposerCenter}px - max(50%, var(--dsh-welcome-max-width) / 2));
+    }
+    `}
     `}
     /* A portal must not paint once in the content region before native expansion. */
     @media (max-width: ${bounds.windowWidth - 0.5}px), (max-height: ${bounds.windowHeight - 0.5}px) {

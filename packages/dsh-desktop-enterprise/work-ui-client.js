@@ -1327,7 +1327,7 @@ function createNativeSurfacePresenter(bridge, target) {
       }
       const releases = new Set()
       const releaseOverlays = () => { for (const release of releases) release(); releases.clear() }
-      const frameKey = value => JSON.stringify([value.bounds, value.settings, value.theme, value.locale, value.landingComposerWidth])
+      const frameKey = value => JSON.stringify([value.bounds, value.settings, value.theme, value.locale, value.landingComposerWidth, value.landingComposerCenter])
       const clearWarm = retained => {
         warmGeneration++; warmReady = undefined; warmPending = undefined; clearTimeout(warmTimer)
         if (warmImage && warmImage !== retained) { cancelPaint?.(); warmImage.remove() }
@@ -1511,13 +1511,23 @@ const hasSharedLanding = state => state.connected && state.phase === 'ready' && 
 
 const workLandingComposer = panel => panel?.querySelector('[data-content-phase="hero"] [data-composer-card]');
 
-const workLandingWidth = card => {
-      // During the morph the original slot is represented by a stable placeholder.
-      const placeholder = card?.previousElementSibling
-      const width = placeholder?.hasAttribute('data-dsh-landing-morph-placeholder')
-        ? parseFloat(placeholder.style.width) : card?.getBoundingClientRect().width
-      return Number.isFinite(width) && width > 0 && width <= 20000 ? width : undefined
-    };
+function workLandingHorizontalGeometry(card) {
+  // The placeholder stays at the Work endpoint while the card itself animates.
+  const placeholder = card?.previousElementSibling
+  const anchor = placeholder?.hasAttribute('data-dsh-landing-morph-placeholder') ? placeholder : card
+  const rect = anchor?.getBoundingClientRect()
+  if (!rect || !Number.isFinite(rect.width) || rect.width <= 0 || rect.width > 20000) return
+  const center = rect.x + rect.width / 2
+  return {
+    landingComposerWidth: rect.width,
+    ...(Number.isFinite(center) && center >= 0 && center <= 20000 ? { landingComposerCenter: center } : {})
+  }
+}
+
+function sameLandingHorizontalGeometry(left, right) {
+  return left?.landingComposerWidth === right?.landingComposerWidth &&
+    left?.landingComposerCenter === right?.landingComposerCenter
+}
 
 function afterWorkFirstFrame(callback) {
       let first, second, timeout, pending = true
@@ -1703,7 +1713,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const workPanel = React.useRef(null)
       const surfacePresenter = React.useRef(null)
       const presentSurface = React.useRef(null)
-      const presentedComposerWidth = React.useRef(undefined)
+      const presentedComposer = React.useRef(undefined)
       const revealMorph = React.useRef(null)
       const yieldedWorkMorph = React.useRef(null)
       const enterChatCases = React.useRef(false)
@@ -1794,7 +1804,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
         if (!bridge) return
         const appRoot = document.getElementById('root')
         const macModuleFrame = usesModuleFrame && document.documentElement.dataset.platform === 'darwin'
-        let observedLeading, observedComposer, observedSeat
+        let observedLeading, observedComposer, observedScrollport, observedSeat
         const presenter = surfacePresenter.current || (surfacePresenter.current = createNativeSurfacePresenter(bridge, value => value.settings
           ? document.querySelector(`[data-dsh-native-surface="${value.settings}"]`) : panel.current))
         const present = (landingHandoff) => {
@@ -1803,11 +1813,15 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
           const composer = workLanding ? workLandingComposer(workPanel.current) : undefined
           if (composer !== observedComposer) {
             if (observedComposer) resize.unobserve(observedComposer)
+            if (observedScrollport) resize.unobserve(observedScrollport)
             if (composer) resize.observe(composer)
             observedComposer = composer
+            // The scroll gutter can move a capped card without changing its width.
+            observedScrollport = composer?.closest('[data-conversation-scroll]')
+            if (observedScrollport) resize.observe(observedScrollport)
           }
-          const landingComposerWidth = workLandingWidth(composer)
-          presentedComposerWidth.current = landingComposerWidth
+          const composerGeometry = workLandingHorizontalGeometry(composer)
+          presentedComposer.current = composerGeometry
           // Native WebContentsView paints above DOM chrome regardless of z-index.
           // macOS moves the sidebar opener into this seat when the rail disappears.
           const leading = document.querySelector('[data-shell-leading]')
@@ -1859,7 +1873,7 @@ const occluded = overlays.intersects(bounds, surface)
 const revealChat = visible && !remote && !occluded && mode === 'chat' &&
   (chatHandoff && landingHandoff === true || !morph && enterChatCases.current)
 if (revealChat) enterChatCases.current = false
-return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), ...(palette ? { palette } : {}), ...(landingComposerWidth === undefined ? {} : { landingComposerWidth }), bounds, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }, occluded, () => overlays.defer(bounds, surface))
+return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), ...(palette ? { palette } : {}), ...composerGeometry, bounds, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }, occluded, () => overlays.defer(bounds, surface))
         }
         // The native view follows the host's modal interaction boundary.
         // Onboarding makes #root inert while its dialog lives in a body portal.
@@ -1868,7 +1882,8 @@ return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : 
 // About covers Chat and remote settings. The recovery page covers Chat only.
 interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         const resize = new ResizeObserver(entries => {
-          if (entries.some(({ target }) => target !== observedComposer) || workLandingWidth(observedComposer) !== presentedComposerWidth.current) present()
+          if (entries.some(({ target }) => target !== observedComposer && target !== observedScrollport) ||
+              !sameLandingHorizontalGeometry(workLandingHorizontalGeometry(observedComposer), presentedComposer.current)) present()
         })
         if (panel.current) resize.observe(panel.current)
         if (workPanel.current) resize.observe(workPanel.current)
@@ -1945,8 +1960,8 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (stillCurrent()) commit(canMorph() ? chat : undefined)
         }
         const measure = async () => {
-          const width = workLandingWidth(workLandingComposer(workPanel.current))
-          if (width !== presentedComposerWidth.current) await presentSurface.current?.()
+          const geometry = workLandingHorizontalGeometry(workLandingComposer(workPanel.current))
+          if (!sameLandingHorizontalGeometry(geometry, presentedComposer.current)) await presentSurface.current?.()
           if (stillCurrent()) return bridge.landingGeometry()
         }
         void measure().then(measured, () => measured())
@@ -2103,8 +2118,8 @@ function installDesktopModes(ctx) {
           .dshWorkContent [data-dsh-landing-morph-footer]{position:absolute;inset-inline:0;inset-block-end:0;z-index:1}
           .dshWorkContent [data-dsh-landing-morph-model]{position:relative;box-sizing:border-box;justify-content:flex-end}
           .dshWorkContent [data-dsh-landing-morph-model-label]{position:absolute;inset-inline:8px 24px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;pointer-events:none}
-          /* Match the borderless Chat surface. The frame owns the resize handle separately. */
-          html[data-platform=darwin] .dshWorkContent > [data-dsh-layout-center]{border-left:0}
+          /* The Work slot places the conversation column before the rightbar. The frame owns the resize handle. */
+          html[data-platform=darwin] .dshWorkContent > :has(+ [data-rightbar-col]){border-left:0}
           /* rc.5 places the default badge beside the title slot; enterprise branding has no badge. */
           .dshWorkContent [data-content-phase="hero"] span:has(> [data-slot="conversation.hero.brand.title"]) + span {display:none}
           .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]) {

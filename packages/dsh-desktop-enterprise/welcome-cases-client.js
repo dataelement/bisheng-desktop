@@ -1,7 +1,7 @@
 const NS = 'enterprise.welcomeCases'
 export const welcomeCopy = {
-  zh: { title: '从一个案例开始', next: '切换一批', quickUse: '使用案例', quickCreator: '创作模式', workspace: '请先选择工作区，案例会保留。', changed: '输入内容已变化，保留了你的草稿，请重新选择案例。', loading: '正在准备…', missing: '案例模板暂不可用，请先导入对应模板。', templatePrompt: '请使用「{name}」模板生成 {format} 文件。', clear: '取消选择', kept: '已选择模板；保留了你编辑的输入内容。' },
-  en: { title: 'Start with an example', next: 'Try another set', quickUse: 'Use example', quickCreator: 'Creator mode', workspace: 'Select a workspace first. Your example is retained.', changed: 'Your draft changed and was preserved. Select the example again.', loading: 'Preparing…', missing: 'This example template is unavailable. Import the matching template first.', templatePrompt: 'Use the “{name}” template to generate a {format} file.', clear: 'Clear selection', kept: 'Template selected. Your edited draft was preserved.' }
+  zh: { title: '从一个案例开始', next: '切换一批', references: '参考模板', quickUse: '使用案例', quickCreator: '创作模式', workspace: '请先选择工作区，案例会保留。', changed: '输入内容已变化，保留了你的草稿，请重新选择案例。', loading: '正在准备…', missing: '案例模板暂不可用，请先导入对应模板。', templatePrompt: '请使用「{name}」模板生成 {format} 文件。', clear: '取消选择', kept: '已选择模板；保留了你编辑的输入内容。' },
+  en: { title: 'Start with an example', next: 'Try another set', references: 'Reference templates', quickUse: 'Use example', quickCreator: 'Creator mode', workspace: 'Select a workspace first. Your example is retained.', changed: 'Your draft changed and was preserved. Select the example again.', loading: 'Preparing…', missing: 'This example template is unavailable. Import the matching template first.', templatePrompt: 'Use the “{name}” template to generate a {format} file.', clear: 'Clear selection', kept: 'Template selected. Your edited draft was preserved.' }
 }
 export function welcomeBatch(catalog, index = 0) {
   const ids = catalog.batches.work[index % catalog.batches.work.length]
@@ -86,6 +86,7 @@ export function mountWelcomeCases(React, ctx, catalog) {
   disposers.push(ctx.locale.register(NS, welcomeCopy))
   const t = ctx.locale.bind(NS)
   const selections = new Map()
+  const caseModes = new Map()
   let stagedCase = null
   const iconPaths = {
     normal: 'M4 12h16m-6-6 6 6-6 6',
@@ -174,8 +175,6 @@ export function mountWelcomeCases(React, ctx, catalog) {
 
 
   function WelcomeCases({ sessionId, session, input, inputActions, inputFor }) {
-    // Template choosers and examples share the composer dock. Give the active
-    // chooser exclusive ownership, as V1.3.1 did, including staged sessions.
     const officeMode = React.useSyncExternalStore(
       listener => ctx.desktopOffice?.subscribe?.(sessionId, listener) || (() => {}),
       () => ctx.desktopOffice?.snapshot(sessionId)?.mode || null)
@@ -186,11 +185,20 @@ export function mountWelcomeCases(React, ctx, catalog) {
     const [batch, setBatch] = React.useState(() => ({ index: 0, cards: firstCaseBatch({ cases: catalog.work, batches: catalog.batches.work }) })), [pending, setPending] = React.useState(() => stagedCase)
     const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('')
     const active = React.useRef(null)
+    const mode = officeMode || presentationMode
+    const caseMode = caseModes.get(sessionId)
+    const pendingMode = active.current?.sessionId === sessionId ? active.current?.mode : null
+    const showReferences = !!mode && (mode === caseMode || mode === pendingMode)
     const latest = React.useRef(null)
     latest.current = { input: inputFor?.(sessionId)?.state.getSnapshot() || input, inputActions }
     const [selected, setSelected] = React.useState(null)
     const language = t('title') === welcomeCopy.en.title ? 'en' : 'zh'
     React.useEffect(() => { setSelected(selections.get(sessionId)?.id || null) }, [sessionId])
+    React.useEffect(() => {
+      // Changing templates within this mode keeps the case entry. Leaving the
+      // mode clears it, so a later manual entry shows just the picker.
+      if (!busy && caseMode && caseMode !== mode) caseModes.delete(sessionId)
+    }, [busy, caseMode, mode, sessionId])
     React.useEffect(() => {
       const store = ctx.desktopOffice
       if (!store || !sessionId) return
@@ -217,7 +225,9 @@ export function mountWelcomeCases(React, ctx, catalog) {
       const currentInput = latest.current.input
       if (active.current || currentInput.phase !== 'plain') return
       const controller = new AbortController()
-      active.current = controller
+      const targetMode = !clear && item.officeMode !== 'normal' ? item.officeMode : null
+      const request = { controller, sessionId, mode: targetMode }
+      active.current = request
       const previous = selections.get(sessionId)
       const english = language === 'en', prompt = english ? item.promptEn || item.prompt : item.prompt
       const end = typeof currentInput.draft === 'string' ? currentInput.draft.length - (currentInput.occurrences || []).reduce((sum, item) => sum + item.length - 1, 0) : undefined
@@ -234,15 +244,17 @@ export function mountWelcomeCases(React, ctx, catalog) {
         }
         await prepareWelcomeCase(ctx, clear ? { officeMode: 'normal' } : item, sessionId, controller.signal)
         if (controller.signal.aborted) return
+        if (targetMode) caseModes.set(sessionId, targetMode)
+        else caseModes.delete(sessionId)
         if (!inputActions.insertText(text, span)) setError(t('changed'))
         else { inputActions.persistDraft(); stagedCase = null; setPending(null); selections.set(sessionId, { id: clear ? null : item.id, prompt: clear ? '' : prompt, creator: !clear && item.preset === 'cordis' }); setSelected(clear ? null : item.id) }
       } catch (reason) { if (!controller.signal.aborted) setError(reason.message) }
-      finally { if (active.current === controller) { active.current = null; setBusy(false) } }
+      finally { if (active.current === request) { active.current = null; setBusy(false) } }
     }
-    React.useEffect(() => { setBusy(false); if (pending && sessionId && inputActions) { if (input?.draft || input?.attachmentIds?.length || input?.occurrences?.length) setError(t('changed')); else void choose(pending) }; return () => { active.current?.abort(); active.current = null } }, [sessionId, inputActions, pending])
+    React.useEffect(() => { setBusy(false); if (pending && sessionId && inputActions) { if (input?.draft || input?.attachmentIds?.length || input?.occurrences?.length) setError(t('changed')); else void choose(pending) }; return () => { active.current?.controller.abort(); active.current = null } }, [sessionId, inputActions, pending])
     if (session && !session.blank) return error ? h('p', { role: 'status' }, error) : null
-    if (officeMode || presentationMode === 'ppt') return null
-    return h('div', { className: 'bsw-dock-root' }, h('div', { className: 'bsw-dock' }, h('div', { className: 'bsw-viewport' },
+    if (mode && !showReferences) return null
+    return h('div', { className: 'bsw-dock-root', 'data-bsw-case-templates': showReferences || undefined }, h('div', { className: 'bsw-dock' }, h('div', { className: 'bsw-viewport' },
       h('section', { className: 'bishengWelcomeCases bsw-quick', 'aria-label': t('title') },
         h('header', { className: 'bsw-dock-heading bsw-quick-heading' }, h('h3', null, t('title')),
           h('button', { type: 'button', className: 'bsw-quick-batch', disabled: busy, onClick: () => setBatch(value => nextCaseBatch(catalog.work, value, value.cards)) }, t('next'))),
@@ -250,7 +262,8 @@ export function mountWelcomeCases(React, ctx, catalog) {
           key: item.id, item, index, language, t, selected: selected === item.id, disabled: busy,
           onSelect: () => { void choose(item, selected === item.id) }
         }))),
-        busy && h('p', { role: 'status' }, t('loading')), error && h('p', { role: 'alert' }, error)))))
+        busy && h('p', { role: 'status' }, t('loading')), error && h('p', { role: 'alert' }, error)),
+      showReferences && h('header', { className: 'bsw-dock-heading bsw-template-heading bsw-reference' }, h('h3', null, t('references'))))))
   }
   const style = document.createElement('style')
   style.dataset.pluginCss = 'enterprise-welcome-cases'
@@ -360,11 +373,50 @@ export function mountWelcomeCases(React, ctx, catalog) {
 .bsw-reference-panel[data-closing]{overflow:clip}
 @container (max-width:540px){.bsw-quick-grid{grid-template-columns:1fr}.bsw-quick-heading{gap:8px}}
 
+/* The existing dock outlet uses display:contents. With both contributions
+   present, anchor the outlet and let the cases and native picker stack inside. */
+[data-composer-seat] :is([data-slot="conversation.hero.dock"],[data-slot="conversation.composer.dock"]):has(> [data-bsw-case-templates]) {
+  display:block!important;
+  position:absolute;
+  position-anchor:--bsw-hero-composer;
+  top:anchor(bottom);
+  left:anchor(left);
+  right:anchor(right);
+  margin-block-start:4px;
+}
+[data-composer-seat]:has([data-bsw-case-templates]) {
+  position:relative;
+  anchor-scope:--bsw-hero-composer;
+}
+[data-composer-seat]:has([data-bsw-case-templates]) [data-composer-card] {anchor-name:--bsw-hero-composer}
+[data-composer-seat] [data-slot]:has(> [data-bsw-case-templates]) > .bsw-dock-root {
+  position:static;
+  margin:0;
+  padding:0;
+}
+/* Reuse the live picker and give scrolling to the conversation in this layout. */
+[data-slot]:has(> [data-bsw-case-templates]) > :is(.dso-dock-root,[data-placement=fixed]:has(> [data-office-ppt-template-panel])) {
+  height:auto;
+  padding-inline:0;
+}
+[data-composer-seat] [data-slot]:has(> [data-bsw-case-templates]) :is([data-office-dock],[data-office-ppt-template-panel]) {
+  position:static;
+  transform:none;
+  width:100%;
+  max-width:none;
+  height:auto;
+  margin:0;
+}
+[data-composer-seat] [data-slot]:has(> [data-bsw-case-templates]) :is(.dso-viewport,[data-office-ppt-template-viewport]) {
+  overflow:visible;
+  overscroll-behavior:auto;
+}
+
 .bsw-quick-card{--bsw-entry-delay:0ms}
 `
   document.head.append(style)
   disposers.push(() => style.remove())
-  disposers.push(ctx.slots.inject('conversation.hero.dock', () => ctx.slots.register({ name: 'conversation.hero.dock', id: NS, order: 20, locale: NS }, WelcomeCases)))
-  disposers.push(ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({ name: 'conversation.composer.dock', id: NS, order: 20, locale: NS }, WelcomeCases)))
+  disposers.push(ctx.slots.inject('conversation.hero.dock', () => ctx.slots.register({ name: 'conversation.hero.dock', id: NS, order: 5, locale: NS }, WelcomeCases)))
+  disposers.push(ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({ name: 'conversation.composer.dock', id: NS, order: 5, locale: NS }, WelcomeCases)))
   return () => { for (const dispose of disposers.reverse()) if (typeof dispose === 'function') dispose() }
 }

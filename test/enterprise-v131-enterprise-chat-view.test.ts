@@ -273,10 +273,16 @@ describe('enterprise Chat host boundary', () => {
     }
   })
 
-  it('accepts fractional Work widths and rejects invalid values at the presentation boundary', () => {
+  it('validates Work landing width and center at the presentation boundary', () => {
     expect(parseChatPresentation({ ...presentation, landingComposerWidth: 858.21875 }).landingComposerWidth).toBe(858.21875)
     for (const landingComposerWidth of [0, -1, NaN, Infinity, '858', null, 20001]) {
       expect(() => parseChatPresentation({ ...presentation, landingComposerWidth })).toThrow('landing composer width')
+    }
+    const withWidth = { ...presentation, landingComposerWidth: 858.21875 }
+    expect(parseChatPresentation({ ...withWidth, landingComposerCenter: 670.25 }).landingComposerCenter).toBe(670.25)
+    expect(() => parseChatPresentation({ ...presentation, landingComposerCenter: 670.25 })).toThrow('landing composer center')
+    for (const landingComposerCenter of [-1, NaN, Infinity, '670', null, 20001]) {
+      expect(() => parseChatPresentation({ ...withWidth, landingComposerCenter })).toThrow('landing composer center')
     }
   })
 
@@ -965,9 +971,10 @@ it('measures only a confirmed blank Chat, updating a hidden seat without showing
   } finally { f.host.dispose() }
 })
 
-it('applies the latest Work width to the hidden landing before sampling its geometry', async () => {
+it('aligns the hidden landing to the Work card before sampling it at a fractional zoom', async () => {
   const f = fixture()
   try {
+    f.owner.webContents.getZoomFactor = () => 1.25
     fake.loadLanding = 'https://enterprise.example/workspace/c/new?embed=dsh'
     f.host.present(f.owner, presentation)
     await flush()
@@ -976,20 +983,25 @@ it('applies the latest Work width to the hidden landing before sampling its geom
     let finishDelivery = () => {}
     const delivery = new Promise<void>(resolve => { finishDelivery = resolve })
     wc.executeJavaScript.mockImplementation(async (script: string) => {
-      if (script.includes('--dsh-welcome-max-width: 890.21875px')) await delivery
+      if (script.includes('--dsh-welcome-max-width: 612.25px')) await delivery
     })
-    f.host.present(f.owner, { ...presentation, visible: false, landingComposerWidth: 858.21875 })
+    f.host.present(f.owner, {
+      ...presentation, visible: false, bounds: { x: 244.25, y: 56, width: 620, height: 500 },
+      landingComposerWidth: 580.25, landingComposerCenter: 554.125
+    })
     wc.executeJavaScriptInIsolatedWorld.mockResolvedValueOnce({
       title: { x: 200, y: 50, width: 220, height: 32 },
-      composer: { x: 120, y: 140, width: 858.21875, height: 140 }
+      composer: { x: 20, y: 140, width: 580.25, height: 140 }
     })
     const measurement = f.host.landingGeometry(f.owner)
     await flush()
-    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('--dsh-welcome-max-width: 890.21875px'))
+    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('--dsh-welcome-max-width: 612.25px'))
+    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('left: calc(310.125px - max('))
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 305, y: 70, width: 775, height: 625 })
     expect(wc.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled()
     expect(view.getVisible()).toBe(false)
     finishDelivery()
-    expect(await measurement).toMatchObject({ composer: { width: 858.21875 } })
+    expect(await measurement).toMatchObject({ composer: { x: 264, width: 580.25 } })
   } finally { f.host.dispose() }
 })
 
@@ -1190,21 +1202,24 @@ it('holds outgoing Chat text for the handoff, restores it on interruption, and p
   expect(animate).toHaveBeenCalledTimes(2)
 })
 
-it.each(['logout', 'navigation', 'resize', 'Work width change', 'malformed geometry'])('discards a blank Chat measurement invalidated by %s', async change => {
+it.each(['logout', 'navigation', 'resize', 'Work width change', 'Work center change', 'malformed geometry'])('discards a blank Chat measurement invalidated by %s', async change => {
   const f = fixture()
   try {
     fake.loadLanding = 'https://enterprise.example/workspace/c/new?embed=dsh'
-    f.host.present(f.owner, presentation)
+    const initial = change === 'Work center change' ? { ...presentation, landingComposerWidth: 600, landingComposerCenter: 540 } : presentation
+    f.host.present(f.owner, initial)
     await flush()
     const view = fake.views[0], wc = view.webContents
     wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:landing', { landing: true, path: '/workspace/c/new' })
     let finish: (value: unknown) => void = () => {}
     wc.executeJavaScriptInIsolatedWorld.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const result = f.host.landingGeometry(f.owner)
+    await flush()
     if (change === 'logout') f.change({ connected: false, connectionKey: 'tenant-a' })
     if (change === 'navigation') wc.setURL('https://enterprise.example/workspace/c/another')
     if (change === 'resize') f.host.present(f.owner, { ...presentation, bounds: { ...presentation.bounds, width: 800 } })
     if (change === 'Work width change') f.host.present(f.owner, { ...presentation, landingComposerWidth: 700 })
+    if (change === 'Work center change') f.host.present(f.owner, { ...initial, landingComposerCenter: 542 })
     finish({
       title: { x: 200, y: 50, width: 220, height: 32 },
       composer: { x: 10, y: 140, width: change === 'malformed geometry' ? 2_000 : 600, height: 140 }

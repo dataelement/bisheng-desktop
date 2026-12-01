@@ -322,6 +322,7 @@ export class EnterpriseChatView {
       window.getContentSize().join(',') === contentSize && JSON.stringify(view.getBounds()) === JSON.stringify(bounds) &&
       this.presentation?.visible === presentation.visible && this.presentation.theme === presentation.theme &&
       this.presentation.locale === presentation.locale && this.presentation.landingComposerWidth === presentation.landingComposerWidth &&
+      this.presentation.landingComposerCenter === presentation.landingComposerCenter &&
       JSON.stringify(this.presentation.bounds) === JSON.stringify(presentation.bounds)
     const code = chatLandingGeometryScript(url, seatWidth, seatHeight)
     const deadline = Date.now() + LANDING_GEOMETRY_TIMEOUT_MS
@@ -702,12 +703,18 @@ export class EnterpriseChatView {
     const surface = modulePage ? this.presentation.palette?.surface : undefined
     const background = surface ? `#${surface.map((channel) => channel.toString(16).padStart(2, '0')).join('')}` : theme === 'dark' ? '#141416' : '#ffffff'
     const viewZoom = this.view.webContents.getZoomFactor()
+    const hostCenter = this.presentation.landingComposerCenter
+    // Native bounds are clipped for the resize handle and rounded in DIPs.
+    const center = hostCenter === undefined ? undefined : (hostCenter * zoom - x) / viewZoom
+    const landingComposerCenter = landingComposerWidth !== undefined && center !== undefined &&
+      center - landingComposerWidth / 2 >= 0 && center + landingComposerWidth / 2 <= contentBounds.width / viewZoom
+      ? center : undefined
     // Install the seat before any modal appears. CSS follows native resizing in the same paint;
     // opening/closing a dialog must not asynchronously replace root positioning or transparency.
     const viewportScript = chatDialogViewportScript(!this.presentation.settings ? {
       x: x / viewZoom, y: y / viewZoom, width: contentBounds.width / viewZoom, height: contentBounds.height / viewZoom,
       windowWidth: width / viewZoom, windowHeight: height / viewZoom, background,
-      followNativeView: process.platform === 'darwin' && modulePage, landingComposerWidth
+      followNativeView: process.platform === 'darwin' && modulePage, landingComposerWidth, landingComposerCenter
     } : undefined)
     if (this.state.phase === 'ready' &&
         (this.dialogViewport?.pathname !== pathname || this.dialogViewport.script !== viewportScript)) {
