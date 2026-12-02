@@ -123,14 +123,16 @@ export function createCollection(React, ctx, service) {
       const item = native.catalog?.find(entry => (entry.catalogId || entry.id) === id)
       entries.push({ ...item, id, kind: 'market', displayName: item?.title || snapshot.market?.[id]?.title || id, at: snapshot.market?.[id]?.at || 0, unavailable: !item || item.unavailable, installed: item?.installed })
     }
+    // Notices name workbenches the way the cards do; the package name is the fallback.
+    const displayOf = name => entries.find(item => item.packageName === name)?.displayName || name
     const searchText = search ?? query
     const rows = entries.filter(item => !installedOnly || item.added).filter(item => (source === 'all' || (item.kind || kind) === source)).filter(item => `${item.displayName} ${item.description || ''} ${typeof item.author === 'string' ? item.author : ''} ${item.category || ''}`.toLowerCase().includes(searchText.trim().toLowerCase())).sort((a, b) => sort === 'name' ? a.displayName.localeCompare(b.displayName) : favoritesOnly ? (b.at || 0) - (a.at || 0) : (Date.parse(b.updatedAt || b.updated_at || b.currentVersion?.publishedAt || '') || 0) - (Date.parse(a.updatedAt || a.updated_at || a.currentVersion?.publishedAt || '') || 0))
     return h('section', { className: 'bishengWorkbenchCollection', 'data-inline-tools': !installedOnly && search !== undefined ? '' : undefined, 'aria-label': t(favoritesOnly ? kind === 'all' ? 'allFavorites' : 'favorites' : 'enterprise') },
       !installedOnly && h('div', { className: 'bishengWorkbenchTools' }, h('button', { className: 'bishengWorkbenchRefresh', title: t(snapshot.loading ? 'loading' : 'refresh'), 'aria-label': t(snapshot.loading ? 'loading' : 'refresh'), 'aria-busy': snapshot.loading, disabled: busy || snapshot.loading, onClick: () => { void reload() } }, h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true }, h('path', { d: 'M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17' }))),  kind === 'all' && h('select', { value: source, 'aria-label': t('all'), onChange: event => setSource(event.target.value) }, ['all', 'enterprise', ...(publicMarket ? ['market'] : [])].map(value => h('option', { key: value, value }, t(value)))), search === undefined && h('input', { value: query, onChange: event => setQuery(event.target.value), placeholder: t('search'), 'aria-label': t('search') }), h('select', { value: sort, 'aria-label': t(favoritesOnly ? 'recent' : 'updated'), onChange: event => setSort(event.target.value) }, h('option', { value: 'recent' }, t(favoritesOnly ? 'recent' : 'updated')), h('option', { value: 'name' }, t('name')))),
       h('div', { className: 'bishengWorkbenchContent' },
-      access.revoked.length > 0 && h('p', { role: 'status' }, t('revoked'), ' ', access.revoked.join(', ')),
+      access.revoked.length > 0 && h('p', { role: 'status' }, t('revoked'), ' ', access.revoked.map(displayOf).join(', ')),
       access.restored.length > 0 && h('p', { role: 'status', className: 'bishengWorkbenchRestored' }, t('restored'), ' ', ...access.restored.flatMap((name, index) => [
-        index > 0 ? ', ' : null, name, ' ', h('button', { type: 'button', className: 'bishengWorkbenchReenable', disabled: busy, onClick: async () => {
+        index > 0 ? ', ' : null, displayOf(name), ' ', h('button', { type: 'button', className: 'bishengWorkbenchReenable', disabled: busy, onClick: async () => {
           setBusy(true)
           try {
             const answer = await request('/api/desktop-workbenches/enterprise-enable', { pluginName: name })
