@@ -59,19 +59,22 @@ export function createEnterpriseInstallStore(root) {
 /**
  * Disable installed enterprise workbenches the account may no longer use.
  * Installation and user data stay; a returned grant clears the reason but the
- * employee turns the workbench back on. When access cannot be confirmed
- * nothing changes (F022 AC-12, AC-13, AC-14).
+ * employee turns the workbench back on — ``restored`` names the workbenches
+ * waiting for exactly that, so the page can offer it (F009). When access cannot
+ * be confirmed nothing changes (F022 AC-12, AC-13, AC-14).
  * @param {{ installs: ReturnType<typeof createEnterpriseInstallStore>, access: (ids: string[]) => Promise<Record<string, boolean>>, manager: { listBundles(): Promise<Array<{ name?: string, installed?: boolean }>>, setBundleEnabled(name: string, enabled: boolean): Promise<{ application?: string, error?: { diagnostic?: string, message?: string } }> } }} options
- * @returns {Promise<{ status: 'checked' | 'unknown', revoked: string[] }>}
+ * @returns {Promise<{ status: 'checked' | 'unknown', revoked: string[], restored?: string[] }>}
  */
 export async function checkEnterpriseWorkbenchAccess({ installs, access, manager }) {
   let records = await installs.read()
   let enabled = new Set()
+  let disabled = new Set()
   if (Object.keys(records).length) {
     // A workbench removed from the Plugins page or the startup recovery page
     // leaves its record behind; drop it rather than fail every later check.
     const bundles = await manager.listBundles()
     enabled = new Set(bundles.filter(bundle => bundle.enabled === true).map(bundle => bundle.name))
+    disabled = new Set(bundles.filter(bundle => bundle.enabled === false).map(bundle => bundle.name))
     const installed = new Set((Array.isArray(bundles) ? bundles : [])
       .filter(bundle => typeof bundle?.name === 'string' && bundle.installed !== false).map(bundle => bundle.name))
     const gone = Object.keys(records).filter(id => !installed.has(records[id].pluginName))
@@ -82,12 +85,13 @@ export async function checkEnterpriseWorkbenchAccess({ installs, access, manager
   }
   const ids = Object.keys(records)
   const revokedNames = (current) => Object.values(current).filter(record => record.revoked).map(record => record.pluginName)
-  if (!ids.length) return { status: 'checked', revoked: [] }
+  if (!ids.length) return { status: 'checked', revoked: [], restored: [] }
   let answer
   try { answer = await access(ids) } catch {
     // Offline, signed out, an older server or a failed decision: keep the last state.
     return { status: 'unknown', revoked: revokedNames(records) }
   }
+  const restored = []
   for (const id of ids) {
     const record = records[id]
     if (answer[id] === false && (!record.revoked || enabled.has(record.pluginName))) {
@@ -96,11 +100,13 @@ export async function checkEnterpriseWorkbenchAccess({ installs, access, manager
         throw new Error(result?.error?.diagnostic || result?.error?.message || `Could not disable ${record.pluginName}.`)
       }
       await installs.setRevoked(id, true)
-    } else if (answer[id] === true && record.revoked) {
-      await installs.setRevoked(id, false)
+    } else if (answer[id] === true) {
+      if (record.revoked) await installs.setRevoked(id, false)
+      // Access is back but the workbench is still off from an earlier revocation: the employee decides.
+      if (disabled.has(record.pluginName)) restored.push(record.pluginName)
     }
   }
-  return { status: 'checked', revoked: revokedNames(await installs.read()) }
+  return { status: 'checked', revoked: revokedNames(await installs.read()), restored }
 }
 
 /**
@@ -195,6 +201,23 @@ export function applyEnterpriseWorkbenchAccess(ctx, { root, account, market }) {
   ctx.connection.fetch.register({ path: '/api/desktop-workbenches/enterprise-access-check', methods: ['POST'], requestBody: 'buffered', async fetch() {
     try { return Response.json(await refresh(), { headers: { 'cache-control': 'no-store' } }) }
     catch (error) { return Response.json({ status: 'unknown', error: error.message }, { status: 503, headers: { 'cache-control': 'no-store' } }) }
+  } })
+  // F009: turn a workbench back on once its access returned; only enterprise-installed packages, by their recorded name.
+  ctx.connection.fetch.register({ path: '/api/desktop-workbenches/enterprise-enable', methods: ['POST'], requestBody: 'buffered', async fetch(request) {
+    const headers = { 'cache-control': 'no-store' }
+    try {
+      const body = await request.json().catch(() => ({}))
+      const name = typeof body?.pluginName === 'string' ? body.pluginName : ''
+      const record = Object.values(await installs.read()).find(item => item?.pluginName === name)
+      if (!record) return Response.json({ error: 'This workbench has no enterprise install record.' }, { status: 404, headers })
+      if (record.revoked) return Response.json({ error: 'Access to this workbench is still revoked.' }, { status: 409, headers })
+      if (!current) return Response.json({ error: 'Plugin Manager is unavailable.' }, { status: 503, headers })
+      const result = await current.setBundleEnabled(name, true)
+      if (!['applied', 'restart-required'].includes(result?.application)) {
+        return Response.json({ error: result?.error?.diagnostic || result?.error?.message || `Could not enable ${name}.` }, { status: 502, headers })
+      }
+      return Response.json({ pluginName: name, application: result.application, restartRequired: result.application === 'restart-required' }, { headers })
+    } catch (error) { return Response.json({ error: error.message }, { status: 500, headers }) }
   } })
   return { record: install => installs.record(install), refresh, installs: () => installs.read() }
 }
