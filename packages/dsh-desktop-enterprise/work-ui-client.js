@@ -2309,8 +2309,8 @@ function installDesktopModes(ctx) {
 const RESOURCE_NS = 'desktop-work-resources';
 
 const RESOURCE_COPY = {
-      zh: { tools: '工具', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', cancel: '取消', confirm: '确认添加', close: '关闭', remove: '移除', department: '部门知识空间', mine: '我创建的', joined: '我加入的', selectKnowledge: '选择知识空间', modified: '修改时间', selected: '已选 {count} 个知识空间', limit: '最多选择 50 个空间' },
-      en: { tools: 'Tools', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', cancel: 'Cancel', confirm: 'Add selected', close: 'Close', remove: 'Remove', department: 'Department spaces', mine: 'Created by me', joined: 'Joined spaces', selectKnowledge: 'Select knowledge spaces', modified: 'Modified', selected: '{count} knowledge spaces selected', limit: 'Select up to 50 spaces' }
+      zh: { tools: '工具', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', skillGroupUploaded: '已上传技能', skillGroupProvided: '企业与内置技能', skillGroupLocal: '本地技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', cancel: '取消', confirm: '确认添加', close: '关闭', remove: '移除', department: '部门知识空间', mine: '我创建的', joined: '我加入的', selectKnowledge: '选择知识空间', modified: '修改时间', selected: '已选 {count} 个知识空间', limit: '最多选择 50 个空间' },
+      en: { tools: 'Tools', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', skillGroupUploaded: 'Uploaded skills', skillGroupProvided: 'Enterprise and built-in skills', skillGroupLocal: 'Local skills', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', cancel: 'Cancel', confirm: 'Add selected', close: 'Close', remove: 'Remove', department: 'Department spaces', mine: 'Created by me', joined: 'Joined spaces', selectKnowledge: 'Select knowledge spaces', modified: 'Modified', selected: '{count} knowledge spaces selected', limit: 'Select up to 50 spaces' }
     };
 
 async function workResourceRequest(operation, sessionId, spaceIds, signal) {
@@ -2653,12 +2653,10 @@ function installWorkResources(ctx) {
               detail: skill.description
             }))
             const groupOf = rank => SKILL_GROUPS[[0, 1, 1, 2][rank]]
-            const counts = new Map()
-            for (const { rank } of options) counts.set(groupOf(rank), (counts.get(groupOf(rank)) || 0) + 1)
             // The popup keeps groups in first-occurrence order, so emit them in display order.
             return options.sort((a, b) => a.rank - b.rank).map(({ rank, ...option }) => {
               const [name, key] = groupOf(rank)
-              return { ...option, group: { name, label: t(key, { count: counts.get(groupOf(rank)) }) } }
+              return { ...option, group: { name, label: t(key) } }
             })
           }),
           onSelect: (option, { sessionId }) => {
@@ -2727,12 +2725,6 @@ function installWorkResources(ctx) {
           .dshWorkKnowledgeConfirm:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 88%,var(--dsw-alias-label-primary))}
           .dshWorkKnowledgeConfirm:disabled{opacity:.5}
           .dshWorkResourceError{padding:8px 12px;color:var(--dsw-alias-state-error-primary);font-size:12px}
-          /* /skills group headings read as section titles, in the skill reference blue so they stand
-             apart from skill names, and scroll with their rows. The upstream sticky heading stays
-             transparent until an async observer marks it stuck, so rows showed through it
-             mid-scroll. Only this picker is grouped. */
-          [role=listbox][aria-label^="/skills "]>[data-menu-group]+[data-menu-group]{margin-top:4px}
-          [role=listbox][aria-label^="/skills "]>[data-menu-group]>[data-menu-group-heading]{position:static;background:transparent;padding:10px 7px 4px;color:var(--dsw-alias-link);font-size:12px;font-weight:500}
           @media(max-width:1023px){.dshWorkKnowledgeDialog{width:min(400px,100%)}}
           @media(max-width:575px){.dshWorkKnowledgeModified{max-width:80px}.dshWorkKnowledgeFooter{flex-wrap:wrap}.dshWorkSelectionCount{flex:1 0 100%}}
         `
