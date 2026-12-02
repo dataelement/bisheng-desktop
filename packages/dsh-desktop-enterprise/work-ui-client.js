@@ -1688,6 +1688,55 @@ function reserveSidebarResizeBounds(bounds) {
     ? bounds : { ...bounds, x: left, width: right - left }
 }
 
+function observeWorkTriggerMenu(panel) {
+  const heightProperty = '--bsw-trigger-menu-space'
+  const anchorSelector = '[data-composer-overlay]'
+  const menuSelector = '[data-trigger-menu]'
+  const pickerSelector = '[data-slot="conversation.input.overlay"] > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])'
+  let anchor, scrollport
+  const fit = () => {
+    // The command picker replaces the slash menu inside the same composer anchor.
+    const trigger = anchor?.querySelector(menuSelector)
+    const menu = trigger ?? anchor?.querySelector(pickerSelector)
+    if (!menu || !scrollport) return
+    const before = menu.getBoundingClientRect()
+    const clipTop = scrollport.getBoundingClientRect().top + scrollport.clientTop
+    const available = `${Math.max(0, before.bottom - clipTop - 8)}px`
+    if (anchor.style.getPropertyValue(heightProperty) === available) return
+    anchor.style.setProperty(heightProperty, available)
+    // Refresh Harness's scroll hint when the host makes the list shorter or taller.
+    if (trigger && trigger.getBoundingClientRect().height !== before.height) {
+      trigger.querySelector('[role="listbox"]')?.dispatchEvent(new Event('scroll'))
+    }
+  }
+  const resize = new ResizeObserver(fit)
+  const detach = () => {
+    resize.disconnect()
+    scrollport?.removeEventListener('scroll', fit)
+    anchor?.style.removeProperty(heightProperty)
+  }
+  const bind = () => {
+    const next = panel.querySelector(`[data-content-phase="hero"] ${anchorSelector} :is(${menuSelector}, ${pickerSelector})`)?.closest(anchorSelector)
+    if (next === anchor) return
+    detach()
+    anchor = next
+    scrollport = anchor?.closest('[data-conversation-scroll]')
+    const seat = anchor?.closest('[data-composer-seat]')
+    if (!scrollport || !seat) return
+    resize.observe(scrollport)
+    resize.observe(seat)
+    scrollport.addEventListener('scroll', fit)
+    fit()
+  }
+  const mounts = new MutationObserver(bind)
+  mounts.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-content-phase'] })
+  bind()
+  return () => {
+    mounts.disconnect()
+    detach()
+  }
+}
+
 function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
       const projectState = React.useSyncExternalStore(navigation.projects.subscribe, navigation.projects.snapshot)
@@ -1720,6 +1769,9 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const modeIntent = React.useRef(0)
       const [animateWork, setAnimateWork] = React.useState(false)
       const tabs = React.useRef({})
+      React.useLayoutEffect(() => {
+        if (mode === 'work' && state.workLanding && !morph && workPanel.current) return observeWorkTriggerMenu(workPanel.current)
+      }, [mode, state.workLanding, morph])
       React.useEffect(() => {
         if (mode !== 'work') setAnimateWork(false)
       }, [mode])
@@ -2122,6 +2174,13 @@ function installDesktopModes(ctx) {
           html[data-platform=darwin] .dshWorkContent > :has(+ [data-rightbar-col]){border-left:0}
           /* rc.5 places the default badge beside the title slot; enterprise branding has no badge. */
           .dshWorkContent [data-content-phase="hero"] span:has(> [data-slot="conversation.hero.brand.title"]) + span {display:none}
+          /* Preserve the native inline max-height and shrink-wrap short command lists. */
+          .dshWorkContent [data-content-phase="hero"] [data-composer-overlay] :is(
+            [data-trigger-menu],
+            [data-slot="conversation.input.overlay"] > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])
+          ) {
+            height: calc-size(auto, min(size, var(--bsw-trigger-menu-space)));
+          }
           .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]) {
             animation: dshWorkControlsRise 240ms cubic-bezier(.25,.5,.35,1);
           }

@@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const source = readFileSync(path.resolve('node_modules/@deepseek-ai/dsh-client-ui-input-trigger/lib/client.js'), 'utf8')
+const workUi = readFileSync(path.resolve('packages/dsh-desktop-enterprise/work-ui-client.js'), 'utf8')
 const fixture = shippedFixture(source)
 const { menuReduce, MenuView } = vm.runInNewContext(`(() => {
   ${fixture.declarations('menuReduce', 'MenuView')}
@@ -145,5 +146,73 @@ describe('input trigger menu scroll ownership', () => {
     await act(async () => dispatch({ type: 'move', dir: 1 }))
     expect(list.scrollTop).toBe(25)
     expect(state.highlight.origin).toBe('keyboard')
+  })
+
+  it('fits the Work home menu and command picker to the same scrollport, even before options load', async () => {
+    const panel = document.createElement('div')
+    panel.innerHTML = `<section data-content-phase="hero"><div data-conversation-scroll>
+      <div data-composer-seat><div data-composer-overlay><div data-slot="conversation.input.overlay"></div></div></div></div></section>`
+    document.body.append(panel)
+    const scrollport = panel.querySelector('[data-conversation-scroll]')
+    const overlay = panel.querySelector('[data-composer-overlay]')
+    const slot = overlay.firstElementChild
+    const menu = host.querySelector('[data-trigger-menu]')
+    const list = host.querySelector('[role=listbox]')
+    const picker = document.createElement('div')
+    picker.dataset.menuMaterial = 'translucent'
+    picker.style.maxHeight = '320px'
+    picker.innerHTML = '<input type="text"><p>Loading…</p>'
+    const property = '--bsw-trigger-menu-space'
+    const availableHeight = () => overlay.style.getPropertyValue(property)
+    const nativeHeight = menu.style.maxHeight
+    const updateHint = vi.fn()
+    list.addEventListener('scroll', updateHint)
+    scrollport.getBoundingClientRect = () => ({ top: 96 })
+    let bottom = 375.5
+    menu.getBoundingClientRect = () => ({
+      bottom,
+      height: Math.min(parseFloat(nativeHeight), parseFloat(availableHeight()) || Infinity)
+    })
+    picker.getBoundingClientRect = () => ({ bottom, height: 320 })
+    let resized
+    const context = vm.createContext({
+      MutationObserver, Event,
+      ResizeObserver: class {
+        constructor(update) { resized = update }
+        observe() {}
+        disconnect() {}
+      }
+    })
+    vm.runInContext(workUi.slice(workUi.indexOf('function observeWorkTriggerMenu('), workUi.indexOf('function DesktopModes(')), context)
+    const stop = context.observeWorkTriggerMenu(panel)
+    try {
+      await act(async () => slot.append(host))
+      expect(availableHeight()).toBe('271.5px')
+      expect(menu.style.maxHeight).toBe(nativeHeight)
+      expect(updateHint).toHaveBeenCalledTimes(1)
+
+      bottom -= 24
+      await act(async () => scrollport.dispatchEvent(new Event('scroll')))
+      expect(availableHeight()).toBe('247.5px')
+
+      await act(async () => slot.replaceChildren(picker))
+      expect(availableHeight()).toBe('247.5px')
+      bottom += 48
+      await act(async () => resized())
+      expect(availableHeight()).toBe('295.5px')
+      expect(picker.style.maxHeight).toBe('320px')
+
+      await act(async () => picker.remove())
+      expect(availableHeight()).toBe('')
+      await act(async () => slot.append(picker))
+      expect(availableHeight()).toBe('295.5px')
+
+      await act(async () => { panel.firstElementChild.dataset.contentPhase = 'active' })
+      expect(availableHeight()).toBe('')
+    } finally {
+      stop()
+      document.body.append(host)
+      panel.remove()
+    }
   })
 })
