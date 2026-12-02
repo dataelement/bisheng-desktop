@@ -1,4 +1,6 @@
 import { EnterpriseAuthError } from './enterprise-auth-client.js'
+import { EnterpriseAuthError } from './enterprise-auth-client.js'
+import { resolveEnterpriseUrl } from './deep-link.js'
 import { createEnterpriseAppTokenCache, resolveEnterpriseAppAccess, validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-host.js'
 
 const MAX_REQUEST = 1024 * 1024
@@ -138,9 +140,7 @@ export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSes
             token = access.accessToken
             invalidateAppToken = access.invalidate
           } else {
-            const base = new URL(session.base)
-            target = new URL(parsed.path, base)
-            if (target.origin !== base.origin || !['http:', 'https:'].includes(target.protocol)) throw failure('invalid_request', 400)
+            try { target = resolveEnterpriseUrl(parsed.path, session.base) } catch { throw failure('invalid_request', 400) }
           }
           parsed.headers.set('authorization', `Bearer ${token}`)
           parsed.headers.set('x-dsh-plugin-id', grant.pluginId)

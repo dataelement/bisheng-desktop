@@ -18,6 +18,12 @@
 
 独立企业应用的短期身份交换、后台应用管理及通用 `enterpriseAuth.app(appId).request()` API 见 [企业应用访问](downstream-enterprise-apps.md)。该扩展采用独立协议，需要配套后台与目标应用适配；下文的跨客户端边界仍成立。
 
+## 企业服务地址与部署子路径
+
+企业登录地址允许包含部署路径前缀，例如 https://example.com/team/bisheng。末尾斜线会统一移除；登录配置、授权、Token、平台 API 和聊天路由均保留该前缀。配置上述地址后，配置接口为 /team/bisheng/api/v1/dsh/config，授权页为 /team/bisheng/desktop-login，聊天入口位于 /team/bisheng/workspace。此处填写平台部署根地址，不填写某个登录页或 API 接口地址。
+
+反向代理及平台返回的 authorize_url、页面路由和资源地址必须与部署前缀一致。仍拒绝地址内的账号密码、query 和 fragment，保留原有 HTTP 风险确认，并禁止请求跳出已确认站点和部署路径。服务端网页及静态资源也须按该前缀部署；客户端允许 path 不会自动重写服务器页面内的资源地址。
+
 ## 身份与信任边界
 
 必须区分三个身份：用户/租户身份由企业认证服务确认；pluginId 来自经过授权的企业插件目录记录；instanceId 由可信宿主为每次加载生成。插件配置、插件提交的 userId、请求头以及插件 ID 字符串本身都不是身份凭据。

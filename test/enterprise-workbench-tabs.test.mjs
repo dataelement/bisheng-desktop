@@ -8,8 +8,8 @@ function fixture() {
 it('registers the V1.3.1 source order and replaces the existing favorites instead of adding more tabs', () => {
   const { records, service, render } = fixture()
   const disposers = registerCollectionTabs(service, key => copy.zh[key], render)
-  expect([...records.keys()]).toEqual(['enterprise', 'cloud', 'market', 'favorites', 'mine'])
-  expect([...records.values()].map(item => item.label)).toEqual(['来自企业', '云端工作台', '工作台市场', '我的收藏', '已安装'])
+  expect([...records.keys()]).toEqual(['enterprise', 'market', 'favorites', 'mine'])
+  expect([...records.values()].map(item => item.label)).toEqual(['来自企业', '工作台市场', '我的收藏', '已安装'])
   expect(records.get('favorites')).toMatchObject({ replace: true })
   expect(records.get('favorites').render()).toEqual({ kind: 'all', favoritesOnly: true, publicMarket: true })
   expect(records.get('mine').render({ renderDefault: () => 'Native installed cards' })).toEqual({ kind: 'cloud', installedOnly: true, defaultContent: 'Native installed cards' })
@@ -22,7 +22,7 @@ it('omits the public market for deployments that do not allow it', () => {
   expect(records.get('market').visible).toBe(false)
 })
 
-it('renders exactly five ordered tabs with the real upstream Market and four when the market is disabled', async () => {
+it('renders the ordered tabs without the cloud catalog, and three when the market is disabled', async () => {
   const { readFile } = await import('node:fs/promises')
   const vm = await import('node:vm')
   const React = await import('react')
@@ -46,10 +46,10 @@ it('renders exactly five ordered tabs with the real upstream Market and four whe
     disposers = registerCollectionTabs(service, key => copy.zh[key], () => React.createElement('div', null, 'Collection'))
     await React.act(async () => { root.render(React.createElement(api.Market, { service })) })
     const tabs = () => [...document.querySelectorAll('[role="tab"]')]
-    expect(tabs().map(item => item.textContent)).toEqual(['来自企业', '云端工作台', '工作台市场', '我的收藏', '已安装'])
+    expect(tabs().map(item => item.textContent)).toEqual(['来自企业', '工作台市场', '我的收藏', '已安装'])
     expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
     await React.act(async () => { for (const dispose of disposers) dispose(); disposers = registerCollectionTabs(service, key => copy.zh[key], () => null, false) })
-    expect(tabs().map(item => item.textContent)).toEqual(['来自企业', '云端工作台', '我的收藏', '已安装'])
+    expect(tabs().map(item => item.textContent)).toEqual(['来自企业', '我的收藏', '已安装'])
     await React.act(async () => { tabs()[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
     expect(tabs()[1].getAttribute('aria-selected')).toBe('true')
   } finally {
@@ -59,13 +59,14 @@ it('renders exactly five ordered tabs with the real upstream Market and four whe
   }
 })
 
-it('opts both source tabs into host search and forwards it only on capable hosts', () => {
+it('opts the enterprise and favorites tabs into host search and forwards it only on capable hosts', () => {
   const { records, service, render } = fixture()
   registerCollectionTabs(service, key => copy.zh[key], render)
-  for (const id of ['enterprise', 'cloud', 'favorites']) {
+  expect(records.has('cloud')).toBe(false)
+  for (const id of ['enterprise', 'favorites']) {
     expect(records.get(id)).toMatchObject({ controls: false, search: true })
     expect(records.get(id).render({ search: 'sample' }).search).toBeUndefined()
   }
   service.collectionSearch = true
-  for (const id of ['enterprise', 'cloud', 'favorites']) expect(records.get(id).render({ search: 'sample' }).search).toBe('sample')
+  for (const id of ['enterprise', 'favorites']) expect(records.get(id).render({ search: 'sample' }).search).toBe('sample')
 })
