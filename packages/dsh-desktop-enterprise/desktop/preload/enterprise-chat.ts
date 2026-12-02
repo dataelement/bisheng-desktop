@@ -1,10 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import { enterpriseChatPathname } from '../shared/enterprise-chat-path'
 import { observeEnterpriseModals } from './enterprise-modal'
+
+const basePath = decodeURIComponent(process.argv.find(value => value.startsWith('--dsh-enterprise-base-path='))?.slice('--dsh-enterprise-base-path='.length) ?? '/')
+const pathname = (): string => enterpriseChatPathname(window.location.pathname, basePath)
 
 let modals: ReturnType<typeof observeEnterpriseModals> | undefined
 const refreshModals = (): void => modals?.refresh()
 window.addEventListener('DOMContentLoaded', () => {
-  modals = observeEnterpriseModals(open => ipcRenderer.send('enterprise-chat:modal', { open, path: window.location.pathname }))
+  modals = observeEnterpriseModals(open => ipcRenderer.send('enterprise-chat:modal', { open, path: pathname() }))
   ipcRenderer.on('enterprise-chat:sync-modal', refreshModals)
 }, { once: true })
 window.addEventListener('pagehide', () => {
@@ -37,24 +41,24 @@ contextBridge.exposeInMainWorld('dshChatPresentation', Object.freeze({
   },
   /** Conversations whose replies or tasks are still running in this document. */
   reportRunning(ids: unknown): void {
-    ipcRenderer.send('enterprise-chat:running', { ids, path: window.location.pathname })
+    ipcRenderer.send('enterprise-chat:running', { ids, path: pathname() })
   },
   reportNavigation(navigation: unknown): void {
-    ipcRenderer.send('enterprise-chat:navigation', { navigation, path: window.location.pathname })
+    ipcRenderer.send('enterprise-chat:navigation', { navigation, path: pathname() })
   },
   reportKnowledgeDialog(open: unknown): void {
     if (typeof open === 'boolean') refreshModals()
   },
   reportLanding(landing: unknown): void {
-    if (typeof landing === 'boolean') ipcRenderer.send('enterprise-chat:landing', { landing, path: window.location.pathname })
+    if (typeof landing === 'boolean') ipcRenderer.send('enterprise-chat:landing', { landing, path: pathname() })
   },
   reportSettings(section: unknown): void {
-    ipcRenderer.send('enterprise-chat:settings-ready', { section, path: window.location.pathname })
+    ipcRenderer.send('enterprise-chat:settings-ready', { section, path: pathname() })
   },
   requestSettingsClose(): void {
-    ipcRenderer.send('enterprise-chat:settings-close', { path: window.location.pathname })
+    ipcRenderer.send('enterprise-chat:settings-close', { path: pathname() })
   },
   requestSettingsFocus(direction: unknown): void {
-    if (direction === 'previous' || direction === 'next') ipcRenderer.send('enterprise-chat:settings-focus', { direction, path: window.location.pathname })
+    if (direction === 'previous' || direction === 'next') ipcRenderer.send('enterprise-chat:settings-focus', { direction, path: pathname() })
   }
 }))

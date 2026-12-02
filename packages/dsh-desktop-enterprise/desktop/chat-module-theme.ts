@@ -17,7 +17,7 @@ export const MODULE_ROUTE_PATTERN = '^/workspace/(capabilities|knowledge|channel
  * (utility overrides apply there too, Chat included); `dsh-module-dark` is the module-only
  * scope where the host owns `html.dark`.
  */
-export function moduleThemeScript(theme: EnterpriseChatPresentation['theme'], palette?: EnterprisePalette): string {
+export function moduleThemeScript(theme: EnterpriseChatPresentation['theme'], palette?: EnterprisePalette, basePath = '/'): string {
   return `(() => {
     const root = document.documentElement;
     root.dataset.dshHostTheme = '${theme}';
@@ -55,7 +55,9 @@ export function moduleThemeScript(theme: EnterpriseChatPresentation['theme'], pa
         }
       };
       const apply = () => {
-        const page = (location.pathname.match(pattern) || [])[1] || '';
+        const prefix = ${JSON.stringify(basePath.replace(/\/+$/u, ''))};
+        const pathname = !prefix ? location.pathname : location.pathname.startsWith(prefix + '/') ? location.pathname.slice(prefix.length) : '';
+        const page = (pathname.match(pattern) || [])[1] || '';
         if ((root.dataset.dshPage || '') !== page) { if (page) root.dataset.dshPage = page; else delete root.dataset.dshPage; }
         const hostDark = root.dataset.dshHostTheme === 'dark';
         const dark = hostDark && page !== '';
