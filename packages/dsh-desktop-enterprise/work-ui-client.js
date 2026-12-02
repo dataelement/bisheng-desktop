@@ -2357,6 +2357,7 @@ const decodeToolReference = ref => {
 
 const toolReferenceSource = {
       trigger: '/', name: TOOL_REFERENCE_SOURCE, candidates: async () => [], onPick: () => undefined, openReference: () => false,
+      selectReferenceBeforeDelete: true,
       codec: {
         clipboardText: ref => `/${decodeToolReference(ref).label}`,
         serialize: async (ref, signal) => {
@@ -2418,6 +2419,7 @@ const decodeSkillReference = ref => {
 
 const skillReferenceSource = {
       trigger: '/', name: SKILL_REFERENCE_SOURCE, candidates: async () => [], onPick: () => undefined, openReference: () => false,
+      selectReferenceBeforeDelete: true,
       codec: {
         clipboardText: ref => `/${decodeSkillReference(ref).label}`,
         serialize: async (ref, signal) => {
@@ -2466,6 +2468,7 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyR
       }
       const source = {
         trigger: '@', name: KNOWLEDGE_REFERENCE_SOURCE,
+        selectReferenceBeforeDelete: true,
         candidates: async () => [],
         onPick: () => undefined,
         openReference: () => false,
@@ -2669,6 +2672,20 @@ function WorkKnowledgePicker({ sessionId, controls, t, inputActions, knowledge, 
             })))
     }
 
+function insertWorkPopupReference(ctx, sessionId, token, reference, failure) {
+      const scope = ctx.sessions.scope(sessionId)
+      if (!scope) throw new Error('Work task changed.')
+      const input = ctx.conversation.input.for(scope)
+      if (!['plain', 'claimed'].includes(input.state.getSnapshot().phase)) throw new Error(failure)
+      scope.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token } })
+      const { draftRev, occurrences } = input.state.getSnapshot()
+      if (reference.source === TOOL_REFERENCE_SOURCE &&
+          occurrences.some(item => item.source === TOOL_REFERENCE_SOURCE && decodeToolReference(item.ref).name === decodeToolReference(reference.ref).name)) return
+      // Settle the pick with the editor focused so returning from the popup cannot replace the new caret.
+      input.focus()
+      if (!input.insertReference(reference, { start: 0, end: 0, draftRev })) throw new Error(failure)
+    }
+
 function installWorkResources(ctx) {
       const controls = new Map()
       const ensureSession = (sessionId, signal) => ctx.sessions.using(sessionId, { source: 'workResources', signal }, async () => undefined)
@@ -2709,13 +2726,9 @@ function installWorkResources(ctx) {
             })
           }),
           onSelect: (option, { sessionId }) => {
-            const scope = ctx.sessions.scope(sessionId)
-            if (!scope) throw new Error('Work task changed.')
-            const input = ctx.conversation.input.for(scope)
-            scope.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token: '/skills' } })
-            const state = input.state.getSnapshot()
-            const applied = input.insertReference({ source: SKILL_REFERENCE_SOURCE, appearance: 'skill', ref: option.id, label: option.label, clipboardText: `/${option.label}` }, { start: 0, end: 0, draftRev: state.draftRev })
-            if (!applied) throw new Error('Finish editing the current command, then choose a skill.')
+            insertWorkPopupReference(ctx, sessionId, '/skills', {
+              source: SKILL_REFERENCE_SOURCE, appearance: 'skill', ref: option.id, label: option.label, clipboardText: `/${option.label}`
+            }, 'Finish editing the current command, then choose a skill.')
           }
         } })
       ctx.commandUi.register({ name: 'tools', label: () => t('tools'), description: () => t('toolsHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'tools' }), available,
@@ -2725,13 +2738,9 @@ function installWorkResources(ctx) {
             return catalog.tools.map(tool => ({ id: JSON.stringify({ name: tool.name, label: tool.label, connectionKey: catalog.connectionKey }), label: tool.label, detail: tool.description }))
           },
           onSelect: (option, { sessionId }) => {
-            const scope = ctx.sessions.scope(sessionId)
-            if (!scope) throw new Error('Work task changed.')
-            const input = ctx.conversation.input.for(scope)
-            scope.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token: '/tools' } })
-            const state = input.state.getSnapshot()
-            if (state.occurrences.some(item => item.source === TOOL_REFERENCE_SOURCE && decodeToolReference(item.ref).name === decodeToolReference(option.id).name)) return
-            if (!input.insertReference({ source: TOOL_REFERENCE_SOURCE, appearance: 'tool', ref: option.id, label: option.label, clipboardText: `/${option.label}` }, { start: 0, end: 0, draftRev: state.draftRev })) throw new Error('Finish editing the current command, then choose a tool.')
+            insertWorkPopupReference(ctx, sessionId, '/tools', {
+              source: TOOL_REFERENCE_SOURCE, appearance: 'tool', ref: option.id, label: option.label, clipboardText: `/${option.label}`
+            }, 'Finish editing the current command, then choose a tool.')
           }
         } })
       ctx.commandUi.register({ name: 'knowledge', label: () => t('knowledge'), description: () => t('knowledgeHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'knowledge' }), available,
