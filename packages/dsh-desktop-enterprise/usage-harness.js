@@ -5,6 +5,11 @@ const MAX_OPEN = 4096
 const validId = value => typeof value === 'string' && value.length > 0 && [...value].length <= 128 && /^\S+$/u.test(value)
 const validTime = value => Number.isSafeInteger(value) && value >= 0 && Number.isFinite(new Date(value).getTime())
 const hash = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+const isUserInput = message => message?.source?.kind === 'user' && Array.isArray(message.content) &&
+  message.content.some(part => part && typeof part === 'object' && typeof part.type === 'string' &&
+    (part.type !== 'text' || (typeof part.text === 'string' && part.text.trim())))
+const isOwnerInput = message => isUserInput(message) ||
+  (message?.source?.kind === 'retry' && validId(message.source.rpcId))
 
 /** Collection starts after 2026: Shanghai has UTC+08 throughout this supported period. */
 export const usageStatDay = ms => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10)
@@ -171,7 +176,8 @@ export function createUsageHarness({ ctx, emit, isActive = () => true, now = Dat
       const foreign = message?.source?.principal !== undefined
       const known = messageKeys(message).some(id => inputOwners.get(id) === ownerGeneration)
       const old = oldInput(message)
-      if (user && !foreign && known && !old) {
+      // A known generation tracks continuations; only accepted owner input grants ownership.
+      if (user && isOwnerInput(message) && !foreign && known && !old) {
         touch(turnOwners, key, ownerGeneration, 4096)
         admitOwner(header)
       }
@@ -253,14 +259,12 @@ export function createUsageHarness({ ctx, emit, isActive = () => true, now = Dat
       note('unattributed_submission', { count: 1 })
       return
     }
-    const userInput = message?.source?.kind === 'user' && Array.isArray(message.content) &&
-      message.content.some(part => part && typeof part === 'object' && typeof part.type === 'string' &&
-        (part.type !== 'text' || (typeof part.text === 'string' && part.text.trim())))
-    const explicitRetry = message?.source?.kind === 'retry' && validId(message.source.rpcId)
-    const oldContinuation = !userInput && !explicitRetry && [...retiredTurns.values()].includes(header.id)
+    const userInput = isUserInput(message)
+    const ownerInput = isOwnerInput(message)
+    const oldContinuation = !ownerInput && [...retiredTurns.values()].includes(header.id)
     for (const key of messageKeys(message)) if (!inputOwners.has(key)) touch(inputOwners, key, oldContinuation ? -1 : ownerGeneration, 8192)
     if (oldContinuation) return
-    if (userInput || explicitRetry) admitOwner(header)
+    if (ownerInput) admitOwner(header)
     if (!userInput) return
     const id = message.source.rpcId ?? message.id
     if (!validId(id) || submissions.has(id)) return

@@ -35,6 +35,8 @@
 
 因此只接受已在当前采集世代观察到的 owner 输入，或可追溯到已知 owner 根的执行。显式 foreign principal、未知执行和无法证明归属的 liveshare 不用 Host 账号代发，仅记录本地原因和数量。混合 owner/foreign 的 turn 可以确认 owner 提交；其执行归属不明时发送 metadata-only capture_gap，不能把缺失时长解释为精确零。同根后续明确 owner 的新 turn 可继续采集，保守标记 capture_gap；该共享根下归属不明的子执行仍不采集。不新增多用户凭证池。
 
+`inputOwners` 只证明消息属于哪个采集世代，不能证明执行所有者。`agent/inbox/inserted` 与执行阶段的 claimed/pre-step 观察共用同一直接准入判定：非空 user 输入，或带有效 rpcId 的显式用户 retry。没有 rpcId 的内部 retry、空 user 和内部子委派都不能把无主或受限共享根升级为 owner；内部续跑只能继承已证明的 owner，不能自行建立所有权。原有 foreign principal、旧世代与子委派保护仍在准入外层生效。
+
 换账号、服务器、连接或认证世代时清 pending 和开放 operation，取消在途发送，旧根解析/发送完成不能进入新队列。旧 running turn、旧已接受但稍后才 claim 的消息通过有界内存世代和 ID 记录隔离；旧 turn 结束后，当前 owner 的新接受输入及明确 claim 可继续统计。不把账号间隔离记录落盘。
 
 ## 有界发送与失败处理
@@ -45,7 +47,7 @@
 - 溢出、过期、认证变化、未知归属只汇总诊断计数；不阻塞模型、工具或回答流程。
 - 插件卸载清订阅、等待监听、timer、队列和 operation；不保存本地遥测文件。
 
-## 实际验证（2026-12-02）
+## 原始实现验证记录（f72e1686，2026-12-02）
 
 开发基线为 V1.4.0 `25173d401471f6e15e5b8cfe3d1d03d913a8ed24`，分支 `codex/v140-client-usage-telemetry`。依赖通过独立工作树完整 `npm ci` 安装，postinstall 的补丁、品牌与 Electron 步骤完成。
 
@@ -66,6 +68,28 @@
 
 本次只完成本地实现和验证。Windows、真实 Electron 用户发送/审批 UI、正式安装产物、生产后端及真实模型网络尚未验收；合成适配器与本地回环验证不能替代这些验收。
 
+## PR #212 自动评审修复与最终复验（2026-12-02）
+
+Copilot提出1项High：observeInputs将已登记inputOwners世代的内部retry当成直接owner输入，可能让无主/受限共享根错误归属Host。插入与claimed/pre-step现在共用isOwnerInput，只有非空user或有效RPC retry可以直接准入；generation记录仅隔离账号世代。无对外类型/API变更，不改Host或公共底座。
+
+配对回归覆盖无主/受限根×claimed/pre-step×内部无RPC retry/空user共8拒绝，以及真实user/显式RPC retry共8允许。旧实现8失败/8通过，修复后16通过，pre-step的next只调用一次且结果原样返回。完整套件包含36 Hook、7队列、6 Desktop传输共49项埋点专项。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| 完整回归 | 真正的Node24.15.0、已准备的Python3.12.14，npm test -- --maxWorkers=2：515文件中511通过/4跳过；5264用例中5253通过/11跳过/0失败。先前原生截图用例本轮通过 |
+| 环境错误记录 | 默认node及名为node@24的系统链接实际均为Node25.6.1；该环境首轮有11个localStorage相关失败，另一次误指向同一链接的重复运行已停止。没有为此修改产品或断言；使用此前任务下载并确认版本的真实Node24复测后完整通过 |
+| 类型/语法 | Node24下typecheck、usage-harness.js的node --check、git diff --check通过；typecheck不覆盖JS实现 |
+| Desktop build | Node24下npm run build通过；仅编译构建，不等同正式安装/UI验收 |
+| Web pack | Node24下npm run web:pack与内置launcher --version通过；新归档bisheng-web-runtime-darwin-arm64-1796192279751.tar.gz，SHA256为6c5a6a60af1ddb7f8260c0d8b557a70202422a2efff8c00cf373321c8d63be2b |
+| 最终打包输入 | 分发目录中harness/telemetry/contract/index的8份JS与声明均逐字节匹配当前源码；使用包内Node可导入enterprise.apply，归档SHA复核一致 |
+| 跨仓链路 | 本轮真实公开Hook/apply产生的原始DTO交给BiSheng校验后等量平移时间，实际SDK/HTTP隔离E2E16项通过；不使用真实模型/生产数据 |
+| PR增量边界 | 相对V1.4.0的14文件全部通过官方checkPaths白名单；完整upstream边界仍有V1.4.0既有.tmp-work/create_holiday_notice.py删除，未恢复个人脚本或修改门禁 |
+| 云端CI | 现有workflow未包含V1.4.0，PR为0项checks；不能称云端CI通过。本地完整回归覆盖其核心选择；未改触发规则或分支保护 |
+
+运行证据：/private/tmp/bisheng-pr212-ownership-{red,green}-20261202.log、bisheng-pr212-node24-full-test-20261202.log、bisheng-pr212-node24-typecheck-20261202.log、bisheng-pr212-final-{build,webpack}-20261202.log、bisheng-pr212-final-package-inputs-20261202.json。新dist归档保留本地，不随源码发布。已有自动意见本地重审关闭；推送后自动复审结果与配额限制以PR当前页面为准，不把请求已发出当成完成。
+
+T078测试、T079私有owner判定、T080说明与复验均PASS：企业层文件边界、透明调用、元数据隐私、普通账号与旧世代隔离不变；无SQL/SPA规则适用。Windows、完整Headless浏览器、正式Electron安装/UI及真实后端中间件验收仍待测试环境。
+
 ## T021～T027 L1 回执
 
 依据服务端 task-review 七项清单执行；本仓库为独立 Node 企业插件，后端分层/ORM/数据库及两套 SPA 专属条款不适用。前置任务 T006/T020 的 DTO、HTTP 和能力已由服务端 Owner 实现；总 tasks 勾选及 design 汇总由主 Owner 维护。
@@ -80,4 +104,4 @@
 | T026 Desktop 上报 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | credential-broker.ts + enterprise-service.ts；原 bearer、世代、取消/5s/401；配对 T025 已通过，符合 D1 §4.4 |
 | T027 双运行装配 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | index.js + .d.ts；独立于企业模型装配；真 apply/owner/卸载已验，D1 §4.3/§5/修订历史已同步单 Host 企业账户边界 |
 
-文件范围均在任务声明和企业文档白名单内；未改底座。T021～T027 L1 均 PASS，配对测试及实现依赖有运行证据；总 tasks 勾选由主 Owner 维护。完整回归仍有上述未改动原生路径的环境失败，全分支边界也有既有失败，不能称所有门禁通过。环境验收及特性级审查由主 Owner 合并上述证据。
+文件范围均在任务声明和企业文档白名单内；未改底座。T021～T027 L1 均 PASS，配对测试及实现依赖有运行证据；总 tasks 勾选由主 Owner 维护。原始实现的完整回归失败由上方历史表保留；本轮最终完整回归已通过，全分支边界仍有既有失败。不能将其称为所有云端/环境门禁通过；环境验收及特性级审查由主 Owner 合并本轮最新证据。

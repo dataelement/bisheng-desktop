@@ -55,7 +55,63 @@ function setup() {
   return { h, events, session, event, emit, listeners, ctx }
 }
 
+async function ownershipScenario(scope) {
+  const h = setup(), session = h.session('ownership-root', {}, scope === 'restricted'), agent = { session }
+  if (scope === 'restricted') {
+    const foreign = { id: 'previous-foreign', source: { kind: 'user', rpcId: 'previous-viewer-request', principal: { kind: 'viewer' } }, content: [{ type: 'text', text: 'private viewer message' }] }
+    await h.emit('agent/inbox/inserted', { agent, message: foreign })
+    await h.event(session, 1, 'turn/start', { turn: 1 })
+    await h.emit('agent/inbox/claimed', { agent, message: foreign, turn: 1 })
+    await h.event(session, 2, 'turn/end', { turn: 1 })
+  }
+  h.events.length = 0
+  return { h, session, agent }
+}
+
+const ownershipCases = kinds => ['unowned', 'restricted'].flatMap(scope =>
+  ['claimed', 'pre-step'].flatMap(entry => kinds.map(kind => ({ scope, entry, kind }))))
+
+async function observeOwnershipInput(h, agent, message, entry) {
+  if (entry === 'claimed') await h.emit('agent/inbox/claimed', { agent, message, turn: 2 })
+  else {
+    const decision = { kind: 'enter' }
+    const next = vi.fn(async () => decision)
+    expect(await h.emit('agent/pre-step', { agent, turn: 2, step: 1, messages: [message] }, next)).toEqual([decision])
+    expect(next).toHaveBeenCalledOnce()
+  }
+}
+
 describe('usage public Harness event adapter', () => {
+  it.each(ownershipCases(['retry', 'empty-user']))('does not grant Host ownership from internal $kind in $scope via $entry', async ({ scope, entry, kind }) => {
+    // AC-05/08/20/23/41: generation bookkeeping alone must not admit an owner.
+    const { h, session, agent } = await ownershipScenario(scope)
+    const message = { id: 'internal-input', source: { kind: kind === 'retry' ? 'retry' : 'user' }, content: kind === 'retry' ? [] : [{ type: 'text', text: ' ' }] }
+    await h.emit('agent/inbox/inserted', { agent, message })
+    await h.event(session, 3, 'turn/start', { turn: 2 })
+    await observeOwnershipInput(h, agent, message, entry)
+    await h.event(session, 4, 'step/start', { turn: 2, step: 1 })
+    await h.event(session, 5, 'assistant/message', { turn: 2, step: 1 })
+    await h.event(session, 6, 'turn/end', { turn: 2 })
+    expect(h.events).toEqual([])
+  })
+
+  it.each(ownershipCases(['user', 'explicit-retry']))('keeps trusted $kind ownership in $scope via $entry', async ({ scope, entry, kind }) => {
+    // AC-20/23/24: real owner input and explicit RPC retry keep existing behavior.
+    const { h, session, agent } = await ownershipScenario(scope)
+    const message = kind === 'user'
+      ? { id: 'owner-message', source: { kind: 'user' }, content: [{ type: 'text', text: 'private owner message' }] }
+      : { id: 'owner-retry', source: { kind: 'retry', rpcId: 'explicit-owner-request' }, content: [] }
+    await h.emit('agent/inbox/inserted', { agent, message })
+    await h.event(session, 3, 'turn/start', { turn: 2 })
+    await observeOwnershipInput(h, agent, message, entry)
+    await h.event(session, 4, 'step/start', { turn: 2, step: 1 })
+    await h.event(session, 5, 'assistant/message', { turn: 2, step: 1 })
+    await h.event(session, 6, 'turn/end', { turn: 2 })
+    expect(h.events.filter(event => event.event_type === 'dsh_user_submission')).toHaveLength(kind === 'user' ? 1 : 0)
+    expect(h.events.filter(event => event.event_type === 'dsh_agent_span').map(event => event.span_type)).toEqual(['model', 'driver'])
+    expect(JSON.stringify(h.events)).not.toContain('private owner message')
+  })
+
   it('collects a real public Agent execution with a third-party adapter and no enterprise model selection', async () => {
     const ctx = new Context()
     let report
