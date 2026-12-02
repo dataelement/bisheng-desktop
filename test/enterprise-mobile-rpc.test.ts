@@ -1,3 +1,6 @@
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { EnterpriseMobileRpc, pageMobileSessions, transcriptFollowValue } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-rpc'
 
@@ -148,4 +151,51 @@ it('forwards open/pinned ordering and pages ungrouped sessions independently', a
   const invalidCursor = pageMobileSessions({ items, openSessionId: 'blank', cursor: '10:recent' })
   expect(invalidCursor.items[0]?.sessionId).toBe('blank')
   adapter.dispose()
+})
+
+it('returns one workspace image and refuses a document or a path that leaves the workspace', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'session-image-'))
+  const outside = await mkdtemp(path.join(tmpdir(), 'session-image-out-'))
+  const jpeg = Buffer.from(
+    '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCfAFEB/9k=',
+    'base64'
+  )
+  try {
+    await writeFile(path.join(root, 'photo.jpg'), jpeg)
+    await writeFile(path.join(outside, 'secret.png'), jpeg)
+    await symlink(path.join(outside, 'secret.png'), path.join(root, 'link.png'))
+    const invoke = vi.fn()
+    const adapter = new EnterpriseMobileRpc({
+      port: () => 0,
+      channelToken: () => '',
+      request: vi.fn(),
+      invoke,
+      forward: vi.fn(async () => ({
+        ok: true,
+        value: { items: [{ workspaceId: 'work', path: root, sessionIds: ['s1'] }] }
+      }))
+    })
+    const opened = await adapter.dispatch({
+      method: 'session.image',
+      payload: { sessionId: 's1', path: 'photo.jpg' }
+    })
+    const image = (opened?.value as { image?: string } | undefined)?.image
+    expect(opened?.ok).toBe(true)
+    expect(image?.startsWith('data:image/jpeg;base64,')).toBe(true)
+    expect(invoke).not.toHaveBeenCalled()
+    for (const filePath of ['../secret.png', 'notes/a.docx', 'link.png', '/etc/photo.png']) {
+      expect((await adapter.dispatch({
+        method: 'session.image',
+        payload: { sessionId: 's1', path: filePath }
+      }))?.ok).toBe(false)
+    }
+    expect((await adapter.dispatch({
+      method: 'session.image',
+      payload: { sessionId: 'other', path: 'photo.jpg' }
+    }))?.ok).toBe(false)
+    adapter.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
 })
