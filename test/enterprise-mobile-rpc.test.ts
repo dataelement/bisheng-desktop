@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { EnterpriseMobileRpc, pageMobileSessions, transcriptFollowValue } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-rpc'
+import { resetMobileTemplateCaches } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-template-page'
 
 it('pages workspace sessions and omits archived sessions before crossing the gateway', async () => {
   const rows = ['b', 'a', 'hidden', 'other'].map(sessionId => ({ sessionId, updatedAt: 10, projections: { values: { title: sessionId, unused: 'x'.repeat(1000) } } }))
@@ -74,6 +75,38 @@ it('serves phone Work and Chat cases from the enterprise catalog without a sessi
     cases: catalog.work, batches: catalog.batches.work, chat: catalog.chat, chatBatches: catalog.batches.chat
   } })
   expect(request.mock.calls[0]?.[0]).toBe('/api/enterprise.workbenches/welcome-cases.json')
+  adapter.dispose()
+})
+
+it('answers a repeated ppt preview from the process cache', async () => {
+  resetMobileTemplateCaches()
+  const sharp = (await import('sharp')).default
+  const bytes = await sharp({
+    create: { width: 32, height: 18, channels: 3, background: { r: 20, g: 40, b: 80 } }
+  }).png().toBuffer()
+  const image = `data:image/png;base64,${bytes.toString('base64')}`
+  let catalogCalls = 0
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    const sent = JSON.parse(String(init?.body ?? '{}')) as { rpcId?: string }
+    catalogCalls += 1
+    return Response.json({
+      rpcId: sent.rpcId,
+      result: {
+        ok: true,
+        value: {
+          templates: [{ id: 'flow', title: '流程图', revision: '1', origin: 'personal', previewImages: [image] }]
+        }
+      }
+    })
+  })
+  const adapter = new EnterpriseMobileRpc({ port: () => 0, channelToken: () => '', request, forward: vi.fn(), invoke: vi.fn() })
+  const first = await adapter.dispatch({ method: 'ppt.call', payload: { endpoint: 'template/preview', templateId: 'flow', revision: '1' } })
+  const second = await adapter.dispatch({ method: 'ppt.call', payload: { endpoint: 'template/preview', templateId: 'flow', revision: '1' } })
+  expect(catalogCalls).toBe(1)
+  expect(second).toEqual(first)
+  expect(JSON.stringify(second?.value)).toContain('data:image/jpeg;base64,')
+  await adapter.dispatch({ method: 'ppt.call', payload: { endpoint: 'template/preview', templateId: 'flow', revision: '2' } })
+  expect(catalogCalls).toBe(2)
   adapter.dispose()
 })
 
