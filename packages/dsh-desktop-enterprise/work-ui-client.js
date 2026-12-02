@@ -2096,6 +2096,11 @@ function installDesktopModes(ctx) {
           html[data-platform=darwin] .dshWorkContent > [data-dsh-layout-center]{border-left:0}
           /* rc.5 places the default badge beside the title slot; enterprise branding has no badge. */
           .dshWorkContent [data-content-phase="hero"] span:has(> [data-slot="conversation.hero.brand.title"]) + span {display:none}
+          /* The model menu is portaled to body. Its sticky title needs an opaque backing over the scrolling rows. */
+          [data-menu-material="translucent"] > [id$="-models"] > [data-menu-group] > [data-menu-group-heading][data-stuck] {
+            background: linear-gradient(var(--dsw-menu-surface-fill), var(--dsw-menu-surface-fill)),
+              var(--dsw-alias-bg-base);
+          }
           .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]) {
             animation: dshWorkControlsRise 240ms cubic-bezier(.25,.5,.35,1);
           }
