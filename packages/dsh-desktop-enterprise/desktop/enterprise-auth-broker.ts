@@ -20,6 +20,7 @@ export function createEnterpriseAuthBroker(service: EnterpriseService, readBody:
   const revoke = (key: string) => {
     const grant = grants.get(key)
     grants.delete(key)
+    if (grant) service.revokeAuthPlugin(grant)
     for (const controller of grant?.controllers ?? []) {
       controller.abort(new EnterpriseAuthError('authorization_denied', 403))
     }
