@@ -2191,10 +2191,13 @@ window.__ModuleLoader__.load({
     `
 
     const CLAIMED_ECHO_EMPTY = []
+    // The chat user stack already caps itself at 70.2% of the content column
+    // and sits on the right of a full-width row. A second 70.2% box around
+    // that stack left the phone echo short of the same right edge.
     const CLAIMED_ECHO_CSS = `
       .dshClaimedEcho{display:flex;flex-direction:column;align-items:flex-end;gap:6px;width:100%}
-      .dshClaimedEchoStack{box-sizing:border-box;width:min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);max-width:82%;margin-left:auto}
-      .dshClaimedEchoBubble{box-sizing:border-box;background:var(--dsw-specific-bubble);border-radius:var(--dsw-radius-xl);padding:10px 16px;font-size:var(--dsh-content-font-size, 14px);line-height:calc(22px + var(--dsh-content-font-delta, 0px));color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
+      .dshClaimedEchoStack{box-sizing:border-box;width:100%;display:flex;flex-direction:column;align-items:flex-end}
+      .dshClaimedEchoBubble{box-sizing:border-box;max-width:min(calc(var(--dsh-chat-content-width, 748px) * .702), 82%);background:var(--dsw-specific-bubble);border-radius:var(--dsw-radius-xl);padding:10px 16px;font-size:var(--dsh-content-font-size, 14px);line-height:calc(22px + var(--dsh-content-font-delta, 0px));color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
     `
 
     function claimedEchoApi() {
