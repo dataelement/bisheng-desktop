@@ -102,6 +102,8 @@
   "files": [
     "lib",
     "skills",
+    "native-templates",
+    "vendor",
     "cordis.patch.yml",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
