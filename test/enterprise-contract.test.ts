@@ -131,6 +131,7 @@ describe('BiSheng compatible client API mock', () => {
       '/api/enterprise.workbenches/detail',
       '/api/enterprise.workbenches/verify',
       '/api/desktop-workbenches/enterprise-access-check',
+      '/api/desktop-workbenches/enterprise-enable',
       '/api/enterprise.workbenches/development-context',
       '/api/enterprise.workbenches/dev-replace',
       '/api/enterprise.workbenches/dev-install',
