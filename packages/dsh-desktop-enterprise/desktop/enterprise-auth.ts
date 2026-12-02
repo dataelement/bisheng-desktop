@@ -126,7 +126,7 @@ export class EnterpriseAuthTransport {
 
   async request(plugin: { pluginId: string; instanceId: string }, input: unknown, signal: AbortSignal, options: {
     assertSession: (version: string) => void
-    access: (request: EnterpriseAuthRequest, signal: AbortSignal) => Promise<{ endpoint: string; accessToken: string }>
+    access: (request: EnterpriseAuthRequest, signal: AbortSignal) => Promise<{ endpoint: string; accessToken: string; invalidate?: () => void }>
     refresh: (request: EnterpriseAuthRequest, accessToken: string, signal: AbortSignal) => Promise<void>
     fetch: EnterpriseFetch
     audit: (entry: { pluginId: string; path: string; status: number; duration: number }) => void
@@ -207,6 +207,7 @@ export class EnterpriseAuthTransport {
         void upstreamPromise.then(response => { if (controller.signal.aborted) void response.body?.cancel().catch(() => undefined) }, () => undefined)
         upstream = await abortable(upstreamPromise, controller.signal)
         guard()
+        if (upstream.status === 401 && request.appId !== undefined) access.invalidate?.()
         if (upstream.status !== 401 || attempt !== 0 || request.appId !== undefined) break
         void upstream.body?.cancel().catch(() => undefined)
         upstream = undefined

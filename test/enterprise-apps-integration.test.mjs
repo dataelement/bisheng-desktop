@@ -36,11 +36,12 @@ async function fixture(mode) {
     if (url.pathname.endsWith('/config')) return Response.json({ enabled: true, client_id: 'dsh-desktop', contract_version: '0.5.0' })
     return Response.json({ models: [], status_code: 200, data: [] })
   })
-  let transport, revoke, logout
+  let transport, revoke, logout, regrant
   if (mode === 'web') {
     const account = { connected: true, connectionKey: 'generation-one', base, user, tenant }
     const host = createWebEnterpriseAuth({ getAccount: () => account, getSessionAuth: async () => ({ base, user, tenant, tokens: { access_token: 'synthetic-host-secret' } }), fetchImpl })
-    transport = await host.grant(plugin)
+    regrant = () => host.grant(plugin)
+    transport = await regrant()
     revoke = () => host.revoke(transport)
     logout = async () => { account.connected = false; host.invalidate() }
     cleanup.push(() => host.invalidate())
@@ -58,16 +59,25 @@ async function fixture(mode) {
     expect(service.authState().connected).toBe(true)
     const broker = await startEnterpriseCredentialBroker(service)
     cleanup.push(() => broker.stop())
-    const grant = await fetch(broker.url + '/v1/auth/grant', { method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json' }, body: JSON.stringify(plugin) })
-    expect(grant.status).toBe(200)
-    const { capability } = await grant.json()
-    transport = createEnterpriseAuthTransport(broker.url, capability)
+    let capability
+    regrant = async () => {
+      const grant = await fetch(broker.url + '/v1/auth/grant', { method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json' }, body: JSON.stringify(plugin) })
+      expect(grant.status).toBe(200)
+      capability = (await grant.json()).capability
+      return createEnterpriseAuthTransport(broker.url, capability)
+    }
+    transport = await regrant()
     revoke = async () => { await fetch(broker.url + '/v1/auth/revoke', { method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json' }, body: JSON.stringify({ capability }) }) }
     logout = () => service.logout()
   }
   const client = await createEnterpriseAuthClient(transport, { pollIntervalMs: 0 })
   cleanup.push(() => client.dispose())
   return { client, calls, revoke, logout,
+    regrant: async () => {
+      const renewed = await createEnterpriseAuthClient(await regrant(), { pollIntervalMs: 0 })
+      cleanup.push(() => renewed.dispose())
+      return renewed
+    },
     status: (exchange, business) => { exchangeStatus = exchange; businessStatus = business },
     stream: value => { businessStream = value },
     gate: value => { exchangeGate = value }
@@ -93,7 +103,60 @@ for (const mode of ['desktop', 'web']) describe(mode + ' enterprise application 
     expect(JSON.stringify(client.getState())).not.toContain('secret')
   })
 
-  it('keeps binary offsets exact and does not cache app credentials or replay business 401', async () => {
+  it('reuses one exchange across sequential business requests and keeps permission checks online', async () => {
+    const f = await fixture(mode)
+    const app = f.client.app('xpie', { baseUrl: appBase })
+    for (const path of ['/v1/me', '/v1/projects', '/v1/projects/first']) {
+      expect(await (await app.request(path)).text()).toBe('business result')
+    }
+    expect(f.calls.filter(call => call.kind === 'exchange')).toHaveLength(1)
+    expect(f.calls.filter(call => call.kind === 'business').map(call => call.url)).toEqual([
+      appBase + '/v1/me', appBase + '/v1/projects', appBase + '/v1/projects/first'
+    ])
+    f.status(200, 401)
+    expect((await app.request('/v1/me')).status).toBe(401)
+    f.status(200, 200)
+    await (await app.request('/v1/me')).text()
+    expect(f.calls.filter(call => call.kind === 'exchange')).toHaveLength(2)
+    expect(f.calls.filter(call => call.kind === 'business')).toHaveLength(5)
+  })
+
+  it('shares a cold exchange across concurrent page requests', async () => {
+    const f = await fixture(mode)
+    let release
+    f.gate(new Promise(resolve => { release = resolve }))
+    const app = f.client.app('xpie', { baseUrl: appBase })
+    const pending = ['/v1/me', '/v1/projects', '/v1/projects/first'].map(path => app.request(path))
+    await vi.waitFor(() => expect(f.calls.filter(call => call.kind === 'exchange')).toHaveLength(1))
+    release()
+    for (const response of await Promise.all(pending)) expect(await response.text()).toBe('business result')
+    expect(f.calls.filter(call => call.kind === 'exchange')).toHaveLength(1)
+    expect(f.calls.filter(call => call.kind === 'business')).toHaveLength(3)
+  })
+
+  it('does not use warm app credentials after plugin revocation or logout', async () => {
+    for (const action of ['revoke', 'logout']) {
+      const f = await fixture(mode)
+      const app = f.client.app('xpie', { baseUrl: appBase })
+      await (await app.request('/v1/me')).text()
+      await f[action]()
+      await expect(app.request('/v1/projects')).rejects.toBeDefined()
+      expect(f.calls.filter(call => call.kind === 'exchange')).toHaveLength(1)
+      expect(f.calls.filter(call => call.kind === 'business')).toHaveLength(1)
+    }
+  })
+
+  it('exchanges again when a revoked plugin instance is granted anew', async () => {
+    const f = await fixture(mode)
+    await (await f.client.app('xpie', { baseUrl: appBase }).request('/v1/me')).text()
+    await f.revoke()
+    const renewed = await f.regrant()
+    await (await renewed.app('xpie', { baseUrl: appBase }).request('/v1/me')).text()
+    expect(f.calls.filter(call => call.kind === 'exchange')).toHaveLength(2)
+    expect(f.calls.filter(call => call.kind === 'business')).toHaveLength(2)
+  })
+
+  it('keeps binary offsets exact, invalidates app credentials on 401 and never replays writes', async () => {
     const f = await fixture(mode)
     f.status(200, 401)
     const data = new Uint8Array([99, 0, 255, 88])
