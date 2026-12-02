@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { MobileProductTransport, MobileRpcResult } from '../../../../src/main/mobile/product-extension'
 import { isWorkRpcMethod, MobileWorkUploads, parseWorkDispatch, readUploadResult, readWorkEnvelope, readWorkJson } from './mobile-work-rpc'
+import { readWorkspaceImage, workspaceDirectoryForSession } from './mobile-session-image'
 import { projectChangesSummary, projectMobileOfficeCatalog, projectMobilePpt, projectSessionList, projectSessionRow, projectLiveAssistantFrame, projectTranscriptFrame, projectTranscriptHistory } from './mobile-phone-view'
 import { projectMobileTemplatePage, projectMobileTemplatePreview, cachedMobileTemplatePreview } from './mobile-template-page'
 const PERMISSION_PRESET_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -17,6 +18,7 @@ export class EnterpriseMobileRpc {
     if (typeof input.method !== 'string' || input.method.startsWith('interaction.')) return undefined
     if (isWorkRpcMethod(input.method)) return this.forwardWork(input.method, input.payload ?? {})
     if (input.method === 'session.changes') return this.forwardChanges(input.payload ?? {})
+    if (input.method === 'session.image') return this.forwardSessionImage(input.payload ?? {})
     if (['workspace.list','session.listPage','session.history','permission.current','permission.select','permission.catalog','session.list'].includes(input.method)) return this.forwardRpc(input.method, input.payload ?? {}, true)
     return undefined
   }
@@ -428,6 +430,27 @@ private async forwardPermissionSelect(
       return { ok: false, error: text }
     }
     return { ok: true, value: { preset } }
+  }
+
+  // session/list rows do not carry a workspace directory, so the image is read
+  // from the workspace snapshot path that already owns this session.
+  private async forwardSessionImage(payload: unknown): Promise<MobileRpcResult> {
+    const fields = isRecord(payload) ? payload : {}
+    const sessionId = typeof fields.sessionId === 'string' ? fields.sessionId.trim() : ''
+    const filePath = typeof fields.path === 'string' ? fields.path : ''
+    if (sessionId.length === 0 || filePath.trim().length === 0) {
+      return { ok: false, error: 'Image preview was not available.' }
+    }
+    const ready = await this.readyWorkspaceSnapshot()
+    if (!ready.ok) return ready
+    const root = workspaceDirectoryForSession(ready.value, sessionId)
+    if (root === undefined) return { ok: false, error: 'Image preview was not available.' }
+    try {
+      const image = await readWorkspaceImage(root, filePath)
+      return { ok: true, value: { image } }
+    } catch {
+      return { ok: false, error: 'Image preview was not available.' }
+    }
   }
 }
 
