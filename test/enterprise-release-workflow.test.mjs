@@ -68,7 +68,7 @@ describe('private desktop release YAML contracts', () => {
     ])
     expect(jobs['windows-x64']['runs-on']).toBe('windows-2022')
     for (const [name, job] of Object.entries(jobs)) {
-      for (const step of job.steps) {
+      for (const step of job.steps ?? []) {
         if (step.uses === 'actions/setup-node@v4') expect(step.with['node-version']).toBe('24.15.0')
       }
       if (job.permissions?.contents === 'write') expect(['publish', 'publish-prerelease']).toContain(name)
@@ -83,7 +83,7 @@ describe('private desktop release YAML contracts', () => {
         const ctx = context()
         ctx.github.ref = 'refs/heads/' + branch
         ctx.inputs.target = target
-        expect(enabledJobs(ctx).sort()).toEqual(['validate-dispatch',
+        expect(enabledJobs(ctx).sort()).toEqual(['update-qualification', 'validate-dispatch',
           ...(target !== 'windows' ? ['macos'] : []), ...(target !== 'macos' ? ['windows-x64'] : [])].sort())
         for (const job of ['macos', 'windows-x64']) {
           const active = jobs[job].steps.filter(step => evaluate(step.if, ctx))
@@ -93,12 +93,12 @@ describe('private desktop release YAML contracts', () => {
         }
       }
     }
-    expect(enabledJobs(context({ github: { event_name: 'pull_request', ref: 'refs/pull/1/merge' }, inputs: {} }))).toEqual(['validate-dispatch', 'windows-x64'])
+    expect(enabledJobs(context({ github: { event_name: 'pull_request', ref: 'refs/pull/1/merge' }, inputs: {} }))).toEqual(['validate-dispatch', 'windows-x64', 'update-qualification'])
   })
 
   it('retains release, signing, source reuse and human approval gates', () => {
     const tag = context({ github: { event_name: 'push', ref: 'refs/tags/v1.2.3' }, inputs: { mode: '', version: '' } })
-    expect(enabledJobs(tag)).toEqual(['validate-dispatch', 'macos', 'windows-x64', 'sign-windows', 'publish'])
+    expect(enabledJobs(tag)).toEqual(['validate-dispatch', 'macos', 'windows-x64', 'sign-windows', 'update-qualification', 'publish'])
     for (const dependency of ['macos', 'sign-windows', 'validate-dispatch']) {
       for (const result of ['failure', 'cancelled', 'skipped']) {
         const failed = structuredClone(tag)
@@ -108,7 +108,7 @@ describe('private desktop release YAML contracts', () => {
     }
     const recovery = context()
     Object.assign(recovery.inputs, { mode: 'publish', version: 'v1.2.3', source_run_id: '123' })
-    expect(enabledJobs(recovery)).toEqual(['validate-dispatch', 'publish'])
+    expect(enabledJobs(recovery)).toEqual(['validate-dispatch', 'update-qualification', 'publish'])
     const steps = jobs.publish.steps.map(step => step.name)
     const review = steps.indexOf('Wait for Feishu release confirmation')
     expect(review).toBeGreaterThan(steps.indexOf('Verify release assets before publication'))
@@ -147,7 +147,8 @@ describe('private desktop release YAML contracts', () => {
             : step.with.name === (channel === 'release' ? 'windows-x64-unsigned' : 'windows-x64-dev'))
           const paths = interpolate(upload.with.path, context({ matrix: { arch } })).trim().split('\n')
           expect(paths).toEqual([...inventory.assets.slice(0, platform === 'win' && channel === 'release' ? 1 : undefined),
-            ...(platform === 'win' && channel === 'release' ? ['dist/win-unpacked.tar.gz', ...inventory.assets.slice(1)] : [])])
+            ...(platform === 'win' && channel === 'release' ? ['dist/win-unpacked.tar.gz', ...inventory.assets.slice(1)] : []),
+            ...(platform === 'mac' && channel === 'release' ? [`dist/bisheng-mac-${arch}.runtime.json`] : [])])
           expect(upload.with['if-no-files-found']).toBe('error')
           const verification = named(job, 'Verify all desktop build outputs')
           const ctx = context({ matrix: { arch } })

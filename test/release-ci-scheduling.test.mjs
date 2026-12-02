@@ -33,9 +33,8 @@ function scheduled(job, name, input) {
 }
 
 describe('release CI scheduling', () => {
-  it('runs PR verification against the current V0.15.0 release branch', () => {
-    expect(workflow.on.pull_request.branches).toContain('V0.15.0')
-    expect(enabled(jobs['windows-x64'].if, { event: 'pull_request' })).toBe(true)
+  it('keeps desktop release off pull requests', () => {
+    expect(workflow.on.pull_request).toBeUndefined()
   })
 
   it('builds the exact-version Windows CUA payload after npm installation and before build or tests', () => {
@@ -54,8 +53,8 @@ describe('release CI scheduling', () => {
     const finalIndex = macSteps.findIndex(item => item.name === 'Record final signed macOS runtime bytes')
     expect(finalIndex).toBeGreaterThan(macSteps.findIndex(item => item.name?.startsWith('Verify signed and notarized')))
     const final = macSteps[finalIndex]
-    expect(final.run).toContain('DSH Desktop.app/Contents/Resources')
-    expect(final.run).toContain('sidecar="dist/dsh-desktop-mac-')
+    expect(final.run).toContain('BISHENG.app/Contents/Resources')
+    expect(final.run).toContain('sidecar="dist/bisheng-mac-')
     expect(final.run).toContain('final-runtime-manifest.cjs create')
     expect(final.run).toContain('final-runtime-manifest.cjs verify')
     expect(macSteps[finalIndex + 1].with.path).toContain('.runtime.json')
@@ -66,10 +65,10 @@ describe('release CI scheduling', () => {
     expect(verify).toBeGreaterThan(create)
     expect(verify).toBeLessThan(sign.indexOf('rm -rf'))
     expect(sign).toContain('release/win-unpacked/resources')
-    expect(sign).toContain('release/dsh-desktop-windows-x64.runtime.json')
+    expect(sign).toContain('release/bisheng-windows-x64.runtime.json')
     expect(sign).toContain('"$sidecar" win32 x64')
     const upload = jobs['sign-windows'].steps.find(item => item.with?.name === 'windows-x64')
-    expect(upload.with.path).toContain('release/dsh-desktop-windows-x64.runtime.json')
+    expect(upload.with.path).toContain('release/bisheng-windows-x64.runtime.json')
     for (const mode of ['signed', 'prerelease']) expect(enabled(final.if, { mode })).toBe(true)
     expect(enabled(final.if, { mode: 'development' })).toBe(false)
   })
