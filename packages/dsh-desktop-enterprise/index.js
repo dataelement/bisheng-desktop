@@ -45,7 +45,8 @@ import { createAuditTitleSync } from './audit-title.js'
 import {
   isInsecurePrivateHttpOrigin,
   normalizeEnterpriseServerUrl,
-  parseEnterpriseLoginDeepLink
+  parseEnterpriseLoginDeepLink,
+  resolveEnterpriseUrl
 } from './deep-link.js'
 import { EnterpriseLlmAdapter, pickAttributionHeaders } from './openai.js'
 import { createEnterpriseProxyHandler, PROXY_ROUTE_PREFIXES } from './enterprise-proxy.js'
@@ -582,7 +583,7 @@ export function apply(ctx, config) {
       const auth = await ensureValidSessionAuth()
       if (!auth?.tokens?.access_token || !auth?.base) unavailable()
       const makeRequest = async (token) => {
-        const url = new URL(path, auth.base)
+        const url = resolveEnterpriseUrl(path, auth.base)
         return fetch(url, {
           method: body === undefined ? 'GET' : 'POST',
           ...(screenshot ? { signal: screenshot.signal, redirect: 'error', cache: 'no-store' } : {}),
@@ -703,7 +704,7 @@ export function apply(ctx, config) {
     const auth = await ensureValidSessionAuth()
     if (!auth?.tokens?.access_token || !auth?.base) unavailable()
     const path = `/api/v1/dsh/market/workbenches/${input.id}/versions/${input.versionId}/artifact`
-    const res = await fetch(new URL(path, auth.base), {
+    const res = await fetch(resolveEnterpriseUrl(path, auth.base), {
       headers: { authorization: `Bearer ${auth.tokens.access_token}` }
     })
     if (!res.ok) {
@@ -738,7 +739,7 @@ export function apply(ctx, config) {
     const auth = await ensureValidSessionAuth()
     if (!auth?.tokens?.access_token || !auth?.base) unavailable()
     const path = `/api/v1/dsh/market/workbenches/${input.id}/versions/${input.versionId}/artifact`
-    const res = await fetch(new URL(path, auth.base), {
+    const res = await fetch(resolveEnterpriseUrl(path, auth.base), {
       headers: { authorization: `Bearer ${auth.tokens.access_token}` }
     })
     if (!res.ok) {
