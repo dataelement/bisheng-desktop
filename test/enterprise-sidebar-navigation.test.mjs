@@ -17,6 +17,7 @@ function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
   const context = vm.createContext({ React, window, CustomEvent,
+    Tooltip: ({ children }) => children,
     IconPluginPinwheelOutlineRegular: undefined, IconClockOutlineRegular: undefined,
     Menu: ({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
       open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label)))),
@@ -24,20 +25,34 @@ function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }
   vm.runInContext(source.slice(source.indexOf('const NAV_ICON_PATHS ='), source.indexOf('function PrimaryNavigation(')), context)
   vm.runInContext(source.slice(source.indexOf('function PrimaryNavigation('), source.indexOf('function installDesktopModes(')), context)
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
-  act(() => root.render(React.createElement(context.PrimaryNavigation, { wide, panels, navigation, selectPanel, expandSidebar,
-    renderPanelIcon: () => { throw new Error("slot 'sidebar.panellist' is not declared by this entry's children") }, t: key => key,
-    renderAction: ({ id, label, icon, onClick }) => React.createElement('button', { 'data-action': id, onClick }, icon, label) })))
-  const open = () => act(() => host.querySelector('[data-action="more"]').click())
+  function Sidebar({ width }) {
+    // The Harness sidebar defines this component inside its width-dependent render.
+    function NavigationRow({ id, label, icon, onClick }) {
+      return React.createElement('button', { 'data-navigation-id': id, onClick }, icon, label)
+    }
+    return React.createElement('div', { style: { width } }, React.createElement(context.PrimaryNavigation, {
+      wide, panels, navigation, selectPanel, expandSidebar,
+      renderPanelIcon: () => { throw new Error("slot 'sidebar.panellist' is not declared by this entry's children") }, t: key => key,
+      renderAction: props => React.createElement(NavigationRow, props)
+    }))
+  }
+  const resize = width => act(() => root.render(React.createElement(Sidebar, { width })))
+  resize(330)
+  const trigger = () => host.querySelector('[data-navigation-id="more"]')
+  const open = () => act(() => trigger().click())
   const select = id => act(() => host.querySelector(`[data-id="${id}"]`).click())
-  return { navigation, selectPanel, expandSidebar, open, select }
+  return { navigation, selectPanel, expandSidebar, open, select, resize, trigger }
 }
 it('keeps Plugins in More when it is no longer a panel, and routes all entries', () => {
   const { open, select, navigation, selectPanel } = mount({ panels: [{ id: 'tools', label: 'Tools' }] })
   const listener = vi.fn()
   window.addEventListener('dsh-desktop:open-settings-section', listener)
   try {
-    expect(host.querySelectorAll('[data-action]')).toHaveLength(1)
-    expect(host.querySelector('[data-action=more] svg path').getAttribute('d')).toBe('M5 12h.01M12 12h.01M19 12h.01')
+    expect(host.querySelectorAll('[data-navigation-id]')).toHaveLength(1)
+    const button = host.querySelector('[data-navigation-id=more]')
+    expect(button.getAttribute('aria-current')).toBe('page')
+    expect(button.getAttribute('aria-haspopup')).toBe('menu')
+    expect(button.querySelector('svg path').getAttribute('d')).toBe('M5 12h.01M12 12h.01M19 12h.01')
     open()
     expect(host.querySelectorAll('[role="menuitem"]')).toHaveLength(3)
     expect(host.querySelector('[data-id="local:tools"]').getAttribute('aria-current')).toBe('true')
@@ -50,6 +65,25 @@ it('keeps Plugins in More when it is no longer a panel, and routes all entries',
     open(); select('web:knowledge')
     expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
   } finally { window.removeEventListener('dsh-desktop:open-settings-section', listener) }
+})
+it('preserves the More trigger and its focus while the sidebar width changes', () => {
+  const { trigger, open, select, resize, navigation } = mount()
+  const button = trigger()
+  button.focus()
+
+  resize(331)
+  expect(trigger()).toBe(button)
+  expect(document.activeElement).toBe(button)
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+
+  open()
+  resize(332)
+  expect(trigger()).toBe(button)
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  expect(host.querySelector('[role="menu"]')).not.toBeNull()
+  select('web:knowledge')
+  expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
+  expect(button.getAttribute('aria-expanded')).toBe('false')
 })
 it('preserves one legacy Plugins panel entry in More', () => {
   const { open, select, selectPanel } = mount({ panels: [{ id: 'plugins', label: 'Plugins' }], connected: false })
@@ -80,7 +114,7 @@ it.each([false, true])('renders native and third-party panel icons in More (lega
   const context = vm.createContext({ ...React, ...jsxRuntime, createPortal, window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
     clsx: (...args) => args.filter(Boolean).join(' ') })
   for (const match of primitives.matchAll(/import (css[\w$]*) from/g)) context[match[1]] = new Proxy({}, { get: (_, key) => String(key) })
-  const primitiveNames = ['Menu', 'IconPluginPinwheelOutlineRegular', 'IconClockOutlineRegular', 'IconSparkleRegular']
+  const primitiveNames = ['Menu', 'Tooltip', 'IconPluginPinwheelOutlineRegular', 'IconClockOutlineRegular', 'IconSparkleRegular']
   vm.runInContext(shippedFixture(primitives).declarations(...primitiveNames), context)
   const panels = [
     { id: 'schedules', label: 'Schedules' },

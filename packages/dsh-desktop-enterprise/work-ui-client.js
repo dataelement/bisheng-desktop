@@ -1,6 +1,6 @@
 /** Enterprise Chat/Work composition migrated from V1.3.1; public desktop UI remains upstream-owned. */
 export function createWorkUi(React, primitives = {}) {
-  const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, HoverCard, StateDot, relativeTime, ReferenceIconRegular,
+  const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, Tooltip, HoverCard, StateDot, relativeTime,
     IconCheckOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
     IconFolderOpenRegular, IconNewChatOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
     IconTrashOutlineRegular, IconTriangleRightFillRegular } = primitives
@@ -2063,8 +2063,28 @@ const NAV_ICON_PATHS = {
       more: 'M5 12h.01M12 12h.01M19 12h.01'
     };
 
-function ResourceIcon({ id, size = 16 }) {
-      return React.createElement(ReferenceIconRegular, { kind: { skills: 'skill', tools: 'tool', knowledge: 'folder' }[id], size })
+// BISHENG outlined Skill, Hammer and Book artwork used by the Chat composer.
+const RESOURCE_ICON_PATHS = {
+      skills: [
+        'M19 17V5C19 4.46957 18.7893 3.96086 18.4142 3.58579C18.0391 3.21071 17.5304 3 17 3H4',
+        'M8 21H20C20.5304 21 21.0391 20.7893 21.4142 20.4142C21.7893 20.0391 22 19.5304 22 19V18C22 17.7348 21.8946 17.4804 21.7071 17.2929C21.5196 17.1054 21.2652 17 21 17H11C10.7348 17 10.4804 17.1054 10.2929 17.2929C10.1054 17.4804 10 17.7348 10 18V19C10 19.5304 9.78929 20.0391 9.41421 20.4142C9.03914 20.7893 8.53043 21 8 21ZM8 21C7.46957 21 6.96086 20.7893 6.58579 20.4142C6.21071 20.0391 6 19.5304 6 19V5C6 4.46957 5.78929 3.96086 5.41421 3.58579C5.03914 3.21071 4.53043 3 4 3C3.46957 3 2.96086 3.21071 2.58579 3.58579C2.21071 3.96086 2 4.46957 2 5V7C2 7.26522 2.10536 7.51957 2.29289 7.70711C2.48043 7.89464 2.73478 8 3 8H6',
+        'M16.1141 10.376C14.3469 7.97923 12.2072 5.85483 11.1976 6.52214C10.1881 7.19017 12.3711 11.9769 11.9884 12.7778C11.6057 13.5788 10.0094 12.3116 9.42425 11.0248'
+      ],
+      tools: [
+        'M15.0002 12L6.62718 20.373C6.22935 20.7708 5.68979 20.9943 5.12718 20.9943C4.56457 20.9943 4.025 20.7708 3.62718 20.373C3.22936 19.9752 3.00586 19.4356 3.00586 18.873C3.00586 18.3104 3.22936 17.7708 3.62718 17.373L12.0002 9M18 15L22 11M21.5 11.5L19.586 9.58596C19.2109 9.21098 19.0001 8.70235 19 8.17196V6.99996L16.74 4.73996C15.6245 3.62515 14.115 2.99432 12.538 2.98396L9 2.95996L9.92 3.77996C10.5735 4.35935 11.0967 5.07066 11.4552 5.867C11.8137 6.66335 11.9994 7.52663 12 8.39996V9.99996L14 12H15.172C15.7024 12.0001 16.211 12.2109 16.586 12.586L18.5 14.5'
+      ],
+      knowledge: [
+        'M3.5 18.5C3.5 14.6484 3.5 5.5 3.5 5.5C3.5 3.84315 4.84315 2.5 6.5 2.5H17.5V15.5C17.5 15.5 9.1163 15.5 6.5 15.5C4.85 15.5 3.5 16.8421 3.5 18.5Z',
+        'M17.5 15.5C17.5 15.5 7.07685 15.5 6.5 15.5C4.84315 15.5 3.5 16.8432 3.5 18.5C3.5 20.1568 4.84315 21.5 6.5 21.5C7.60455 21.5 12.9379 21.5 20.5 21.5V3.5',
+        'M7 18.5H17'
+      ]
+    }
+
+function ResourceIcon({ id, size = 16, className }) {
+      return React.createElement('svg', {
+        width: size, height: size, className, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
+      }, RESOURCE_ICON_PATHS[id].map(path => React.createElement('path', { key: path, d: path })))
     }
 
 function NavigationIcon({ id, size = 16 }) {
@@ -2082,7 +2102,7 @@ function PanelNavigationIcon({ id }) {
       return Icon ? React.createElement(Icon, { size: 16 }) : React.createElement(NavigationIcon, { id })
     }
 
-function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPanel, navigation, t }) {
+function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigation, t }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
       const [menuOpen, setMenuOpen] = React.useState(false)
       React.useEffect(() => { setMenuOpen(false) }, [state.epoch])
@@ -2097,6 +2117,8 @@ function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPa
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
+      const active = Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId))
+      const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
       const hasPluginPanel = panels.some(panel => panel.id === 'plugins')
       const items = [
@@ -2115,7 +2137,14 @@ function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPa
             else if (id.startsWith('web:')) void navigation.openPage(id.slice(4))
             else { navigation.select('work'); selectPanel(id.slice(6)) }
           },
-          anchor: renderAction({ id: 'more', label: t('moreNavigation'), icon: React.createElement(NavigationIcon, { id: 'more' }), active: Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId)), expanded: menuOpen, onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) } })
+          // The sidebar's renderAction recreates its row component on every resize. Keep this anchor mounted.
+          anchor: React.createElement(Tooltip, { label: moreLabel, delayMs: 500, side: 'right', disabled: wide },
+            React.createElement('button', {
+              type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': 'more',
+              'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-current': active ? 'page' : undefined,
+              onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) }
+            }, React.createElement(NavigationIcon, { id: 'more' }),
+            wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel)))
         }))
     }
 
@@ -2143,6 +2172,22 @@ function installDesktopModes(ctx) {
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
           .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+          .dshNavigationTrigger{
+            display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap,6px);box-sizing:border-box;min-height:32px;margin:0;
+            padding:5px calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));
+            border:0;border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;border-radius:var(--dsw-radius-md);
+            background:transparent;background-clip:padding-box;color:var(--dsw-alias-label-primary);font:inherit;line-height:22px;text-align:start;cursor:pointer;
+          }
+          .dshNavigationTrigger>svg{flex:none}
+          .dshNavigationTriggerLabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+          @media(prefers-reduced-motion:no-preference){
+            .dshNavigationTriggerLabel{animation:dshNavigationLabelIn 200ms var(--ds-ease-in-out,ease-in-out)}
+            @keyframes dshNavigationLabelIn{from{opacity:0}}
+          }
+          .dshPrimaryNavigation[data-wide=false] .dshNavigationTrigger{width:36px;height:36px;justify-content:center;padding:0;border-inline:0;background-clip:border-box}
+          .dshNavigationTrigger[aria-expanded=true]{background-color:var(--dsw-alias-interactive-bg-hover)}
+          .dshNavigationTrigger:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          @media(hover:hover){.dshNavigationTrigger:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
@@ -2175,6 +2220,11 @@ function installDesktopModes(ctx) {
           html[data-platform=darwin] .dshWorkContent > :has(+ [data-rightbar-col]){border-left:0}
           /* rc.5 places the default badge beside the title slot; enterprise branding has no badge. */
           .dshWorkContent [data-content-phase="hero"] span:has(> [data-slot="conversation.hero.brand.title"]) + span {display:none}
+          /* The model menu is portaled to body. Its sticky title needs an opaque backing over the scrolling rows. */
+          [data-menu-material="translucent"] > [id$="-models"] > [data-menu-group] > [data-menu-group-heading][data-stuck] {
+            background: linear-gradient(var(--dsw-menu-surface-fill), var(--dsw-menu-surface-fill)),
+              var(--dsw-alias-bg-base);
+          }
           /* Preserve the native inline max-height and shrink-wrap short command lists. */
           .dshWorkContent [data-content-phase="hero"] [data-composer-overlay] :is(
             [data-trigger-menu],
@@ -2477,6 +2527,10 @@ const skillReferenceSource = {
 
 const KNOWLEDGE_REFERENCE_SOURCE = 'desktop-knowledge';
 const MAX_WORK_KNOWLEDGE_SPACES = 50
+const KNOWLEDGE_ICON_MASK = 'data:image/svg+xml,' + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      RESOURCE_ICON_PATHS.knowledge.map(d => `<path d="${d}"/>`).join('') + '</svg>'
+    )
 
 function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyRevoked }) {
       const used = new WeakSet()
@@ -2812,6 +2866,9 @@ function installWorkResources(ctx) {
         style.id = 'desktop-work-resources-style'
         // Use the model selector's menu material, row geometry and selection treatment on the composer anchor.
         style.textContent = `
+          /* Keep the native chip's size and color while displaying the book for this reference source. */
+          [data-composer-chip="${KNOWLEDGE_REFERENCE_SOURCE}"] > span > svg{background-color:currentColor;mask:url("${KNOWLEDGE_ICON_MASK}") center / contain no-repeat}
+          [data-composer-chip="${KNOWLEDGE_REFERENCE_SOURCE}"] > span > svg > *{display:none}
           .dshWorkKnowledgePanel[data-dsh-work-knowledge-picker]{position:absolute;inset-inline:0;bottom:calc(100% + 4px);z-index:100;box-sizing:border-box;display:flex;flex-direction:column;padding:4px;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:13px;line-height:18px;--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2)}
           .dshWorkKnowledgeSearch{flex:none;margin:2px 2px 3px;padding:5px 7px;border:.5px solid transparent;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font-size:12px;outline:none}
           .dshWorkKnowledgeSearch::placeholder{color:var(--dsw-alias-label-caption)}
