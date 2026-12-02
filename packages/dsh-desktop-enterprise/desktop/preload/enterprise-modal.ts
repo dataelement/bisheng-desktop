@@ -12,8 +12,11 @@ export function observeEnterpriseModals(report: (open: boolean) => void): { refr
     if (element.getAttribute('aria-modal') === 'false') return false
     if (element instanceof HTMLDialogElement && !element.open) return false
     if (!element.checkVisibility({ checkVisibilityCSS: true })) return false
+    // The Chat knowledge picker is a modal even when its portal does not hide #root.
+    const knowledgePicker = element.matches('[role="dialog"].dsh-knowledge-dialog')
     // Radix modal dialogs hide the application root; nonmodal popovers also use role=dialog.
-    const modal = element.getAttribute('aria-modal') === 'true' || element.matches(':modal') || root?.inert || root?.getAttribute('aria-hidden') === 'true'
+    const modal = knowledgePicker || element.getAttribute('aria-modal') === 'true' || element.matches(':modal') ||
+      root?.inert || root?.getAttribute('aria-hidden') === 'true'
     if (modal) active.add(element)
     // Keep the native window through the portal's exit animation.
     return Boolean(modal || (active.has(element) && element.getAttribute('data-state') === 'closed'))

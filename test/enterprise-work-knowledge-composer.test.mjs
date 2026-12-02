@@ -127,7 +127,7 @@ describe('Work inline knowledge references', () => {
   })
   it('inserts native blue-reference data with a stable ID and no preview action', async () => {
     const { composer, update, input } = setup()
-    update([a])
+    update([{ ...a, description: 'Only visible in the picker' }])
     const [ref] = input.state.getSnapshot().occurrences
     expect(ref).toMatchObject({ source: 'desktop-knowledge', label: a.name, clipboardText: `@${a.name}` })
     expect(ref.appearance).toBe('folder')

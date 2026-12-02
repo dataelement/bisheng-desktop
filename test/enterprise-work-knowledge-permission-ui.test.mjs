@@ -122,6 +122,31 @@ it('keeps the catalog order in a flat picker and restores rows when the query is
   expect(knowledge.setSelected).not.toHaveBeenCalled()
 })
 
+it('shows configured descriptions after their names and omits empty descriptions', async () => {
+  const policy = { id: 7, name: 'Policy', group: 'mine', description: '  Company procedures  ' }
+  const catalog = [
+    policy,
+    { id: 8, name: 'Missing', group: 'mine' },
+    { id: 9, name: 'Blank', group: 'mine', description: ' \n ' },
+    { id: 10, name: 'Null', group: 'joined', description: null },
+  ]
+  const { knowledge, open } = await mount({ catalog, initialSpaces: [] })
+  await open()
+  const details = panel().querySelectorAll('.dshWorkKnowledgeDescription')
+  expect(details).toHaveLength(1)
+  const [description] = details
+  expect(description.textContent).toBe('Company procedures')
+  expect(description.previousElementSibling.textContent).toBe(policy.name)
+  const choice = panel().querySelector('[aria-label=Policy]')
+  expect(choice.getAttribute('aria-describedby')).toBe(description.id)
+  for (const name of ['Missing', 'Blank', 'Null']) {
+    expect(panel().querySelector(`[aria-label=${name}]`).hasAttribute('aria-describedby')).toBe(false)
+  }
+  await act(async () => description.click())
+  expect(choice.checked).toBe(true)
+  expect(knowledge.setSelected).toHaveBeenCalledExactlyOnceWith('one', policy, true, expect.any(Function))
+})
+
 it('removes the last checked reference immediately and leaves the picker open', async () => {
   const policy = { id: 7, name: 'Policy', group: 'mine' }
   const { knowledge, open } = await mount({ catalog: [policy], initialSpaces: [policy] })

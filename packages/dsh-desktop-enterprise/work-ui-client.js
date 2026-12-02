@@ -2,8 +2,8 @@
 export function createWorkUi(React, primitives = {}) {
   const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, HoverCard, StateDot, relativeTime, ReferenceIconRegular,
     IconCheckOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
-    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconTrashOutlineRegular,
-    IconTriangleRightFillRegular } = primitives
+    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
+    IconTrashOutlineRegular, IconTriangleRightFillRegular } = primitives
     // Paths are copied from build/bisheng-logo-mark.svg. Keeping the browser
     // occupant self-contained makes it replayable when Harness loads plugins
     // from an installed Profile rather than the repository.
@@ -447,8 +447,9 @@ function ChatProjectRow({ project, chats, state, currentChat, navigation, t, pro
       return React.createElement('div', { className: 'dshChatProject', 'data-chat-project': project.id },
         React.createElement('div', { className: 'dshSidebarItem dshChatProjectHeading', 'data-menu-open': menu.open || undefined, onContextMenu: menu.onContextMenu, onKeyDown: menu.onKeyDown },
           React.createElement('button', { type: 'button', className: 'dshChatProjectToggle', 'aria-expanded': open, 'aria-controls': open ? panelId : undefined, onClick: () => store.toggle(project.id), title: project.name },
-            React.createElement(open ? IconFolderOpenRegular : IconFolderCloseRegular, { className: 'dshChatProjectFolder', 'data-current': current || undefined, 'aria-hidden': true }),
-            React.createElement(IconTriangleRightFillRegular, { className: 'dshChatProjectChevron', 'aria-hidden': true }),
+            React.createElement('span', { className: 'dshChatProjectFolder', 'data-current': current || undefined, 'aria-hidden': true },
+              React.createElement(open ? IconFolderOpenRegular : IconFolderCloseRegular)),
+            React.createElement('span', { className: 'dshChatProjectChevron', 'aria-hidden': true }, React.createElement(IconTriangleRightFillRegular)),
             React.createElement('span', { className: 'dshChatProjectName' }, project.name)),
           React.createElement('div', { className: 'dshSidebarItemTools' },
             React.createElement(Menu, { open: menu.open, onClose: menu.close, closeOnPointerLeave: menu.closeOnPointerLeave, portal: true, align: 'end', autoFocus: true, dense: true,
@@ -461,7 +462,7 @@ function ChatProjectRow({ project, chats, state, currentChat, navigation, t, pro
                 if (latest.epoch === state.epoch && latest.scope === state.scope) store.edit(mode, project.id, project.name)
               }, 0)
             } }, projectText(mode)))),
-            React.createElement('button', { type: 'button', className: 'dshChatProjectAction', 'aria-label': `${projectText('startChat')} · ${project.name}`, title: projectText('startChat'), onClick: () => navigation.startProjectChat(project.id) },
+            React.createElement('button', { type: 'button', className: 'dshChatProjectAction dshChatProjectStart', 'aria-label': `${projectText('startChat')} · ${project.name}`, title: projectText('startChat'), onClick: () => navigation.startProjectChat(project.id) },
               React.createElement(IconNewChatOutlineRegular, { 'aria-hidden': true })))),
         open && React.createElement('div', { id: panelId },
           ...chats.map(item => React.createElement(CloudHistoryRow, { key: item.id, item, now, selected: currentChat === item.id, navigation, t, projectText, deleteText })),
@@ -2077,7 +2078,7 @@ const NATIVE_PANEL_ICONS = new Map([
     ])
 
 function PanelNavigationIcon({ id }) {
-      const Icon = NATIVE_PANEL_ICONS.get(id)
+      const Icon = NATIVE_PANEL_ICONS.get(id) ?? IconSparkleRegular
       return Icon ? React.createElement(Icon, { size: 16 }) : React.createElement(NavigationIcon, { id })
     }
 
@@ -2195,6 +2196,43 @@ function installDesktopModes(ctx) {
             .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]){animation:none}
           }
           .dshSharedCollection{min-width:0}
+          /* The native drag preview mounts a keyless copy of the workspace row under body. */
+          .dshSharedCollection,
+          body > [inert][aria-hidden=true]:has(> [role=treeitem][aria-expanded][draggable=true]:not([data-row-key])){
+            /* The native toolbar's 28px buttons and 4px gap put their centers 32px apart. */
+            --bsw-sidebar-action-gap:calc(32px - (var(--bsw-sidebar-create-size) + var(--bsw-sidebar-menu-size)) / 2);
+            --bsw-sidebar-action-inset:1px;
+            --bsw-sidebar-create-size:28px;
+            --bsw-sidebar-menu-size:22px;
+            --bsw-sidebar-action-icon-size:16px;
+          }
+          /* Match project actions while keeping the native workspace controls in the row's flex layout. */
+          .dshSharedCollection [role=treeitem][data-row-key^="workspace:"],
+          body > [inert][aria-hidden=true] > [role=treeitem][aria-expanded][draggable=true]:not([data-row-key]){
+            & > span:has(> button){
+              gap:var(--bsw-sidebar-action-gap);
+              /* Compensate for the native row's 8px trailing padding and transparent border. */
+              margin-inline-end:calc(var(--bsw-sidebar-action-inset) - 8px - var(--dsh-sidebar-paint-inset,3px));
+            }
+            & > span > button{
+              width:var(--bsw-sidebar-create-size);height:var(--bsw-sidebar-create-size);margin:0;
+            }
+            & > span > button[data-context-menu-trigger]{
+              width:var(--bsw-sidebar-menu-size);height:var(--bsw-sidebar-menu-size);
+            }
+            & > span > button > svg{
+              width:var(--bsw-sidebar-action-icon-size);height:var(--bsw-sidebar-action-icon-size);
+            }
+          }
+          /* Draw the drag surface within the row's paint inset and keep its hover controls visible. */
+          body > [inert][aria-hidden=true]:has(> [role=treeitem][aria-expanded][draggable=true]:not([data-row-key])){
+            background:transparent;
+            & > [role=treeitem]{
+              background-color:var(--dsw-alias-interactive-bg-hover-solid);
+              & > span:has(> svg[data-icon^="dsw-icon-folder-"]){display:none}
+              & > span:has(> svg[data-icon="dsw-icon-triangle-right-fill-regular"],> button){display:inline-flex}
+            }
+          }
           .dshRecentHistory{margin-top:12px;min-width:0}
           .dshRecentHistoryRows{display:flex;flex-direction:column;gap:2px}
           /* Match the native workspace section's title inset, line height and spacing. */
@@ -2207,26 +2245,33 @@ function installDesktopModes(ctx) {
           .dshEnterpriseSectionToggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
           .dshRecentHistory>div[hidden],.dshChatProjects>div[hidden]{display:none}
           .dshChatProjects{margin-top:12px;min-width:0}
-          /* The native list already accounts for the scrollbar. Match the workspace header's trailing button. */
-          .dshChatProjects>.dshHistoryHeading>.dshChatProjectAction{width:28px;height:28px}
+          .dshChatProject + .dshChatProject{margin-block-start:4px}
+          /* Align both creation actions with the workspace toolbar's button size and trailing inset. */
+          .dshChatProjects>.dshHistoryHeading>.dshChatProjectAction,.dshChatProjectHeading .dshChatProjectStart{width:var(--bsw-sidebar-create-size);height:var(--bsw-sidebar-create-size);margin-inline-end:var(--bsw-sidebar-action-inset)}
           .dshSidebarItem{position:relative;min-width:0;border-radius:var(--dsw-radius-md)}
-          .dshSidebarItem:is(:hover,[data-selected],[data-menu-open],:has(:focus-visible)){background:var(--dsw-alias-interactive-bg-hover)}
-          .dshSidebarItemTools{position:absolute;inset-block:0;inset-inline-end:8px;display:flex;align-items:center;gap:10px;pointer-events:none}
+          .dshSidebarItem:is(:hover,[data-selected],[data-menu-open],:has(:focus-visible)){background-color:var(--dsw-alias-interactive-bg-hover)}
+          .dshSidebarItemTools{position:absolute;inset-block:0;inset-inline-end:8px;display:flex;align-items:center;gap:var(--bsw-sidebar-action-gap);pointer-events:none}
+          .dshChatProjectHeading{
+            --bsw-chat-project-title-clearance:calc(64px - var(--dsh-sidebar-paint-inset,3px));
+            border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;
+            background-clip:padding-box;
+          }
+          .dshChatProjectHeading>.dshSidebarItemTools{inset-inline-end:calc(-1 * var(--dsh-sidebar-paint-inset,3px))}
           .dshSidebarItemTools :is(.dshChatProjectAction,.dshCloudHistoryActions){opacity:0;pointer-events:none}
           /* Hidden tools stay in the Tab order. Focus reveals the tools even without a pointer. */
           .dshSidebarItem:is(:hover,[data-menu-open],:has(:focus-visible)) .dshSidebarItemTools :is(.dshChatProjectAction,.dshCloudHistoryActions){opacity:1;pointer-events:auto}
           .dshChatProjectToggle,.dshChatProjectCreate,.dshHistoryRow{box-sizing:border-box;display:flex;align-items:center;gap:6px;min-width:0;width:100%;border:0;border-radius:inherit;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:start;cursor:pointer}
-          .dshChatProjectToggle{height:34px;padding:0 8px}
-          .dshChatProjectToggle svg{flex:none;width:16px;height:16px}
+          .dshChatProjectToggle{height:32px;padding:0 8px;padding-inline-start:calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));gap:var(--dsh-sidebar-label-gap,6px)}
+          .dshChatProjectToggle > :is(.dshChatProjectFolder,.dshChatProjectChevron){flex:none;width:16px;height:20px;display:inline-flex;align-items:center;justify-content:center}
           .dshChatProjectName,.dshHistoryTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px}
           .dshChatProjectFolder[data-current]{color:var(--dsw-alias-state-business-primary)}
-          .dshChatProjectToggle .dshChatProjectChevron{display:none;color:var(--dsw-alias-label-caption)}
-          .dshChatProjectToggle[aria-expanded=true] .dshChatProjectChevron{transform:rotate(90deg)}
+          .dshChatProjectToggle > .dshChatProjectChevron{display:none;color:var(--dsw-alias-label-caption)}
+          .dshChatProjectToggle[aria-expanded=true] .dshChatProjectChevron svg{transform:rotate(90deg)}
           .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectFolder{display:none}
-          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectChevron{display:block}
-          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectToggle{padding-inline-end:64px}
-          .dshChatProjectAction,.dshCloudHistoryActions{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;padding:0;border:0;border-radius:var(--dsw-radius-xs);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
-          :is(.dshChatProjectAction,.dshCloudHistoryActions) svg{width:16px;height:16px}
+          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectChevron{display:inline-flex}
+          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectToggle{padding-inline-end:var(--bsw-chat-project-title-clearance)}
+          .dshChatProjectAction,.dshCloudHistoryActions{display:inline-grid;place-items:center;flex:none;width:var(--bsw-sidebar-menu-size);height:var(--bsw-sidebar-menu-size);padding:0;border:0;border-radius:var(--dsw-radius-xs);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+          :is(.dshChatProjectAction,.dshCloudHistoryActions) svg{width:var(--bsw-sidebar-action-icon-size);height:var(--bsw-sidebar-action-icon-size)}
           :is(.dshChatProjectAction,.dshCloudHistoryActions):is(:hover,[aria-expanded=true]){color:var(--dsw-alias-label-primary)}
           .dshChatProjectAction:disabled{opacity:.5;cursor:default}
           .dshChatProjectCreate{width:100%;padding:6px 8px;border-radius:8px;color:var(--dsw-alias-label-secondary)}.dshChatProjectCreate:hover{background:var(--dsw-alias-interactive-bg-hover)}
@@ -2286,7 +2331,7 @@ function installDesktopModes(ctx) {
           .dshChatRenameError{margin-top:8px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}.dshChatRenameError p{margin:0}
           @media(hover:none){
             .dshSidebarItem .dshSidebarItemTools :is(.dshChatProjectAction,.dshCloudHistoryActions){opacity:1;pointer-events:auto}
-            .dshChatProjectHeading .dshChatProjectToggle{padding-inline-end:64px}
+            .dshChatProjectHeading .dshChatProjectToggle{padding-inline-end:var(--bsw-chat-project-title-clearance)}
             .dshCloudHistoryRow .dshHistoryRow{padding-inline-end:36px}
           }
           .dshHistoryNotice{padding:8px;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);background:transparent;border:0;text-align:left}.dshHistoryNotice:is(button){cursor:pointer}
@@ -2570,6 +2615,7 @@ function WorkKnowledgePicker({ sessionId, controls, t, inputActions, knowledge, 
       const [loadError, setLoadError] = React.useState('')
       const [selectionError, setSelectionError] = React.useState('')
       const [revision, retry] = React.useReducer(value => value + 1, 0)
+      const descriptionPrefix = React.useId()
       const panelRef = React.useRef(null)
       const searchRef = React.useRef(null)
       const maxHeight = useAnchoredMaxHeight(panelRef, 320, open)
@@ -2661,13 +2707,16 @@ function WorkKnowledgePicker({ sessionId, controls, t, inputActions, knowledge, 
             rows.length === 0 ? React.createElement('p', { role: 'status', className: 'dshWorkKnowledgeMessage' }, t(keyword ? 'noMatch' : 'empty')) :
             rows.map(space => {
               const checked = selected.has(space.id)
+              const description = typeof space.description === 'string' ? space.description.trim() : ''
+              const descriptionId = description ? descriptionPrefix + '-' + space.id : undefined
               return React.createElement('label', { key: space.id, className: 'dshWorkKnowledgeRow',
                 onMouseDown: event => {
                   // The focusable composer wraps this label. Keep focus in the picker until the checkbox activates.
                   if (event.button === 0) event.preventDefault()
                 } },
-                React.createElement('input', { type: 'checkbox', checked, 'aria-label': space.name, disabled: !checked && selected.size >= MAX_WORK_KNOWLEDGE_SPACES, onChange: event => toggle(space, event.target.checked) }),
+                React.createElement('input', { type: 'checkbox', checked, 'aria-label': space.name, 'aria-describedby': descriptionId, disabled: !checked && selected.size >= MAX_WORK_KNOWLEDGE_SPACES, onChange: event => toggle(space, event.target.checked) }),
                 React.createElement('span', { className: 'dshWorkKnowledgeName', title: space.name }, space.name),
+                description && React.createElement('span', { id: descriptionId, className: 'dshWorkKnowledgeDescription' }, description),
                 React.createElement('span', { className: 'dshWorkKnowledgeCheck', 'aria-hidden': true }, checked && React.createElement(IconCheckOutlineRegular, { size: 14 })))
             })))
     }
@@ -2773,6 +2822,8 @@ function installWorkResources(ctx) {
           .dshWorkKnowledgeRow:has(input:focus-visible){background:var(--dsw-alias-interactive-bg-hover);outline:none}
           @media(hover:hover){.dshWorkKnowledgeRow:not(:has(input:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
           .dshWorkKnowledgeName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+          .dshWorkKnowledgeName:has(+ .dshWorkKnowledgeDescription){flex:none;max-width:50%}
+          .dshWorkKnowledgeDescription{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-tertiary)}
           .dshWorkKnowledgeCheck{display:grid;place-items:center;flex:0 0 14px;color:var(--dsw-alias-label-primary)}
           .dshWorkKnowledgeMessage{display:flex;margin:0;padding:8px;align-items:center;justify-content:center;flex-direction:column;gap:4px;color:var(--dsw-alias-label-tertiary);font-size:12px;text-align:center}
           .dshWorkKnowledgeLimit,.dshWorkKnowledgeSelectionError{margin:0;padding:2px 6px;color:var(--dsw-alias-label-tertiary);font-size:12px}
