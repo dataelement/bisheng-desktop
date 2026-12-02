@@ -369,6 +369,42 @@ describe('usage public Harness event adapter', () => {
     expect(h.events.map(event => event.event_type)).toEqual(['dsh_user_submission', 'dsh_agent_span'])
   })
 
+  it.each([false, true].flatMap(evictRootGuard => [false, true].flatMap(duplicateEnd => [false, true].map(afterCurrentEnd => ({ evictRootGuard, duplicateEnd, afterCurrentEnd })))) )('keeps ended old-turn quarantine across late events (evicted=$evictRootGuard, duplicate=$duplicateEnd, current-ended=$afterCurrentEnd)', async ({ evictRootGuard, duplicateEnd, afterCurrentEnd }) => {
+    // AC-05/08/23/41: a late end cannot grant an old turn the new owner's identity.
+    const h = setup(), s = h.session('root'), agent = { session: s }
+    await h.event(s, 1, 'turn/start', { turn: 1 })
+    h.h.reset()
+    await h.event(s, 2, 'turn/end', { turn: 1 })
+    if (duplicateEnd) await h.event(s, 3, 'turn/end', { turn: 1 })
+    // The independent root guard is bounded to 2048 entries. Turn quarantine
+    // must remain effective after unrelated shared roots displace that entry.
+    if (evictRootGuard) for (let i = 0; i < 2048; i++) {
+      const other = h.session(`shared-${i}`, {}, false)
+      await h.emit('agent/inbox/inserted', { agent: { session: other }, message: {
+        id: `foreign-${i}`, source: { kind: 'user', principal: { kind: 'viewer' } }, content: []
+      } })
+    }
+    const fresh = { id: 'current-input', source: { kind: 'user', rpcId: 'current-request' }, content: [{ type: 'text', text: 'new owner input' }] }
+    await h.emit('agent/inbox/inserted', { agent, message: fresh })
+    await h.event(s, 4, 'turn/start', { turn: 2 })
+    await h.emit('agent/inbox/claimed', { agent, message: fresh, turn: 2 })
+    // A closed quarantine marker must not poison a proven current owner's continuation.
+    const retry = { id: 'current-internal-retry', source: { kind: 'retry' }, content: [] }
+    await h.emit('agent/inbox/inserted', { agent, message: retry })
+    await h.emit('agent/inbox/claimed', { agent, message: retry, turn: 2 })
+    await h.event(s, 5, 'step/start', { turn: 2, step: 1 })
+    await h.event(s, 6, 'assistant/message', { turn: 2, step: 1 })
+    if (afterCurrentEnd) await h.event(s, 7, 'turn/end', { turn: 2 })
+    await h.event(s, 8, 'step/start', { turn: 1, step: 3 })
+    await h.event(s, 9, 'tool/call', { turn: 1, step: 3, callId: 'old-tool' })
+    await h.event(s, 10, 'tool/result', { turn: 1, step: 3, message: { callId: 'old-tool' } })
+    await h.event(s, 11, 'assistant/message', { turn: 1, step: 3 })
+    await h.event(s, 12, 'turn/end', { turn: 1 })
+    if (!afterCurrentEnd) await h.event(s, 13, 'turn/end', { turn: 2 })
+    expect(h.events.filter(event => event.event_type === 'dsh_user_submission')).toHaveLength(1)
+    expect(h.events.filter(event => event.event_type === 'dsh_agent_span').map(event => [event.turn, event.span_type])).toEqual([[2, 'model'], [2, 'driver']])
+  })
+
   it('quarantines an old accepted message claimed only after the account changes', async () => {
     const h = setup(), s = h.session('root'), agent = { session: s }
     const message = { id: 'queued-old', source: { kind: 'user', rpcId: 'old-request' }, content: [{ type: 'text', text: 'old input' }] }

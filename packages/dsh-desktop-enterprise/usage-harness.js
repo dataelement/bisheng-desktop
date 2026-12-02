@@ -182,7 +182,8 @@ export function createUsageHarness({ ctx, emit, isActive = () => true, now = Dat
         admitOwner(header)
       }
       if (foreign || old || (user && !known)) {
-        touch(retiredTurns, key, header.id, 4096)
+        // Preserve a closed tombstone when another late claim reaches this turn.
+        touch(retiredTurns, key, retiredTurns.has(key) ? retiredTurns.get(key) : header.id, 4096)
         restrictRoot(header)
         for (const [id, op] of open) if (op.header.id === header.id && op.meta.turn === turn) open.delete(id)
         note('unattributed_execution', { count: 1 })
@@ -286,7 +287,14 @@ export function createUsageHarness({ ctx, emit, isActive = () => true, now = Dat
       if (mixed) uncertain(mixed, event.time)
       uncertainTurns.delete(key)
       turnStarts.delete(key)
-      if (retiredTurns.delete(key)) { turnOwners.delete(key); clearSignal(`${header.id}:${event.data?.turn}`); return }
+      if (retiredTurns.has(key)) {
+        // Keep late events quarantined, without classifying new continuations
+        // in this session as belonging to an old turn that is still running.
+        touch(retiredTurns, key, null, 4096)
+        turnOwners.delete(key)
+        clearSignal(`${header.id}:${event.data?.turn}`)
+        return
+      }
     }
     if (!active() || !validId(header?.id) || !Number.isSafeInteger(event?.seq) ||
         event.seq < Math.max(session.firstLiveSeq ?? 0, session.inheritedEventCount ?? 0)) return

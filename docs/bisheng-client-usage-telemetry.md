@@ -37,7 +37,7 @@
 
 `inputOwners` 只证明消息属于哪个采集世代，不能证明执行所有者。`agent/inbox/inserted` 与执行阶段的 claimed/pre-step 观察共用同一直接准入判定：非空 user 输入，或带有效 rpcId 的显式用户 retry。没有 rpcId 的内部 retry、空 user 和内部子委派都不能把无主或受限共享根升级为 owner；内部续跑只能继承已证明的 owner，不能自行建立所有权。原有 foreign principal、旧世代与子委派保护仍在准入外层生效。
 
-换账号、服务器、连接或认证世代时清 pending 和开放 operation，取消在途发送，旧根解析/发送完成不能进入新队列。旧 running turn、旧已接受但稍后才 claim 的消息通过有界内存世代和 ID 记录隔离；旧 turn 结束后，当前 owner 的新接受输入及明确 claim 可继续统计。不把账号间隔离记录落盘。
+换账号、服务器、连接或认证世代时清 pending 和开放 operation，取消在途发送，旧根解析/发送完成不能进入新队列。旧 running turn、旧已接受但稍后才 claim 的消息通过有界内存世代和 ID 记录隔离；旧 turn 结束后，当前 owner 的新接受输入及明确 claim 可继续统计。旧turn即使收到end也保留有界的关闭隔离标记（4096项）；关闭标记不再表示该session仍有旧执行，不污染当前owner正常内部retry。根隔离缓存淘汰后，迟到旧model/tool仍按turn标记拒绝。不把账号间隔离记录落盘。
 
 ## 有界发送与失败处理
 
@@ -68,7 +68,7 @@
 
 本次只完成本地实现和验证。Windows、真实 Electron 用户发送/审批 UI、正式安装产物、生产后端及真实模型网络尚未验收；合成适配器与本地回环验证不能替代这些验收。
 
-## PR #212 自动评审修复与最终复验（2026-12-02）
+## PR #212 第一轮自动评审修复（26e069ab，2026-12-02）
 
 Copilot提出1项High：observeInputs将已登记inputOwners世代的内部retry当成直接owner输入，可能让无主/受限共享根错误归属Host。插入与claimed/pre-step现在共用isOwnerInput，只有非空user或有效RPC retry可以直接准入；generation记录仅隔离账号世代。无对外类型/API变更，不改Host或公共底座。
 
@@ -90,6 +90,18 @@ Copilot提出1项High：observeInputs将已登记inputOwners世代的内部retry
 
 T078测试、T079私有owner判定、T080说明与复验均PASS：企业层文件边界、透明调用、元数据隐私、普通账号与旧世代隔离不变；无SQL/SPA规则适用。Windows、完整Headless浏览器、正式Electron安装/UI及真实后端中间件验收仍待测试环境。
 
+## Lite补充复审与迟到隔离（2026-12-02）
+
+新增High已复现并修复：turn/end删除旧turn marker后，普通样本仍会被根隔离保护，但2048项根缓存淘汰且新owner重新证明同根后，旧turn迟到model/tool可能串入新账号。现以null保留已关闭turn的4096项有界marker，has仍拒绝所有迟到片段；晚到claim不重开已关闭marker，且closed marker不把新owner续跑标作旧执行。无新API/持久化/额外状态框架。
+
+8个根缓存保留/淘汰×重复旧end×当前turn结束前/后组合，旧实现4失败/4通过，修复后44项Hook通过（队列7、Desktop传输6，埋点专项共57项）。每组同时验证当前owner非空输入、内部retry及model/driver继续可用。
+
+最新完整npm test（真实Node24.15.0、Python3.12.14、maxWorkers=2）为5272用例：5260通过/11跳过/1失败；515文件：510通过/4跳过/1失败。唯一失败是未改动的原生sidebar resize fallback拖拽，pointerdown到达但move/up未到、等待宽度变化超时。未改该测试/生产helper/依赖，也未跳过或放宽断言；随后将V1.4.0的package.json/vitest配置/测试/helper四份输入导出（与当前逐字节一致），共享同一依赖和Node24串行运行：基线2通过，当前2通过。仅证明该原生输入时序失败本轮未稳定复现，未在干净基线跑全套；不能将全套1失败改写成全套通过。前一提交26e069ab的完整5253通过记录仍保留上节。
+
+Medium“每30秒远程拉能力”意见不适用：本说明自原f72版本已明确30秒检查当前连接状态，运行中服务端能力变化需现有元数据刷新或重新登录；index.js在连接建立时协商，Desktop轮询已有broker状态，Headless成功后不反复拉远端config。没有承诺热刷新周期，本次不增加该行为。原设计的关闭服务端采集仍能拒绝上报，统计查询不受开关影响。
+
+本轮typecheck、JS语法、Desktop build、Web pack与launcher预检通过。最终归档bisheng-web-runtime-darwin-arm64-1796193667357.tar.gz，SHA256为23566aebc4f231b27602f657518b9e8f1b303caa61720feed65bc3a932b81896。8份入口/契约/声明逐字节匹配源码；只移除本任务可重建staging后，使用分发包内Node仍可导入enterprise.apply。最新跨仓DTO/SDK隔离样本包含于后端602通过/27跳过的组合。证据：/private/tmp/bisheng-pr212-late-turn-{red,green,full-test,typecheck,build,webpack}-20261202.log、bisheng-pr212-resize-baseline-20261202.json。T087～T090在BiSheng SDD追溯；不改变41条AC，QA仍待测试环境执行。
+
 ## T021～T027 L1 回执
 
 依据服务端 task-review 七项清单执行；本仓库为独立 Node 企业插件，后端分层/ORM/数据库及两套 SPA 专属条款不适用。前置任务 T006/T020 的 DTO、HTTP 和能力已由服务端 Owner 实现；总 tasks 勾选及 design 汇总由主 Owner 维护。
@@ -104,4 +116,4 @@ T078测试、T079私有owner判定、T080说明与复验均PASS：企业层文�
 | T026 Desktop 上报 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | credential-broker.ts + enterprise-service.ts；原 bearer、世代、取消/5s/401；配对 T025 已通过，符合 D1 §4.4 |
 | T027 双运行装配 | N/A | PASS | N/A | N/A | N/A | PASS | PASS | index.js + .d.ts；独立于企业模型装配；真 apply/owner/卸载已验，D1 §4.3/§5/修订历史已同步单 Host 企业账户边界 |
 
-文件范围均在任务声明和企业文档白名单内；未改底座。T021～T027 L1 均 PASS，配对测试及实现依赖有运行证据；总 tasks 勾选由主 Owner 维护。原始实现的完整回归失败由上方历史表保留；本轮最终完整回归已通过，全分支边界仍有既有失败。不能将其称为所有云端/环境门禁通过；环境验收及特性级审查由主 Owner 合并本轮最新证据。
+文件范围均在任务声明和企业文档白名单内；未改底座。T021～T027 L1 均 PASS，配对测试及实现依赖有运行证据；总 tasks 勾选由主 Owner 维护。原始实现的完整回归失败由上方历史表保留；26e069ab完整回归通过；最新迟到修复全套5260通过/11跳过/1原生时序失败，基线与当前串行各2通过，全分支边界仍有既有失败。不能将其称为所有云端/环境门禁通过；环境验收及特性级审查由主 Owner 合并本轮最新证据。
