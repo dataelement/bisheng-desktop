@@ -316,6 +316,8 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'apply' })).toMatchObject({ state: 'already_pending', instanceId: 51 })
     platform.pending = false; platform.applyStatusCode = 18111
     expect(await call({ action: 'apply' })).toMatchObject({ state: 'not_allowed' })
+    platform.applyStatusCode = 18106
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'scenario_off' })
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {

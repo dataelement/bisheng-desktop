@@ -49,11 +49,12 @@ const COPY = {
       checking: () => '已提交，平台检查中。进度写在项目的 .bisheng/desktop-publish.json。',
       online: () => '已上线。',
       rejected: (reason: string) => `被驳回${reason ? `：${reason}` : ''}。`,
-      failed: (reason: string) => `发布失败${reason ? `：${reason}` : ''}。`,
+      failed: (reason: string, action: string) => `${action === 'apply' ? '申请失败' : action === 'try' ? '试用失败' : action === 'status' ? '查询失败' : '发布失败'}${reason ? `：${reason}` : ''}。`,
       need_permission: () => '需要「插件和工作台 → 使用云端服务」权限，这次没有提交。',
       pending: (approvers: string[]) => `申请已提交${approvers.length ? `，审批人：${approvers.join('、')}` : ''}。`,
       already_pending: () => '已经有一张在审批中的申请，不用再提。',
       not_allowed: () => '管理员没有开放在线申请，请联系管理员在角色里开通。',
+      scenario_off: () => '企业还没有配置「菜单权限申请」的审批流程，请联系管理员在审批中心开通后再申请。',
       none: () => '这个项目还没有发布记录。',
       other: (state: string) => `当前状态：${state}。`
     },
@@ -91,11 +92,12 @@ const COPY = {
       checking: () => 'Submitted; platform checks are running. Progress is written to .bisheng/desktop-publish.json in the project.',
       online: () => 'Online.',
       rejected: (reason: string) => `Rejected${reason ? `: ${reason}` : ''}.`,
-      failed: (reason: string) => `Publishing failed${reason ? `: ${reason}` : ''}.`,
+      failed: (reason: string, action: string) => `${action === 'apply' ? 'The application failed' : action === 'try' ? 'The trial failed' : action === 'status' ? 'The status check failed' : 'Publishing failed'}${reason ? `: ${reason}` : ''}.`,
       need_permission: () => 'The “Use cloud service” permission is required; nothing was submitted.',
       pending: (approvers: string[]) => `Application submitted${approvers.length ? `; approvers: ${approvers.join(', ')}` : ''}.`,
       already_pending: () => 'An application is already waiting for approval.',
       not_allowed: () => 'Online applications are not enabled; ask an administrator to enable the menu for your role.',
+      scenario_off: () => 'The enterprise has not set up the menu-access approval flow yet; ask an administrator to enable it in the approval center.',
       none: () => 'This project has no publish record yet.',
       other: (state: string) => `Current state: ${state}.`
     },
@@ -145,9 +147,10 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
       // A fresh refusal carries `message`; a recorded publish (status) nests the platform failure.
       const failure = result.failure && typeof result.failure === 'object' ? result.failure as Record<string, unknown> : undefined
       const message = [result.message, failure?.message, result.reason, failure?.code].find((value): value is string => typeof value === 'string' && value.length > 0) ?? ''
-      return copy.failed(message)
+      return copy.failed(message, String(result.action ?? ''))
     }
     case 'need_permission': return copy.need_permission()
+    case 'scenario_off': return copy.scenario_off()
     case 'pending': return copy.pending(approvers)
     case 'already_pending': return copy.already_pending()
     case 'not_allowed': return copy.not_allowed()
@@ -206,7 +209,7 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
       await writePublishProgress(link.path, { action: 'try', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
       return { outcome: 'cancelled', action: link.action }
     }
-    const result: Record<string, unknown> = await call({ action: 'try', path: link.path }).catch(error => ({ state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+    const result: Record<string, unknown> = await call({ action: 'try', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
     if (result.state === 'started' && typeof result.ticket === 'string') {
       deps.notifyDevInstall(result.ticket)
       await inform(copy.tryStarted, typeof result.logs === 'string' ? copy.tryLogs(result.logs) : undefined)
@@ -216,7 +219,7 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
     return { outcome: 'done', action: link.action, result }
   }
   if (link.action === 'status') {
-    const result = await call({ action: 'status', path: link.path }).catch(error => ({ state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+    const result = await call({ action: 'status', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
     await inform(describeResult(result, deps.chinese), result.state === 'none' || result.state === 'failed' ? undefined : copy.statusLine(result))
     return { outcome: 'done', action: link.action, result }
   }
@@ -239,7 +242,7 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
       await writePublishProgress(link.path, { action: 'publish', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
       return { outcome: 'cancelled', action: link.action }
     }
-    const result = await call({ action: 'publish', path: link.path }).catch(error => ({ state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+    const result = await call({ action: 'publish', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
     await inform(describeResult(result, deps.chinese))
     return { outcome: 'done', action: link.action, result }
   }
@@ -252,7 +255,7 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
     await writePublishProgress(link.path, { action: 'apply', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
     return { outcome: 'cancelled', action: link.action }
   }
-  const result = await call({ action: 'apply', path: link.path }).catch(error => ({ state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+  const result = await call({ action: 'apply', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
   await inform(describeResult(result, deps.chinese))
   return { outcome: 'done', action: link.action, result }
 }
