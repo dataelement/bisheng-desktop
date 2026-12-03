@@ -82,7 +82,9 @@ node packages/dsh-desktop-enterprise/diagnose-model.mjs <诊断ID> /path/to/harn
 
 最近完整npm test：5302项通过、52项失败、11项跳过（审查修正前执行；修正后相关十套已重跑通过）。失败包含macOS sandbox-exec / Electron sandbox、缺失上游基准、安装/运行环境断言、Chat view续期用例等，未证明全部为既有失败，不能宣称全量通过。此次只改企业层及相关测试/文档；未放宽沙箱、未绕过边界门禁。
 
-verify:boundary 缺少 upstream/V0.14.1；尝试 fetch 对应远端分支未找到，不替换基准。web:pack 被严格 Node v24.15.0 门禁拒绝，当前执行环境为 v24.21.0；不绕过门禁。未安装、发布或在真实账号故障时段验证。
+独立PR分支已从原工作区提取诊断片段并rebase到V1.4.0；独立npm ci（含postinstall补丁）完成，12个相关套件215项通过，typecheck与diff --check通过。此前全量结果属于原工作区，不能视为独立分支全量通过。
+
+独立分支verify:boundary已找到upstream/V0.14.1，但被V1.4.0基线中已有的.tmp-work/create_holiday_notice.py非白名单文件阻断；该文件不在本PR变动中，不绕过门禁。web:pack被严格Node v24.15.0门禁拒绝，当前为v24.21.0。未安装、发布或在真实账号故障时段验证。
 
 ## 后续行为修复与上游边界
 
