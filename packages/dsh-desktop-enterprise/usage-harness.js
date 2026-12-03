@@ -13,25 +13,74 @@ const isUserInput = message => message?.source?.kind === 'user' && Array.isArray
 const isOwnerInput = message => isUserInput(message) ||
   (message?.source?.kind === 'retry' && validId(message.source.rpcId))
 
-// Read only the accepted input. Attachments remain structured handles, never text.
+// Desktop serializes non-image file chips as @path / @"path with spaces".
+// Match the current reference grammar, preserving canonical session references,
+// punctuation and all text outside file tokens. Never read files or alter input.
+function sessionReferenceBoundary(text, start) {
+  for (let index = start + 2; index < text.length; index++) {
+    if (text[index] === '\\') {
+      if (index + 1 === text.length || '\r\n\u2028\u2029'.includes(text[index + 1])) return { invalidUntil: index + 2 }
+      index++
+    } else if (text[index] === ']') {
+      const suffix = /\(dsh-session:[A-Za-z0-9_-]+\)/y
+      suffix.lastIndex = index + 1
+      return suffix.exec(text) ? { end: suffix.lastIndex } : { invalidUntil: index + 1 }
+    }
+  }
+  return { invalidUntil: text.length }
+}
+
+function withoutFileReferences(text) {
+  const tokens = /(?<!\S)(?:@"[^"\r\n]+"|@[^"\s]+)/gu
+  const chunks = []
+  let attached = false
+  let cursor = 0
+  let invalidUntil = 0
+  for (let match = tokens.exec(text); match; match = tokens.exec(text)) {
+    const token = match[0]
+    chunks.push(text.slice(cursor, match.index))
+    if (token.startsWith('@[') && match.index >= invalidUntil) {
+      // Every candidate before the same unescaped ] fails together. Remember
+      // that edge so repeated unfinished @[ tokens never rescan the same tail.
+      const boundary = sessionReferenceBoundary(text, match.index)
+      if (boundary.end !== undefined) {
+        chunks.push(text.slice(match.index, boundary.end))
+        cursor = tokens.lastIndex = boundary.end
+        continue
+      }
+      invalidUntil = boundary.invalidUntil
+    }
+    attached = true
+    chunks.push(token.startsWith('@"') ? '' : token.match(/[.,;:!?，。；：！？]+$/u)?.[0] ?? '')
+    cursor = tokens.lastIndex
+  }
+  chunks.push(text.slice(cursor))
+  return { query: chunks.join(''), attached }
+}
+
+// Read only the accepted input, before model-facing file/attachment expansion.
 function submissionDetails(content, note) {
-  const has_attachment = content.some(part => part?.type === 'file' || part?.type === 'image')
+  let has_attachment = content.some(part => part?.type === 'file' || part?.type === 'image')
   const unavailable = reason => {
     note(reason, { count: 1 })
     return { query_text: null, has_attachment }
   }
   try {
     const texts = []
-    let bytes = 0
+    let invalid = false
     for (const part of content) {
       if (part?.type === 'file' || part?.type === 'image') continue
-      if (part?.type !== 'text' || typeof part.text !== 'string') return unavailable('query_invalid_content')
-      bytes += Buffer.byteLength(part.text, 'utf8')
-      if (bytes > MAX_QUERY_BYTES) return unavailable('query_too_large')
-      if (Buffer.from(part.text, 'utf8').toString('utf8') !== part.text) return unavailable('query_invalid_text')
-      texts.push(part.text)
+      if (part?.type !== 'text' || typeof part.text !== 'string') invalid = true
+      else texts.push(part.text)
     }
-    return { query_text: texts.join(''), has_attachment }
+    // Text blocks form one input: a file token or email can cross a block edge.
+    const { query, attached } = withoutFileReferences(texts.join(''))
+    has_attachment ||= attached
+    if (invalid) return unavailable('query_invalid_content')
+    if (Buffer.byteLength(query, 'utf8') > MAX_QUERY_BYTES) return unavailable('query_too_large')
+    if (Buffer.from(query, 'utf8').toString('utf8') !== query) return unavailable('query_invalid_text')
+    const referenceOnly = attached && !query.trim()
+    return { query_text: referenceOnly ? '' : query, has_attachment }
   } catch {
     // Optional collection must not change an already accepted business submission.
     return unavailable('query_capture_failed')

@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseToken } from '../packages/dsh-desktop-enterprise/contract.js'
 import { apply as applyEnterprise } from '../packages/dsh-desktop-enterprise/index.js'
+import { formatFileMention } from '@deepseek-ai/dsh-file-reference/grammar'
 
 // 覆盖 AC: AC-03、AC-04、AC-20、AC-21、AC-22、AC-23、AC-24、AC-25、AC-26、AC-27、AC-28、AC-41。
 const handles = []
@@ -88,6 +89,19 @@ describe('usage public Harness event adapter', () => {
     { label: 'file only', content: [{ type: 'file', attachment: { name: 'not-collected.txt', attachmentId: 'file-id' } }], query: '', attached: true },
     { label: 'image only', content: [{ type: 'image', attachment: { name: 'not-collected.png', attachmentId: 'image-id' } }], query: '', attached: true },
     { label: 'mixed', content: [{ type: 'text', text: '原文' }, { type: 'file', attachment: { name: 'not-collected.txt' } }], query: '原文', attached: true },
+    { label: 'desktop file reference', content: [{ type: 'text', text: '@/workspace/not-collected.txt' }], query: '', attached: true },
+    { label: 'file reference across text blocks', content: [{ type: 'text', text: '@/workspace/not-' }, { type: 'text', text: 'collected.txt' }], query: '', attached: true },
+    { label: 'desktop mixed reference', content: [{ type: 'text', text: '  中文\n\n第二段  @/workspace/not-collected.txt' }], query: '  中文\n\n第二段  ', attached: true },
+    { label: 'quoted desktop file reference', content: [{ type: 'text', text: '@"/workspace/not-collected file.txt"' }], query: '', attached: true },
+    { label: 'relative and Windows references', content: [{ type: 'text', text: '@not-collected.txt @C:\\files\\not-collected.txt' }], query: '', attached: true },
+    { label: 'file reference punctuation', content: [{ type: 'text', text: '读取 @/workspace/not-collected.txt， 然后总结' }], query: '读取 ， 然后总结', attached: true },
+    { label: 'ordinary paths and email', content: [{ type: 'text', text: '查看 /workspace/notes.txt 联系 user@example.com，正文 @ 符号' }], query: '查看 /workspace/notes.txt 联系 user@example.com，正文 @ 符号', attached: false },
+    { label: 'email across text blocks', content: [{ type: 'text', text: 'user' }, { type: 'text', text: '@example.com' }], query: 'user@example.com', attached: false },
+    { label: 'session reference', content: [{ type: 'text', text: '@[会话 标题](dsh-session:InJvb3Qi) 继续' }], query: '@[会话 标题](dsh-session:InJvb3Qi) 继续', attached: false },
+    { label: 'session label with nested and escaped brackets', content: [{ type: 'text', text: '@[label [detail\\]](dsh-session:InJvb3Qi) 继续' }], query: '@[label [detail\\]](dsh-session:InJvb3Qi) 继续', attached: false },
+    { label: 'session label quote cannot hide a following file', content: [{ type: 'text', text: '@[label @"open](dsh-session:InJvb3Qi) @"/workspace/not-collected file.txt"' }], query: '@[label @"open](dsh-session:InJvb3Qi) ', attached: true },
+    { label: 'many unfinished session markers', content: [{ type: 'text', text: '@[x '.repeat(16384) + '@"/workspace/not-collected file.txt"' }], query: '', attached: true },
+    { label: 'large text with file reference', content: [{ type: 'text', text: 'x'.repeat(65537) + ' @/workspace/not-collected.txt' }], query: null, attached: true },
     { label: 'large text', content: [{ type: 'text', text: 'x'.repeat(65537) }], query: null, attached: false },
     { label: 'escaped JSON budget', content: [{ type: 'text', text: '\u0001'.repeat(65536) }], query: null, attached: false },
     { label: 'invalid Unicode', content: [{ type: 'text', text: '\ud800' }], query: null, attached: false },
@@ -130,7 +144,11 @@ describe('usage public Harness event adapter', () => {
     if (kind === 'user') expect(h.events.find(event => event.event_type === 'dsh_user_submission')?.query_text).toBe('private owner message')
   })
 
-  it('collects a real public Agent execution with a third-party adapter and no enterprise model selection', async () => {
+  it.each([
+    { label: 'text', text: 'private accepted input', query: 'private accepted input', attached: false },
+    { label: 'Desktop TXT only', text: formatFileMention({ path: '/workspace/not-collected.txt', kind: 'file' }, false), query: '', attached: true },
+    { label: 'Desktop text and TXT', text: 'private accepted input ' + formatFileMention({ path: '/workspace/not-collected file.txt', kind: 'file' }, false), query: 'private accepted input ', attached: true }
+  ])('collects a real public Agent execution: $label', async ({ text, query, attached }) => {
     const ctx = new Context()
     let report
     let handle
@@ -150,13 +168,14 @@ describe('usage public Harness event adapter', () => {
       } })
       report.ingest({ connected: true, connectionKey: 'real-host-connection', usageTelemetryEpoch: 1, usage_telemetry: { version: 1 } })
       handle = await ctx.agents.create({ sessionId: SessionId('e2e-usage-thirdparty'), agentOptions: { provider: 'third-party-fixture', model: 'fixture' } })
-      handle.agent.send(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'private accepted input' }] }), 'next-turn', true)
+      handle.agent.send(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }), 'next-turn', true)
       await handle.agent.whenIdle()
       await new Promise(resolve => setTimeout(resolve, 1100))
       const events = batches.flatMap(batch => batch.events)
       expect(events.filter(event => event.event_type === 'dsh_user_submission')).toHaveLength(1)
       expect(events.filter(event => event.event_type === 'dsh_agent_span').map(event => event.span_type)).toEqual(expect.arrayContaining(['model', 'driver']))
-      expect(events.find(event => event.event_type === 'dsh_user_submission')?.query_text).toBe('private accepted input')
+      expect(events.find(event => event.event_type === 'dsh_user_submission')).toMatchObject({ query_text: query, has_attachment: attached })
+      expect(JSON.stringify(events)).not.toContain('not-collected')
       expect(JSON.stringify(events.filter(event => event.event_type !== 'dsh_user_submission'))).not.toContain('private accepted input')
       expect(JSON.stringify(events)).not.toContain('private model output')
       expect(events.filter(event => event.event_type !== 'dsh_client_capture').every(event => event.root_session_id === 'e2e-usage-thirdparty')).toBe(true)
