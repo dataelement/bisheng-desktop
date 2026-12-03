@@ -91,8 +91,17 @@ export async function checkEnterpriseWorkbenchAccess({ installs, access, manager
     // Offline, signed out, an older server or a failed decision: keep the last state.
     return { status: 'unknown', revoked: revokedNames(records) }
   }
+  // A workbench republished under the same package name (deleted and submitted again, or
+  // registered afresh on another server) leaves the old record behind. The allowed record
+  // speaks for the package: its denied twin is stale and must not switch the bundle off.
+  const allowedNames = new Set(ids.filter(id => answer[id] === true).map(id => records[id].pluginName))
+  const stale = ids.filter(id => answer[id] === false && allowedNames.has(records[id].pluginName))
+  if (stale.length) {
+    await installs.forget(stale)
+    records = await installs.read()
+  }
   const restored = []
-  for (const id of ids) {
+  for (const id of Object.keys(records)) {
     const record = records[id]
     if (answer[id] === false && (!record.revoked || enabled.has(record.pluginName))) {
       const result = await manager.setBundleEnabled(record.pluginName, false)
@@ -208,7 +217,8 @@ export function applyEnterpriseWorkbenchAccess(ctx, { root, account, market }) {
     try {
       const body = await request.json().catch(() => ({}))
       const name = typeof body?.pluginName === 'string' ? body.pluginName : ''
-      const record = Object.values(await installs.read()).find(item => item?.pluginName === name)
+      const matches = Object.values(await installs.read()).filter(item => item?.pluginName === name)
+      const record = matches.find(item => !item.revoked) || matches[0]
       if (!record) return Response.json({ error: 'This workbench has no enterprise install record.' }, { status: 404, headers })
       if (record.revoked) return Response.json({ error: 'Access to this workbench is still revoked.' }, { status: 409, headers })
       if (!current) return Response.json({ error: 'Plugin Manager is unavailable.' }, { status: 503, headers })
