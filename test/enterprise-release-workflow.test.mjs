@@ -83,7 +83,7 @@ describe('private desktop release YAML contracts', () => {
         const ctx = context()
         ctx.github.ref = 'refs/heads/' + branch
         ctx.inputs.target = target
-        expect(enabledJobs(ctx).sort()).toEqual(['update-qualification', 'validate-dispatch',
+        expect(enabledJobs(ctx).sort()).toEqual(['validate-dispatch',
           ...(target !== 'windows' ? ['macos'] : []), ...(target !== 'macos' ? ['windows-x64'] : [])].sort())
         for (const job of ['macos', 'windows-x64']) {
           const active = jobs[job].steps.filter(step => evaluate(step.if, ctx))
@@ -93,12 +93,12 @@ describe('private desktop release YAML contracts', () => {
         }
       }
     }
-    expect(enabledJobs(context({ github: { event_name: 'pull_request', ref: 'refs/pull/1/merge' }, inputs: {} }))).toEqual(['validate-dispatch', 'windows-x64', 'update-qualification'])
+    expect(enabledJobs(context({ github: { event_name: 'pull_request', ref: 'refs/pull/1/merge' }, inputs: {} }))).toEqual(['validate-dispatch', 'windows-x64'])
   })
 
   it('retains release, signing, source reuse and human approval gates', () => {
     const tag = context({ github: { event_name: 'push', ref: 'refs/tags/v1.2.3' }, inputs: { mode: '', version: '' } })
-    expect(enabledJobs(tag)).toEqual(['validate-dispatch', 'macos', 'windows-x64', 'sign-windows', 'update-qualification', 'publish'])
+    expect(enabledJobs(tag)).toEqual(['validate-dispatch', 'macos', 'windows-x64', 'sign-windows', 'publish'])
     for (const dependency of ['macos', 'sign-windows', 'validate-dispatch']) {
       for (const result of ['failure', 'cancelled', 'skipped']) {
         const failed = structuredClone(tag)
@@ -108,7 +108,7 @@ describe('private desktop release YAML contracts', () => {
     }
     const recovery = context()
     Object.assign(recovery.inputs, { mode: 'publish', version: 'v1.2.3', source_run_id: '123' })
-    expect(enabledJobs(recovery)).toEqual(['validate-dispatch', 'update-qualification', 'publish'])
+    expect(enabledJobs(recovery)).toEqual(['validate-dispatch', 'publish'])
     const steps = jobs.publish.steps.map(step => step.name)
     const review = steps.indexOf('Wait for Feishu release confirmation')
     expect(review).toBeGreaterThan(steps.indexOf('Verify release assets before publication'))
