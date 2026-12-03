@@ -1,7 +1,7 @@
 {
   "name": "dsh-desktop-enterprise",
   "version": "0.3.18",
-  "description": "Built-in BiSheng enterprise identity and model integration for DSH Desktop.",
+  "description": "Built-in BiSheng enterprise identity and model integration.",
   "private": true,
   "type": "module",
   "main": "./index.js",
@@ -10,6 +10,22 @@
     ".": {
       "types": "./index.d.ts",
       "default": "./index.js"
+    },
+    "./auth": {
+      "types": "./enterprise-auth-client.d.ts",
+      "default": "./enterprise-auth-client.js"
+    },
+    "./auth-host": {
+      "types": "./enterprise-auth.d.ts",
+      "default": "./enterprise-auth.js"
+    },
+    "./auth-apps-host": {
+      "types": "./enterprise-apps-host.d.ts",
+      "default": "./enterprise-apps-host.js"
+    },
+    "./auth-web-host": {
+      "types": "./web-auth.d.ts",
+      "default": "./web-auth.js"
     },
     "./client": "./client.js",
     "./claimed-echo": "./claimed-echo.js",

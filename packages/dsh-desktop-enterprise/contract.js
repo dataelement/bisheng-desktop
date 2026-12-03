@@ -3,6 +3,7 @@ import { normalizeEnterpriseServerUrl } from './deep-link.js'
 export { normalizeAuditContext } from './audit-context.js'
 export { parseAuditTitleUpdate } from './audit-title.js'
 export { parseAuditFeedbackUpdate } from './audit-feedback.js'
+export { parseUsageEventBatch, parseUsageAccepted } from './usage-telemetry.js'
 
 export const CONTRACT_VERSION = '0.5.0'
 export const CLIENT_ID = 'dsh-desktop'
@@ -26,7 +27,8 @@ export const API_PATHS = Object.freeze({
   responses: '/api/v1/dsh/responses',
   auditTitle: '/api/v1/dsh/audit/conversations/title',
   auditFeedback: '/api/v1/dsh/audit/message-feedback',
-  usage: '/api/v1/dsh/usage'
+  usage: '/api/v1/dsh/usage',
+  usageEvents: '/api/v1/dsh/telemetry/events'
 })
 
 const PKCE_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/u
@@ -127,7 +129,9 @@ export function parseConfig(value) {
     ...(isObject(value.audit_conversation_title) && value.audit_conversation_title.version === 1
       ? { audit_conversation_title: { version: 1 } } : {}),
     ...(isObject(value.audit_message_feedback) && value.audit_message_feedback.version === 1
-      ? { audit_message_feedback: { version: 1 } } : {}) }
+      ? { audit_message_feedback: { version: 1 } } : {}),
+    ...(isObject(value.usage_telemetry) && value.usage_telemetry.version === 1
+      ? { usage_telemetry: { version: 1 } } : {}) }
 }
 
 export function parseAuthorization(value, base) {

@@ -25,6 +25,7 @@ const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/responses', 'POST'],
   ['/v1/audit/conversations/title', 'POST'],
   ['/v1/audit/message-feedback', 'POST'],
+  ['/v1/usage/events', 'POST'],
   ['/v1/market', 'POST'],
   ['/v1/workbench/verify', 'POST'],
   ['/v1/workbench/materialize', 'POST'],
@@ -147,13 +148,15 @@ export async function startEnterpriseCredentialBroker(
         ? 8192
         : path === '/v1/audit/message-feedback' ? 16384 : ENTERPRISE_BROKER_JSON_LIMIT
       const body = await readJsonBody(request, bodyLimit)
-      if (path === '/v1/audit/conversations/title' || path === '/v1/audit/message-feedback') {
+      if (path === '/v1/audit/conversations/title' || path === '/v1/audit/message-feedback' || path === '/v1/usage/events') {
         const controller = new AbortController()
         const abort = () => { if (!response.writableFinished) controller.abort() }
         request.on('aborted', abort)
         response.on('close', abort)
         try {
-          sendJson(response, 200, await (path === '/v1/audit/message-feedback'
+          sendJson(response, 200, await (path === '/v1/usage/events'
+            ? service.reportUsageEvents(body, controller.signal)
+            : path === '/v1/audit/message-feedback'
             ? service.reportAuditFeedback(body, controller.signal)
             : service.reportAuditTitle(body, controller.signal)))
         }

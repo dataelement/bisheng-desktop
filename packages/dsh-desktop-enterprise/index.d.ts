@@ -2,7 +2,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { EnterpriseAuth, WorkbenchCloud } from './enterprise-auth.js'
 import type { AuditContextField } from './contract.js'
 export { EnterpriseAuthError } from './enterprise-auth.js'
-export type { EnterpriseAuth, EnterpriseAuthState, EnterpriseAuthRequestInit, EnterpriseAuthErrorCode, WorkbenchCloud, WorkbenchCloudState } from './enterprise-auth.js'
+export type { EnterpriseAuth, EnterpriseAppClient, EnterpriseAuthState, EnterpriseAuthRequestInit, EnterpriseAuthErrorCode, WorkbenchCloud, WorkbenchCloudState } from './enterprise-auth.js'
+export type { UsageEvent, UsageEventBatch, UsageAccepted } from './usage-telemetry.js'
 
 export interface EnterpriseAuditCapability {
   fields: AuditContextField[]

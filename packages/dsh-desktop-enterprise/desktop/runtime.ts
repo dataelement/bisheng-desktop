@@ -1,7 +1,7 @@
 import { createEnterpriseMobileExtension } from './mobile/mobile-extension'
 import { join } from 'node:path'
 import { adoptLegacyCloudState } from '../legacy-cloud-state.js'
-import { app, ipcMain, net, Notification, safeStorage, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, ipcMain, net, Notification, safeStorage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { PublishTracker, type TrackerEvent } from './publish-tracker'
 import { startEnterpriseDesktop } from './enterprise-desktop'
 import { EnterpriseChatView } from './chat-view'
@@ -12,6 +12,7 @@ import { bundledHarnessVersion } from '../../../src/main/version-info'
 import { allowInsecureEnterpriseLoopback, enterpriseLoginFromArgv, parseEnterpriseLoginLink, parseWorkbenchLink, registerEnterpriseLoginProtocol, workbenchLinkFromArgv } from './login-link'
 import { handleWorkbenchLink } from './workbench-link'
 import type { WorkbenchDeepLink } from 'dsh-desktop-enterprise/deep-link'
+import { appendWindowLayoutLog, startWindowLayoutProbe } from './window-layout-probe'
 
 export interface EnterpriseProductContext {
   userDataPath: string
@@ -31,6 +32,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   if (context.safeMode) return { hostEnvironment: () => ({}), attachWindow() {}, async dispose() {} }
   adoptLegacyCloudState(join(context.dshHome, 'desktop-workbenches'))
   let mainWindow: BrowserWindow | undefined
+  let layoutProbe: { stop(): void } | undefined
   let enterpriseChat: EnterpriseChatView | undefined
   let disposed = false
   let actions: EnterpriseHostActions | undefined
@@ -38,6 +40,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   const enterpriseDesktop = await startEnterpriseDesktop({
     userDataPath: context.userDataPath,
     desktopVersion: context.version,
+    productName: app.getName(),
     activateDesktop: () => { mainWindow?.show(); mainWindow?.focus() },
     safeStorage,
     fetchImpl: createElectronEnterpriseFetch(net.fetch.bind(net)),
@@ -225,7 +228,8 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   }
 
 
-  const closeWindow = (): void => { enterpriseChat?.dispose(); enterpriseChat = undefined; mainWindow = undefined }
+  const stopLayoutProbe = (): void => { layoutProbe?.stop(); layoutProbe = undefined }
+  const closeWindow = (): void => { stopLayoutProbe(); enterpriseChat?.dispose(); enterpriseChat = undefined; mainWindow = undefined }
   try {
     registerEnterpriseChatHandlers()
     for (const channel of ['enterprise:settings-info', 'enterprise:settings-action']) channels.add(channel)
@@ -256,18 +260,25 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   const onLogin = (): void => { deliverPendingEnterpriseLogin() }
   loginListeners.add(onLogin)
   return {
-    hostEnvironment: () => disposed ? {} : { ...enterpriseDesktop.harnessEnvironment() },
-    mobileExtension: () => createEnterpriseMobileExtension(enterpriseDesktop, context.userDataPath),
+    hostEnvironment: () => disposed ? {} : { ...enterpriseDesktop.harnessEnvironment(), DSH_ENTERPRISE_LEGACY_CLOUD_PROJECTS: join(context.userDataPath, 'cloud-development') },
+    mobileExtension: () => createEnterpriseMobileExtension(enterpriseDesktop, context.userDataPath, app.getName()),
     attachWindow(window: BrowserWindow, services: EnterpriseHostActions): void {
       if (disposed) throw new Error('Enterprise desktop is stopping.')
       actions = services
       if (mainWindow === window) return
       if (mainWindow) {
+        stopLayoutProbe()
         mainWindow.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
         mainWindow.removeListener('closed', closeWindow)
         enterpriseChat?.dispose()
       }
       mainWindow = window
+      // Work mode may never create the Chat view. Watch the host window itself.
+      layoutProbe = startWindowLayoutProbe({
+        window,
+        readScaleFactor: () => screen.getDisplayMatching(window.getBounds()).scaleFactor,
+        writeLog: line => appendWindowLayoutLog(join(app.getPath('logs'), 'window-layout.log'), line)
+      })
       enterpriseChat = new EnterpriseChatView(enterpriseDesktop, line => console.info(line), () => mainWindow)
       window.webContents.on('did-finish-load', deliverPendingEnterpriseLogin)
       window.once('closed', closeWindow)

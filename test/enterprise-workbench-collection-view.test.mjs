@@ -70,7 +70,8 @@ it('explains revoked installed workbenches while retaining their content', async
   await mount({ revoked: ['finance'] })
   expect(document.body.textContent).toContain('已被收回授权并停用')
   expect(document.body.textContent).toContain('文件和会话仍保留')
-  expect(document.body.textContent).toContain('finance')
+  // The notice names the workbench the way its card does, not by package name.
+  expect(document.querySelector('p[role="status"]').textContent).toContain('Finance')
 })
 
 it('filters enterprise with the header query and restores rows when cleared', async () => {
