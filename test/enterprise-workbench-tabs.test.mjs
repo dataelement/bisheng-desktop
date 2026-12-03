@@ -36,7 +36,7 @@ it('renders the ordered tabs without the cloud catalog, and three when the marke
   dom.window.__ModuleLoader__ = { load: ({ factory }) => { api = factory(name => {
     if (name === 'react') return React
     if (name === '@deepseek-ai/cordis') return { Service: { tracker: Symbol('tracker') } }
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return { Button: ({ children, icon, variant, primary, ...props }) => React.createElement('button', props, icon, children), Menu: () => null, Switch: () => null, Toast: () => null, IconDownloadOutlineRegular: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives' || name === '@deepseek-ai/dsh-client-ui-primitives/client') return { Button: ({ children, icon, variant, primary, ...props }) => React.createElement('button', props, icon, children), Menu: () => null, Switch: () => null, Toast: () => null, Modal: () => null, IconDownloadOutlineRegular: () => null }
     throw new Error(name)
   }) } }
   try {

@@ -74,8 +74,8 @@ it('allows the account settings bridge to open the Plugins section', async () =>
 
 it('renders More with the installed primitive Menu rather than a menu mock', async () => {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
-  const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js', 'utf8')
-  const context = vm.createContext({ ...React, ...jsxRuntime, createPortal, window, document, navigator, Element, HTMLElement, Node, getComputedStyle, setTimeout, clearTimeout,
+  const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js', 'utf8')
+  const context = vm.createContext({ ...React, ...jsxRuntime, react: React, react_jsx_runtime: jsxRuntime, createPortal, window, document, navigator, Element, HTMLElement, Node, getComputedStyle, setTimeout, clearTimeout,
     clsx: (...args) => args.filter(Boolean).join(' ') })
   for (const match of primitives.matchAll(/import (css[\w$]*) from/g)) context[match[1]] = new Proxy({}, { get: (_, key) => String(key) })
   vm.runInContext(shippedFixture(primitives).declarations('Menu'), context)
