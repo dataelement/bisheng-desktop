@@ -1199,6 +1199,8 @@ export class EnterpriseService {
           menu_key: CLOUD_MENU_KEY, menu_name: CLOUD_MENU_NAME, reason: typeof request.reason === 'string' && request.reason.trim() ? request.reason.trim() : '制作带云端能力的工作台需要'
         })
         if (answer.body.status_code === 18111) result = { state: 'not_allowed' }
+        // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
+        else if (answer.body.status_code === 18106) result = { state: 'scenario_off' }
         else {
           const data = envelopeData(answer, 'Menu access application')
           const instanceId = data.instance_id ?? data.id ?? null
