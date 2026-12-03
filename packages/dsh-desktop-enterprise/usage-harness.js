@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 
 const DAY_MS = 86_400_000
 const MAX_OPEN = 4096
+const MAX_QUERY_BYTES = 64 * 1024
+const MAX_SUBMISSION_BYTES = 128 * 1024
 const validId = value => typeof value === 'string' && value.length > 0 && [...value].length <= 128 && /^\S+$/u.test(value)
 const validTime = value => Number.isSafeInteger(value) && value >= 0 && Number.isFinite(new Date(value).getTime())
 const hash = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -10,6 +12,31 @@ const isUserInput = message => message?.source?.kind === 'user' && Array.isArray
     (part.type !== 'text' || (typeof part.text === 'string' && part.text.trim())))
 const isOwnerInput = message => isUserInput(message) ||
   (message?.source?.kind === 'retry' && validId(message.source.rpcId))
+
+// Read only the accepted input. Attachments remain structured handles, never text.
+function submissionDetails(content, note) {
+  const has_attachment = content.some(part => part?.type === 'file' || part?.type === 'image')
+  const unavailable = reason => {
+    note(reason, { count: 1 })
+    return { query_text: null, has_attachment }
+  }
+  try {
+    const texts = []
+    let bytes = 0
+    for (const part of content) {
+      if (part?.type === 'file' || part?.type === 'image') continue
+      if (part?.type !== 'text' || typeof part.text !== 'string') return unavailable('query_invalid_content')
+      bytes += Buffer.byteLength(part.text, 'utf8')
+      if (bytes > MAX_QUERY_BYTES) return unavailable('query_too_large')
+      if (Buffer.from(part.text, 'utf8').toString('utf8') !== part.text) return unavailable('query_invalid_text')
+      texts.push(part.text)
+    }
+    return { query_text: texts.join(''), has_attachment }
+  } catch {
+    // Optional collection must not change an already accepted business submission.
+    return unavailable('query_capture_failed')
+  }
+}
 
 /** Collection starts after 2026: Shanghai has UTC+08 throughout this supported period. */
 export const usageStatDay = ms => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10)
@@ -134,6 +161,11 @@ export function createUsageHarness({ ctx, emit, isActive = () => true, now = Dat
       else if (event.event_type === 'dsh_user_submission') value.root_resolution_reason = 'root_unresolved'
       else value.partial_reason ??= 'root_unresolved'
       if (restricted && event.event_type === 'dsh_agent_span') value.partial_reason ??= 'capture_gap'
+      if (value.event_type === 'dsh_user_submission' && value.query_text !== null &&
+          Buffer.byteLength(JSON.stringify(value), 'utf8') > MAX_SUBMISSION_BYTES) {
+        value.query_text = null
+        note('query_too_large', { count: 1 })
+      }
       try { emit(value) } catch { note('capture_error', { phase: 'enqueue' }) }
     })
   }
@@ -272,7 +304,8 @@ export function createUsageHarness({ ctx, emit, isActive = () => true, now = Dat
     const accepted = now()
     if (!validTime(accepted)) return
     touch(submissions, id, true, 4096)
-    publish({ event_type: 'dsh_user_submission', submission_id: id, agent_session_id: header.id, accepted_at_ms: accepted }, header)
+    publish({ event_type: 'dsh_user_submission', submission_id: id, agent_session_id: header.id, accepted_at_ms: accepted,
+      ...submissionDetails(message.content, note) }, header)
   }))
 
   listen('agent/inbox/claimed', guarded('claim', ({ agent, message, turn }) => {

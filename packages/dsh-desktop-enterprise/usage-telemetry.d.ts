@@ -10,6 +10,9 @@ export interface UsageSubmissionEvent extends UsageEventVersion {
   root_session_id?: string | null
   root_resolution_reason?: 'root_unresolved' | null
   accepted_at_ms: number
+  /** Exact accepted text; null if complete text could not be collected. */
+  query_text: string | null
+  has_attachment: boolean
 }
 interface UsageSpanMetadata extends UsageEventVersion {
   event_type: 'dsh_agent_span'

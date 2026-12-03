@@ -59,7 +59,7 @@ async function runtime() {
   await service.restore()
   await service.refreshAuditCapability()
   const state = service.snapshot()
-  const batch = { version: 1, events: [{ event_type: 'dsh_user_submission', submission_id: 'request-a', agent_session_id: 'root-a', accepted_at_ms: START }] }
+  const batch = { version: 1, events: [{ event_type: 'dsh_user_submission', submission_id: 'request-a', agent_session_id: 'root-a', accepted_at_ms: START, query_text: '本次输入\n原样传输', has_attachment: true }] }
   return { service, state, batch, sent, signals, request: () => ({ connectionKey: state.connectionKey, usageTelemetryEpoch: state.usageTelemetryEpoch, batch }),
     tokenRefreshes: () => tokenRefreshes,
     setRequest(impl: typeof requestImpl) { requestImpl = impl } }
@@ -77,6 +77,7 @@ describe('Desktop usage credential transport', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ accepted_count: 1, ingest_status: 'queued' })
     expect(h.sent).toEqual([{ authorization: 'Bearer fixture-usage-access', body: h.batch }])
+    expect(h.sent[0]?.body).toMatchObject({ events: [{ query_text: '本次输入\n原样传输', has_attachment: true }] })
   })
 
   it('rejects stale epochs and identity/content fields before any outbound call', async () => {
