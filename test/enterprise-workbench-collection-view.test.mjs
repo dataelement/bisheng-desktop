@@ -112,6 +112,15 @@ it('keeps native installed content without adding a second toolbar or empty mess
   expect(document.querySelector('.bishengWorkbenchTools')).toBeNull()
   expect(document.body.textContent).not.toContain('企业暂未提供工作台')
 })
+
+it('lays the host installed cards and the enterprise cards out in one grid (no staircase)', async () => {
+  await mount({ kind: 'enterprise', installedOnly: true, search: '', defaultContent: React.createElement('div', { className: 'dshWbGrid' }, React.createElement('article', { className: 'dshWbCard' }, 'Native card')) })
+  const grid = document.querySelector('.bishengWorkbenchInstalledGrid')
+  expect(grid).not.toBeNull()
+  expect(grid.querySelector('.dshWbGrid > article')).not.toBeNull()
+  expect(grid.querySelector('.bishengWorkbenchGrid')).not.toBeNull()
+  expect(grid.parentElement.className).toBe('bishengWorkbenchContent')
+})
 it('opens and closes preview details without installing the workbench', async () => {
   dom = undefined
   const { calls } = await mount()

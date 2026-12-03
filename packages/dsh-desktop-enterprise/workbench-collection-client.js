@@ -142,6 +142,9 @@ export function createCollection(React, ctx, service) {
           } catch (error) { setNotice(`${t('reenableFailed')}: ${error.message}`) } finally { setBusy(false) }
         } }, t('reenable'))
       ])),
+      // The installed tab shows the host's own cards and ours in ONE grid, so a partial host row
+      // does not leave a hole before our first card (V1.3.1 bug: staircase layout until refresh).
+      h(installedOnly ? 'div' : React.Fragment, installedOnly ? { className: 'bishengWorkbenchInstalledGrid' } : null,
       defaultContent,
       snapshot.failedSources?.length > 0 && h('p', { role: 'status' }, t('sourceFailed')),
       snapshot.error && (installedOnly || rows.length > 0) && h('p', { role: 'alert' }, snapshot.error), notice && h('p', { role: 'status' }, notice),
@@ -158,7 +161,8 @@ export function createCollection(React, ctx, service) {
             installed && provider && h('button', { disabled: busy || bundle.enabled === false, onClick: () => { void run(() => service.open(provider.id)) } }, t('open')),
             (!installed || bundle.version !== item.currentVersion?.version) && h('button', { className: 'bishengWorkbenchPrimary', disabled: busy, onClick: () => { void install(item) } }, t(installed ? 'update' : 'install')),
             installed && bundle.removable === true && h('button', { className: 'bishengWorkbenchUninstall', disabled: busy, onClick: () => setRemoving({ item, provider }) }, t('remove'))))
-      })),
+      }))
+      ),
       removing && h('dialog', { className: 'bishengWorkbenchConfirm', ref: dialog, onCancel: event => { if (busy) event.preventDefault(); else setRemoving(null) }, onClick: event => {
         if (busy || event.target !== dialog.current) return
         const bounds = dialog.current.getBoundingClientRect()
