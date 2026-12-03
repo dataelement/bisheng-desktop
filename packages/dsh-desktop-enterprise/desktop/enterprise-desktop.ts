@@ -67,6 +67,9 @@ export async function startEnterpriseDesktop(options: {
       const parts = [`[enterprise] ${entry.event}`]
       if (entry.status) parts.push(`status=${entry.status}`)
       if (entry.requestId) parts.push(`requestId=${entry.requestId}`)
+      for (const key of ['traceId', 'upstreamTraceId', 'networkCode', 'attempt', 'phase', 'errorEventWritten', 'outcome'] as const) {
+        if (entry[key] !== undefined) parts.push(`${key}=${entry[key]}`)
+      }
       if (entry.clientRequestId) parts.push(`clientRequestId=${entry.clientRequestId}`)
       if (entry.conversationId) parts.push(`conversationId=${entry.conversationId}`)
       if (entry.purpose) parts.push(`purpose=${entry.purpose}`)
@@ -79,6 +82,9 @@ export async function startEnterpriseDesktop(options: {
       if (entry.model) parts.push(`model=${entry.model}`)
       if (entry.timeoutMs !== undefined) parts.push(`timeoutMs=${entry.timeoutMs}`)
       if (entry.bytes !== undefined) parts.push(`bytes=${entry.bytes}`)
+      for (const key of ['revision', 'errorCode', 'oldPhase', 'newPhase', 'oldModelsAvailable', 'newModelsAvailable', 'oldModelCount', 'newModelCount'] as const) {
+        if (entry[key] !== undefined) parts.push(`${key}=${entry[key]}`)
+      }
       options.note?.(parts.join(' '))
     }
   })

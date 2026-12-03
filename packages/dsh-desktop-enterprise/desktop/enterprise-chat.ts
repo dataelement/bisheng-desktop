@@ -1,6 +1,6 @@
 import { normalizeAuditContext } from 'dsh-desktop-enterprise/contract'
 
-export const ALLOWED_ATTRIBUTION_HEADERS = Object.freeze(['user-agent', 'x-dsh-conversation-id', 'x-dsh-request-purpose'])
+export const ALLOWED_ATTRIBUTION_HEADERS = Object.freeze(['user-agent', 'x-dsh-conversation-id', 'x-dsh-request-purpose', 'x-trace-id'])
 export const REJECTED_CHAT_HEADERS = Object.freeze([
   'host',
   'cookie',
@@ -68,6 +68,10 @@ export interface ParsedEnterpriseChat {
   model: string
 }
 
+export function isEnterpriseUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
 export function pickAttributionHeaders(value: unknown): Record<string, string> {
   if (value === undefined) return {}
   if (!isPlainObject(value)) {
@@ -83,6 +87,9 @@ export function pickAttributionHeaders(value: unknown): Record<string, string> {
       throw Object.assign(new Error('Chat attribution is invalid.'), { status: 400 })
     }
     picked[key] = rawValue
+  }
+  if (picked['x-trace-id'] !== undefined && !isEnterpriseUuid(picked['x-trace-id'])) {
+    throw Object.assign(new Error('Chat trace ID is invalid.'), { status: 400 })
   }
   const conversation = picked['x-dsh-conversation-id']
   const purpose = picked['x-dsh-request-purpose']
