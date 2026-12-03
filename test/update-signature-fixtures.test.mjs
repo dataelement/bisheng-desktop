@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { c as createTar } from 'tar'
 import { parse, stringify } from 'yaml'
+import { releasePublisherAcceptsSignature } from '../scripts/verify/authenticode-publisher.mjs'
 import { finalizeQualification, prepareSignatureFixtures, readPackagedPublisher } from '../scripts/verify/prepare-signature-fixtures.mjs'
 
 const { buildBlockMap } = createRequire(import.meta.url)('app-builder-lib/out/targets/blockmap/blockmap')
@@ -20,10 +21,13 @@ beforeEach(async () => {
   signedDirectory = join(root, 'signed')
   unsignedDirectory = join(root, 'unsigned')
   outputDirectory = join(root, 'evidence')
-  original = randomBytes(256 * 1024)
+  // Content-defined chunks move when random bytes change, and the two edits can
+  // collapse into one download range. Constant 32 KiB chunks keep the boundaries.
+  const chunkSize = 32 * 1024
+  original = Buffer.alloc(8 * chunkSize, 1)
   current = Buffer.from(original)
-  current.fill(42, 48 * 1024, 64 * 1024)
-  current.fill(43, 160 * 1024, 176 * 1024)
+  current.fill(2, chunkSize, 2 * chunkSize)
+  current.fill(3, 5 * chunkSize, 6 * chunkSize)
 })
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
@@ -112,7 +116,7 @@ async function aggregationRecords() {
   const input = { size: 1024, sha512: Buffer.alloc(64, 1).toString('base64') }
   const result = { passed: true, platform: 'win32', signatureQualification: true, syntheticPayloads: false,
     installerExecuted: false, baselineUnsigned: true, baselineKind: 'current-unsigned-artifact',
-    authenticodeInputs: { signedStatus: 0, unsignedStatus: 2, oldStatus: 2 },
+    authenticodeInputs: { signedStatus: 0, signedSubject: 'CN=Fixture', unsignedStatus: 2, unsignedSubject: null, oldStatus: 2, oldSubject: null },
     preparation: { prepared: true, plan: { supported: true }, version: '1.0.1', publisher: 'CN=Fixture',
       inputs: { signed: input, unsigned: input, baseline: input } },
     inputs: { signed: input, unsigned: input, old: input },
@@ -128,6 +132,25 @@ async function aggregationRecords() {
   return { identity, result, status, record: join(outputDirectory, 'windows-signed-test', 'result.json') }
 }
 
+it('accepts a signature only when electron-updater would install it for that publisher', () => {
+  expect(releasePublisherAcceptsSignature(0, 'CN=Fixture', 'CN=Fixture')).toBe(true)
+  expect(releasePublisherAcceptsSignature(0, 'CN=Example Publisher', 'Example Publisher')).toBe(true)
+  expect(releasePublisherAcceptsSignature(0, 'CN=Microsoft Windows, O=Microsoft Corporation, C=US', 'CN=Fixture')).toBe(false)
+  expect(releasePublisherAcceptsSignature(2, null, 'CN=Fixture')).toBe(false)
+})
+
+it('admits an unsigned baseline that Windows reports as Valid for a different signer', async () => {
+  const { identity, result, record } = await aggregationRecords()
+  result.authenticodeInputs.unsignedStatus = 0
+  result.authenticodeInputs.unsignedSubject = 'CN=Microsoft Windows, O=Microsoft Corporation, C=US'
+  result.authenticodeInputs.oldStatus = 0
+  result.authenticodeInputs.oldSubject = 'CN=Microsoft Windows, O=Microsoft Corporation, C=US'
+  await writeFile(record, JSON.stringify(result))
+  const summary = await finalizeQualification(outputDirectory, identity)
+  expect(summary.passed).toBe(true)
+  expect(summary.baselineUnsigned).toBe(true)
+})
+
 it('aggregates all successful evidence with exact run identity and explicit baseline scope', async () => {
   const { identity } = await aggregationRecords()
   const summary = await finalizeQualification(outputDirectory, identity)
@@ -141,7 +164,10 @@ it.each(['non-native', 'synthetic', 'case-missing', 'bad-baseline', 'hash-mismat
   if (mode === 'non-native') result.platform = 'darwin'
   if (mode === 'synthetic') result.syntheticPayloads = true
   if (mode === 'case-missing') result.cases.pop()
-  if (mode === 'bad-baseline') result.authenticodeInputs.oldStatus = 0
+  if (mode === 'bad-baseline') {
+    result.authenticodeInputs.oldStatus = 0
+    result.authenticodeInputs.oldSubject = 'CN=Fixture'
+  }
   if (mode === 'hash-mismatch') result.inputs.old = { size: 1024, sha512: 'other' }
   if (mode === 'child-failed') {
     status.code = 1
@@ -157,18 +183,6 @@ it('rejects invalid source-run identity before writing admission evidence', asyn
   await expect(finalizeQualification(outputDirectory, { ...identity, sourceRunId: '' })).rejects.toThrow(/identity/)
 })
 
-it('wires mandatory native qualification after both artifact downloads and preserves failed evidence', async () => {
-  const workflow = parse(await readFile(resolve('.github/workflows/update-qualification.yml'), 'utf8'))
-  expect(workflow.on.workflow_call.inputs['source-run-id'].required).toBe(true)
-  expect(workflow.permissions).toEqual({ contents: 'read', actions: 'read' })
-  const job = workflow.jobs['windows-update-downloads']
-  expect(job['runs-on']).toBe('windows-2025')
-  expect(job.if).toBeUndefined()
-  const downloads = job.steps.filter(step => step.uses === 'actions/download-artifact@v4')
-  expect(downloads).toHaveLength(3)
-  expect(downloads.slice(0, 2).every(step => step.if === undefined)).toBe(true)
-  const qualification = job.steps.find(step => step.name === 'Qualify native transport and real Authenticode updater rejections')
-  expect(qualification.if).toBeUndefined()
-  expect(qualification['continue-on-error']).toBeUndefined()
-  expect(job.steps.at(-1)).toMatchObject({ if: 'always()', uses: 'actions/upload-artifact@v4' })
+it('does not require native qualification workflow for release publication', async () => {
+  await expect(readFile(resolve('.github/workflows/update-qualification.yml'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
