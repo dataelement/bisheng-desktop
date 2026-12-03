@@ -658,6 +658,14 @@ window.__ModuleLoader__.load({
       document.head.appendChild(style)
     }
 
+    // The market API identifies owners by base, tenant and user. Never equate
+    // incomplete identities: the entry may remain visible, but data cannot be bound safely.
+    function marketIdentity(account) {
+      const parts = [account?.base, account?.tenant?.id, account?.user?.id]
+      return account?.connected === true && parts.every(value => typeof value === 'string' && value.length > 0 && !value.includes('|'))
+        ? JSON.stringify(parts) : null
+    }
+
     function EnterpriseMarketTab({ account }) {
       const marketCopy = marketLabels()
       const [catalog, setCatalog] = useState(null)
@@ -668,18 +676,19 @@ window.__ModuleLoader__.load({
       const request = React.useRef(null)
       const mounted = React.useRef(true)
       const stateRequest = React.useRef(null)
-      const identity = `${account.base}|${account.tenant.id}|${account.user.id}`
+      const identity = marketIdentity(account)
       const refresh = useCallback(async () => {
         request.current?.abort(); stateRequest.current?.abort()
         const controller = new AbortController(); request.current = controller
         setLoading(true); setError('')
+        if (!identity) { setCatalog(null); setError(marketCopy.setup); setLoading(false); return }
         try {
           let page = 1, all = [], next
           do {
             if (page > 100) throw new Error('Enterprise catalog page limit exceeded.')
             next = await api(`/api/enterprise.market.catalog?page=${page}`, undefined, controller.signal)
             if (!Array.isArray(next.data) || !Number.isSafeInteger(next.total) || next.total < 0 || next.total > 10000) throw new Error('Invalid enterprise catalog pagination.')
-            if (!next.connected || `${next.base}|${next.tenant?.id}|${next.user?.id}` !== identity) throw new Error(marketCopy.failed)
+            if (!identity || marketIdentity(next) !== identity) throw new Error(marketCopy.failed)
             all.push(...next.data); page += 1
           } while (all.length < next.total && next.data.length)
           if (mounted.current && !controller.signal.aborted) setCatalog({ ...next, data: all })
@@ -693,12 +702,12 @@ window.__ModuleLoader__.load({
       }, [refresh])
       useEffect(() => {
         const updateRuntimeState = async () => {
-          if (pendingPlugins.current.size || stateRequest.current) return
+          if (!identity || pendingPlugins.current.size || stateRequest.current) return
           const controller = new AbortController(); stateRequest.current = controller
           try {
             const next = await api('/api/enterprise.market.state', undefined, controller.signal)
             if (mounted.current && !controller.signal.aborted && !pendingPlugins.current.size && next.connected && Array.isArray(next.installed) &&
-                `${next.base}|${next.tenant?.id}|${next.user?.id}` === identity) {
+                identity && marketIdentity(next) === identity) {
               setCatalog(current => current && ({ ...current, installed: next.installed }))
             }
           } catch {
@@ -718,7 +727,7 @@ window.__ModuleLoader__.load({
         setOperations(current => ({ ...current, [plugin.id]: { action } }))
         try {
           const result = await api('/api/enterprise.market.action', { action, plugin_id: plugin.id, ...(version ? { version_id: version.id } : {}) })
-          if (!result.connected || `${result.base}|${result.tenant?.id}|${result.user?.id}` !== identity) throw new Error(marketCopy.failed)
+          if (!identity || marketIdentity(result) !== identity) throw new Error(marketCopy.failed)
           if (mounted.current) {
             // A completed operation supersedes catalog requests started earlier.
             request.current?.abort(); stateRequest.current?.abort(); setLoading(false)
@@ -742,7 +751,7 @@ window.__ModuleLoader__.load({
       const showEmpty = !loading && catalog && !rows.length
       return h('section', { className: 'dshEnterpriseMarket' },
         h('div', { className: 'dshEnterpriseMarketHead' },
-          h('div', null, h('strong', null, catalog?.tenant?.name || account.tenant.name), showEmpty ? null : h('p', null, marketCopy.intro)),
+          h('div', null, h('strong', null, catalog?.tenant?.name || account.tenant?.name || marketCopy.tab), showEmpty ? null : h('p', null, marketCopy.intro)),
           h('button', { type: 'button', disabled: loading, onClick: refresh }, marketCopy.refresh)),
         loading ? h('p', { role: 'status' }, marketCopy.loading) : null,
         error ? h('div', { role: 'alert', className: 'dshEnterpriseMarketError' }, error) : null,
@@ -789,7 +798,7 @@ window.__ModuleLoader__.load({
           if (disposed || currentRevision !== revision) return
           const sessionExpires = account.sessionExpiresAt ? Date.parse(account.sessionExpiresAt) : undefined
           const notExpired = sessionExpires === undefined || sessionExpires > Date.now()
-          const next = account.connected && notExpired ? `${account.base}|${account.tenant.id}|${account.user.id}` : null
+          const next = account.connected === true && notExpired ? marketIdentity(account) || `incomplete:${currentRevision}` : null
           currentAccount = account
           window.clearTimeout(expiryTimer)
           if (next && sessionExpires !== undefined) expiryTimer = window.setTimeout(() => { void sync() }, Math.min(sessionExpires - Date.now() + 1, 2_147_483_647))
