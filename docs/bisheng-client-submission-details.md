@@ -1,37 +1,56 @@
-# 客户端主动提交正文与附件标记：配套工作登记
+# 客户端主动提交正文与附件标记：配套交付
 
-- 日期：2026-12-03。
-- 状态：Discovery 已由用户本轮指令确认；配套 S1 规格待确认，尚未设计或实现。
-- 本仓基线：`origin/V1.4.0` / `80f46957fd338b3cd8cc1e446b0f13586719038d`。
-- 本仓独立分支：`codex/v140-client-submission-details`。
-- BiSheng 配套基线：`origin/feat/3.1.0-alpha2` / `fa69d0ab1997eaaeb59414e9e828a3cb4097ffda`。
-- BiSheng 配套分支：`codex/alpha2-client-submission-details`。
+- 日期：2026-12-03；spec S2 / design D1 已确认，代码已实现。
+- 本仓基线：`origin/V1.4.0=e2141da3245032affd99897edd75e05932d98fdd`；独立分支 `codex/v140-client-submission-details`。
+- BiSheng 基线：`origin/feat/3.1.0-alpha2=017c8976c053a2cad10c6a6709fccae1f932a0e3`；独立分支 `codex/alpha2-client-submission-details`。
+- 本轮仅本地开发和验证；此前 S1 文档已推送，两仓本轮代码没有自动推送、合入或部署。
 
-## 1. 跨仓规格的唯一位置
+## 1. 规格唯一位置
 
-正式 SDD 文档维护在 `dataelement/bisheng` 配套分支的 `features/v3.1.0-alpha2/002-client-submission-details/`。以其中 `requirements.md`、`spec.md` 和后续经确认的 `design.md` 为准。本文件只登记客户端配套范围及核查证据，不复制另一套 AC 或维护独立的接口真相。
+正式 SDD 文档维护在 `dataelement/bisheng` 配套分支的 `features/v3.1.0-alpha2/002-client-submission-details/`：requirements、spec、design、test-cases、tasks、task-reviews、validation、e2e-report 和 code-review。本文只登记客户端范围与证据，不另建 AC 或接口规格。
 
-## 2. 本轮已确认范围
+本轮是原 [使用分析说明](./bisheng-client-usage-telemetry.md)“仅元数据”范围的限定扩展：**仅用户主动提交事件**增加两个字段。执行跨度及采集检查点仍仅含原元数据；没有模型审计关联。
 
-用户要求直接随原 `submission_id` 采集本次主动提交正文和附件存在标记，由 BiSheng 沿用 T+1 中间表提供授权提交明细。
+## 2. 当前实现
 
-客户端只扩展现有企业采集链路，覆盖 Desktop 与 Headless Web；原有输入接受时点、身份绑定和提交去重规则继续生效。文本只限本次用户实际输入，附件只记录存在信息，不采附件字节、名称、工具参数或凭证。旧记录缺内容/附件状态应为未知，纯附件的已知空正文不能与未采正文混淆。
-
-本轮扩展原 [客户端使用分析说明](./bisheng-client-usage-telemetry.md) 的“仅元数据”范围，原说明描述已合入基线，本登记不将计划功能描述为已实现。
-
-## 3. 当前代码核查结果
-
-| 已核查入口 | 当前能力及待补缺口 |
+| 入口 | 当前行为 |
 | --- | --- |
-| `packages/dsh-desktop-enterprise/usage-harness.js` | 已观察公开 `agent/inbox/inserted`，已有提交身份、接受时间和会话；本次正文及附件标记尚未采集 |
-| `packages/dsh-desktop-enterprise/usage-telemetry.js` 及声明 | 严格元数据字段白名单及普通内存队列；新字段和新旧能力协商需在设计中明确 |
-| `packages/dsh-desktop-enterprise/contract.js` 及声明 | 当前仅协商 `usage_telemetry.version=1`，不能默认旧服务端接受额外字段 |
-| 既有 Desktop broker / Headless 传输 | 复用现有 bearer 和连接代际隔离，不让客户端指定用户或租户 |
+| `packages/dsh-desktop-enterprise/usage-harness.js` | 原 `agent/inbox/inserted` 接受点随同一 submission_id 采集 query_text/has_attachment；不改变 owner、重试、内部消息及会话规则 |
+| `usage-telemetry.js/.d.ts` | 两字段为严格必带契约；按事件数及实际 JSON 字节组批，保持原队列预算、TTL、ID、重试及连接代际隔离 |
+| 既有 Desktop broker / Headless 传输 | 原 bearer 和协议不变，客户端不能指定租户或用户；不增加正文能力协商、旧端降级或落盘 |
 
-## 4. 后续约束与阶段
+文本块按原顺序直接连接，不 trim 或插入分隔符；保留中文、空格和换行。file/image 任一存在即 has_attachment=true；纯附件 query_text=""，文本无法完整取得则为 null。只检测附件类型，不采字节、文件名、模型输出、工具参数或凭证。正文 64 KiB UTF-8、采集端单事件 128 KiB JSON，超限保留元数据和附件布尔值、正文置 null；原批次仍为 32 条/256 KiB。
 
-- S1 确认后再明确公开消息文本/附件结构、传输契约及容量边界；设计确认后实现。不得通过改写上游 Host、公共插件或补丁来绕过下游边界。
-- 基于同一提交身份采集；本轮不从模型审计正文、模型请求历史或会话日志反推历史数据。
-- 新客户端连旧服务端时保留原有发送和元数据采集，新服务端仍兼容旧客户端。
-- 实现阶段扩展企业行为测试，验证正文原样、纯附件、重试去重、身份切换和能力协商，并按仓库规则完成边界、类型、双形态打包及回归；当前尚未运行这些功能检查。
-- 当前只新增本文档，未修改采集、传输、依赖、底座代码或生成发布产物，也未推送或部署。
+事件尚未发布，两仓直接采用新版严格契约；缺少两个字段不是需兼容的旧端请求。BiSheng 使用原始埋点及原 T+1 活动表，新增明细按可信租户查询；既有缺/null tenant 仅归租户 1 的规则保留，无历史回填。
+
+所有源码变动均在企业包、企业测试和本文；没有修改上游 Host、公共插件、底座或补丁，没有新增依赖或维护生成包副本。usage-harness 公开方法签名未变，沿用原声明；提交 DTO 声明在 usage-telemetry.d.ts 更新。
+
+## 3. 实际检查
+
+环境：macOS arm64、普通 Node 24.15.0、Python 3.11.13；企业包指向本次工作树源码，锁定 SDK 0.2.2-rc.5。现有依赖通过本工作树自有链接目录复用；本地 file: 包指向本工作树，未修改别的工作树 node_modules。
+
+| 检查 | 结果 |
+| --- | --- |
+| harness、queue、Desktop bearer transport 三组 | **67 通过**；正文、附件、控制字符/Unicode、大小、实际字节多批、账号切换、真实公开 Agent/Web apply 和随机 loopback broker |
+| 跨仓公开插件样本 | 从本次真实 Web apply 生成合成事件，原样经后端接收/T+1/明细 API；新旧两组 API E2E **21 通过**，含在后端 **387 通过/5 跳过**中 |
+| `npm run typecheck` | **通过**；本命令不覆盖插件 JS，不能以此代替行为测试 |
+| `npm run build` | **通过**，完整 Office/PPT 准备和正式 Desktop 编译 |
+| `npm run web:pack` | **通过**，独立生产闭包及 launcher --version 预检成功，四份源码与分发字节一致；实际分发 contract 新字段解析通过 |
+| `npm test` | **5269 通过、11 跳过、2 失败**；不是全部通过，见下文 |
+| `npm run verify:boundary` | **基线已有失败**；本次相对 V1.4.0 的 7 路径经官方 checkPaths 核验通过 |
+
+全量首次使用到 Python 3.10，signed-test-build 因缺 contextlib.chdir 失败；命令 PATH 改为项目 Python 3.11 后完整复跑通过该项，没有改源码。余下 enterprise-desktop-ui-runtime 缺 UI success marker，enterprise-native-overlay-runtime 出现 UnknownVizError/Native screenshot backing missing；未改动的 V1.4.0=e2141da3 基线和当前树在同样环境串行均复现两项失败。没有改无关 UI 或放宽测试，也未证明真实 Electron GUI 验收已通过。
+
+全仓边界失败是 `.tmp-work/create_holiday_notice.py`：该路径在 upstream/V0.14.1 存在，在目标 V1.4.0 及当前分支均不存在，本次没有改动；全仓仍阻断，不把增量通过当作全仓通过。
+
+Web 产物：`dist/bisheng-web-runtime-darwin-arm64-1796284286274.tar.gz`，SHA256 `9f8cb5f7e445ca5ec93e52c5647ea84026f1e8ad14ec483eeba8f24d9d513734`。usage-harness.js、usage-telemetry.js、usage-telemetry.d.ts、contract.js 与源码逐字节一致。Desktop main 动态外置导入企业 contract，已核对实际 resolve 属于本工作树，并验证其 DTO，未把 main 内缺字段内联当成分发缺失。没有声称签名安装包或真实 GUI 通过。
+
+实际变动的测试文件是 `test/enterprise-usage-harness.test.mjs`、`test/enterprise-usage-telemetry.test.mjs`、`test/enterprise-usage-transport.test.ts`。对用户提交的旧“所有事件不带正文”断言调整为新版“仅主动提交携带本次正文”，保留模型输出、附件名、技术重试、内部输入和错误身份不泄露/不采集的断言。未改动底座契约测试或原生 UI 测试。
+
+## 4. 复测与交接
+
+按根 AGENTS 使用 Node 24.15.0 和 Python 3.11+ 运行 `npm test`、`npm run typecheck`、`npm run build`、`npm run web:pack`、`npm run verify:boundary` 和 `git diff --check`。公开样本可用 `DSH_USAGE_TEST_EVENTS_OUTPUT` 指定一个新的临时文件生成，再供后端 `E2E_CLIENT_USAGE_OWNER_EVENTS` 使用；只能用合成消息。
+
+当前没有 npm run lint/format:check，不记录不存在的命令通过。Desktop 编译及 Web 打包也不等于真实安装/工作区/Windows 验收。真实服务、登录/FGA、Redis/ES/Celery、双租户实际客户端与 QA 人工验证按 BiSheng 的 e2e-checklist 执行；QA 参考 24 条均待执行。原始消息发送与采集仍为原尽力而为机制，无持久化保证或新增补偿生产链路。
+
+源码本地提交 `35d32366f721864d5d817e359752d73cd17f4bc1`，配套后端源码 `bb43f906db6de0e4979cd59500ca06a567d77cac`。功能复核没有未修复的高优先级代码缺陷；全仓原生 UI/边界既有阻断保留，不据此自动合并或推送。

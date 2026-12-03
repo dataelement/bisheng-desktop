@@ -3,11 +3,12 @@ import { createUsageHarness, nextUsageMidnight, usageStatDay } from './usage-har
 
 export const USAGE_EVENTS_PATH = '/api/v1/dsh/telemetry/events'
 const MAX_BODY = 256 * 1024
+const MAX_QUERY_BYTES = 64 * 1024
 const MAX_BYTES = 512 * 1024
 const TTL = 60_000
 const common = ['event_type', 'schema_version', 'capture_version']
 const fields = {
-  dsh_user_submission: ['submission_id', 'agent_session_id', 'root_session_id', 'root_resolution_reason', 'accepted_at_ms'],
+  dsh_user_submission: ['submission_id', 'agent_session_id', 'root_session_id', 'root_resolution_reason', 'accepted_at_ms', 'query_text', 'has_attachment'],
   dsh_agent_span: ['span_id', 'agent_session_id', 'root_session_id', 'parent_session_id', 'span_type', 'observed_at_ms', 'boundary_kind', 'started_at_ms', 'ended_at_ms', 'turn', 'step', 'related_call_id', 'wait_scope', 'source_start_seq', 'source_end_seq', 'partial_reason'],
   dsh_client_capture: ['collector_instance_id', 'observed_at_ms', 'runtime']
 }
@@ -15,9 +16,9 @@ const reasons = ['capture_gap', 'missing_start', 'missing_end', 'root_unresolved
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 const identifier = value => typeof value === 'string' && [...value].length >= 1 && [...value].length <= 128 && /^\S+$/u.test(value)
 const timestamp = value => Number.isSafeInteger(value) && value >= 0 && Number.isFinite(new Date(value).getTime())
-const invalid = () => Object.assign(new Error('Invalid usage telemetry metadata.'), { status: 400 })
+const invalid = () => Object.assign(new Error('Invalid usage telemetry event.'), { status: 400 })
 
-/** Mirrors the strict v1 server DTO. Never normalize away an unexpected identity/content field. */
+/** Mirrors the strict v1 DTO. Only a submission can carry its own query text. */
 export function parseUsageEventBatch(value) {
   if (!object(value) || Object.keys(value).sort().join(',') !== 'events,version' || value.version !== 1 ||
       !Array.isArray(value.events) || value.events.length < 1 || value.events.length > 32) throw invalid()
@@ -34,7 +35,11 @@ export function parseUsageEventBatch(value) {
     }
     if (event.event_type === 'dsh_user_submission') {
       if (!identifier(event.submission_id) || !identifier(event.agent_session_id) || !timestamp(event.accepted_at_ms) ||
+          !Object.hasOwn(event, 'query_text') || typeof event.has_attachment !== 'boolean' ||
           (event.root_resolution_reason != null && event.root_resolution_reason !== 'root_unresolved')) throw invalid()
+      if (event.query_text !== null && (typeof event.query_text !== 'string' ||
+          Buffer.byteLength(event.query_text, 'utf8') > MAX_QUERY_BYTES ||
+          Buffer.from(event.query_text, 'utf8').toString('utf8') !== event.query_text)) throw invalid()
     } else if (event.event_type === 'dsh_client_capture') {
       if (!identifier(event.collector_instance_id) || !timestamp(event.observed_at_ms) || !['desktop', 'web'].includes(event.runtime)) throw invalid()
     } else {
@@ -143,7 +148,16 @@ export function createUsageTelemetry({ ctx, send, runtime = 'desktop', now = Dat
     if (running || disposed || !identity) return
     expire()
     emitNotes()
-    const selected = [...pending.entries()].filter(([, item]) => item.due <= now()).slice(0, 32)
+    const selected = []
+    let payloadBytes = Buffer.byteLength('{"version":1,"events":[]}', 'utf8')
+    for (const entry of pending) {
+      const item = entry[1]
+      if (item.due > now()) continue
+      const cost = item.cost + (selected.length ? 1 : 0)
+      if (selected.length >= 32 || payloadBytes + cost > MAX_BODY) break
+      selected.push(entry)
+      payloadBytes += cost
+    }
     if (!selected.length) { schedule(); return }
     const current = generation
     const controller = new AbortController()

@@ -82,6 +82,23 @@ async function observeOwnershipInput(h, agent, message, entry) {
 }
 
 describe('usage public Harness event adapter', () => {
+  // F002 覆盖 AC: AC-01, AC-03, AC-04, AC-05, AC-06, AC-07, AC-08, AC-09, AC-10, AC-23, AC-27, AC-28.
+  it.each([
+    { label: 'original text', content: [{ type: 'text', text: '  中文\n' }, { type: 'text', text: '第二段  ' }], query: '  中文\n第二段  ', attached: false },
+    { label: 'file only', content: [{ type: 'file', attachment: { name: 'not-collected.txt', attachmentId: 'file-id' } }], query: '', attached: true },
+    { label: 'image only', content: [{ type: 'image', attachment: { name: 'not-collected.png', attachmentId: 'image-id' } }], query: '', attached: true },
+    { label: 'mixed', content: [{ type: 'text', text: '原文' }, { type: 'file', attachment: { name: 'not-collected.txt' } }], query: '原文', attached: true },
+    { label: 'large text', content: [{ type: 'text', text: 'x'.repeat(65537) }], query: null, attached: false },
+    { label: 'escaped JSON budget', content: [{ type: 'text', text: '\u0001'.repeat(65536) }], query: null, attached: false },
+    { label: 'invalid Unicode', content: [{ type: 'text', text: '\ud800' }], query: null, attached: false },
+    { label: 'unsupported input part', content: [{ type: 'text', text: 'known' }, { type: 'future-content' }], query: null, attached: false }
+  ])('submission details: $label', async ({ content, query, attached }) => {
+    const h = setup(), session = h.session('details-root')
+    await h.emit('agent/inbox/inserted', { agent: { session }, message: { id: 'details-message', source: { kind: 'user', rpcId: 'details-request' }, content } })
+    expect(h.events).toHaveLength(1)
+    expect(h.events[0]).toMatchObject({ event_type: 'dsh_user_submission', submission_id: 'details-request', agent_session_id: 'details-root', query_text: query, has_attachment: attached })
+    expect(JSON.stringify(h.events)).not.toContain('not-collected')
+  })
   it.each(ownershipCases(['retry', 'empty-user']))('does not grant Host ownership from internal $kind in $scope via $entry', async ({ scope, entry, kind }) => {
     // AC-05/08/20/23/41: generation bookkeeping alone must not admit an owner.
     const { h, session, agent } = await ownershipScenario(scope)
@@ -109,7 +126,8 @@ describe('usage public Harness event adapter', () => {
     await h.event(session, 6, 'turn/end', { turn: 2 })
     expect(h.events.filter(event => event.event_type === 'dsh_user_submission')).toHaveLength(kind === 'user' ? 1 : 0)
     expect(h.events.filter(event => event.event_type === 'dsh_agent_span').map(event => event.span_type)).toEqual(['model', 'driver'])
-    expect(JSON.stringify(h.events)).not.toContain('private owner message')
+    expect(JSON.stringify(h.events.filter(event => event.event_type !== 'dsh_user_submission'))).not.toContain('private owner message')
+    if (kind === 'user') expect(h.events.find(event => event.event_type === 'dsh_user_submission')?.query_text).toBe('private owner message')
   })
 
   it('collects a real public Agent execution with a third-party adapter and no enterprise model selection', async () => {
@@ -138,7 +156,9 @@ describe('usage public Harness event adapter', () => {
       const events = batches.flatMap(batch => batch.events)
       expect(events.filter(event => event.event_type === 'dsh_user_submission')).toHaveLength(1)
       expect(events.filter(event => event.event_type === 'dsh_agent_span').map(event => event.span_type)).toEqual(expect.arrayContaining(['model', 'driver']))
-      expect(JSON.stringify(events)).not.toMatch(/private accepted input|private model output/)
+      expect(events.find(event => event.event_type === 'dsh_user_submission')?.query_text).toBe('private accepted input')
+      expect(JSON.stringify(events.filter(event => event.event_type !== 'dsh_user_submission'))).not.toContain('private accepted input')
+      expect(JSON.stringify(events)).not.toContain('private model output')
       expect(events.filter(event => event.event_type !== 'dsh_client_capture').every(event => event.root_session_id === 'e2e-usage-thirdparty')).toBe(true)
     } finally {
       report?.dispose()
@@ -197,7 +217,9 @@ describe('usage public Harness event adapter', () => {
       expect(events.filter(event => event.event_type === 'dsh_agent_span').map(event => event.span_type)).toEqual(expect.arrayContaining(['model', 'driver']))
       expect(events.find(event => event.event_type === 'dsh_client_capture')).toMatchObject({ runtime: 'web' })
       expect(reports.every(item => item.bearer === 'Bearer fixture-original-desktop-access')).toBe(true)
-      expect(JSON.stringify(events)).not.toMatch(/private owner input|private model output|fixture-original-desktop-access/)
+      expect(events.find(event => event.event_type === 'dsh_user_submission')?.query_text).toBe('private owner input')
+      expect(JSON.stringify(events.filter(event => event.event_type !== 'dsh_user_submission'))).not.toContain('private owner input')
+      expect(JSON.stringify(events)).not.toMatch(/private model output|fixture-original-desktop-access/)
       expect(paths.some(path => path.includes('/oauth') || path.includes('/auth/exchange'))).toBe(false)
       if (process.env.DSH_USAGE_TEST_EVENTS_OUTPUT) await writeFile(process.env.DSH_USAGE_TEST_EVENTS_OUTPUT, JSON.stringify({ version: 1, events }, null, 2))
       await plugin.dispose()
@@ -214,7 +236,7 @@ describe('usage public Harness event adapter', () => {
     }
   })
 
-  it('counts fresh accepted input without copying private contents or technical retries', async () => {
+  it('keeps the accepted query once and excludes technical retries', async () => {
     const h = setup(), s = h.session('root'), agent = { session: s }
     const message = { id: 'm1', source: { kind: 'user', rpcId: 'request-1' }, content: [{ type: 'text', text: 'private message' }] }
     await h.emit('agent/inbox/inserted', { agent, message })
@@ -223,7 +245,7 @@ describe('usage public Harness event adapter', () => {
     await h.emit('agent/inbox/inserted', { agent, message: { ...message, id: 'm3', content: [{ type: 'text', text: ' ' }] } })
     expect(h.events).toHaveLength(1)
     expect(h.events[0]).toMatchObject({ event_type: 'dsh_user_submission', submission_id: 'request-1', root_session_id: 'root' })
-    expect(JSON.stringify(h.events)).not.toContain('private message')
+    expect(h.events[0]).toMatchObject({ query_text: 'private message', has_attachment: false })
   })
 
   it('follows only subagent origin and keeps ordinary forks as new roots', async () => {

@@ -4,7 +4,7 @@ import { createUsageTelemetry, parseUsageEventBatch, createUsageHttpSender } fro
 // 覆盖 AC: AC-03、AC-04、AC-20、AC-21、AC-22、AC-23、AC-28、AC-41。
 const handles = []
 afterEach(() => { for (const h of handles.splice(0)) h.dispose(); vi.useRealTimers() })
-const input = id => ({ event_type: 'dsh_user_submission', submission_id: id, agent_session_id: 'root', root_session_id: 'root', accepted_at_ms: Date.now() })
+const input = id => ({ event_type: 'dsh_user_submission', submission_id: id, agent_session_id: 'root', root_session_id: 'root', accepted_at_ms: Date.now(), query_text: '本次输入', has_attachment: false })
 const state = (overrides = {}) => ({ connected: true, connectionKey: 'conn-a', usageTelemetryEpoch: 1, usage_telemetry: { version: 1 }, ...overrides })
 
 function setup(send = async body => ({ accepted_count: body.batch.events.length, ingest_status: 'queued' })) {
@@ -18,13 +18,41 @@ function setup(send = async body => ({ accepted_count: body.batch.events.length,
 }
 
 describe('bounded best-effort usage telemetry', () => {
-  it('strictly accepts only the metadata DTO, not identity/content or automatic classification', () => {
+  it('accepts submission details and rejects identity, unrelated content and automatic classification', () => {
     vi.useFakeTimers(); vi.setSystemTime(1000)
     expect(parseUsageEventBatch({ version: 1, events: [input('a')] }).events).toHaveLength(1)
     for (const fields of [{ tenant_id: 1 }, { user_id: 2 }, { content: 'private' }, { trigger_source: 'auto' }]) {
       expect(() => parseUsageEventBatch({ version: 1, events: [{ ...input('a'), ...fields }] })).toThrow()
     }
     expect(() => parseUsageEventBatch({ version: 1, events: [input('a'), ...Array(32).fill(input('b'))] })).toThrow()
+  })
+
+  // F002 覆盖 AC: AC-02, AC-08, AC-23, AC-24, AC-27, AC-28.
+  it('submission details: requires both fields with strict text and attachment values', () => {
+    vi.useFakeTimers(); vi.setSystemTime(1000)
+    for (const field of ['query_text', 'has_attachment']) {
+      const event = input('missing'); delete event[field]
+      expect(() => parseUsageEventBatch({ version: 1, events: [event] })).toThrow()
+    }
+    for (const fields of [{ query_text: 1 }, { query_text: '\ud800' }, { query_text: 'x'.repeat(65537) }, { has_attachment: 'false' }, { has_attachment: 0 }, { has_attachment: null }]) {
+      expect(() => parseUsageEventBatch({ version: 1, events: [{ ...input('invalid'), ...fields }] })).toThrow()
+    }
+    expect(parseUsageEventBatch({ version: 1, events: [{ ...input('file'), query_text: '', has_attachment: true }] }).events[0].query_text).toBe('')
+    expect(parseUsageEventBatch({ version: 1, events: [{ ...input('unavailable'), query_text: null }] }).events[0].query_text).toBeNull()
+  })
+
+  it('submission details: splits by JSON bytes without losing the unselected submissions', async () => {
+    const h = setup(); h.h.ingest(state())
+    for (let i = 0; i < 5; i++) h.h.enqueue({ ...input(`large-${i}`), query_text: 'x'.repeat(65536) })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.upload.mock.calls.length).toBeGreaterThanOrEqual(2)
+    const batches = h.upload.mock.calls.map(([request]) => request.batch)
+    for (const batch of batches) {
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(256 * 1024)
+      expect(batch.events.length).toBeLessThanOrEqual(32)
+    }
+    expect(batches.flatMap(batch => batch.events).filter(event => event.event_type === 'dsh_user_submission').map(event => event.submission_id)).toEqual(Array.from({ length: 5 }, (_, i) => `large-${i}`))
+    expect(h.h.status().pending).toBe(0)
   })
 
   it('requires advertised capability and sends a daily support marker with accepted events', async () => {
