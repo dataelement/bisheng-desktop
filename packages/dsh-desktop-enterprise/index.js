@@ -846,8 +846,11 @@ export function apply(ctx, config) {
   }
   // F009 E1: a link-started local trial; the main process minted the ticket after the employee confirmed in the native box.
   let trialManager, trialPackages
-  ctx.inject(['pluginManager'], scoped => { trialManager = scoped.pluginManager; return () => { if (trialManager === scoped.pluginManager) trialManager = undefined } })
-  ctx.inject(['enterpriseWorkbenchPackages'], scoped => { trialPackages = scoped.enterpriseWorkbenchPackages; return () => { if (trialPackages === scoped.enterpriseWorkbenchPackages) trialPackages = undefined } })
+  if (typeof ctx.inject === 'function') {
+    // A standalone Web plugin has no Harness services (and no broker) to resolve these from.
+    ctx.inject(['pluginManager'], scoped => { trialManager = scoped.pluginManager; return () => { if (trialManager === scoped.pluginManager) trialManager = undefined } })
+    ctx.inject(['enterpriseWorkbenchPackages'], scoped => { trialPackages = scoped.enterpriseWorkbenchPackages; return () => { if (trialPackages === scoped.enterpriseWorkbenchPackages) trialPackages = undefined } })
+  }
   // F009 F1: the tracker saw the publish go online; swap the development version for the enterprise version (AC-07).
   connection.fetch.register({ path: '/api/enterprise.workbenches/dev-replace', methods: ['POST'], requestBody: 'buffered', async fetch(request) {
     const headers = { 'cache-control': 'no-store' }
