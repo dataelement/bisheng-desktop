@@ -211,6 +211,29 @@ describe('enterprise client desktop bridge behavior', () => {
     client.hooks.dispose()
   })
 
+  it('keeps the account menu open and shows the phone bridge sentence with retry', async () => {
+    const message = '手机连接端口仍被占用。请关闭另一个桌面端后再试。'
+    const openMobilePairing = vi.fn(async () => ({ ok: false, error: message }))
+    const client = loadClient({ dshDesktop: { openMobilePairing } })
+    const Launcher = client.component('desktop-account-menu')
+    const props = { wide: true, openSettings: vi.fn() }
+    const phone = nodes(render(client, Launcher, props)).find(node => node.props?.onSelect && text(node) === 'phone')
+    phone.props.onSelect()
+    await tick()
+    const tree = render(client, Launcher, props)
+    const alert = nodes(tree).find(node => node.props?.className === 'dshAccountMenuError')
+    expect(text(alert)).toBe(message)
+    expect(alert.props.role).toBe('alert')
+    const menu = nodes(tree).find(node => typeof node.props?.listClassName === 'string' && node.props.listClassName.includes('dshAccountMenu'))
+    expect(menu.props.open).toBe(true)
+    const retry = nodes(tree).find(node => node.props?.onSelect && text(node) === 'again')
+    expect(retry).toBeDefined()
+    retry.props.onSelect()
+    await tick()
+    expect(openMobilePairing).toHaveBeenCalledTimes(2)
+    client.hooks.dispose()
+  })
+
   it('hides mobile pairing when the capability is absent, including Safe Mode', () => {
     const client = loadClient({ dshDesktop: { protocolVersion: 1 } })
     const tree = render(client, client.component('desktop-account-menu'), { wide: true, openSettings: vi.fn() })
