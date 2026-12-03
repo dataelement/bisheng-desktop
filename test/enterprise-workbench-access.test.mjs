@@ -138,6 +138,18 @@ describe('installed workbench access check', () => {
     expect(Object.keys(await installs.read())).toEqual([A])
   })
 
+  it('lets a republished workbench\'s allowed record retire its denied twin instead of disabling the bundle', async () => {
+    const { installs } = await store()
+    await installs.record({ id: A, pluginName: 'kept', version: '1.0.0' })
+    await installs.setRevoked(A, true)
+    await installs.record({ id: B, pluginName: 'kept', version: '1.0.1' })
+    const plugins = { listBundles: vi.fn(async () => [{ name: 'kept', installed: true, enabled: false }]), setBundleEnabled: vi.fn(async () => ({ application: 'applied' })) }
+    const result = await checkEnterpriseWorkbenchAccess({ installs, access: async () => ({ [A]: false, [B]: true }), manager: plugins })
+    expect(result).toEqual({ status: 'checked', revoked: [], restored: ['kept'] })
+    expect(plugins.setBundleEnabled).not.toHaveBeenCalled()
+    expect(Object.keys(await installs.read())).toEqual([B])
+  })
+
   it('does not ask the server when nothing came from the enterprise', async () => {
     const { installs } = await store()
     const access = vi.fn()
