@@ -2137,7 +2137,7 @@ window.__ModuleLoader__.load({
       const [logoutOpen, setLogoutOpen] = useState(false)
       const [logoutFailed, setLogoutFailed] = useState(false)
       const [actionBusy, setActionBusy] = useState(false)
-      const [actionError, setActionError] = useState(false)
+      const [phoneError, setPhoneError] = useState(undefined)
       const alive = useRef(true)
       const trigger = useRef(null)
       const closeApprovals = useCallback(() => { setApprovalsOpen(false); trigger.current?.focus() }, [])
@@ -2182,14 +2182,20 @@ window.__ModuleLoader__.load({
         window.addEventListener('blur', close)
         return () => window.removeEventListener('blur', close)
       }, [menuOpen, busy])
-      const failure = actionError ? 'actionError' : identity.error ? 'identityError' : undefined
+      const failureText = typeof phoneError === 'string' ? phoneError : identity.error ? t('identityError') : undefined
       const pairPhone = async () => {
         if (busy) return
-        setActionBusy(true); setActionError(false)
+        setActionBusy(true); setPhoneError(undefined)
         try {
-          await window.dshDesktop.openMobilePairing()
-          if (alive.current) { setMenuOpen(false); setApprovalsOpen(false) }
-        } catch { if (alive.current) { setActionError(true); setMenuOpen(true) } }
+          const result = await window.dshDesktop.openMobilePairing()
+          if (!alive.current) return
+          if (result?.ok === false) {
+            setPhoneError(typeof result.error === 'string' && result.error !== '' ? result.error : t('actionError'))
+            setMenuOpen(true)
+            return
+          }
+          setMenuOpen(false); setApprovalsOpen(false)
+        } catch { if (alive.current) { setPhoneError(t('actionError')); setMenuOpen(true) } }
         finally { if (alive.current) setActionBusy(false) }
       }
       const openAccountSettings = () => openSection(ENTERPRISE_SECTION_ID)
@@ -2213,7 +2219,7 @@ window.__ModuleLoader__.load({
       }
       return h('div', { className: 'dshAccountLauncher', 'data-dsh-account-launcher': '' },
         h(Menu, { open: menuOpen, onClose: () => { if (!busy) setMenuOpen(false) }, side: 'top', align: 'start', portal: true, autoFocus: true, className: 'dshAccountMenuAnchor', listClassName: `dshAccountMenu${wide ? ' dshAccountMenuWide' : ''}`,
-          anchor: h('button', { ref: trigger, type: 'button', className: `dshAccountTrigger${wide ? '' : ' dshAccountTriggerRail'}`, 'aria-label': triggerLabel, title: wide ? undefined : label, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, disabled: settingsOpen || busy, onClick: () => { setMenuOpen(previous => !previous); setActionError(false); if (!menuOpen) void identity.refresh('account').catch(() => {}) } },
+          anchor: h('button', { ref: trigger, type: 'button', className: `dshAccountTrigger${wide ? '' : ' dshAccountTriggerRail'}`, 'aria-label': triggerLabel, title: wide ? undefined : label, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, disabled: settingsOpen || busy, onClick: () => { setMenuOpen(previous => !previous); setPhoneError(undefined); if (!menuOpen) void identity.refresh('account').catch(() => {}) } },
             h('span', { className: 'dshAccountAvatarWrap' }, h(AccountAvatar, avatarProps), badge),
             wide && h('span', { className: 'dshAccountTriggerCopy' }, h('span', null, label)), wide && h(IconChevronDownOutlineRegular)) },
           h('div', { className: 'dshAccountMenuIdentity' }, h(AccountAvatar, avatarProps), h('div', null, h('strong', null, label), h('small', null, t(connected ? 'enterpriseAccount' : 'signInHint'))),
@@ -2226,8 +2232,8 @@ window.__ModuleLoader__.load({
           connected
             ? h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'logout' }), separatorBefore: true, danger: true, disabled: busy, onSelect: () => { setMenuOpen(false); setLogoutFailed(false); setLogoutOpen(true) } }, t('logout'))
             : h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'login' }), separatorBefore: true, disabled: busy, onSelect: openAccountSettings }, t('login')),
-          failure && h('p', { className: 'dshAccountMenuError', role: 'alert' }, t(failure)),
-          failure && h(MenuItemButton, { disabled: busy, onSelect: () => { if (actionError) { void pairPhone(); return } setActionError(false); void identity.refresh() } }, t('again'))),
+          failureText && h('p', { className: 'dshAccountMenuError', role: 'alert' }, failureText),
+          failureText && h(MenuItemButton, { disabled: busy, onSelect: () => { if (typeof phoneError === 'string') { void pairPhone(); return } setPhoneError(undefined); void identity.refresh() } }, t('again'))),
         Boolean(window.dshEnterpriseChat) && h(ApprovalsDialog, { open: approvalsOpen, onClose: closeApprovals, t }),
         h(LogoutDialog, { open: logoutOpen, busy, failed: logoutFailed, onCancel: closeLogout, onConfirm: () => { void confirmLogout() }, t }))
     }
