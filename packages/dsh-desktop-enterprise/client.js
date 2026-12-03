@@ -604,7 +604,7 @@ window.__ModuleLoader__.load({
     const ACCOUNT_CHANGED_EVENT = 'dsh-desktop:enterprise-account-changed'
 
     const marketZh = {
-      tab: '来自企业', intro: '安装企业提供的插件，供当前企业账号使用。', refresh: '刷新',
+      tab: '企业市场', summary: '浏览和管理企业提供的插件。', intro: '安装企业提供的插件，供当前企业账号使用。', refresh: '刷新',
       loading: '正在读取企业插件…', empty: '企业暂未提供插件，请联系管理员导入。',
       failed: '暂时无法读取企业插件，请重试或联系管理员。',
       protocolMismatch: '当前客户端需要更新后的企业市场，请联系管理员升级服务端。',
@@ -616,7 +616,7 @@ window.__ModuleLoader__.load({
       installing: '安装中…', updating: '更新中…', enabling: '启用中…', disabling: '停用中…', uninstalling: '卸载中…', unsupported: '暂不支持', setup: '企业市场暂未就绪，可联系管理员完成配置。'
     }
     const marketEn = {
-      tab: 'From enterprise', intro: 'Install plugins provided for your current enterprise account.', refresh: 'Refresh',
+      tab: 'Enterprise Market', summary: 'Browse and manage plugins provided by your enterprise.', intro: 'Install plugins provided for your current enterprise account.', refresh: 'Refresh',
       loading: 'Loading enterprise plugins…', empty: 'Your enterprise has no plugins yet. Contact your administrator.',
       failed: 'Enterprise plugins are unavailable. Try again or contact your administrator.',
       protocolMismatch: 'This Desktop requires a newer enterprise market. Ask an administrator to upgrade the server.',
@@ -778,7 +778,7 @@ window.__ModuleLoader__.load({
         })))
     }
 
-    function bindEnterpriseMarketTab(ctx) {
+    function bindEnterpriseMarketItem(ctx) {
       let disposeTab, identity, currentAccount, expiryTimer, disposed = false, revision = 0
       const sync = async () => {
         const currentRevision = ++revision
@@ -795,9 +795,9 @@ window.__ModuleLoader__.load({
           if (next && sessionExpires !== undefined) expiryTimer = window.setTimeout(() => { void sync() }, Math.min(sessionExpires - Date.now() + 1, 2_147_483_647))
           if (identity === next) return
           disposeTab?.(); disposeTab = undefined; identity = next
-          if (next) disposeTab = ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-            name: 'settings.plugins.tab', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
-          }, () => h(EnterpriseMarketTab, { key: next, account: currentAccount })))
+          if (next) disposeTab = ctx.slots.inject('plugins.item', () => ctx.slots.register({
+            name: 'plugins.item', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
+          }, ({ view }) => view === 'summary' ? marketLabels().summary : h(EnterpriseMarketTab, { key: next, account: currentAccount })))
         } catch {
           if (!disposed && currentRevision === revision) { disposeTab?.(); disposeTab = undefined; identity = null }
         }
@@ -2491,7 +2491,7 @@ window.__ModuleLoader__.load({
       const pricingHints = createPricingHintStore()
       ctx.effect(() => bindEnterpriseModelSync(pricingHints.ingest), 'enterprise: foreground model catalog sync')
       ctx.effect(() => bindModelPricingLabel(ctx.locale, pricingHints), 'enterprise: credit ratio in the Work model picker')
-      ctx.effect(() => bindEnterpriseMarketTab(ctx), 'enterprise-market: account-bound plugins tab')
+      ctx.effect(() => bindEnterpriseMarketItem(ctx), 'enterprise-market: account-bound plugins item')
       ctx.effect(() => bindEnterpriseWorkbenchCollection(ctx), 'enterprise-workbench: market collection')
       ctx.effect(() => bindEnterpriseWorkUi(ctx), 'enterprise: Chat and Work composition')
       ctx.effect(() => ctx.inject?.(['connection', 'remote', 'remote.agentPresets', 'desktopOffice', 'desktopPresentation'], scoped => bindEnterpriseWelcomeCases(scoped)), 'enterprise-welcome: example tasks')

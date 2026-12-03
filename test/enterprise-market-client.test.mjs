@@ -14,7 +14,7 @@ afterEach(async () => { for (const dispose of disposers.splice(0).reverse()) awa
 
 async function client(initial, language = 'zh', workbenches) {
   let account = initial, resolveState
-  const events = new Map(), registrations = new Map()
+  const events = new Map(), registrations = new Map(), injectedSlots = []
   const dom = new JSDOM('<html lang="zh-CN"><head></head><body></body></html>', { url: 'http://localhost/' })
   const window = dom.window, definitions = new Map()
   const add = window.addEventListener.bind(window), remove = window.removeEventListener.bind(window)
@@ -40,7 +40,7 @@ async function client(initial, language = 'zh', workbenches) {
     effect: callback => { const dispose = callback(); if (dispose) disposers.push(dispose) },
     ...(workbenches ? { inject: (names, callback) => { const dispose = callback({ desktopWorkbenches: workbenches }); if (dispose) disposers.push(dispose) } } : {}),
     slots: {
-      inject: (_slot, callback) => callback(),
+      inject: (slot, callback) => { injectedSlots.push(slot); return callback() },
       register: (config, component) => {
         registrations.set(config.id, { config, component })
         return () => registrations.delete(config.id)
@@ -49,7 +49,7 @@ async function client(initial, language = 'zh', workbenches) {
   })
   const sync = () => events.get('dsh-desktop:enterprise-account-changed')()
   await new Promise(resolve => setImmediate(resolve))
-  return { registrations, events, sync, set: value => { account = value }, defer: capture => { resolveState = capture } }
+  return { registrations, injectedSlots, events, sync, set: value => { account = value }, defer: capture => { resolveState = capture } }
 }
 
 const account = { connected: true, base: 'https://bisheng.example', tenant: { id: '1', name: '企业一' }, user: { id: '20' }, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() }
@@ -60,14 +60,21 @@ describe('enterprise plugins entry', () => {
     expect(app.registrations.has('enterprise-market')).toBe(false)
     app.set(account); await app.sync()
     const entry = app.registrations.get('enterprise-market')
-    expect(entry.config.name).toBe('settings.plugins.tab')
-    expect(entry.config.label()).toBe('来自企业')
-    expect(entry.component().props.account.tenant.id).toBe('1')
+    expect(entry.config.name).toBe('plugins.item')
+    expect(app.injectedSlots).toContain('plugins.item')
+    expect(app.injectedSlots).not.toContain('settings.plugins.tab')
+    expect(entry.config.label()).toBe('企业市场')
+    expect([...app.registrations.values()].some(({ config }) => config.name === 'settings.plugins.tab' && config.id === 'enterprise-market')).toBe(false)
+    expect(entry.component({ view: 'page' }).props.account.tenant.id).toBe('1')
     app.set({ ...account, tenant: { id: '2', name: '企业二' } }); await app.sync()
-    expect(app.registrations.get('enterprise-market').component().props.account.tenant.id).toBe('2')
+    expect(app.registrations.get('enterprise-market').component({ view: 'page' }).props.account.tenant.id).toBe('2')
     app.set({ connected: false }); await app.sync()
     expect(app.registrations.has('enterprise-market')).toBe(false)
     expect(app.registrations.has('enterprise-account')).toBe(true)
+  })
+  it('localizes the market item label in English', async () => {
+    const app = await client(account, 'en')
+    expect(app.registrations.get('enterprise-market').config.label()).toBe('Enterprise Market')
   })
   it('discards an older login response arriving after logout and removes expired sessions', async () => {
     const app = await client(account)
@@ -81,16 +88,11 @@ describe('enterprise plugins entry', () => {
     app.set({ ...account, sessionExpiresAt: '2000-01-01T00:00:00Z' }); await app.sync()
     expect(app.registrations.has('enterprise-market')).toBe(false)
   })
-  it('keeps the tab registered and supplies updated display data for the same account', async () => {
+  it('keeps the item registered and supplies updated display data for the same account', async () => {
     const app = await client(account)
     const entry = app.registrations.get('enterprise-market')
     app.set({ ...account, tenant: { ...account.tenant, name: '更新后的企业' } }); await app.sync()
     expect(app.registrations.get('enterprise-market')).toBe(entry)
-    expect(entry.component().props.account.tenant.name).toBe('更新后的企业')
+    expect(entry.component({ view: 'page' }).props.account.tenant.name).toBe('更新后的企业')
   })
 })
-
- it('uses the product English dictionary for the enterprise tab', async () => {
-   const app = await client(account, 'en')
-   expect(app.registrations.get('enterprise-market').config.label()).toBe('From enterprise')
- })
