@@ -573,6 +573,7 @@ function createChatNavigation(ctx) {
       const listeners = new Set()
       const projects = createChatProjects()
       let openRequest = 0
+      let repairSessionId
       let active = false, revision = 0, historyRequest = 0, historyDirty = false
       let startupStateRetryTimer, startupStateRetryCount = 0
       // The page can report navigation after the first snapshot. Retry only while the
@@ -674,7 +675,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           running: next.connected && Array.isArray(next.running) ? next.running : [],
           signInPromptOpen: next.connected ? false : value.signInPromptOpen,
           pageId: next.navigation?.entries.find(entry => entry.active)?.id,
-          mode: next.connected ? signedIn ? 'chat' : value.mode : 'work'
+          mode: next.connected ? signedIn && !repairSessionId ? 'chat' : value.mode : 'work'
         })
         if (signedIn) window.dispatchEvent(new CustomEvent('dsh-desktop:close-settings'))
         if (next.connected && next.phase === 'ready' && (refresh || identityChanged || signedIn || conversationChanged || becameReady)) void refreshHistory()
@@ -811,15 +812,24 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
             if (detail?.close) { if (value.settingsSurface?.token === detail.token) publish({ settingsSurface: undefined }); return }
             if (detail?.bounds && typeof detail.section === 'string') publish({ settingsSurface: detail })
           }
-          let workSession, unsubscribeWork = () => {}
+          let workSession, unsubscribeWork = () => {}, unsubscribePreset = () => {}
           const workState = () => {
             const list = ctx.sessions.list.getSnapshot()
             const current = Object.values(list.byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
             const session = current && ctx.sessions.binding(current.id)?.session
             if (session !== workSession) {
               unsubscribeWork()
+              unsubscribePreset()
+              repairSessionId = undefined
               workSession = session
               unsubscribeWork = session ? session.subscribe(workState) : () => {}
+              unsubscribePreset = session?.projections?.faceOf('agentPreset').subscribe(workState) ?? (() => {})
+            }
+            // Repair opens through the shell and reloads the page, bypassing navigation intents.
+            // The preset can arrive after enterprise sign-in, so observe it separately.
+            if (current && repairSessionId !== current.id && session?.projections?.faceOf('agentPreset').getSnapshot() === 'desktop-repair') {
+              repairSessionId = current.id
+              select('work')
             }
             const live = session?.getSnapshot()
             const blank = live ? live.blank && live.pendingSubmissions.length === 0 && !live.running && !live.awaitingFirstTurn : current?.blank
@@ -856,7 +866,7 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
 active = false
 startupStateRetryCount = startupStateRetryDelays.length
 cancelStartupStateRetry()
-deletion.reset(); renaming.reset(); projects.setScope(undefined); revision++; historyRequest++; unsubscribe(); unsubscribeSessions(); unsubscribeWork(); unsubscribeChat?.(); unsubscribeProjects?.()
+deletion.reset(); renaming.reset(); projects.setScope(undefined); revision++; historyRequest++; unsubscribe(); unsubscribeSessions(); unsubscribeWork(); unsubscribePreset(); unsubscribeChat?.(); unsubscribeProjects?.()
             window.removeEventListener('dsh-desktop:enterprise-account-changed', account)
             disposeNavigation()
             if (revealWorkSession && ctx.uiWorkspace.openSession === revealWorkSession) ctx.uiWorkspace.openSession = originalOpenSession
