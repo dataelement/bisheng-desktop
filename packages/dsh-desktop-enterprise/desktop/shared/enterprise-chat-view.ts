@@ -8,6 +8,8 @@ export interface EnterpriseChatPresentation {
   landingHandoff?: true
   /** Measured Work landing input card width in host CSS pixels. */
   landingComposerWidth?: number
+  /** Measured Work landing input card center relative to the host window in CSS pixels. */
+  landingComposerCenter?: number
   /** Host surfaces and ink resolved from the active Harness theme; absent when they cannot be sampled. */
   palette?: EnterprisePalette
 }
@@ -120,6 +122,11 @@ export function parseChatPresentation(value: unknown): EnterpriseChatPresentatio
       !Number.isFinite(landingComposerWidth) || landingComposerWidth <= 0 || landingComposerWidth > 20000)) {
     throw new Error('Invalid Chat landing composer width.')
   }
+  const landingComposerCenter = input.landingComposerCenter
+  if (landingComposerCenter !== undefined && (landingComposerWidth === undefined || typeof landingComposerCenter !== 'number' ||
+      !Number.isFinite(landingComposerCenter) || landingComposerCenter < 0 || landingComposerCenter > 20000)) {
+    throw new Error('Invalid Chat landing composer center.')
+  }
   const settings = input.settings === undefined ? undefined : parseEnterpriseSettingsSection(input.settings)
   const palette = parseEnterprisePalette(input.palette)
   const bounds = input.bounds as Record<string, unknown> | undefined
@@ -133,6 +140,7 @@ export function parseChatPresentation(value: unknown): EnterpriseChatPresentatio
     settings,
     ...(input.landingHandoff ? { landingHandoff: true } : {}),
     ...(landingComposerWidth === undefined ? {} : { landingComposerWidth }),
+    ...(landingComposerCenter === undefined ? {} : { landingComposerCenter }),
     ...(palette ? { palette } : {}),
     bounds: { x: Number(bounds.x), y: Number(bounds.y), width: Number(bounds.width), height: Number(bounds.height) }
   }

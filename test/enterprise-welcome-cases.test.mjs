@@ -42,6 +42,38 @@ it('does not change mode when a required template is missing or selection is can
   expect(ctx.connection.rpc.call).toHaveBeenCalledTimes(1)
 })
 
+it('applies the welcome scroll offset in both Work hero structures only', async () => {
+  const { JSDOM } = await import('jsdom')
+  const { mountWelcomeCases } = await import('../packages/dsh-desktop-enterprise/welcome-cases-client.js')
+  const scrollport = id => `<div id="${id}" data-conversation-scroll><div data-composer-seat></div></div>`
+  const framedScrollport = id => `<div data-slot="conversation.hero.frame" style="display:contents">${scrollport(id)}</div>`
+  const dom = new JSDOM(`
+    <main class="dshWorkContent">
+      <section data-content-phase="hero">${scrollport('legacy')}</section>
+      <section data-content-phase="hero">${framedScrollport('framed')}</section>
+      <section data-content-phase="active">${framedScrollport('active')}</section>
+    </main>
+    <section data-content-phase="hero">${framedScrollport('outside-work')}</section>
+  `)
+  vi.stubGlobal('document', dom.window.document)
+  const ctx = fixture()
+  ctx.locale.register = () => () => {}
+  ctx.slots = { inject: (_seat, run) => run(), register: () => () => {} }
+  let dispose
+  try {
+    dispose = mountWelcomeCases({}, ctx, catalog)
+    const padding = id => dom.window.getComputedStyle(document.getElementById(id)).paddingBlockEnd
+    expect(padding('legacy')).toBe('96px')
+    expect(padding('framed')).toBe('96px')
+    expect(padding('active')).toBe('0')
+    expect(padding('outside-work')).toBe('0')
+  } finally {
+    dispose?.()
+    dom.window.close()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('mounts through the existing hero slot and preserves drafts edited during template loading', async () => {
   const { JSDOM } = await import('jsdom')
   const React = await import('react')
@@ -128,7 +160,7 @@ it('shows cases through the sessionless hero and blank-session composer outlets,
   }
 })
 
-it('gives PPT, Word and Excel choosers exclusive dock ownership and restores examples on exit', async () => {
+it('keeps cases alongside PPT, Word and Excel templates only when a case opened the picker', async () => {
   const { JSDOM } = await import('jsdom')
   const React = await import('react')
   const { createRoot } = await import('react-dom/client')
@@ -146,15 +178,45 @@ it('gives PPT, Word and Excel choosers exclusive dock ownership and restores exa
   }
   const ctx = fixture(), components = new Map()
   ctx.desktopOffice = store(); ctx.desktopPresentation = store()
+  const word = { id: 'minutes', mode: 'word', title: '会议纪要 · 发布会筹备', revision: 'v1' }
+  const excel = { id: 'port-cargo', mode: 'excel', title: '青岚港货物流向与作业效率', revision: 'v1' }
+  const templates = [word, excel]
+  ctx.connection.rpc.call.mockResolvedValue({ ok: true, value: { templates } })
+  ctx.desktopOffice.mutate = async (id, endpoint, payload) => {
+    if (endpoint === 'mode') {
+      ctx.desktopPresentation.update(id, {})
+      ctx.desktopOffice.update(id, { mode: payload.mode, templates })
+    } else ctx.desktopOffice.update(id, { ...ctx.desktopOffice.snapshot(id), selectedTemplateId: payload.templateId })
+    return true
+  }
+  ctx.desktopPresentation.change = async (id, { mode }) => {
+    ctx.desktopOffice.update(id, {})
+    ctx.desktopPresentation.update(id, { activeMode: mode })
+    return true
+  }
   ctx.locale.register = () => () => {}
   ctx.slots = { inject: (_seat, run) => run(), register: (definition, component) => { components.set(definition.name, component); return () => {} } }
   let root, dispose
   try {
-    dispose = mountWelcomeCases(React, ctx, catalog)
+    const ids = ['customer-success-review', 'event-minutes', 'port-review']
+    dispose = mountWelcomeCases(React, ctx, { ...catalog, batches: { work: [ids] } })
     root = createRoot(document.getElementById('root'))
+    let input = { draft: '', draftRev: 0, phase: 'plain' }
+    const inputFor = () => ({ state: { getSnapshot: () => input } })
+    const inputActions = {
+      insertText(text, { start, end, draftRev }) {
+        if (draftRev !== input.draftRev) return false
+        input = { ...input, draft: input.draft.slice(0, start) + text + input.draft.slice(end), draftRev: draftRev + 1 }
+        return true
+      },
+      persistDraft() {}
+    }
+    const render = (seat, props) => React.act(async () => root.render(React.createElement(components.get(seat), props)))
+    const cards = () => [...document.querySelectorAll('[data-welcome-case]')]
+    const choose = id => React.act(async () => document.querySelector(`[data-welcome-case="${id}"]`).click())
     for (const sessionId of [undefined, 'blank']) {
       const seat = sessionId ? 'conversation.composer.dock' : 'conversation.hero.dock'
-      await React.act(async () => root.render(React.createElement(components.get(seat), { sessionId, session: sessionId ? { blank: true } : undefined })))
+      await render(seat, { sessionId, session: sessionId ? { blank: true } : undefined, input, inputFor, inputActions })
       expect(document.querySelector('.bsw-dock-root')).not.toBeNull()
       for (const mode of ['ppt', 'word', 'excel']) {
         const activeStore = mode === 'ppt' ? ctx.desktopPresentation : ctx.desktopOffice
@@ -164,6 +226,27 @@ it('gives PPT, Word and Excel choosers exclusive dock ownership and restores exa
         expect(document.querySelectorAll('.bishengWelcomeCases')).toHaveLength(1)
       }
     }
+    const original = cards()
+    for (const [mode, id] of [['ppt', ids[0]], ['word', ids[1]], ['excel', ids[2]]]) {
+      await choose(id)
+      expect(cards()).toEqual(original)
+      expect(input.draft).toBe(catalog.work.find(item => item.id === id).prompt)
+      expect(document.querySelector('[data-bsw-case-templates] .bsw-template-heading')?.textContent).toBe('参考模板')
+      if (mode !== 'ppt') expect(ctx.desktopOffice.snapshot('blank').selectedTemplateId).toBe(mode === 'word' ? word.id : excel.id)
+      else expect(ctx.desktopPresentation.snapshot('blank').activeMode).toBe('ppt')
+    }
+    // Leaving and returning through Excel's own mode action must not inherit case ownership.
+    await React.act(async () => ctx.desktopOffice.mutate('blank', 'mode', { mode: null }))
+    expect(cards()).toEqual(original)
+    await React.act(async () => ctx.desktopOffice.mutate('blank', 'mode', { mode: 'excel' }))
+    expect(cards()).toHaveLength(0)
+    await React.act(async () => ctx.desktopOffice.mutate('blank', 'mode', { mode: null }))
+    await choose(ids[1])
+    await choose(ids[1])
+    expect(input.draft).toBe('')
+    expect(ctx.desktopOffice.snapshot('blank').mode).toBeNull()
+    expect(document.querySelector('.bsw-template-heading')).toBeNull()
+    expect(cards().map(card => card.dataset.welcomeCase)).toEqual(ids)
     await React.act(async () => root.unmount()); root = null
     for (const service of [ctx.desktopOffice, ctx.desktopPresentation]) for (const listeners of service.listeners.values()) expect(listeners.size).toBe(0)
   } finally {

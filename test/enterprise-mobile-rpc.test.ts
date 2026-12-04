@@ -1,5 +1,9 @@
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { EnterpriseMobileRpc, pageMobileSessions, transcriptFollowValue } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-rpc'
+import { resetMobileTemplateCaches } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-template-page'
 
 it('pages workspace sessions and omits archived sessions before crossing the gateway', async () => {
   const rows = ['b', 'a', 'hidden', 'other'].map(sessionId => ({ sessionId, updatedAt: 10, projections: { values: { title: sessionId, unused: 'x'.repeat(1000) } } }))
@@ -77,6 +81,38 @@ it('serves phone Work and Chat cases from the enterprise catalog without a sessi
   adapter.dispose()
 })
 
+it('answers a repeated ppt preview from the process cache', async () => {
+  resetMobileTemplateCaches()
+  const sharp = (await import('sharp')).default
+  const bytes = await sharp({
+    create: { width: 32, height: 18, channels: 3, background: { r: 20, g: 40, b: 80 } }
+  }).png().toBuffer()
+  const image = `data:image/png;base64,${bytes.toString('base64')}`
+  let catalogCalls = 0
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    const sent = JSON.parse(String(init?.body ?? '{}')) as { rpcId?: string }
+    catalogCalls += 1
+    return Response.json({
+      rpcId: sent.rpcId,
+      result: {
+        ok: true,
+        value: {
+          templates: [{ id: 'flow', title: '流程图', revision: '1', origin: 'personal', previewImages: [image] }]
+        }
+      }
+    })
+  })
+  const adapter = new EnterpriseMobileRpc({ port: () => 0, channelToken: () => '', request, forward: vi.fn(), invoke: vi.fn() })
+  const first = await adapter.dispatch({ method: 'ppt.call', payload: { endpoint: 'template/preview', templateId: 'flow', revision: '1' } })
+  const second = await adapter.dispatch({ method: 'ppt.call', payload: { endpoint: 'template/preview', templateId: 'flow', revision: '1' } })
+  expect(catalogCalls).toBe(1)
+  expect(second).toEqual(first)
+  expect(JSON.stringify(second?.value)).toContain('data:image/jpeg;base64,')
+  await adapter.dispatch({ method: 'ppt.call', payload: { endpoint: 'template/preview', templateId: 'flow', revision: '2' } })
+  expect(catalogCalls).toBe(2)
+  adapter.dispose()
+})
+
   it('pages the desktop sidebar order and leaves hidden rows off the page', () => {
     const items = [
       { sessionId: 'old', updatedAt: 1, blank: false, projections: { values: { title: '旧的' } } },
@@ -148,4 +184,51 @@ it('forwards open/pinned ordering and pages ungrouped sessions independently', a
   const invalidCursor = pageMobileSessions({ items, openSessionId: 'blank', cursor: '10:recent' })
   expect(invalidCursor.items[0]?.sessionId).toBe('blank')
   adapter.dispose()
+})
+
+it('returns one workspace image and refuses a document or a path that leaves the workspace', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'session-image-'))
+  const outside = await mkdtemp(path.join(tmpdir(), 'session-image-out-'))
+  const jpeg = Buffer.from(
+    '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCfAFEB/9k=',
+    'base64'
+  )
+  try {
+    await writeFile(path.join(root, 'photo.jpg'), jpeg)
+    await writeFile(path.join(outside, 'secret.png'), jpeg)
+    await symlink(path.join(outside, 'secret.png'), path.join(root, 'link.png'))
+    const invoke = vi.fn()
+    const adapter = new EnterpriseMobileRpc({
+      port: () => 0,
+      channelToken: () => '',
+      request: vi.fn(),
+      invoke,
+      forward: vi.fn(async () => ({
+        ok: true,
+        value: { items: [{ workspaceId: 'work', path: root, sessionIds: ['s1'] }] }
+      }))
+    })
+    const opened = await adapter.dispatch({
+      method: 'session.image',
+      payload: { sessionId: 's1', path: 'photo.jpg' }
+    })
+    const image = (opened?.value as { image?: string } | undefined)?.image
+    expect(opened?.ok).toBe(true)
+    expect(image?.startsWith('data:image/jpeg;base64,')).toBe(true)
+    expect(invoke).not.toHaveBeenCalled()
+    for (const filePath of ['../secret.png', 'notes/a.docx', 'link.png', '/etc/photo.png']) {
+      expect((await adapter.dispatch({
+        method: 'session.image',
+        payload: { sessionId: 's1', path: filePath }
+      }))?.ok).toBe(false)
+    }
+    expect((await adapter.dispatch({
+      method: 'session.image',
+      payload: { sessionId: 'other', path: 'photo.jpg' }
+    }))?.ok).toBe(false)
+    adapter.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
 })

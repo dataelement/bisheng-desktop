@@ -9,8 +9,11 @@ window.__ModuleLoader__.load({
     const { createElement: h, useCallback, useEffect, useRef, useState, useSyncExternalStore } = React
     let primitives = {}
     try {
-      primitives = require('@deepseek-ai/dsh-client-ui-primitives') || {}
-    } catch {}
+      primitives = require('@deepseek-ai/dsh-client-ui-primitives/client') || {}
+    } catch {
+      // Harness 0.2.2 registered the primitives under the package name.
+      try { primitives = require('@deepseek-ai/dsh-client-ui-primitives') || {} } catch { /* Keep the existing local UI fallbacks. */ }
+    }
     const Fallback = ({ children, ...props }) => h('div', props, children)
     const FallbackButton = ({ children, ...props }) => h('button', props, children)
     const FallbackIcon = (props) => h('span', { 'aria-hidden': 'true', ...props })
@@ -604,7 +607,7 @@ window.__ModuleLoader__.load({
     const ACCOUNT_CHANGED_EVENT = 'dsh-desktop:enterprise-account-changed'
 
     const marketZh = {
-      tab: '来自企业', intro: '安装企业提供的插件，供当前企业账号使用。', refresh: '刷新',
+      tab: '企业市场', summary: '浏览和管理企业提供的插件。', intro: '安装企业提供的插件，供当前企业账号使用。', refresh: '刷新',
       loading: '正在读取企业插件…', empty: '企业暂未提供插件，请联系管理员导入。',
       failed: '暂时无法读取企业插件，请重试或联系管理员。',
       protocolMismatch: '当前客户端需要更新后的企业市场，请联系管理员升级服务端。',
@@ -616,7 +619,7 @@ window.__ModuleLoader__.load({
       installing: '安装中…', updating: '更新中…', enabling: '启用中…', disabling: '停用中…', uninstalling: '卸载中…', unsupported: '暂不支持', setup: '企业市场暂未就绪，可联系管理员完成配置。'
     }
     const marketEn = {
-      tab: 'From enterprise', intro: 'Install plugins provided for your current enterprise account.', refresh: 'Refresh',
+      tab: 'Enterprise Market', summary: 'Browse and manage plugins provided by your enterprise.', intro: 'Install plugins provided for your current enterprise account.', refresh: 'Refresh',
       loading: 'Loading enterprise plugins…', empty: 'Your enterprise has no plugins yet. Contact your administrator.',
       failed: 'Enterprise plugins are unavailable. Try again or contact your administrator.',
       protocolMismatch: 'This Desktop requires a newer enterprise market. Ask an administrator to upgrade the server.',
@@ -658,6 +661,14 @@ window.__ModuleLoader__.load({
       document.head.appendChild(style)
     }
 
+    // The market API identifies owners by base, tenant and user. Never equate
+    // incomplete identities: the entry may remain visible, but data cannot be bound safely.
+    function marketIdentity(account) {
+      const parts = [account?.base, account?.tenant?.id, account?.user?.id]
+      return account?.connected === true && parts.every(value => typeof value === 'string' && value.length > 0 && !value.includes('|'))
+        ? JSON.stringify(parts) : null
+    }
+
     function EnterpriseMarketTab({ account }) {
       const marketCopy = marketLabels()
       const [catalog, setCatalog] = useState(null)
@@ -668,18 +679,19 @@ window.__ModuleLoader__.load({
       const request = React.useRef(null)
       const mounted = React.useRef(true)
       const stateRequest = React.useRef(null)
-      const identity = `${account.base}|${account.tenant.id}|${account.user.id}`
+      const identity = marketIdentity(account)
       const refresh = useCallback(async () => {
         request.current?.abort(); stateRequest.current?.abort()
         const controller = new AbortController(); request.current = controller
         setLoading(true); setError('')
+        if (!identity) { setCatalog(null); setError(marketCopy.setup); setLoading(false); return }
         try {
           let page = 1, all = [], next
           do {
             if (page > 100) throw new Error('Enterprise catalog page limit exceeded.')
             next = await api(`/api/enterprise.market.catalog?page=${page}`, undefined, controller.signal)
             if (!Array.isArray(next.data) || !Number.isSafeInteger(next.total) || next.total < 0 || next.total > 10000) throw new Error('Invalid enterprise catalog pagination.')
-            if (!next.connected || `${next.base}|${next.tenant?.id}|${next.user?.id}` !== identity) throw new Error(marketCopy.failed)
+            if (!identity || marketIdentity(next) !== identity) throw new Error(marketCopy.failed)
             all.push(...next.data); page += 1
           } while (all.length < next.total && next.data.length)
           if (mounted.current && !controller.signal.aborted) setCatalog({ ...next, data: all })
@@ -693,12 +705,12 @@ window.__ModuleLoader__.load({
       }, [refresh])
       useEffect(() => {
         const updateRuntimeState = async () => {
-          if (pendingPlugins.current.size || stateRequest.current) return
+          if (!identity || pendingPlugins.current.size || stateRequest.current) return
           const controller = new AbortController(); stateRequest.current = controller
           try {
             const next = await api('/api/enterprise.market.state', undefined, controller.signal)
             if (mounted.current && !controller.signal.aborted && !pendingPlugins.current.size && next.connected && Array.isArray(next.installed) &&
-                `${next.base}|${next.tenant?.id}|${next.user?.id}` === identity) {
+                identity && marketIdentity(next) === identity) {
               setCatalog(current => current && ({ ...current, installed: next.installed }))
             }
           } catch {
@@ -718,7 +730,7 @@ window.__ModuleLoader__.load({
         setOperations(current => ({ ...current, [plugin.id]: { action } }))
         try {
           const result = await api('/api/enterprise.market.action', { action, plugin_id: plugin.id, ...(version ? { version_id: version.id } : {}) })
-          if (!result.connected || `${result.base}|${result.tenant?.id}|${result.user?.id}` !== identity) throw new Error(marketCopy.failed)
+          if (!identity || marketIdentity(result) !== identity) throw new Error(marketCopy.failed)
           if (mounted.current) {
             // A completed operation supersedes catalog requests started earlier.
             request.current?.abort(); stateRequest.current?.abort(); setLoading(false)
@@ -742,7 +754,7 @@ window.__ModuleLoader__.load({
       const showEmpty = !loading && catalog && !rows.length
       return h('section', { className: 'dshEnterpriseMarket' },
         h('div', { className: 'dshEnterpriseMarketHead' },
-          h('div', null, h('strong', null, catalog?.tenant?.name || account.tenant.name), showEmpty ? null : h('p', null, marketCopy.intro)),
+          h('div', null, h('strong', null, catalog?.tenant?.name || account.tenant?.name || marketCopy.tab), showEmpty ? null : h('p', null, marketCopy.intro)),
           h('button', { type: 'button', disabled: loading, onClick: refresh }, marketCopy.refresh)),
         loading ? h('p', { role: 'status' }, marketCopy.loading) : null,
         error ? h('div', { role: 'alert', className: 'dshEnterpriseMarketError' }, error) : null,
@@ -779,27 +791,39 @@ window.__ModuleLoader__.load({
     }
 
     function bindEnterpriseMarketTab(ctx) {
-      let disposeTab, identity, currentAccount, expiryTimer, disposed = false, revision = 0
+      let disposeTab, identity, currentAccount, expiryTimer, retryTimer, retries = 0, disposed = false, revision = 0
       const sync = async () => {
         const currentRevision = ++revision
+        window.clearTimeout(retryTimer)
+        let retryable = true, stage = 'account-state', status
         try {
           const response = await fetch('/api/enterprise.state', { credentials: 'same-origin', cache: 'no-store' })
-          if (!response.ok) throw new Error('Enterprise state unavailable')
+          status = response.status
+          retryable = response.status !== 401 && response.status !== 403
+          if (!response.ok) throw new Error(`Enterprise state unavailable (HTTP ${response.status})`)
           const account = await response.json()
           if (disposed || currentRevision !== revision) return
           const sessionExpires = account.sessionExpiresAt ? Date.parse(account.sessionExpiresAt) : undefined
           const notExpired = sessionExpires === undefined || sessionExpires > Date.now()
-          const next = account.connected && notExpired ? `${account.base}|${account.tenant.id}|${account.user.id}` : null
+          const next = account.connected === true && notExpired ? marketIdentity(account) || `incomplete:${currentRevision}` : null
           currentAccount = account
           window.clearTimeout(expiryTimer)
           if (next && sessionExpires !== undefined) expiryTimer = window.setTimeout(() => { void sync() }, Math.min(sessionExpires - Date.now() + 1, 2_147_483_647))
-          if (identity === next) return
+          if (identity === next) { retries = 0; return }
+          stage = 'entry-registration'
           disposeTab?.(); disposeTab = undefined; identity = next
-          if (next) disposeTab = ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-            name: 'settings.plugins.tab', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
+          if (next) disposeTab = ctx.slots.inject('plugins.tab', () => ctx.slots.register({
+            name: 'plugins.tab', id: 'enterprise-market', order: -20, label: () => marketLabels().tab
           }, () => h(EnterpriseMarketTab, { key: next, account: currentAccount })))
+          retries = 0
         } catch {
-          if (!disposed && currentRevision === revision) { disposeTab?.(); disposeTab = undefined; identity = null }
+          if (!disposed && currentRevision === revision) {
+            disposeTab?.(); disposeTab = undefined; identity = null
+            console.warn('[enterprise-market] Enterprise market entry unavailable', { stage, status, retry: retryable && retries < 3 })
+            // Recover startup/network failures without requiring a focus event.
+            // Authentication failures wait for the existing account-change signal.
+            if (retryable && retries < 3) retryTimer = window.setTimeout(() => { void sync() }, 1000 * 2 ** retries++)
+          }
         }
       }
       const focus = () => { if (document.visibilityState === 'visible') void sync() }
@@ -809,7 +833,7 @@ window.__ModuleLoader__.load({
       document.addEventListener('visibilitychange', focus)
       void sync()
       return () => {
-        disposed = true; revision += 1; disposeTab?.(); unsubscribe?.(); window.clearTimeout(expiryTimer)
+        disposed = true; revision += 1; disposeTab?.(); unsubscribe?.(); window.clearTimeout(expiryTimer); window.clearTimeout(retryTimer)
         window.removeEventListener(ACCOUNT_CHANGED_EVENT, sync)
         window.removeEventListener('focus', focus)
         document.removeEventListener('visibilitychange', focus)
@@ -1406,7 +1430,7 @@ window.__ModuleLoader__.load({
       const language = readUiLanguage()
       const usageIdentity = JSON.stringify([state?.base ?? null, state?.tenant?.id ?? null, state?.user?.id ?? state?.user?.username ?? null])
 
-      const logoutButton = connected && h(require('@deepseek-ai/dsh-client-ui-primitives').Button, {
+      const logoutButton = connected && h(Button, {
         variant: 'ghost', size: 'md',
         className: 'dshEnterpriseLogout', disabled: busy,
         onClick: () => run(async () => {
@@ -1625,14 +1649,14 @@ window.__ModuleLoader__.load({
     const DESKTOP_SETTINGS_NS = 'desktop.settings'
     const DESKTOP_SETTINGS_COPY = {
       zh: {
-        accountMenu: '账号菜单', enterpriseAccount: '企业账号', signedOut: '未登录', deviceOnly: '本机模式', signInHint: '登录后可使用企业功能', identityLoading: '正在读取账号…', identityError: '暂时无法读取账号', settings: '设置', accountSettings: '账号设置', approvals: '消息', approvalsPending: '待处理审批', phone: '连接手机', login: '登录企业账号', logout: '退出登录', logoutBody: '退出后需要重新登录企业账号。本机设置、已安装插件和本地数据保留。', logoutFailed: '退出登录未完成，请重试。', cancel: '取消', again: '重试', close: '关闭', loggingOut: '正在退出登录…',
+        accountMenu: '账号菜单', enterpriseAccount: '企业账号', signedOut: '未登录', deviceOnly: '本机模式', signInHint: '登录后可使用企业功能', identityLoading: '正在读取账号…', identityError: '暂时无法读取账号', settings: '设置', accountSettings: '账号设置', approvals: '消息', approvalsPending: '待处理审批', login: '登录企业账号', logout: '退出登录', logoutBody: '退出后需要重新登录企业账号。本机设置、已安装插件和本地数据保留。', logoutFailed: '退出登录未完成，请重试。', cancel: '取消', again: '重试', close: '关闭', loggingOut: '正在退出登录…',
         creditsRemaining: '剩余积分', creditsUnavailable: '积分暂不可用',
         activity: '用量活动', period: '统计范围：{start} — {end}', less: '少', more: '多', totalTokens: '累计 Token', totalMessages: '累计消息',
         tokenWan: '{value}万', tokenYi: '{value}亿', numberLocale: 'zh-CN', modelUsage: '模型用量', tokens: 'Token 用量', messages: '消息数', storage: '个人存储空间', unlimited: '不限', storageValue: '已使用 {used} / {limit}', breakdown: '输入 {input} Token · 输出 {output} Token', missingUsage: '{count} 条记录缺少 Token 用量', usageError: '用量统计加载失败，请重试。', storageError: '存储空间加载失败，请重试。', noUsage: '暂无用量记录', unavailable: '—',
         openContent: '进入设置内容', usage: '用量与存储', about: '关于与帮助', tasks: '我的审批', requests: '我的申请', notifications: '通知', ai: 'AI 助手接入', loading: '正在加载企业设置…', error: '暂时无法加载企业设置，请检查连接后重试。', restart: '请完全退出并重新启动客户端，以启用统一设置。', unsupported: '平台暂不支持统一设置，请联系管理员更新平台。', retry: '重新连接', signIn: '登录企业账号后可查看', openAccount: '前往账号设置', desktopVersion: `${productName} 版本`, harnessVersion: 'Harness 版本', infoError: '无法读取版本信息', update: '检查更新', logs: '查看日志', recovery: '安全模式与插件恢复', localHint: '本机设置仍可正常使用。', actionError: '操作未完成，请重试。',
       },
       en: {
-        accountMenu: 'Account menu', enterpriseAccount: 'Enterprise account', signedOut: 'Not signed in', deviceOnly: 'Device only', signInHint: 'Sign in to use enterprise features', identityLoading: 'Loading account…', identityError: 'Account unavailable', settings: 'Settings', accountSettings: 'Account settings', approvals: 'Messages', approvalsPending: 'Pending approvals', phone: 'Connect phone', login: 'Sign in', logout: 'Log out', logoutBody: 'You will need to sign in again. Device settings, installed plugins and local data are kept.', logoutFailed: 'Logout did not complete. Try again.', cancel: 'Cancel', again: 'Retry', close: 'Close', loggingOut: 'Logging out…',
+        accountMenu: 'Account menu', enterpriseAccount: 'Enterprise account', signedOut: 'Not signed in', deviceOnly: 'Device only', signInHint: 'Sign in to use enterprise features', identityLoading: 'Loading account…', identityError: 'Account unavailable', settings: 'Settings', accountSettings: 'Account settings', approvals: 'Messages', approvalsPending: 'Pending approvals', login: 'Sign in', logout: 'Log out', logoutBody: 'You will need to sign in again. Device settings, installed plugins and local data are kept.', logoutFailed: 'Logout did not complete. Try again.', cancel: 'Cancel', again: 'Retry', close: 'Close', loggingOut: 'Logging out…',
         creditsRemaining: 'Credits remaining', creditsUnavailable: 'Credits unavailable',
         activity: 'Usage activity', period: 'Reporting period: {start} — {end}', less: 'Less', more: 'More', totalTokens: 'Total tokens', totalMessages: 'Total messages',
         tokenWan: '{value} ten thousand', tokenYi: '{value} hundred million', numberLocale: 'en-US', modelUsage: 'Model usage', tokens: 'Token usage', messages: 'Messages', storage: 'Personal storage', unlimited: 'Unlimited', storageValue: 'Used {used} / {limit}', breakdown: 'Input {input} tokens · Output {output} tokens', missingUsage: '{count} records are missing token usage', usageError: 'Usage statistics failed to load. Please retry.', storageError: 'Storage failed to load. Please retry.', noUsage: 'No usage recorded', unavailable: '—',
@@ -1957,9 +1981,18 @@ window.__ModuleLoader__.load({
         error && h('p', { role: 'alert' }, t(error)))
     }
 
+    // The host only accepts these reasons; 'window-focus' and 'profile-update' stay native.
+    const PROFILE_REFRESH_REASONS = ['account', 'foreground', 'image']
+    // Web has no EnterpriseProfileState throttle. Keep the same 60s account floor here.
+    const ACCOUNT_REFRESH_MS = 60_000
+
     async function accountRequest(operation, signal) {
-      const path = operation === 'logout' ? '/api/enterprise.logout' : '/api/enterprise.state'
-      const response = await fetch(path, { credentials: 'same-origin', signal, ...(operation === 'logout' ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' } : {}) })
+      const reason = PROFILE_REFRESH_REASONS.includes(operation) ? operation : undefined
+      const path = operation === 'logout'
+        ? '/api/enterprise.logout'
+        : reason ? '/api/enterprise.profile.refresh' : '/api/enterprise.state'
+      const body = operation === 'logout' ? '{}' : reason ? JSON.stringify({ reason }) : undefined
+      const response = await fetch(path, { credentials: 'same-origin', signal, ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body }) })
       const result = await response.json()
       if (!response.ok || !result || typeof result !== 'object' || typeof result.connected !== 'boolean' || result.ok === false || (operation === 'logout' && result.connected)) throw new Error('Enterprise account request failed')
       return result
@@ -1969,22 +2002,47 @@ window.__ModuleLoader__.load({
       const [account, setAccount] = useState()
       const [error, setError] = useState(false)
       const [busy, setBusy] = useState(false)
-      const lifetime = useRef({ alive: true, revision: 0, request: undefined })
-      const refresh = useCallback(async () => {
+      const [imageAttempt, setImageAttempt] = useState(0)
+      const lifetime = useRef({ alive: true, revision: 0, request: undefined, failure: null })
+      const refresh = useCallback(async (reason) => {
         const current = lifetime.current
+        // Signed avatar URLs change on every profile read. An image failure must not
+        // remount immediately, or a new signature retries the broken image in a loop.
+        if (reason === 'account' && current.accountRefreshAt !== undefined && Date.now() - current.accountRefreshAt < ACCOUNT_REFRESH_MS) return
         current.request?.abort()
         const request = new AbortController(), revision = ++current.revision
         current.request = request
         try {
-          const next = await accountRequest('state', request.signal)
-          if (current.alive && revision === current.revision) { setAccount(next); setError(false) }
-        } catch {
-          if (current.alive && revision === current.revision && !request.signal.aborted) setError(true)
+          const next = await accountRequest(reason ?? 'state', request.signal)
+          if (!current.alive || revision !== current.revision) return
+          const identity = `${next.connectionKey || next.base || ''}:${next.user?.id || ''}:${next.connected}`
+          const fresh = current.identity !== identity || current.avatar !== next.user?.avatar
+          const retryImage = reason === 'account' || reason === 'foreground'
+          if (next.connected === true) {
+            current.identity = identity
+            current.avatar = next.user?.avatar
+            if (reason === 'account') current.accountRefreshAt = Date.now()
+            if (retryImage && (fresh || current.failure)) { current.failure = null; setImageAttempt(value => value + 1) }
+          } else {
+            current.identity = undefined
+            current.avatar = undefined
+            current.failure = null
+            current.accountRefreshAt = undefined
+            if (fresh) setImageAttempt(value => value + 1)
+          }
+          setAccount(next); setError(false)
+          if (retryImage && fresh) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: true } }))
+        } catch (cause) {
+          if (!current.alive || revision !== current.revision || request.signal.aborted) return
+          // Profile freshness is best effort; the caller decides whether to fall back to a local read.
+          if (reason) throw cause
+          setError(true)
         }
       }, [])
       useEffect(() => {
-        lifetime.current.alive = true
-        const changed = () => { void refresh() }
+        const current = lifetime.current
+        current.alive = true
+        const changed = event => { if (event.detail?.source !== current) void refresh() }
         let identity
         const unsubscribe = window.dshEnterpriseChat?.subscribe(next => {
           const key = `${next.epoch}:${next.connected}`
@@ -1993,11 +2051,14 @@ window.__ModuleLoader__.load({
           if (!next.connected) setAccount({ connected: false })
           void refresh()
         })
-        window.addEventListener('dsh-desktop:enterprise-account-changed', changed)
-        void refresh()
+        window.addEventListener(ACCOUNT_CHANGED_EVENT, changed)
+        refresh('account').catch(() => {
+          // Display metadata is optional; a local read keeps the account usable offline.
+          if (current.alive) void refresh()
+        })
         return () => {
-          lifetime.current.alive = false; lifetime.current.revision++; lifetime.current.request?.abort(); lifetime.current.action?.abort()
-          unsubscribe?.(); window.removeEventListener('dsh-desktop:enterprise-account-changed', changed)
+          current.alive = false; current.revision++; current.request?.abort(); current.action?.abort()
+          unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
         }
       }, [refresh])
       const logout = async () => {
@@ -2008,10 +2069,24 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           const next = await accountRequest('logout', request.signal)
-          if (current.alive) { setAccount(next); setError(false); window.dispatchEvent(new CustomEvent('dsh-desktop:enterprise-account-changed')) }
+          if (current.alive) {
+            current.identity = undefined
+            current.avatar = undefined
+            current.failure = null
+            current.accountRefreshAt = undefined
+            setAccount(next); setError(false)
+            window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current } }))
+          }
         } finally { if (current.alive) setBusy(false) }
       }
-      return { account, error, busy, refresh, logout }
+      const imageFailed = src => {
+        const current = lifetime.current
+        if (current.failure?.src === src && Date.now() - current.failure.at < 60_000) return
+        current.failure = { src, at: Date.now() }
+        // Keep the letter. account/foreground applies whatever URL this read stored.
+        void refresh('image').catch(() => {})
+      }
+      return { account, error, busy, refresh, logout, imageFailed, imageAttempt }
     }
 
     function ApprovalsDialog({ open, onClose, t }) {
@@ -2023,13 +2098,18 @@ window.__ModuleLoader__.load({
         open && h(ApprovalsPanel, { onClose, t }))
     }
 
-    function AccountAvatar({ name }) {
-      return h('span', { className: 'dshAccountAvatar', 'aria-hidden': 'true' }, name ? Array.from(name).slice(0, 2).join('').toLocaleUpperCase() : h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }, h('circle', { cx: 12, cy: 8, r: 4 }), h('path', { d: 'M4 22v-2a8 8 0 0 1 16 0v2' })))
+    function AccountAvatar({ signedIn, nickname, src, attempt, onImageError }) {
+      const [failed, setFailed] = useState(false)
+      useEffect(() => setFailed(false), [attempt])
+      const showImage = Boolean(src) && !failed
+      const initial = (Array.from(nickname?.trim() ?? '')[0] ?? '?').toUpperCase()
+      return h('span', { className: 'dshAccountAvatar', 'data-avatar-variant': showImage ? 'image' : signedIn ? 'initial' : 'signed-out', 'aria-hidden': 'true' }, showImage
+        ? h('img', { key: `${src}:${attempt}`, src, alt: '', referrerPolicy: 'no-referrer', style: { width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }, onError: () => { setFailed(true); onImageError(src) } })
+        : signedIn ? initial : h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }, h('circle', { cx: 12, cy: 8, r: 4 }), h('path', { d: 'M4 22v-2a8 8 0 0 1 16 0v2' })))
     }
 
     function AccountMenuIcon({ kind }) {
       const frame = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': 'true' }
-      if (kind === 'phone') return h('svg', frame, h('rect', { x: 6, y: 2, width: 12, height: 20, rx: 2 }), h('path', { d: 'M10 5h4M11 19h2' }))
       if (kind === 'account') return h('svg', frame, h('circle', { cx: 12, cy: 8, r: 3.5 }), h('path', { d: 'M5 21a7 7 0 0 1 14 0' }))
       return h('svg', frame, h('path', { d: kind === 'login' ? 'M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 8l4 4-4 4M3 12h11' : 'M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M13 7l5 5-5 5M8 12h13' }))
     }
@@ -2079,8 +2159,6 @@ window.__ModuleLoader__.load({
       const [approvalsOpen, setApprovalsOpen] = useState(false)
       const [logoutOpen, setLogoutOpen] = useState(false)
       const [logoutFailed, setLogoutFailed] = useState(false)
-      const [actionBusy, setActionBusy] = useState(false)
-      const [actionError, setActionError] = useState(false)
       const alive = useRef(true)
       const trigger = useRef(null)
       const closeApprovals = useCallback(() => { setApprovalsOpen(false); trigger.current?.focus() }, [])
@@ -2118,52 +2196,50 @@ window.__ModuleLoader__.load({
         && Number.isFinite(quota.limit) && Number.isFinite(quota.used)
         ? new Intl.NumberFormat(t('numberLocale'), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.max(0, quota.limit - quota.used) / 1_000_000)
         : null
-      const busy = actionBusy || identity.busy
+      const busy = identity.busy
       useEffect(() => {
         if (!menuOpen || busy) return undefined
         const close = () => setMenuOpen(false)
         window.addEventListener('blur', close)
         return () => window.removeEventListener('blur', close)
       }, [menuOpen, busy])
-      const failure = actionError ? 'actionError' : identity.error ? 'identityError' : undefined
-      const pairPhone = async () => {
-        if (busy) return
-        setActionBusy(true); setActionError(false)
-        try {
-          await window.dshDesktop.openMobilePairing()
-          if (alive.current) { setMenuOpen(false); setApprovalsOpen(false) }
-        } catch { if (alive.current) { setActionError(true); setMenuOpen(true) } }
-        finally { if (alive.current) setActionBusy(false) }
-      }
       const openAccountSettings = () => openSection(ENTERPRISE_SECTION_ID)
       const confirmLogout = async () => {
         if (busy) return
-        setActionBusy(true); setLogoutFailed(false)
+        setLogoutFailed(false)
         try {
           await identity.logout()
           if (alive.current) { setLogoutOpen(false); setApprovalsOpen(false); trigger.current?.focus() }
         } catch { if (alive.current) setLogoutFailed(true) }
-        finally { if (alive.current) setActionBusy(false) }
       }
       const badge = pending > 0 ? h(AccountBadge, { count: pending }) : null
       const triggerLabel = `${t('accountMenu')}: ${label}${pending > 0 ? ` · ${t('approvalsPending')} ${pending}` : ''}`
+      const avatarProps = {
+        signedIn: connected,
+        nickname: identity.account?.user?.username,
+        src: connected ? identity.account?.user?.avatar : null,
+        attempt: identity.imageAttempt,
+        onImageError: identity.imageFailed
+      }
       return h('div', { className: 'dshAccountLauncher', 'data-dsh-account-launcher': '' },
         h(Menu, { open: menuOpen, onClose: () => { if (!busy) setMenuOpen(false) }, side: 'top', align: 'start', portal: true, autoFocus: true, className: 'dshAccountMenuAnchor', listClassName: `dshAccountMenu${wide ? ' dshAccountMenuWide' : ''}`,
-          anchor: h('button', { ref: trigger, type: 'button', className: `dshAccountTrigger${wide ? '' : ' dshAccountTriggerRail'}`, 'aria-label': triggerLabel, title: wide ? undefined : label, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, disabled: settingsOpen || busy, onClick: () => { setMenuOpen(previous => !previous); setActionError(false); void identity.refresh() } },
-            h('span', { className: 'dshAccountAvatarWrap' }, h(AccountAvatar, { name }), badge),
+          anchor: h('button', { ref: trigger, type: 'button', className: `dshAccountTrigger${wide ? '' : ' dshAccountTriggerRail'}`, 'aria-label': triggerLabel, title: wide ? undefined : label, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, disabled: settingsOpen || busy, onClick: () => {
+            setMenuOpen(previous => !previous)
+            if (!menuOpen) void identity.refresh('account').catch(() => { /* Preserve the displayed account if refreshing fails. */ })
+          } },
+            h('span', { className: 'dshAccountAvatarWrap' }, h(AccountAvatar, avatarProps), badge),
             wide && h('span', { className: 'dshAccountTriggerCopy' }, h('span', null, label)), wide && h(IconChevronDownOutlineRegular)) },
-          h('div', { className: 'dshAccountMenuIdentity' }, h(AccountAvatar, { name }), h('div', null, h('strong', null, label), h('small', null, t(connected ? 'enterpriseAccount' : 'signInHint'))),
+          h('div', { className: 'dshAccountMenuIdentity' }, h(AccountAvatar, avatarProps), h('div', null, h('strong', null, label), h('small', null, t(connected ? 'enterpriseAccount' : 'signInHint'))),
             connected && h('div', { className: 'dshAccountMenuCredits', role: 'status' }, h('strong', null, credits ?? '—'), h('small', null, t(credits === null ? 'creditsUnavailable' : 'creditsRemaining')))),
           h(MenuItemButton, { icon: h(IconSettingsOutlineRegular), shortcut: settingsShortcut, disabled: busy, onSelect: () => { setMenuOpen(false); openSettings() } }, t('settings')),
           connected && h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'account' }), disabled: busy, onSelect: openAccountSettings }, t('accountSettings')),
           Boolean(window.dshEnterpriseChat) && h(MenuItemButton, { icon: h(IconChecklistOutlineRegular), disabled: busy || !connected, onSelect: () => { setMenuOpen(false); setApprovalsOpen(true) } },
             h('span', { className: 'dshAccountMenuRow' }, t('approvals'), badge)),
-          typeof window.dshDesktop?.openMobilePairing === 'function' && h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'phone' }), disabled: busy, onSelect: () => { void pairPhone() } }, t('phone')),
           connected
             ? h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'logout' }), separatorBefore: true, danger: true, disabled: busy, onSelect: () => { setMenuOpen(false); setLogoutFailed(false); setLogoutOpen(true) } }, t('logout'))
             : h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'login' }), separatorBefore: true, disabled: busy, onSelect: openAccountSettings }, t('login')),
-          failure && h('p', { className: 'dshAccountMenuError', role: 'alert' }, t(failure)),
-          failure && h(MenuItemButton, { disabled: busy, onSelect: () => { if (actionError) { void pairPhone(); return } setActionError(false); void identity.refresh() } }, t('again'))),
+          identity.error && h('p', { className: 'dshAccountMenuError', role: 'alert' }, t('identityError')),
+          identity.error && h(MenuItemButton, { disabled: busy, onSelect: () => { void identity.refresh() } }, t('again'))),
         Boolean(window.dshEnterpriseChat) && h(ApprovalsDialog, { open: approvalsOpen, onClose: closeApprovals, t }),
         h(LogoutDialog, { open: logoutOpen, busy, failed: logoutFailed, onCancel: closeLogout, onConfirm: () => { void confirmLogout() }, t }))
     }
@@ -2177,8 +2253,9 @@ window.__ModuleLoader__.load({
       .dshSettingsSection button:not([role=tab]),.dshSettingsStatus button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 12px;cursor:pointer}
       .dshSettingsSection button:not([role=tab]):hover,.dshSettingsStatus button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshSettingsSection button:not([role=tab])[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}.dshSettingsSection button:not([role=tab]):disabled{opacity:.5;cursor:default}
       .dshSettingsVersions{display:grid;grid-template-columns:1fr auto;gap:20px;padding:20px 0;border-bottom:1px solid var(--dsw-alias-border-l2);font-size:14px}.dshSettingsVersions dd{margin:0;color:var(--dsw-alias-label-secondary)}.dshSettingsButtons{display:flex;gap:12px;padding:20px 0;flex-wrap:wrap}
-      .dshAccountLauncher,.dshAccountMenuAnchor{display:block;width:100%;min-width:0}.dshAccountTrigger{anchor-name:--dsh-desktop-account-trigger;display:flex;align-items:center;gap:10px;width:100%;min-width:0;height:48px;box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}.dshAccountTrigger:hover,.dshAccountTrigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountTrigger:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.dshAccountTrigger:disabled{cursor:default}.dshAccountTriggerRail{width:36px;height:36px;padding:4px;margin:auto;justify-content:center}.dshAccountTrigger>svg{flex:none;color:var(--dsw-alias-label-tertiary)}
-      .dshAccountAvatar{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-size:11px;font-weight:600}.dshAccountAvatarWrap{position:relative;display:flex;flex:none}.dshAccountBadge{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--dsw-alias-state-error-primary);color:#fff;font-size:10px;font-weight:600;line-height:1}.dshAccountAvatarWrap>.dshAccountBadge{position:absolute;top:-4px;right:-6px}.dshAccountMenuRow{display:flex;align-items:center;gap:8px;min-width:0}.dshAccountTriggerCopy{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;font-size:13px}.dshAccountTriggerCopy>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountTriggerCopy small,.dshAccountMenuIdentity small{color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:400}
+      /* flex:1 matches the official settings trigger. width:100% became the row flex base and wrapped the utility buttons. Wide utilities stay one row; the rail still stacks them. */
+      .dshAccountLauncher{display:block;flex:1;width:auto;min-width:0}.dshAccountMenuAnchor{display:block;width:100%;min-width:0}[data-dsh-desktop-utilities][data-wide="true"]{flex:none;flex-wrap:nowrap}.dshAccountTrigger{anchor-name:--dsh-desktop-account-trigger;display:flex;align-items:center;gap:10px;width:100%;min-width:0;height:48px;box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}.dshAccountTrigger:hover,.dshAccountTrigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountTrigger:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.dshAccountTrigger:disabled{cursor:default}.dshAccountTriggerRail{width:36px;height:36px;padding:4px;margin:auto;justify-content:center}.dshAccountTrigger>svg{flex:none;color:var(--dsw-alias-label-tertiary)}
+      .dshAccountAvatar{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:50%;overflow:hidden;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-size:11px;font-weight:600}.dshAccountAvatar[data-avatar-variant='image']{background:none}.dshAccountAvatar[data-avatar-variant='initial']{--dsw-alias-user-avatar-fill:light-dark(rgb(202 205 212),rgb(95 95 96));--dsw-alias-user-avatar-ink:#fff;background:var(--dsw-alias-user-avatar-fill);color:var(--dsw-alias-user-avatar-ink);font-weight:500}.dshAccountAvatarWrap{position:relative;display:flex;flex:none}.dshAccountBadge{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--dsw-alias-state-error-primary);color:#fff;font-size:10px;font-weight:600;line-height:1}.dshAccountAvatarWrap>.dshAccountBadge{position:absolute;top:-4px;right:-6px}.dshAccountMenuRow{display:flex;align-items:center;gap:8px;min-width:0}.dshAccountTriggerCopy{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;font-size:13px}.dshAccountTriggerCopy>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountTriggerCopy small,.dshAccountMenuIdentity small{color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:400}
       .dshAccountMenu{min-width:248px;max-width:min(320px,calc(100vw - 24px))}.dshAccountMenuWide{position-anchor:--dsh-desktop-account-trigger;box-sizing:border-box;width:anchor-size(width);min-width:0;max-width:none;left:anchor(left)!important}.dshAccountMenuIdentity{display:flex;align-items:center;gap:12px;padding:10px 10px 14px;margin-bottom:4px;border-bottom:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}.dshAccountMenuIdentity>div{display:flex;flex-direction:column;gap:4px;min-width:0}.dshAccountMenuIdentity strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountMenuError{font-size:12px;line-height:1.5;padding:4px 10px;color:var(--dsw-alias-label-secondary)}
       .dshAccountMenuIdentity>.dshAccountMenuCredits{flex:none;margin-left:auto;text-align:right;max-width:48%}.dshAccountMenuCredits strong{font-variant-numeric:tabular-nums}.dshAccountMenuIdentity>div:not(.dshAccountMenuCredits){flex:1;min-width:0}
       .dshAccountDialog{width:min(420px,100%)}.dshAccountDialogActions{display:flex;justify-content:flex-end;gap:8px}.dshAccountDialogActions button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 14px;cursor:pointer}.dshAccountDialogActions button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountDialogActions button:disabled{opacity:.5;cursor:default}.dshAccountDialogActions .dshAccountDialogDanger{border-color:transparent;background:var(--dsw-alias-state-error-primary);color:#fff}.dshAccountDialogActions .dshAccountDialogDanger:hover{background:var(--dsw-alias-state-error-primary);opacity:.9}.dshAccountDialogError{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
@@ -2191,10 +2268,13 @@ window.__ModuleLoader__.load({
     `
 
     const CLAIMED_ECHO_EMPTY = []
+    // The chat user stack already caps itself at 70.2% of the content column
+    // and sits on the right of a full-width row. A second 70.2% box around
+    // that stack left the phone echo short of the same right edge.
     const CLAIMED_ECHO_CSS = `
       .dshClaimedEcho{display:flex;flex-direction:column;align-items:flex-end;gap:6px;width:100%}
-      .dshClaimedEchoStack{box-sizing:border-box;width:min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);max-width:82%;margin-left:auto}
-      .dshClaimedEchoBubble{box-sizing:border-box;background:var(--dsw-specific-bubble);border-radius:var(--dsw-radius-xl);padding:10px 16px;font-size:var(--dsh-content-font-size, 14px);line-height:calc(22px + var(--dsh-content-font-delta, 0px));color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
+      .dshClaimedEchoStack{box-sizing:border-box;width:100%;display:flex;flex-direction:column;align-items:flex-end}
+      .dshClaimedEchoBubble{box-sizing:border-box;max-width:min(calc(var(--dsh-chat-content-width, 748px) * .702), 82%);background:var(--dsw-specific-bubble);border-radius:var(--dsw-radius-xl);padding:10px 16px;font-size:var(--dsh-content-font-size, 14px);line-height:calc(22px + var(--dsh-content-font-delta, 0px));color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
     `
 
     function claimedEchoApi() {

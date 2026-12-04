@@ -15,9 +15,11 @@ const UserTextDocument = vm.runInNewContext(harnessFixture.declarations('UserTex
 const UserText = vm.runInNewContext(harnessFixture.declarations('UserText') + '; UserText', {
   react: React, react_jsx_runtime: jsx,
   UserText_module_css_default: { root: 'userText', ellipsis: 'ellipsis' },
-  _deepseek_ai_dsh_client_ui_primitives: {
+  _deepseek_ai_dsh_client_ui_primitives_client: {
     UserTextRun: ({ text }) => React.createElement('span', null, text),
-    HoverCardGroup: ({ as, children, ...props }) => React.createElement(as, props, children)
+    HoverCardGroup: ({ as, children, ...props }) => React.createElement(as, props, children),
+    ReferenceChip: () => null,
+    formatQuoteText: text => text
   }
 })
 const sinkSerialized = new Function('zod', harnessFixture.declarations('snapshotDraft', 'serializeDraftPrompt') + '\nreturn ({' + harnessFixture.method('sinkSerialized') + '}).sinkSerialized')(zod)

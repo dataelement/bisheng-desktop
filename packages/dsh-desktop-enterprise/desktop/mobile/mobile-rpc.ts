@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { MobileProductTransport, MobileRpcResult } from '../../../../src/main/mobile/product-extension'
 import { isWorkRpcMethod, MobileWorkUploads, parseWorkDispatch, readUploadResult, readWorkEnvelope, readWorkJson } from './mobile-work-rpc'
+import { readWorkspaceImage, workspaceDirectoryForSession } from './mobile-session-image'
 import { projectChangesSummary, projectMobileOfficeCatalog, projectMobilePpt, projectSessionList, projectSessionRow, projectLiveAssistantFrame, projectTranscriptFrame, projectTranscriptHistory } from './mobile-phone-view'
+import { projectMobileTemplatePage, projectMobileTemplatePreview, cachedMobileTemplatePreview } from './mobile-template-page'
 const PERMISSION_PRESET_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /** Enterprise gateway protocol adapter. Host auth, mux and native pairing remain upstream-owned. */
@@ -16,6 +18,7 @@ export class EnterpriseMobileRpc {
     if (typeof input.method !== 'string' || input.method.startsWith('interaction.')) return undefined
     if (isWorkRpcMethod(input.method)) return this.forwardWork(input.method, input.payload ?? {})
     if (input.method === 'session.changes') return this.forwardChanges(input.payload ?? {})
+    if (input.method === 'session.image') return this.forwardSessionImage(input.payload ?? {})
     if (['workspace.list','session.listPage','session.history','permission.current','permission.select','permission.catalog','session.list'].includes(input.method)) return this.forwardRpc(input.method, input.payload ?? {}, true)
     return undefined
   }
@@ -238,10 +241,18 @@ private async forwardWork(
         return { ok: true, value: { cases: catalog.work, batches: catalog.batches.work,
           chat: Array.isArray(catalog.chat) ? catalog.chat : [], chatBatches: Array.isArray(catalog.batches.chat) ? catalog.batches.chat : [] } }
       }
-      // The phone sheet lists names only. Ask the catalogue to skip thumbnail files.
-      const payload = dispatch.payload.endpoint === 'catalog'
-        ? { ...dispatch.payload, summary: true }
+      // Paging stays on the bridge. The host catalogue is still the full local list.
+      const paging = dispatch.payload.limit !== undefined
+      const hostPayload = dispatch.payload.endpoint === 'catalog'
+        ? {
+            endpoint: 'catalog',
+            ...(dispatch.payload.sessionId !== undefined ? { sessionId: dispatch.payload.sessionId } : {})
+          }
         : dispatch.payload
+      if (hostPayload.endpoint === 'preview') {
+        const cached = cachedMobileTemplatePreview('office', hostPayload.templateId, hostPayload.revision)
+        if (cached !== undefined) return { ok: true, value: { image: cached } }
+      }
       const response = await this.requestHost(
         new URL('/api/office-templates', base),
         {
@@ -251,7 +262,7 @@ private async forwardWork(
             type: 'client-request',
             rpcId,
             method: 'office-templates',
-            payload
+            payload: hostPayload
           }),
           signal: AbortSignal.timeout(30_000)
         },
@@ -259,15 +270,46 @@ private async forwardWork(
       )
       if (!response.ok) return { ok: false, error: `Harness transport returned HTTP ${response.status}.` }
       const envelope = readWorkEnvelope(await response.text(), rpcId)
-      if (!envelope.ok || payload.endpoint !== 'catalog') return envelope
-      return { ok: true, value: projectMobileOfficeCatalog(envelope.value) }
+      if (!envelope.ok) return envelope
+      if (hostPayload.endpoint === 'preview') {
+        const image = isRecord(envelope.value) && typeof envelope.value.image === 'string'
+          ? envelope.value.image
+          : undefined
+        return {
+          ok: true,
+          value: await projectMobileTemplatePreview(
+            { image, item: { id: hostPayload.templateId, revision: hostPayload.revision } },
+            { kind: 'office' }
+          )
+        }
+      }
+      if (hostPayload.endpoint !== 'catalog') return envelope
+      if (!paging) return { ok: true, value: projectMobileOfficeCatalog(envelope.value) }
+      return {
+        ok: true,
+        value: await projectMobileTemplatePage(envelope.value, {
+          offset: dispatch.payload.offset,
+          limit: dispatch.payload.limit,
+          mode: dispatch.payload.mode,
+          kind: 'office'
+        })
+      }
+    }
+    const paging = dispatch.endpoint === 'template/catalog' && dispatch.payload.limit !== undefined
+    const preview = dispatch.endpoint === 'template/preview'
+    if (preview) {
+      const cached = cachedMobileTemplatePreview('ppt', dispatch.payload.templateId, dispatch.payload.revision)
+      if (cached !== undefined) return { ok: true, value: { image: cached } }
     }
     const response = await this.requestHost(
-      new URL(`/dsh-ppt/${dispatch.endpoint}`, base),
+      new URL(`/dsh-ppt/${preview ? 'template/catalog' : dispatch.endpoint}`, base),
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ rpcId, payload: dispatch.payload }),
+        body: JSON.stringify({
+          rpcId,
+          payload: dispatch.endpoint === 'template/catalog' || preview ? {} : dispatch.payload
+        }),
         signal: AbortSignal.timeout(30_000)
       },
       base
@@ -275,6 +317,33 @@ private async forwardWork(
     if (!response.ok) return { ok: false, error: `Harness transport returned HTTP ${response.status}.` }
     const envelope = readWorkEnvelope(await response.text(), rpcId)
     if (!envelope.ok || dispatch.kind !== 'ppt') return envelope
+    if (preview) {
+      const templates = isRecord(envelope.value) && Array.isArray(envelope.value.templates)
+        ? envelope.value.templates
+        : []
+      const wanted = dispatch.payload.templateId
+      const found = templates.find((row) => isRecord(row) && row.id === wanted)
+      const item = isRecord(found) ? { ...found } : {}
+      item.id = wanted
+      if (dispatch.payload.revision !== undefined) item.revision = dispatch.payload.revision
+      return {
+        ok: true,
+        value: await projectMobileTemplatePreview(
+          { item },
+          { kind: 'ppt' }
+        )
+      }
+    }
+    if (paging) {
+      return {
+        ok: true,
+        value: await projectMobileTemplatePage(envelope.value, {
+          offset: dispatch.payload.offset,
+          limit: dispatch.payload.limit,
+          kind: 'ppt'
+        })
+      }
+    }
     return { ok: true, value: projectMobilePpt(dispatch.endpoint, envelope.value) }
   }
 
@@ -361,6 +430,27 @@ private async forwardPermissionSelect(
       return { ok: false, error: text }
     }
     return { ok: true, value: { preset } }
+  }
+
+  // session/list rows do not carry a workspace directory, so the image is read
+  // from the workspace snapshot path that already owns this session.
+  private async forwardSessionImage(payload: unknown): Promise<MobileRpcResult> {
+    const fields = isRecord(payload) ? payload : {}
+    const sessionId = typeof fields.sessionId === 'string' ? fields.sessionId.trim() : ''
+    const filePath = typeof fields.path === 'string' ? fields.path : ''
+    if (sessionId.length === 0 || filePath.trim().length === 0) {
+      return { ok: false, error: 'Image preview was not available.' }
+    }
+    const ready = await this.readyWorkspaceSnapshot()
+    if (!ready.ok) return ready
+    const root = workspaceDirectoryForSession(ready.value, sessionId)
+    if (root === undefined) return { ok: false, error: 'Image preview was not available.' }
+    try {
+      const image = await readWorkspaceImage(root, filePath)
+      return { ok: true, value: { image } }
+    } catch {
+      return { ok: false, error: 'Image preview was not available.' }
+    }
   }
 }
 

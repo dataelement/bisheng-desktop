@@ -14,6 +14,11 @@ const SUCCESS = 'ENTERPRISE_DESKTOP_UI_SUCCESS '
 const FAILURE = 'ENTERPRISE_DESKTOP_UI_FAILURE '
 const DEVELOPMENT_PROFILE = 'enterprise-ui-test-dev'
 
+function electronFixtureEnvironment() {
+  // Pass process essentials without importing the developer's account configuration.
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PATH|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|SystemRoot|WINDIR|ComSpec|PATHEXT|TMP|TEMP|TMPDIR|LANG|LC_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR)$/i.test(key)))
+}
+
 async function availablePort() {
   const server = createServer()
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
@@ -98,7 +103,7 @@ async function runElectron(executable, fixture, environment) {
   }
 }
 
-it.skipIf(!supported)('opens enterprise account settings through the real Electron UI and closes them with native Escape', async () => {
+it.skipIf(!supported)('opens account settings and keeps repair and phone in the real Electron launcher', async () => {
   const executable = createRequire(import.meta.url)('electron')
   if (typeof executable !== 'string') throw new Error('Run this suite in ordinary Node with the native Electron dependency installed')
   const fixture = await realpath(await mkdtemp(join(tmpdir(), 'dsh-enterprise-ui-')))
@@ -130,8 +135,7 @@ it.skipIf(!supported)('opens enterprise account settings through the real Electr
       app: join(projectRoot, 'packages/dsh-desktop-enterprise/desktop/preload.ts'),
       'enterprise-chat': join(projectRoot, 'packages/dsh-desktop-enterprise/desktop/preload/enterprise-chat.ts')
     }, outdir: join(fixture, 'out/preload'), outExtension: { '.js': '.cjs' } })
-    // Avoid importing the developer's account/environment into this empty application.
-    const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PATH|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|SystemRoot|WINDIR|ComSpec|PATHEXT|TMP|TEMP|TMPDIR|LANG|LC_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR)$/i.test(key)))
+    const environment = electronFixtureEnvironment()
     Object.assign(environment, {
       APPDATA: join(fixture, 'app-data'), LOCALAPPDATA: join(fixture, 'app-data'),
       DSH_HOME: dshHome, DSH_DEV_PROFILE: DEVELOPMENT_PROFILE,
@@ -158,7 +162,10 @@ it.skipIf(!supported)('opens enterprise account settings through the real Electr
     const proof = JSON.parse(marker.slice(SUCCESS.length))
     expect(proof).toEqual({
       signedOut: true, bridge: true, securePreferences: true, hostEndpoint: 200, accountConnected: false,
-      accountPhase: 'idle', desktopVersion: version, harnessVersion: expect.any(String), loginForm: true, workModeMounted: true, escapeClosed: true
+      accountPhase: 'idle', desktopVersion: version, harnessVersion: expect.any(String), loginForm: true, workModeMounted: true,
+      escapeClosed: true, accountRepairEntries: 0, accountPhoneEntries: 0, launcherRepairEntries: 1, launcherPhoneEntries: 1,
+      wideLauncherAligned: true,
+      repairDraftOpened: true
     })
     expect(proof.harnessVersion.length).toBeGreaterThan(0)
   } finally {
@@ -168,6 +175,116 @@ it.skipIf(!supported)('opens enterprise account settings through the real Electr
     else console.error('Enterprise UI fixture retained for diagnosis:', fixture)
   }
 }, 120_000)
+
+it.skipIf(!supported)('stacks Work welcome cases above native templates through the installed dock wrappers', async () => {
+  const executable = createRequire(import.meta.url)('electron')
+  if (typeof executable !== 'string') throw new Error('Run this suite in ordinary Node with the native Electron dependency installed')
+  const [welcome, office, ppt] = await Promise.all([
+    'packages/dsh-desktop-enterprise/welcome-cases-client.js',
+    'packages/dsh-desktop-office/client.js',
+    'packages/ppt-runtime/adapter/lib/client.js'
+  ].map(path => readFile(join(projectRoot, path), 'utf8')))
+  // Use the current native picker styles and class names when checking their composed layout.
+  const officeCss = office.match(/\bconst css = `([^`]+)`/u)?.[1]
+  const pptCss = ppt.match(/^\s*const css = ("(?:[^"\\]|\\.)+");$/m)?.[1]
+  const pptClasses = ppt.match(/\bOfficePptHero_module_css_default = (\{[^}]+\});/u)?.[1]
+  if (!officeCss || !pptCss || !pptClasses) throw new Error('Cannot load the shipped Office dock styles')
+  const config = {
+    welcome: 'data:text/javascript;base64,' + Buffer.from(welcome).toString('base64'),
+    nativeStyles: officeCss + '\n' + JSON.parse(pptCss),
+    ppt: JSON.parse(pptClasses)
+  }
+  const fixture = await realpath(await mkdtemp(join(tmpdir(), 'dsh-enterprise-welcome-')))
+  try {
+    await writeFile(join(fixture, 'package.json'), JSON.stringify({ name: 'enterprise-welcome-fixture', main: 'launcher.cjs' }))
+    await writeFile(join(fixture, 'launcher.cjs'), '(' + welcomeDockElectronFixture.toString() + ')()')
+    await writeFile(join(fixture, 'layout.js'), '(' + measureWelcomeDock.toString() + ')(' + JSON.stringify(config) + ')')
+    const { output, code, spawnError, timedOut } = await runElectron(executable, fixture, electronFixtureEnvironment())
+    expect(spawnError, output).toBeUndefined()
+    expect(timedOut, output).toBe(false)
+    expect(code, output).toBe(0)
+    const marker = output.split('\n').find(line => line.startsWith(SUCCESS))
+    expect(marker, output).toBeDefined()
+    const measurements = JSON.parse(marker.slice(SUCCESS.length))
+    expect(measurements).toHaveLength(6)
+    for (const { seat, mode, combined, manual } of measurements) {
+      const scenario = `${seat} / ${mode}`
+      expect(combined, scenario).toEqual({ outlet: 'block', aligned: true, stacked: true, scroll: 'visible', clickable: true })
+      expect(manual, scenario).toEqual({ outlet: 'contents', panel: 'absolute', scroll: 'auto' })
+    }
+  } finally {
+    await rm(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}, 110_000)
+
+function welcomeDockElectronFixture() {
+  const { app, BrowserWindow } = require('electron')
+  const { readFileSync } = require('node:fs')
+  const { join } = require('node:path')
+  app.setPath('userData', __dirname)
+  app.whenReady().then(async () => {
+    const window = new BrowserWindow({ show: false, width: 960, height: 720 })
+    await window.loadURL('data:text/html,<meta charset=utf-8>')
+    const result = await window.webContents.executeJavaScript(readFileSync(join(__dirname, 'layout.js'), 'utf8'))
+    console.log('ENTERPRISE_DESKTOP_UI_SUCCESS ' + JSON.stringify(result))
+    app.exit(0)
+  }).catch(error => {
+    console.error(error)
+    app.exit(1)
+  })
+}
+
+async function measureWelcomeDock({ welcome, nativeStyles, ppt }) {
+  const setup = document.createElement('style')
+  setup.textContent = nativeStyles + `
+    .dshWorkContent{--dsh-composer-card-max-width:520px;--dsh-composer-side-clearance:18px}
+    [data-composer-seat]{width:620px;margin:36px auto;min-height:120px}
+    [data-composer-card]{width:520px;height:100px;margin:auto}
+    [data-composer-dock]{display:flex;justify-content:center}
+  `
+  document.head.append(setup)
+  // This browser fixture is serialized before execution, outside Vitest's module loader.
+  const importModule = new Function('url', 'return import(url)')
+  const { mountWelcomeCases } = await importModule(welcome)
+  mountWelcomeCases({}, { locale: { register() {}, bind() {} }, slots: { inject() {} } }, {})
+  const box = element => element.getBoundingClientRect()
+  const measurements = []
+  for (const seat of ['hero', 'composer']) {
+    for (const mode of ['word', 'excel', 'ppt']) {
+      const cases = '<div class="bsw-dock-root" data-bsw-case-templates><div class="bsw-dock" style="height:64px">Cases and reference heading</div></div>'
+      const nativeButton = '<button type="button">Choose template</button>'
+      const picker = mode === 'ppt'
+        ? `<section class="${ppt.modeRoot}" data-placement="fixed"><div class="${ppt.templatePanel}" data-office-ppt-template-panel><div class="${ppt.templateViewport}" data-office-ppt-template-viewport>${nativeButton}</div></div></section>`
+        : `<div class="dso-dock-root"><section class="dso-dock" data-office-dock="${mode}"><div class="dso-viewport">${nativeButton}</div></section></div>`
+      // The installed list renderer places a display:contents wrapper around every contribution.
+      const item = (plugin, markup) => `<div data-plugin="${plugin}" data-slot-item style="display:contents">${markup}</div>`
+      const outlet = `<div data-slot="conversation.${seat}.dock" style="display:contents">${item('dsh-desktop-enterprise', cases)}${item(mode === 'ppt' ? 'dsh-ppt' : 'dsh-desktop-office', picker)}</div>`
+      document.body.innerHTML = `<main class="dshWorkContent"><section data-content-phase="hero"><div data-conversation-scroll><div data-composer-seat><div data-composer-card></div>${seat === 'hero' ? outlet : `<div data-composer-dock>${outlet}</div>`}</div></div></section></main>`
+      const slot = document.querySelector('[data-slot]')
+      const casesRoot = slot.querySelector('.bsw-dock-root')
+      const panel = slot.querySelector('[data-office-dock], [data-office-ppt-template-panel]')
+      const viewport = panel.querySelector('.dso-viewport, [data-office-ppt-template-viewport]')
+      const action = viewport.querySelector('button')
+      const cardBounds = box(document.querySelector('[data-composer-card]'))
+      const panelBounds = box(panel)
+      const bounds = box(action)
+      let clickable = false
+      action.addEventListener('click', () => { clickable = true })
+      document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)?.click()
+      const combined = {
+        outlet: getComputedStyle(slot).display,
+        aligned: Math.abs(panelBounds.x - cardBounds.x) <= 1 && Math.abs(panelBounds.width - cardBounds.width) <= 1,
+        stacked: panelBounds.top >= box(casesRoot).bottom,
+        scroll: getComputedStyle(viewport).overflowY,
+        clickable
+      }
+      casesRoot.closest('[data-slot-item]').remove()
+      const manual = { outlet: getComputedStyle(slot).display, panel: getComputedStyle(panel).position, scroll: getComputedStyle(viewport).overflowY }
+      measurements.push({ seat, mode, combined, manual })
+    }
+  }
+  return measurements
+}
 
 function electronFixture() {
   const { app } = require('electron')
@@ -230,15 +347,41 @@ function electronFixture() {
           }
           const trigger = launcher.querySelector('button[aria-haspopup="menu"]')
           if (!trigger || trigger.disabled) throw new Error('Account launcher is unavailable')
+          const utilitySelector = '[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities]'
+          const wideUtilities = utilitySelector + '[data-wide="true"]'
+          const repairButton = await waitFor(wideUtilities + ' button[data-dsh-repair-entry]')
+          const phoneButton = await waitFor(wideUtilities + ' button[data-dsh-mobile-entry]')
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const triggerRect = trigger.getBoundingClientRect()
+          const repairRect = repairButton.getBoundingClientRect()
+          const phoneRect = phoneButton.getBoundingClientRect()
+          const centerY = rect => rect.top + rect.height / 2
+          const before = (left, right) => left.right <= right.left + 1
+          const wideLauncherAligned = [triggerRect, repairRect, phoneRect].every(rect => rect.width > 0 && rect.height > 0) &&
+            [repairRect, phoneRect].every(rect => Math.abs(centerY(rect) - centerY(triggerRect)) <= 2) &&
+            before(triggerRect, repairRect) && before(repairRect, phoneRect)
+          if (!wideLauncherAligned) {
+            throw new Error('Wide launcher controls must share one row: ' + JSON.stringify({ account: triggerRect, repair: repairRect, phone: phoneRect }))
+          }
           trigger.click()
-          await waitFor('[role="menu"]')
-          const signIn = Array.from(document.querySelectorAll('[role="menu"] button')).find(button => /登录企业账号|^Sign in$/.test(button.innerText.trim()))
+          const menu = await waitFor('.dshAccountMenu[role="menu"]')
+          const buttons = Array.from(menu.querySelectorAll('button'))
+          const accountRepairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim())).length
+          const accountPhoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(button.innerText.trim())).length
+          const launcherRepair = Array.from(document.querySelectorAll('button[data-dsh-repair-entry]'))
+          const launcherPhone = Array.from(document.querySelectorAll('button[data-dsh-mobile-entry]'))
+          if ([...launcherRepair, ...launcherPhone].some(button => menu.contains(button) || !button.closest(utilitySelector))) {
+            throw new Error('Repair and phone must be mounted in the launcher contribution outside the account menu')
+          }
+          const signIn = buttons.find(button => /登录企业账号|^Sign in$/.test(button.innerText.trim()))
           if (!signIn) throw new Error('Enterprise Sign in menu item missing')
           signIn.click()
           await waitFor('[data-shortcut-modal="settings"]')
           await waitFor('.dshEnterprise input[placeholder="https://bisheng.example.com"]')
           return { signedOut: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,
-            desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm: true, workModeMounted: true }
+            desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm: true, workModeMounted: true,
+            accountRepairEntries, accountPhoneEntries, launcherRepairEntries: launcherRepair.length, launcherPhoneEntries: launcherPhone.length,
+            wideLauncherAligned }
         }.toString() + ')()')
         await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         window.webContents.focus()
@@ -254,7 +397,26 @@ function electronFixture() {
             observer.observe(document.documentElement, { childList: true, subtree: true })
           })
         }.toString() + ')()')
-        finish(null, { ...result, securePreferences: true, escapeClosed: true })
+        const repairPageLoaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve))
+        await window.webContents.executeJavaScript('(' + function () {
+          const repair = document.querySelector('[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities] button[data-dsh-repair-entry]')
+          if (!repair || repair.disabled) throw new Error('Repair Agent launcher button is unavailable after closing settings')
+          repair.click()
+        }.toString() + ')()')
+        await repairPageLoaded
+        await window.webContents.executeJavaScript('(' + async function () {
+          const hasRepairDraft = () => Array.from(document.querySelectorAll('#dsh-panel-work [contenteditable="true"]')).some(editor =>
+            /请协助排查使用中的问题|Help diagnose a problem during use/.test(editor.textContent))
+          if (hasRepairDraft()) return
+          await new Promise((resolve, reject) => {
+            const observer = new MutationObserver(() => {
+              if (hasRepairDraft()) { observer.disconnect(); clearTimeout(timer); resolve() }
+            })
+            const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Repair Agent draft did not appear in the work composer')) }, 15_000)
+            observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true })
+          })
+        }.toString() + ')()')
+        finish(null, { ...result, securePreferences: true, escapeClosed: true, repairDraftOpened: true })
       } catch (error) { finish(error) }
     })
   })

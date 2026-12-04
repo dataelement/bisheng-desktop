@@ -42,19 +42,33 @@ export function normalizeEnterpriseServerUrl(value, options = {}) {
   if (url.search || url.hash) {
     throw new Error('The BiSheng platform address must not contain a query or fragment.')
   }
-  if (url.pathname !== '/' && url.pathname !== '') {
-    throw new Error('The BiSheng platform address must be an origin without a path.')
-  }
+  const base = url.origin + url.pathname.replace(/\/+$/u, '')
   if (url.protocol === 'https:') {
-    return url.origin
+    return base
   }
   if (url.protocol === 'http:') {
     if (isLoopbackHost(url.hostname) || options.allowInsecurePrivateHttp === true) {
-      return url.origin
+      return base
     }
     throw new Error('HTTP addresses require explicit confirmation.')
   }
   throw new Error('The BiSheng platform address must use HTTP or HTTPS.')
+}
+
+/** Resolve platform routes below the configured reverse-proxy prefix. */
+export function resolveEnterpriseUrl(path, base) {
+  const root = new URL(base)
+  const prefix = root.pathname.replace(/\/+$/u, '')
+  if (typeof path !== 'string' || path.startsWith('//') || /[\\\s]/u.test(path)) {
+    throw new Error('Enterprise request left the confirmed platform origin or base path.')
+  }
+  const target = new URL(path.replace(/^\//u, ''), root.origin + prefix + '/')
+  if (!['http:', 'https:'].includes(root.protocol) || root.username || root.password || root.search || root.hash ||
+      target.origin !== root.origin || target.username || target.password ||
+      (prefix && target.pathname !== prefix && !target.pathname.startsWith(prefix + '/'))) {
+    throw new Error('Enterprise request left the confirmed platform origin or base path.')
+  }
+  return target
 }
 
 export function parseEnterpriseLoginDeepLink(value, options = {}) {

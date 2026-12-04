@@ -21,7 +21,7 @@ const ALLOWED_PATTERNS = [
   /^scripts\/(?:verify-upstream-boundary|pack-(?:office-web|ppt-web|workbenches-web|web-runtime)|prepare-web-ci-inputs|build-web-runtime|stage-windows-web-runtime|check-web-runtime-import|mock-bisheng-enterprise|web-sidebar-slot|web-runtime-version|web-plugin-manager)\.mjs$/,
   /^scripts\/downstream-public-overrides\.mjs$/,
   /^scripts\/verify\/verify-release-assets\.mjs$/,
-  /^\.github\/scripts\/(?:signed_test_build|bisheng_append_version_index|test_bisheng_append_version_index)\.py$/,
+  /^\.github\/scripts\/(?:feishu_release_notes|signed_test_build|bisheng_append_version_index|test_bisheng_append_version_index)\.py$/,
   /^docs\/downstream-[^/]+\.md$/,
   /^docs\/bisheng-[^/]+\.md$/,
   /^docs\/design\/[^/]+\.html$/,

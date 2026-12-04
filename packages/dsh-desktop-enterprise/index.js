@@ -42,10 +42,12 @@ import {
   unavailableUsage
 } from './contract.js'
 import { createAuditTitleSync } from './audit-title.js'
+import { createUsageTelemetry, createUsageHttpSender } from './usage-telemetry.js'
 import {
   isInsecurePrivateHttpOrigin,
   normalizeEnterpriseServerUrl,
-  parseEnterpriseLoginDeepLink
+  parseEnterpriseLoginDeepLink,
+  resolveEnterpriseUrl
 } from './deep-link.js'
 import { EnterpriseLlmAdapter, pickAttributionHeaders } from './openai.js'
 import { createEnterpriseProxyHandler, PROXY_ROUTE_PREFIXES } from './enterprise-proxy.js'
@@ -361,7 +363,14 @@ export function apply(ctx, config) {
   let workSkills
   let workResources
   let workCapabilities
-  let ingestEnterpriseState = () => undefined
+  let ingestLlmState = () => undefined
+  let usageTelemetry
+  let refreshUsageConnection = () => undefined
+  const ingestEnterpriseState = (state) => {
+    ingestLlmState(state)
+    usageTelemetry?.ingest(state)
+    refreshUsageConnection(state)
+  }
 
   const fetchSessionData = async (base, accessToken) => {
     let models = []
@@ -582,7 +591,7 @@ export function apply(ctx, config) {
       const auth = await ensureValidSessionAuth()
       if (!auth?.tokens?.access_token || !auth?.base) unavailable()
       const makeRequest = async (token) => {
-        const url = new URL(path, auth.base)
+        const url = resolveEnterpriseUrl(path, auth.base)
         return fetch(url, {
           method: body === undefined ? 'GET' : 'POST',
           ...(screenshot ? { signal: screenshot.signal, redirect: 'error', cache: 'no-store' } : {}),
@@ -703,7 +712,7 @@ export function apply(ctx, config) {
     const auth = await ensureValidSessionAuth()
     if (!auth?.tokens?.access_token || !auth?.base) unavailable()
     const path = `/api/v1/dsh/market/workbenches/${input.id}/versions/${input.versionId}/artifact`
-    const res = await fetch(new URL(path, auth.base), {
+    const res = await fetch(resolveEnterpriseUrl(path, auth.base), {
       headers: { authorization: `Bearer ${auth.tokens.access_token}` }
     })
     if (!res.ok) {
@@ -738,7 +747,7 @@ export function apply(ctx, config) {
     const auth = await ensureValidSessionAuth()
     if (!auth?.tokens?.access_token || !auth?.base) unavailable()
     const path = `/api/v1/dsh/market/workbenches/${input.id}/versions/${input.versionId}/artifact`
-    const res = await fetch(new URL(path, auth.base), {
+    const res = await fetch(resolveEnterpriseUrl(path, auth.base), {
       headers: { authorization: `Bearer ${auth.tokens.access_token}` }
     })
     if (!res.ok) {
@@ -1173,10 +1182,85 @@ export function apply(ctx, config) {
     }
     return { epoch: body?.epoch ?? (account.revision || 1) }
   })
+  // This observes accepted Host input and all model providers, independently of LLM selection.
+  const usageSend = broker
+    ? (body, signal) => requestBrokerJson(broker, '/v1/usage/events', body, signal)
+    : createUsageHttpSender({ getState: () => account, getSessionAuth: ensureValidSessionAuth,
+      refreshAfter401: refreshWebSession })
+  usageTelemetry = createUsageTelemetry({ ctx, send: usageSend,
+    runtime: process.env.DSH_WEB_RUNTIME === '1' ? 'web' : 'desktop',
+    note: (reason, details) => console.warn('[enterprise-usage]', JSON.stringify({ reason, ...details })) })
+  let usageStopped = false
+  let usagePollTimer
+  let usagePollController
+  let usageCapabilityConnection = ''
+  let usagePolling = false
+  const pollUsage = async () => {
+    if (usagePolling || usageStopped) return
+    usagePolling = true
+    const controller = new AbortController()
+    usagePollController = controller
+    const timeout = setTimeout(() => controller.abort(), 5000)
+    const connectionKey = account.connectionKey
+    try {
+      if (broker) {
+        const state = await brokerJson('/v1/state', undefined, controller.signal)
+        if (!usageStopped) usageTelemetry.ingest(state)
+      } else if (account.connected && sessionAuth && usageCapabilityConnection !== connectionKey) {
+        const auth = await ensureValidSessionAuth()
+        if (!auth?.base) return
+        const response = await fetch(new URL(API_PATHS.config, auth.base), {
+          headers: { accept: 'application/json' }, signal: controller.signal, redirect: 'error', cache: 'no-store'
+        })
+        if (!response.ok) {
+          await response.body?.cancel()
+          throw new Error('Optional usage capability unavailable.')
+        }
+        const config = parseConfig(await response.json())
+        if (!usageStopped && account.connectionKey === connectionKey && sessionAuth?.base === auth.base) {
+          const supported = config.enabled && config.usage_telemetry?.version === 1
+          account = { ...account, usage_telemetry: supported ? { version: 1 } : undefined,
+            usageTelemetryEpoch: supported ? 1 : undefined }
+          usageCapabilityConnection = connectionKey
+          usageTelemetry.ingest(account)
+        }
+      } else if (!usageStopped) {
+        if (!account.connected) usageCapabilityConnection = ''
+        usageTelemetry.ingest(account)
+      }
+    } catch {
+      // Capability discovery is optional and cannot reject a prompt or replay a model call.
+      if (!broker && !usageStopped && account.connectionKey === connectionKey) {
+        account = { ...account, usage_telemetry: undefined, usageTelemetryEpoch: undefined }
+        usageTelemetry.ingest(account)
+      }
+    } finally {
+      usagePolling = false
+      clearTimeout(timeout)
+      if (usagePollController === controller) usagePollController = undefined
+      if (!usageStopped) {
+        usagePollTimer = setTimeout(() => { void pollUsage() }, 30_000)
+        usagePollTimer.unref?.()
+      }
+    }
+  }
+  refreshUsageConnection = (state) => {
+    if (!broker && state.connected && usageCapabilityConnection !== state.connectionKey && !usagePolling) {
+      clearTimeout(usagePollTimer)
+      void pollUsage()
+    }
+  }
+  ctx.effect(() => () => {
+    usageStopped = true
+    clearTimeout(usagePollTimer)
+    usagePollController?.abort()
+    usageTelemetry.dispose()
+  }, 'dsh-desktop-enterprise: usage telemetry')
+  void pollUsage()
   const llm = ctx.llm
   if (llm) {
     const handle = startEnterpriseLlm(ctx, llm, broker, ensureValidSessionAuth)
-    ingestEnterpriseState = handle.ingest
+    ingestLlmState = handle.ingest
     if (typeof ctx.effect === 'function' && broker) {
       ctx.effect(() => handle.dispose, 'dsh-desktop-enterprise: poll broker state')
     }

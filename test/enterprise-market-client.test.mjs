@@ -12,9 +12,10 @@ const localeSource = await readFile(new URL('../node_modules/@deepseek-ai/dsh-cl
 const disposers = []
 afterEach(async () => { for (const dispose of disposers.splice(0).reverse()) await dispose(); vi.useRealTimers() })
 
-async function client(initial, language = 'zh', workbenches) {
+async function client(initial, language = 'zh', workbenches, stateResponses = []) {
   let account = initial, resolveState
-  const events = new Map(), registrations = new Map()
+  const pluginDisposers = []
+  const events = new Map(), registrations = new Map(), injectedSlots = []
   const dom = new JSDOM('<html lang="zh-CN"><head></head><body></body></html>', { url: 'http://localhost/' })
   const window = dom.window, definitions = new Map()
   const add = window.addEventListener.bind(window), remove = window.removeEventListener.bind(window)
@@ -24,7 +25,7 @@ async function client(initial, language = 'zh', workbenches) {
   disposers.push(() => dom.window.close())
   vm.runInNewContext(localeSource + '\n' + source, {
     window, navigator: window.navigator, Date, AbortController, document: window.document,
-    fetch: async () => ({ ok: true, json: async () => resolveState ? new Promise(resolve => { resolveState(resolve) }) : structuredClone(account) })
+    fetch: async () => stateResponses.length ? stateResponses.shift() : ({ ok: true, json: async () => resolveState ? new Promise(resolve => { resolveState(resolve) }) : structuredClone(account) })
   })
   const plugin = definitions.get('dsh-desktop-enterprise').factory(id => {
     if (id === 'react') return React
@@ -37,10 +38,10 @@ async function client(initial, language = 'zh', workbenches) {
   disposers.push(() => localeContext.fiber.dispose())
   plugin.apply({
     locale,
-    effect: callback => { const dispose = callback(); if (dispose) disposers.push(dispose) },
+    effect: callback => { const dispose = callback(); if (dispose) { disposers.push(dispose); pluginDisposers.push(dispose) } },
     ...(workbenches ? { inject: (names, callback) => { const dispose = callback({ desktopWorkbenches: workbenches }); if (dispose) disposers.push(dispose) } } : {}),
     slots: {
-      inject: (_slot, callback) => callback(),
+      inject: (slot, callback) => { injectedSlots.push(slot); return callback() },
       register: (config, component) => {
         registrations.set(config.id, { config, component })
         return () => registrations.delete(config.id)
@@ -49,25 +50,88 @@ async function client(initial, language = 'zh', workbenches) {
   })
   const sync = () => events.get('dsh-desktop:enterprise-account-changed')()
   await new Promise(resolve => setImmediate(resolve))
-  return { registrations, events, sync, set: value => { account = value }, defer: capture => { resolveState = capture } }
+  const disposePlugin = () => {
+    for (const dispose of pluginDisposers.splice(0).reverse()) {
+      dispose()
+      const index = disposers.indexOf(dispose)
+      if (index >= 0) disposers.splice(index, 1)
+    }
+  }
+  return { registrations, injectedSlots, events, sync, disposePlugin, set: value => { account = value }, defer: capture => { resolveState = capture } }
 }
 
 const account = { connected: true, base: 'https://bisheng.example', tenant: { id: '1', name: '企业一' }, user: { id: '20' }, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() }
 
 describe('enterprise plugins entry', () => {
-  it('adds 来自企业 after login, replaces account context on tenant switch, and removes it on logout', async () => {
+  it('adds the 企业市场 top-level tab after login, replaces account context on tenant switch, and removes it on logout', async () => {
     const app = await client({ connected: false })
     expect(app.registrations.has('enterprise-market')).toBe(false)
     app.set(account); await app.sync()
     const entry = app.registrations.get('enterprise-market')
-    expect(entry.config.name).toBe('settings.plugins.tab')
-    expect(entry.config.label()).toBe('来自企业')
-    expect(entry.component().props.account.tenant.id).toBe('1')
+    expect(entry.config.name).toBe('plugins.tab')
+    expect(app.injectedSlots).toContain('plugins.tab')
+    expect(app.injectedSlots).not.toContain('plugins.item')
+    expect(app.injectedSlots).not.toContain('settings.plugins.tab')
+    expect(entry.config.label()).toBe('企业市场')
+    expect([...app.registrations.values()].some(({ config }) => ['settings.plugins.tab', 'plugins.item'].includes(config.name) && config.id === 'enterprise-market')).toBe(false)
+    expect(entry.component({ view: 'page' }).props.account.tenant.id).toBe('1')
     app.set({ ...account, tenant: { id: '2', name: '企业二' } }); await app.sync()
-    expect(app.registrations.get('enterprise-market').component().props.account.tenant.id).toBe('2')
+    expect(app.registrations.get('enterprise-market').component({ view: 'page' }).props.account.tenant.id).toBe('2')
     app.set({ connected: false }); await app.sync()
     expect(app.registrations.has('enterprise-market')).toBe(false)
     expect(app.registrations.has('enterprise-account')).toBe(true)
+  })
+  it('keeps the entry visible with incomplete account data and remounts across changes', async () => {
+    const app = await client({ connected: true, base: account.base })
+    const first = app.registrations.get('enterprise-market')
+    expect(first).toBeDefined()
+    expect(first.component({ view: 'page' }).props.account.tenant).toBeUndefined()
+    app.set({ ...account, user: undefined }); await app.sync()
+    expect(app.registrations.get('enterprise-market')).not.toBe(first)
+    app.set(account); await app.sync()
+    expect(app.registrations.get('enterprise-market').component({ view: 'page' }).props.account.user.id).toBe('20')
+    app.set({ connected: false }); await app.sync()
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+  })
+  it('does not collide when identity fields contain delimiters', async () => {
+    const app = await client({ ...account, tenant: { id: '1|2' }, user: { id: '3' } })
+    const first = app.registrations.get('enterprise-market')
+    app.set({ ...account, tenant: { id: '1' }, user: { id: '2|3' } }); await app.sync()
+    expect(app.registrations.get('enterprise-market')).not.toBe(first)
+  })
+  it('recovers the entry after a transient account lookup failure without a focus or login event', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const app = await client(account, 'zh', undefined, [{ ok: false, status: 503 }])
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(app.registrations.get('enterprise-market').config.label()).toBe('企业市场')
+  })
+  it('bounds transient account retries', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const responses = Array.from({ length: 5 }, () => ({ ok: false, status: 503 }))
+    const app = await client(account, 'zh', undefined, responses)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(responses).toHaveLength(1)
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+  })
+  it('waits for an account signal after authorization failure without retrying', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const app = await client(account, 'zh', undefined, [{ ok: false, status: 401 }])
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+    await app.sync()
+    expect(app.registrations.has('enterprise-market')).toBe(true)
+  })
+  it('cancels pending account recovery when the plugin is disposed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const app = await client(account, 'zh', undefined, [{ ok: false, status: 503 }])
+    app.disposePlugin()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+  })
+  it('localizes the market tab label in English', async () => {
+    const app = await client(account, 'en')
+    expect(app.registrations.get('enterprise-market').config.label()).toBe('Enterprise Market')
   })
   it('discards an older login response arriving after logout and removes expired sessions', async () => {
     const app = await client(account)
@@ -86,11 +150,6 @@ describe('enterprise plugins entry', () => {
     const entry = app.registrations.get('enterprise-market')
     app.set({ ...account, tenant: { ...account.tenant, name: '更新后的企业' } }); await app.sync()
     expect(app.registrations.get('enterprise-market')).toBe(entry)
-    expect(entry.component().props.account.tenant.name).toBe('更新后的企业')
+    expect(entry.component({ view: 'page' }).props.account.tenant.name).toBe('更新后的企业')
   })
 })
-
- it('uses the product English dictionary for the enterprise tab', async () => {
-   const app = await client(account, 'en')
-   expect(app.registrations.get('enterprise-market').config.label()).toBe('From enterprise')
- })
