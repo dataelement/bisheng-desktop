@@ -173,8 +173,12 @@ export class EnterpriseAuthTransport {
     }
     const cancelReader = () => {
       // Cancellation failures are cleanup-only; never expose backend diagnostics.
-      if (reader) void reader.cancel().then(() => reader?.releaseLock()).catch(() => undefined)
-      else void upstream?.body?.cancel().catch(() => undefined)
+      if (reader) {
+        const currentReader = reader
+        void currentReader.cancel().finally(() => currentReader.releaseLock()).catch(() => undefined)
+      } else {
+        void upstream?.body?.cancel().catch(() => undefined)
+      }
     }
     const onAbort = () => {
       const error = safeError(controller.signal.reason)
