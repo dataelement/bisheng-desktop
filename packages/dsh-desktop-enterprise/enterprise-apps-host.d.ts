@@ -1,5 +1,7 @@
 export { validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-contract.js'
 
+export const ENTERPRISE_APP_REQUEST_MAX_BYTES: number
+
 export interface EnterpriseAppContext {
   base: string
   userId: string

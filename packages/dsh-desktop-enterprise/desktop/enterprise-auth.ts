@@ -1,5 +1,5 @@
 import type { EnterpriseFetch } from './platform-fetch'
-import { assertEnterprisePublicRequestPath, validateEnterpriseAppId } from 'dsh-desktop-enterprise/auth-apps-host'
+import { ENTERPRISE_APP_REQUEST_MAX_BYTES, assertEnterprisePublicRequestPath, validateEnterpriseAppId } from 'dsh-desktop-enterprise/auth-apps-host'
 import { EnterpriseAuthError as PublicAuthError } from 'dsh-desktop-enterprise/auth'
 
 export const AUTH_MAX_REQUEST_BYTES = 1024 * 1024
@@ -93,11 +93,12 @@ export function parseEnterpriseAuthRequest(input: unknown): EnterpriseAuthReques
   let body: Uint8Array | undefined
   if (value.body !== undefined) {
     if (typeof value.body !== 'string' || method === 'GET' || method === 'HEAD') invalid()
-    if (value.body.length > AUTH_MAX_REQUEST_BYTES * 2) throw new EnterpriseAuthError('request_too_large', 413)
+    const limit = application ? ENTERPRISE_APP_REQUEST_MAX_BYTES : AUTH_MAX_REQUEST_BYTES
+    if (value.body.length > limit * 2) throw new EnterpriseAuthError('request_too_large', 413)
     const decoded = Buffer.from(value.body, value.bodyEncoding === 'base64' ? 'base64' : 'utf8')
     if (value.bodyEncoding === 'base64' && decoded.toString('base64') !== value.body) invalid()
     body = decoded
-    if (body.byteLength > AUTH_MAX_REQUEST_BYTES) throw new EnterpriseAuthError('request_too_large', 413)
+    if (body.byteLength > limit) throw new EnterpriseAuthError('request_too_large', 413)
   } else if (value.bodyEncoding !== undefined) invalid()
   return { ...application, path, method, headers, ...(body === undefined ? {} : { body }), sessionVersion }
 }
