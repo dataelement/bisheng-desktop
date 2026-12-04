@@ -24,6 +24,47 @@ it('removes the desktop Chat section row and its reserved height without changin
   expect(getComputedStyle(document.querySelector('article')!).display).not.toBe('none')
 })
 
+it('uses Work composer dimensions in embedded Chat only', () => {
+  const style = document.createElement('style')
+  style.textContent = `
+    .dsh-chat-welcome-hero { gap: 60px }
+    .dsh-composer-editor { padding-inline-start: 12px; max-height: 240px; font-size: 16px }
+    .dsh-composer-toolbar { padding: 2px 8px 6px; min-height: 42px }
+    .dsh-composer-add { width: 28px; height: 28px }
+    .dsh-composer-submit { width: 34px; height: 34px; transform: translateY(-2px) }
+    ${CHAT_LAYOUT_CSS}
+  `
+  document.head.append(style)
+  const composer = `<div class="dsh-chat-composer">
+    <div class="dsh-composer-editor" contenteditable="true"></div>
+    <div class="dsh-composer-toolbar">
+      <button class="dsh-composer-add">Add</button>
+      <button class="dsh-composer-submit dsh-composer-send" disabled>Send</button>
+    </div>
+  </div>`
+  document.body.innerHTML = `<main class="dsh-chat-surface"><div class="dsh-chat-landing">
+    <div class="dsh-chat-welcome-hero">${composer}</div>
+  </div></main><aside>${composer}</aside>`
+  const chat = (selector: string) => getComputedStyle(document.querySelector(`main ${selector}`)!)
+  expect(chat('.dsh-chat-welcome-hero').gap).toBe('60px')
+  expect(chat('.dsh-composer-toolbar').minHeight).toBe('42px')
+  expect(chat('.dsh-composer-submit').transform).toBe('translateY(-2px)')
+
+  document.documentElement.dataset.bishengSurface = 'desktop'
+  expect(chat('.dsh-chat-welcome-hero').gap).toBe('calc(16px + var(--dsh-hero-stack-gap, 8px) * 2 + var(--dsh-hero-controls-height, 32px))')
+  expect(chat('.dsh-composer-toolbar').minHeight).toBe('44px')
+  expect(chat('.dsh-composer-toolbar').padding).toBe('4px 8px 8px')
+  expect(chat('.dsh-composer-editor').paddingInlineStart).toBe('14px')
+  expect(chat('.dsh-composer-editor').maxHeight).toBe('336px')
+  for (const selector of ['.dsh-composer-add', '.dsh-composer-submit']) {
+    expect(chat(selector).width).toBe('32px')
+    expect(chat(selector).height).toBe('32px')
+  }
+  expect(chat('.dsh-composer-submit').transform).toBe('none')
+  expect(document.querySelector<HTMLButtonElement>('main .dsh-composer-submit')!.disabled).toBe(true)
+  expect(getComputedStyle(document.querySelector('aside .dsh-composer-submit')!).width).toBe('34px')
+})
+
 it('aligns the desktop Cascader shell to Work without restyling a different combobox', () => {
   document.documentElement.dataset.bishengSurface = 'desktop'
   const style = document.createElement('style')

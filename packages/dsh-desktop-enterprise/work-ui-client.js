@@ -1089,9 +1089,14 @@ function SharedCollection({ projects, items, mode, query, archivedOnly, searchPe
     }
 
 function observeHostOverlays(report, { passive = false, gateName = '', gateModals = false } = {}) {
-      // HoverCard exposes its content, not the portal element. Measure the entire card,
-      // including its padding, when a cloud history preview crosses into the native view.
-      const selector = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], dialog, [popover], [data-dsh-host-overlay], [data-dsh-workbench-notice], #dsh-desktop-about-root, #dsh-desktop-update-root, :has(> [data-dsh-chat-history-preview])'
+      const selector = [
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], dialog, [popover]',
+        '[data-dsh-host-overlay], [data-dsh-workbench-notice], #dsh-desktop-about-root, #dsh-desktop-update-root',
+        // Compact HoverCard puts its CSS anchor reference on the body-portaled card.
+        // This identifies the whole workspace preview even while it shows copy feedback.
+        '[style*="position-anchor: --dsh-hover-card-"]',
+        ':has(> [data-dsh-chat-history-preview])'
+      ].join(', ')
       const elements = new Set()
       const identities = new WeakMap()
       const pending = new Set()
@@ -1894,16 +1899,13 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
             observedLeading = leading
             if (leading) resize.observe(leading)
           }
-          // The collapsed sidebar's inner rail still has a rect, but the zero-width
-          // grid column clips it. The content panel tracks the actual grid edge.
-          const sidebarRight = document.querySelector('[data-dsh-sidebar-root]')?.getBoundingClientRect().right || 0
-          const contentLeft = macModuleFrame ? rect.x : Math.max(rect.x, sidebarRight)
+          // The panel follows the grid edge while the clipped sidebar holds its old width during collapse.
           const chrome = leading?.getBoundingClientRect()
-          const overlapsLeading = chrome && chrome.bottom > rect.y && chrome.left < rect.right && chrome.right > contentLeft
+          const overlapsLeading = chrome && chrome.bottom > rect.y && chrome.left < rect.right && chrome.right > rect.x
           // Square keeps its tab height while the buttons move. Its banner paints the
           // reserved strip in both states. Other module pages only reserve it on overlap.
           // Chat uses the inline title row and still needs horizontal clearance.
-          const x = overlapsLeading && !macModuleFrame ? chrome.right : contentLeft
+          const x = overlapsLeading && !macModuleFrame ? chrome.right : rect.x
           const reserveTitlebar = macModuleFrame && (squarePage || overlapsLeading)
           const titlebarHeight = reserveTitlebar ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')) || 48 : 0
           const y = reserveTitlebar ? Math.min(rect.bottom, Math.max(rect.y, titlebarHeight, overlapsLeading ? chrome.bottom : 0)) : rect.y
@@ -1956,8 +1958,6 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (!observedComposer?.isConnected && workLandingComposer(workPanel.current) !== observedComposer) present()
         }) : null
         composerMount?.observe(workPanel.current, { childList: true, subtree: true })
-        const sidebar = document.querySelector('[data-dsh-sidebar-root]')
-        if (sidebar) resize.observe(sidebar)
         // The leading seat mounts/unmounts as a direct frame child on collapse.
         // Observe only that boundary, not streaming conversation descendants.
         const chromeLayout = new MutationObserver(present)

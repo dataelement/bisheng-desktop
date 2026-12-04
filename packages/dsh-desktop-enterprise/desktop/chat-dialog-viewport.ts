@@ -6,7 +6,6 @@ interface ContentBounds {
   windowWidth: number
   windowHeight: number
   background: string
-  followNativeView?: boolean
   landingComposerWidth?: number
   landingComposerCenter?: number
 }
@@ -37,29 +36,29 @@ export function chatDialogViewportScript(bounds: ContentBounds | undefined): str
       max-width: min(100%, var(--dsh-welcome-max-width));
     }
     ${bounds.landingComposerCenter === undefined ? '' : `
-    /* Keep the shared center even when the native view leaves room for the resize handle. */
-    html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing {
-      overflow-x: hidden;
-    }
-    html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing > .dsh-chat-welcome-grid {
-      /* A narrow view may clip the layout's outer insets, while the card still fits. */
-      width: max(100%, var(--dsh-welcome-max-width));
-      position: relative;
-      left: calc(${bounds.landingComposerCenter}px - max(50%, var(--dsh-welcome-max-width) / 2));
+    /* The last measured Work center can outlive a narrower native view. */
+    @media (min-width: ${bounds.landingComposerCenter + bounds.landingComposerWidth / 2}px) {
+      html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing {
+        overflow-x: hidden;
+      }
+      html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing > .dsh-chat-welcome-grid {
+        /* The outer insets may extend past the seat while the card still fits. */
+        width: max(100%, var(--dsh-welcome-max-width));
+        position: relative;
+        left: calc(${bounds.landingComposerCenter}px - max(50%, var(--dsh-welcome-max-width) / 2));
+      }
     }
     `}
     `}
     /* A portal must not paint once in the content region before native expansion. */
     @media (max-width: ${bounds.windowWidth - 0.5}px), (max-height: ${bounds.windowHeight - 0.5}px) {
-      ${bounds.followNativeView ? `
-      /* During a sidebar resize, Chromium knows the new viewport before the
-         asynchronous bounds script arrives. Only pin the seat in window dialogs. */
+      /* The content view resizes before the next presentation script arrives.
+         Use its live viewport whenever it occupies the seat. */
       html[data-dsh-chat-viewport] {
         --dsh-chat-viewport-width: calc(100vw);
         --dsh-chat-viewport-height: calc(100dvh);
       }
       html[data-dsh-chat-viewport] #root { inset: 0; width: 100vw; height: 100dvh; }
-      ` : ''}
       html[data-dsh-chat-viewport][data-dsh-modal-open] body > :not(#root, script, style, link) {
         opacity: 0 !important;
         animation-play-state: paused !important;

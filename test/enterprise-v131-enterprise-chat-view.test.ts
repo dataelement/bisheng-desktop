@@ -157,6 +157,26 @@ describe('enterprise Chat host boundary', () => {
     } finally { f.host.dispose() }
   })
 
+  it('keeps the visible view inside a shrinking native window before the host updates its panel', async () => {
+    const f = fixture()
+    try {
+      const region = { x: 264, y: 56, width: 836, height: 744 }
+      f.host.present(f.owner, { ...presentation, bounds: region })
+      await flush()
+      const view = fake.views[0]
+      expect(view.getBounds()).toEqual(region)
+
+      f.owner.getContentSize = () => [849, 600]
+      f.owner.emit('resize')
+      expect(view.getBounds()).toEqual({ x: 264, y: 56, width: 585, height: 544 })
+
+      const collapsed = { x: 0, y: 56, width: 849, height: 544 }
+      f.host.present(f.owner, { ...presentation, bounds: collapsed })
+      expect(view.getBounds()).toEqual(collapsed)
+    } finally { f.host.dispose() }
+    expect(f.owner.listenerCount('resize')).toBe(0)
+  })
+
   it('delivers the viewport to a new module document even when its native bounds are unchanged', async () => {
     const f = fixture()
     const url = 'https://enterprise.example/workspace/knowledge?embed=dsh'
@@ -1023,6 +1043,7 @@ it('aligns the hidden landing to the Work card before sampling it at a fractiona
     const measurement = f.host.landingGeometry(f.owner)
     await flush()
     expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('--dsh-welcome-max-width: 612.25px'))
+    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('@media (min-width: 600.25px)'))
     expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('left: calc(310.125px - max('))
     expect(view.setBounds).toHaveBeenLastCalledWith({ x: 305, y: 70, width: 775, height: 625 })
     expect(wc.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled()
