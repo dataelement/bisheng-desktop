@@ -1,6 +1,6 @@
 import { EnterpriseAuthError } from './enterprise-auth-client.js'
 import { resolveEnterpriseUrl } from './deep-link.js'
-import { createEnterpriseAppTokenCache, resolveEnterpriseAppAccess, validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-host.js'
+import { ENTERPRISE_APP_REQUEST_MAX_BYTES, createEnterpriseAppTokenCache, resolveEnterpriseAppAccess, validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-host.js'
 
 const MAX_REQUEST = 1024 * 1024
 const MAX_RESPONSE = 32 * 1024 * 1024
@@ -10,7 +10,7 @@ function failure(code, status = 403) {
   return new EnterpriseAuthError(code, `Enterprise authorization failed (${code}).`, status)
 }
 
-function validateRequest(path, init) {
+function validateRequest(path, init, bodyLimit) {
   if (typeof path !== 'string' || path.length > 8192 || !path.startsWith('/') || path.startsWith('//') || /[\\#\s\x00-\x1f\x7f]/u.test(path) || /%5c|%0[ad]/iu.test(path)) throw failure('invalid_request', 400)
   const origin = 'https://enterprise.invalid'
   const url = new URL(path, origin)
@@ -33,7 +33,7 @@ function validateRequest(path, init) {
     else if (body instanceof ArrayBuffer) body = Buffer.from(body)
     else if (ArrayBuffer.isView(body)) body = Buffer.from(body.buffer, body.byteOffset, body.byteLength)
     else throw failure('invalid_request', 400)
-    if (body.byteLength > MAX_REQUEST) throw failure('request_too_large', 413)
+    if (body.byteLength > bodyLimit) throw failure('request_too_large', 413)
   }
   return { path: url.pathname + url.search, method, headers, body }
 }
@@ -83,7 +83,7 @@ export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSes
           if (init.appBaseUrl !== undefined || init.appScopes !== undefined) throw failure('invalid_request', 400)
           assertEnterprisePublicRequestPath(path)
         }
-        const parsed = validateRequest(path, init)
+        const parsed = validateRequest(path, init, appId === undefined ? MAX_REQUEST : ENTERPRISE_APP_REQUEST_MAX_BYTES)
         assertSession(grant, init.sessionVersion)
         if (requests.size >= 8 || grant.controllers.size >= 4) throw failure('too_many_requests', 429)
         const controller = new AbortController()

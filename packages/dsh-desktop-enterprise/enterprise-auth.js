@@ -135,6 +135,8 @@ export function createEnterpriseAuthTransport(origin, capability) {
     try { headers = Object.fromEntries(new Headers(init.headers)) }
     catch { throw new EnterpriseAuthError('invalid_request', 'Invalid enterprise request headers.', 400) }
     let body = init.body, bodyEncoding
+    // Bound the wire size even when JSON would escape every byte of application text.
+    if (appId !== undefined && typeof body === 'string') body = Buffer.from(body)
     if (body != null && typeof body !== 'string') {
       if (body instanceof ArrayBuffer) body = new Uint8Array(body)
       if (!ArrayBuffer.isView(body)) throw new EnterpriseAuthError('invalid_request', 'Unsupported request body.', 400)

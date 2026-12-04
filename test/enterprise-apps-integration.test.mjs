@@ -103,6 +103,21 @@ for (const mode of ['desktop', 'web']) describe(mode + ' enterprise application 
     expect(JSON.stringify(client.getState())).not.toContain('secret')
   })
 
+  it.each([
+    ['escaped text', size => '\0'.repeat(size)],
+    ['binary', size => new Uint8Array(size).fill(255)]
+  ])('enforces the 3 MiB application body limit for %s', async (_, makeBody) => {
+    const { client, calls } = await fixture(mode)
+    const app = client.app('xpie', { baseUrl: appBase })
+    const limit = 3 * 1024 * 1024
+    const post = body => app.request('/v1/upload', { method: 'POST', body })
+    await expect(post(makeBody(limit + 1))).rejects.toMatchObject({ errorCode: 'request_too_large', status: 413 })
+    expect(calls).toHaveLength(0)
+    const body = makeBody(limit)
+    expect(await (await post(body)).text()).toBe('business result')
+    expect(Buffer.from(calls.find(call => call.kind === 'business').init.body).equals(Buffer.from(body))).toBe(true)
+  })
+
   it('reuses one exchange across sequential business requests and keeps permission checks online', async () => {
     const f = await fixture(mode)
     const app = f.client.app('xpie', { baseUrl: appBase })
