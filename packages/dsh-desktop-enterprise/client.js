@@ -810,7 +810,7 @@ window.__ModuleLoader__.load({
           stage = 'entry-registration'
           disposeTab?.(); disposeTab = undefined; identity = next
           if (next) disposeTab = ctx.slots.inject('plugins.tab', () => ctx.slots.register({
-            name: 'plugins.tab', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
+            name: 'plugins.tab', id: 'enterprise-market', order: -20, label: () => marketLabels().tab
           }, () => h(EnterpriseMarketTab, { key: next, account: currentAccount })))
           retries = 0
         } catch {
