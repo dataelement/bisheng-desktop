@@ -2168,7 +2168,7 @@ function installDesktopModes(ctx) {
         const style = document.createElement('style')
         style.dataset.plugin = 'bisheng-work-ui'
         style.textContent = `
-          /* rc.5 sidebar uses a grid: navigation occupies the same seat as the native panel list. */
+          /* Match the native sidebar panel list's grid seat. */
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
           .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%;box-sizing:border-box}

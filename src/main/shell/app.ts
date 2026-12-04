@@ -4,10 +4,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { DesktopStorageManager } from '../profile/desktop-storage'
-import { prepareGenerationsForLaunch } from '../profile/generation-launch'
+import { prepareDesktopProfileForHost } from './profile-startup'
+import { ShellProfileMaintenance } from './profile-maintenance'
 import { FATAL_REPORT_NAME, recordFatalFailure, redactFatalText } from '../recovery/fatal-entry'
+import { restoreLegacyModelLists } from '../profile/legacy-model-list'
 import { migrateWebProfile } from '../profile/profile-rename'
 import { desktopDiagnostics, initializeDesktopService } from '../desktop-service'
 import { emptyGpuExitContext, type GpuExitContext } from '../gpu-fallback'
@@ -35,6 +37,7 @@ import { workspaceDirectoryPrompt } from './directory-picker'
 import { clearNativeLocaleAttempt, confirmNativeLocaleRestart, NativeDirectoryPicker, nativeLocaleRelaunchArguments, shouldCalibrateNativeLocale } from './native-locale'
 import { nativeLocaleMessages } from './native-locale-messages'
 import { savedDesktopLocaleValue } from './desktop-locale-preference'
+import { inheritMissingDesktopTheme, savedDesktopThemePreference } from './desktop-theme-preference'
 import { desktopLocale as matchDesktopLocale, desktopLanguageState, effectiveNativeLocale, legacyLocale } from '../../shared/desktop-locale'
 import { updateText } from '../../shared/desktop-update-messages'
 import { desktopDailyText } from '../../shared/desktop-daily-messages'
@@ -56,6 +59,7 @@ import { ENTERPRISE_URL, aboutUsesPage, buildDarwinDesktopMenu, buildWindowsAppl
 import { installDesktopShortcuts, type DesktopShortcutController } from './keyboard'
 import { installDesktopFileDrag } from './file-drag'
 import { runQuitSteps } from './quit-steps'
+import { DesktopQuitConfirmation } from './quit-confirmation'
 import { SidebarBrowserGuests } from '../sidebar-browser'
 import { SIDEBAR_BROWSER_IPC } from '../../shared/sidebar-browser'
 import { officeLaunchPaths, resolvePrimaryRuntime } from './office-launch'
@@ -94,7 +98,7 @@ import { runSafeModeManager } from './safe-mode-manager'
 import { DESKTOP_IPC, PLATFORM_IPC, SCHEME, assertDesktopSender } from './window/ipc'
 import { DesktopPlatformView, platformBounds } from './window/platform-view'
 import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowStateManager } from './window/window-state'
-import { authenticateWebHost, dispatchAppDocument, removeLegacyHostCookies } from './window/web-document'
+import { dispatchAppDocument, removeLegacyHostCookies } from './window/web-document'
 import { desktopFileUrl } from '../desktop-navigation'
 import {
   applyPersistedGpuFallback,
@@ -167,6 +171,8 @@ let readGpuExitContext: () => GpuExitContext = () => emptyGpuExitContext()
 let reportStartupFailure: (error: unknown) => void = () => {}
 
 let quitting = false
+let skipQuitConfirmation = false
+let sessionEnding = false
 let pageRecovery: PageRecovery | undefined
 let windowState: WindowStateManager | undefined
 let windowsTray: Tray | undefined
@@ -287,11 +293,13 @@ function officeEnvironment(primaryRuntime: string): Record<string, string> {
 }
 
 function restartInSafeMode(): void {
+  skipQuitConfirmation = true
   app.relaunch({ args: relaunchArguments(clearNativeLocaleAttempt(process.argv)) })
   app.quit()
 }
 
 function exitSafeMode(): void {
+  skipQuitConfirmation = true
   delete process.env.DSH_DESKTOP_SAFE_MODE
   app.relaunch({ args: normalRelaunchArguments(clearNativeLocaleAttempt(process.argv)) })
   app.quit()
@@ -599,6 +607,16 @@ async function main(): Promise<void> {
   registerUpdateHandlers({ locale: () => menuLocale })
   let shortcuts: DesktopShortcutController | undefined
   const dshHome = harnessHome()
+  const applySavedDesktopTheme = async (): Promise<void> => {
+    try {
+      const preference = await savedDesktopThemePreference(dshHome, safeMode ? SAFE_MODE_PROFILE : 'desktop')
+      if (preference !== undefined) nativeTheme.themeSource = preference
+    } catch (error) {
+      // Appearance is optional; the page can still publish its own choice later.
+      console.warn('[desktop-theme] unable to read the saved appearance; continuing', error)
+    }
+  }
+  await applySavedDesktopTheme()
   menuLocale = await savedDesktopMenuLocale(dshHome, safeMode, reportedLocale)
   const refreshApplicationMenu = (): void => {
     if (usesDesktopCaption(process.platform)) {
@@ -670,6 +688,7 @@ async function main(): Promise<void> {
     showMessageBox: options => window.isDestroyed() ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options),
     flushDiagnostics: async () => { await activeOperationJournal?.drain(500) },
     relaunch: () => {
+      skipQuitConfirmation = true
       crashUpload.markCleanExit()
       app.relaunch({ args: clearNativeLocaleAttempt(process.argv).slice(1) })
     },
@@ -682,7 +701,10 @@ async function main(): Promise<void> {
   })
   readGpuExitContext = () => stability.processRecovery.exitContext
   stability.attachProcessWatch(app)
+  if (process.platform !== 'win32') powerMonitor.on('shutdown', () => { sessionEnding = true })
+  window.on('query-session-end', () => { sessionEnding = true })
   window.on('session-end', () => {
+    sessionEnding = true
     crashUpload.markCleanExit()
     windowState?.flushSync()
   })
@@ -755,6 +777,19 @@ async function main(): Promise<void> {
     if (imported !== 'not-offered') await showSplash(window, splashPage)
   }
   await migrateWebProfile(dshHome)
+  if (!safeMode) {
+    try {
+      await restoreLegacyModelLists(dshHome, (line) => console.warn(line))
+    } catch {
+      console.warn('[model-list] unable to restore saved models; continuing')
+    }
+    try {
+      await inheritMissingDesktopTheme(dshHome)
+    } catch (error) {
+      console.warn('[desktop-theme] unable to keep the saved appearance; continuing', error)
+    }
+  }
+  await applySavedDesktopTheme()
   const productPatch = await writeDesktopProductPatch(dshHome, safeMode ? 'safe' : 'desktop', readDesktopPackageMetadata(), {
     skipBlockingHmr: skipBlockingWindowsDevHmr(app.isPackaged, process.platform)
   })
@@ -763,7 +798,6 @@ async function main(): Promise<void> {
   const desktopStorage = new DesktopStorageManager(projectDir, {
     onError: (error, context) => { console.error(`[desktop-storage] ${context}:`, error) }
   })
-  if (!safeMode) await prepareGenerationsForLaunch(dshHome, line => { console.error(line) }, 'desktop')
   flushOnClose = () => { desktopStorage.flushSync() }
   const runtimeDir = app.getAppPath()
   const hostEntry = fileURLToPath(new URL('./host.js', import.meta.url))
@@ -874,14 +908,15 @@ async function main(): Promise<void> {
           cancel()
         }
         if (!owner.isDestroyed()) owner.on('closed', onClose)
-        app.on('before-quit', onQuit)
+        app.on('will-quit', onQuit)
         return () => {
           if (recoveryReceiver === receiver) recoveryReceiver = undefined
           if (!owner.isDestroyed()) owner.removeListener('closed', onClose)
-          app.removeListener('before-quit', onQuit)
+          app.removeListener('will-quit', onQuit)
         }
       },
       relaunch: () => {
+        skipQuitConfirmation = true
         app.relaunch({ args: normalRelaunchArguments(clearNativeLocaleAttempt(process.argv)) })
         app.quit()
       },
@@ -994,7 +1029,7 @@ async function main(): Promise<void> {
         const generation = bootSession.capture()
         const ready = await host.start()
         if (ready.injections === undefined) throw new Error('Desktop Host did not provide boot injections')
-        const cookie = await authenticateWebHost(ready.url)
+        const cookie = await host.readyCookie()
         void removeLegacyHostCookies(session.defaultSession.cookies, ready.url)
           .catch((error: unknown) => { console.error('desktop: legacy Host cookie cleanup failed', error) })
         bootSession.publish(generation, { url: ready.url, injections: ready.injections, cookie })
@@ -1023,6 +1058,10 @@ async function main(): Promise<void> {
   async function prepareDesktopHost(): Promise<void> {
     const result = await loginShell
     hostEnvironment = result.environment
+    await prepareDesktopProfileForHost({
+      dshHome, runtimeDir, safeMode,
+      note: line => { console.error(line); harnessLog.note(line) }
+    })
     if (!safeMode) {
       await startDesktopProduct({ userDataPath: app.getPath('userData'), dshHome, safeMode, version: app.getVersion() })
       if (!productWindowAttached) {
@@ -1115,6 +1154,7 @@ async function main(): Promise<void> {
           })
         },
         restart: () => {
+          skipQuitConfirmation = true
           app.relaunch({ args: nativeLocaleRelaunchArguments(process.argv, locale) })
           app.quit()
         }
@@ -1287,17 +1327,9 @@ async function main(): Promise<void> {
       blocked: () => stability.blocksNavigation(),
       showWaiting: showHarnessRestartWaiting,
       stop: () => backend.stop(),
-      // Issue #912: the "restart Harness" entry point must apply the pending
-      // generation changes its banner announces. The projection runs while the
-      // host is stopped (generation removals are unsafe under a running host) and
-      // is skipped in safe mode, matching the launch-time projection.
-      prepareStart: () => {
-        if (safeMode) return Promise.resolve()
-        return prepareGenerationsForLaunch(dshHome, line => {
-          console.error(line)
-          harnessLog.note(line)
-        }, 'desktop')
-      },
+      // Core repair and projection share the backend start preparation.
+      // Repair failures must reject startup instead of continuing through this hook.
+      prepareStart: () => Promise.resolve(),
       reportPrepareStartFailure: error => {
         console.error('[harness-restart] prepareStart failed', error)
         const detail = error instanceof Error ? error.message : String(error)
@@ -1377,9 +1409,10 @@ async function main(): Promise<void> {
     if (source !== undefined && themeSource === undefined) {
       throw new Error('The DSH Desktop native theme source must be light, dark or system.')
     }
-    // macOS sidebar material follows the published source. A resolved boolean
-    // would freeze "system". Windows and Linux keep the opaque caption path.
-    if (process.platform === 'darwin' && themeSource !== undefined) nativeTheme.themeSource = themeSource
+    // themeSource drives prefers-color-scheme on every platform. A resolved
+    // boolean would freeze "system". macOS also restyles the sidebar material;
+    // Windows and Linux keep the opaque caption path.
+    if (themeSource !== undefined) nativeTheme.themeSource = themeSource
     if (process.platform === 'darwin') applyMacosWindowBackdrop(owner, isDark)
     if (usesDesktopCaption(process.platform)) {
       owner.setTitleBarOverlay(windowsTitleBarOverlay(isDark))
@@ -1490,27 +1523,47 @@ async function main(): Promise<void> {
   })
   focusExistingInstance = showMainWindow
   app.on('activate', () => { showMainWindow() })
+  const createQuitConfirmation = (): DesktopQuitConfirmation => new DesktopQuitConfirmation({
+    locale: () => menuLocale,
+    inspect: () => {
+      if (desktopHost === undefined && backend.state.phase !== 'starting') return undefined
+      if (backend.state.phase !== 'ready' || desktopHost === undefined) {
+        return Promise.reject(new Error('Desktop Host task status is unavailable'))
+      }
+      return desktopHost.inspectQuit()
+    },
+    show: options => window.isDestroyed() ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options),
+    focus: showMainWindow
+  })
+  let quitConfirmation = createQuitConfirmation()
+  let quitCleanupComplete = false
+  let installingUpdate = false
   let hostReady = false
   if (app.isPackaged) {
     startUpdateManager({
       canCheckAutomatically: () => hostReady && !quitting && !safeMode,
       prepareToInstall: async () => {
         crashUpload.markCleanExit()
+        quitConfirmation.dispose()
         quitting = true
         await backend.stop()
         const bundle = appBundlePathFromExecutable(process.execPath)
-        if (bundle === undefined) return
-        const result = await quarantineAppBundleLaunchAgents({
-          dshHome,
-          appBundlePath: bundle,
-          log: message => { console.info(message) }
-        })
-        if (result.failures.length > 0) {
-          throw new Error('Unable to stop background services before replacing DSH Desktop.')
+        if (bundle !== undefined) {
+          const result = await quarantineAppBundleLaunchAgents({
+            dshHome,
+            appBundlePath: bundle,
+            log: message => { console.info(message) }
+          })
+          if (result.failures.length > 0) {
+            throw new Error('Unable to stop background services before replacing DSH Desktop.')
+          }
         }
+        installingUpdate = true
       },
       installFailed: async () => {
+        installingUpdate = false
         quitting = false
+        quitConfirmation = createQuitConfirmation()
         await dialog.showMessageBox({
           type: 'error',
           message: desktopDailyText(menuLocale, 'appInstallFailed'),
@@ -1519,10 +1572,11 @@ async function main(): Promise<void> {
       }
     })
   }
-  app.on('before-quit', event => {
+  const finishQuit = (): void => {
     if (quitting) return
-    event.preventDefault()
     quitting = true
+    quitConfirmation.dispose()
+    crashUpload.markCleanExit()
     if (windowsTray !== undefined && !windowsTray.isDestroyed()) windowsTray.destroy()
     windowsTray = undefined
     stability.dispose()
@@ -1537,7 +1591,21 @@ async function main(): Promise<void> {
       () => mobileBridge?.stop(),
       () => backend.close(),
       () => disposeDesktopProduct()
-    ]).finally(() => { app.quit() })
+    ]).finally(() => {
+      quitCleanupComplete = true
+      app.quit()
+    })
+  }
+  app.on('before-quit', event => {
+    if (quitting) {
+      if (!quitCleanupComplete && !installingUpdate) event.preventDefault()
+      return
+    }
+    event.preventDefault()
+    if (skipQuitConfirmation || sessionEnding) { finishQuit(); return }
+    void quitConfirmation.confirm().then(approved => {
+      if (approved) finishQuit()
+    }).catch((error: unknown) => { console.error('desktop quit: confirmation failed', error) })
   })
   // The controller already queued this failure. Do not enqueue or report it again.
   if (!await continueAfterHostStartup(startup)) return
@@ -1677,6 +1745,21 @@ async function main(): Promise<void> {
     }
   }
   if (safeMode) {
+    const profileMaintenance = new ShellProfileMaintenance({
+      dshHome, runtimeDir,
+      activeProfiles: () => [SAFE_MODE_PROFILE],
+      note: line => { console.info(line); harnessLog.note(line) },
+      packageRuntime: () => {
+        const pnpm = pnpmEntryPath(runtimeDir, existsSync)
+        if (pnpm === undefined) throw new Error('Bundled pnpm is unavailable for Profile maintenance')
+        return {
+          dshHome, nodeExecutablePath: electronNodeExecutable(process.execPath),
+          pnpmEntryPath: pnpm, pnpmRunnerPath: pluginPnpmRunnerPath(runtimeDir),
+          hideConsoleBootstrapPath: packagedPagePath('windows-hide-console-import.mjs'),
+          environment: hostEnvironment
+        }
+      }
+    })
     void runSafeModeManager({
       dshHome,
       profile: DESKTOP_PROFILE,
@@ -1692,6 +1775,37 @@ async function main(): Promise<void> {
       exitSafeMode,
       loadBackups: async () => (await snapshotPluginRemovalLedger(dshHome)).backups,
       loadHealthReports: () => loadDesktopHealthReports(),
+      loadProfiles: async () => {
+        const zh = legacyLocale(menuLocale) === 'zh'
+        const labels = {
+          ready: zh ? '就绪' : 'Ready', 'needs-repair': zh ? '需要维修' : 'Needs repair',
+          busy: zh ? '使用中' : 'In use', skipped: zh ? '已跳过' : 'Skipped',
+          invalid: zh ? '配置无效' : 'Invalid', error: zh ? '检查失败' : 'Inspection failed'
+        }
+        return (await profileMaintenance.inspect()).map(report => ({
+          name: report.name, status: labels[report.status],
+          repairable: report.kind === 'normal' && report.status !== 'busy' && report.status !== 'error',
+          detail: [report.detail,
+            ...report.conflicts.map(issue => issue.packageName + ': ' + issue.installedVersion + ' → ' + issue.bundledVersion + ' (' + issue.reason + ')'),
+            ...(report.missingDependencies.length ? [(zh ? '缺少依赖：' : 'Missing dependencies: ') + report.missingDependencies.join(', ')] : [])
+          ].filter(Boolean).join('\n')
+        }))
+      },
+      repairProfiles: async selection => {
+        const zh = legacyLocale(menuLocale) === 'zh'
+        const names = selection === 'all' ? (zh ? '全部普通 Profile' : 'all normal Profiles') : selection.join(', ')
+        if (!await confirmMaintenance(
+          zh ? '对 ' + names + ' 执行增量依赖修复？现有依赖树和锁文件将保留供 pnpm 更新，可能下载缺失依赖并运行安装脚本。使用中的 Profile 会跳过。'
+            : 'Incrementally repair ' + names + '? The existing tree and lockfile are retained for pnpm updates. Missing dependencies may download and installation scripts may run. Profiles in use are skipped.',
+          zh ? '修复依赖' : 'Repair dependencies'
+        )) return { ok: true, notice: zh ? '已取消，依赖未修改。' : 'Cancelled; dependencies were not changed.' }
+        const results = await profileMaintenance.repair(selection)
+        return {
+          ok: results.every(result => result.status === 'repaired'),
+          notice: results.length ? results.map(result => result.name + ': ' + (result.status === 'repaired' ? (zh ? '依赖复检完成；运行时需退出安全模式后验证' : 'Dependencies checked; runtime validation requires leaving Safe Mode') : (result.detail ?? result.status))).join('\n')
+            : (zh ? '没有可维修的普通 Profile。' : 'No normal Profiles are available for repair.')
+        }
+      },
       upgradePlugins: plugins => upgradeDesktopPlugins(plugins),
       openRecoveryDirectory: () => revealPath(dshHome, app.getLocale().toLowerCase().startsWith('zh')
         ? '已打开 Profile 恢复材料目录。'

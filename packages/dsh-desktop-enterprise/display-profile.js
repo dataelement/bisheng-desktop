@@ -13,7 +13,7 @@ export function parseDisplayProfile(body, base, userId, tenantId) {
       if (user.avatar === null || user.avatar === '') avatar = null
       else {
         if (typeof user.avatar !== 'string' || user.avatar.length > 16_384) throw new Error('Invalid enterprise avatar.')
-        const url = new URL(user.avatar, base)
+        const url = new URL(user.avatar, base.replace(/\/+$/u, '') + '/')
         // Normal uploads use the platform's MinIO reverse proxy; never expose arbitrary remote sources.
         if (url.origin !== new URL(base).origin || url.username || url.password || url.hash || !['https:', 'http:'].includes(url.protocol)) {
           throw new Error('Invalid enterprise avatar origin.')

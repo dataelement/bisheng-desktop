@@ -110,10 +110,10 @@ it('allows the account settings bridge to open the Plugins section', async () =>
 
 it.each([false, true])('renders native and third-party panel icons in More (legacy Plugins panel: %s)', async hasPluginPanel => {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
-  const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js', 'utf8')
-  const context = vm.createContext({ ...React, ...jsxRuntime, createPortal, window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
+  const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js', 'utf8')
+  const context = vm.createContext({ react: React, react_jsx_runtime: jsxRuntime, react_dom: { createPortal },
+    window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
     clsx: (...args) => args.filter(Boolean).join(' ') })
-  for (const match of primitives.matchAll(/import (css[\w$]*) from/g)) context[match[1]] = new Proxy({}, { get: (_, key) => String(key) })
   const primitiveNames = ['Menu', 'Tooltip', 'IconPluginPinwheelOutlineRegular', 'IconClockOutlineRegular', 'IconSparkleRegular']
   vm.runInContext(shippedFixture(primitives).declarations(...primitiveNames), context)
   const panels = [
@@ -136,7 +136,7 @@ it.each([false, true])('renders native and third-party panel icons in More (lega
   expect(selectPanel).toHaveBeenCalledExactlyOnceWith('publisher-studio')
 })
 
-it('places the legacy More launcher in the rc.5 navigation grid seat rather than the gutter', async () => {
+it('places the More launcher in the shipped navigation grid seat rather than the gutter', async () => {
   const sidebar = await readFile('node_modules/@deepseek-ai/dsh-client-ui-sidebar/lib/client.js', 'utf8')
   const panelListClass = sidebar.match(/"panelList":`([^`]+)`/)[1]
   const nativeRule = sidebar.match(new RegExp('\\.' + panelListClass + '\\{([^}]+)\\}'))[1]

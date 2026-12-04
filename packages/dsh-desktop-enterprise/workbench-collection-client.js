@@ -265,12 +265,15 @@ export function mountCollections(React, ctx, service) {
   return () => { disposed = true; counts.dispose(); stopCountIdentity?.(); window.removeEventListener(COUNTS_CHANGED, refreshCounts); window.removeEventListener('dsh-desktop:enterprise-account-changed', resetCounts); favoriteTimes.dispose(); policyRequest?.abort(); window.removeEventListener('dsh-desktop:enterprise-account-changed', refreshPolicy); for (const dispose of disposers.reverse()) dispose(); style.remove(); if (typeof disposeLocale === 'function') disposeLocale() }
 }
 
-/** Match V1.3.1: two sources, optional public market, one combined favorites tab, installed. */
+/** 云端工作台目录暂时下线。改回 true 即恢复「云端工作台」tab。收藏与已安装仍保留已加载的云端入口。 */
+const cloudCatalogVisible = false
+
+/** Match V1.3.1: two sources, optional public market, one combined favorites tab, installed. The cloud catalog tab is gated by cloudCatalogVisible. */
 export function registerCollectionTabs(service, t, render, publicMarket = true, labels = {}) {
   const disposers = []
   try {
     disposers.push(service.registerMarketCollection({ id: 'enterprise', label: t('enterprise'), order: -20, controls: false, search: true, render: ({ search } = {}) => render({ search: service.collectionSearch ? search : undefined }) }))
-    disposers.push(service.registerMarketCollection({ id: 'cloud', label: t('cloud'), order: -10, controls: false, search: true, render: ({ search } = {}) => render({ kind: 'cloud', search: service.collectionSearch ? search : undefined }) }))
+    if (cloudCatalogVisible) disposers.push(service.registerMarketCollection({ id: 'cloud', label: t('cloud'), order: -10, controls: false, search: true, render: ({ search } = {}) => render({ kind: 'cloud', search: service.collectionSearch ? search : undefined }) }))
     if (typeof service.getMarketTabs === 'function') {
       disposers.push(service.registerMarketCollection({ id: 'market', replace: true, label: t('market'), order: 0, visible: publicMarket }))
       disposers.push(service.registerMarketCollection({ id: 'favorites', replace: true, label: t('allFavorites'), renderLabel: labels.favorites, order: 10, controls: false, search: true, render: ({ search } = {}) => render({ kind: 'all', favoritesOnly: true, publicMarket, search: service.collectionSearch ? search : undefined }) }))

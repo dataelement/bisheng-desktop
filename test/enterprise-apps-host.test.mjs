@@ -56,7 +56,7 @@ it('exchanges only at the OAuth token endpoint and returns an app token with the
   })
   expect(options.assertCurrent.mock.calls.length).toBeGreaterThan(3)
 })
-it('has no cache and never dispatches application business requests itself', async () => {
+it('does not retain credentials without an explicit host cache and never dispatches business requests', async () => {
   const options = fixture()
   await resolveEnterpriseAppAccess(options)
   await resolveEnterpriseAppAccess(options)

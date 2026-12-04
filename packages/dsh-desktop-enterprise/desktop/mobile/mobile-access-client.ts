@@ -1,4 +1,5 @@
 import WebSocket from 'ws'
+import { resolveEnterpriseUrl } from 'dsh-desktop-enterprise/deep-link'
 import {
   MOBILE_ACCESS_HEARTBEAT_MS,
   MOBILE_ATTACH_PATH,
@@ -111,7 +112,7 @@ export function startMobileAccessClient(options: {
     const timer = setTimeout(() => controller.abort(), OPERATION_TIMEOUT_MS)
     timer.unref?.()
     try {
-      const response = await fetchImpl(new URL(MOBILE_UNBIND_PATH, account.base), {
+      const response = await fetchImpl(resolveEnterpriseUrl(MOBILE_UNBIND_PATH, account.base), {
         method: 'POST',
         redirect: 'error',
         signal: controller.signal,
@@ -265,12 +266,14 @@ export function startMobileAccessClient(options: {
     let stage = 'bind'
     const displayName = record.displayName || options.displayName()
     try {
+      const base = connection.account.base
+      if (!base) throw new Error('Enterprise mobile connection has no platform address.')
       // A delayed logout must finish before reusing its stable desktop ID.
       const cleanup = cleanups.get(cleanupKey(connection.account, record))
       if (cleanup) await untilAborted(connection.controller.signal, cleanup)
       if (!owns(connection)) return
       const response = await bounded(connection.controller, () => {
-        const task = fetchImpl(new URL(MOBILE_BIND_PATH, connection.account.base), {
+        const task = fetchImpl(resolveEnterpriseUrl(MOBILE_BIND_PATH, base), {
           method: 'POST',
           // The body contains the persistent attach secret; never forward it to a redirect target.
           redirect: 'error',
@@ -306,7 +309,7 @@ export function startMobileAccessClient(options: {
       }
       bound = connection
       stage = 'attach'
-      const url = new URL(MOBILE_ATTACH_PATH, connection.account.base)
+      const url = resolveEnterpriseUrl(MOBILE_ATTACH_PATH, base)
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
       const opening = options.connectSocket
         ? options.connectSocket(url.toString(), connection.controller.signal)

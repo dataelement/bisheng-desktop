@@ -17,7 +17,7 @@ test('candidate workflows cannot acquire publication permissions, secrets or tag
     assert.deepEqual(config.permissions, { contents: 'read' }, name)
     assert.equal(config.on.push, undefined, 'branch pushes must not duplicate PR checks')
     if (name === 'build-web-runtime') assert.equal(config.on.pull_request, undefined)
-    else assert.deepEqual(config.on.pull_request.branches, ['main', 'V1.3.1', 'codex/bisheng-unified'])
+    else assert.deepEqual(config.on.pull_request.branches, ['main', 'V1.3.1', 'V1.3.2', 'codex/bisheng-unified'])
     assert.ok(Object.hasOwn(config.on, 'workflow_dispatch'))
     for (const job of Object.values(config.jobs)) {
       assert.equal(job.permissions, undefined)

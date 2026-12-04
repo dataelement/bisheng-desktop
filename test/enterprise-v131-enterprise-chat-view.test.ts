@@ -61,6 +61,7 @@ function fixture(hasMainWindow = false) {
 
 describe('enterprise Chat host boundary', () => {
   it('refreshes on native main window focus even before a workspace view exists', () => {
+    vi.useFakeTimers()
     const f = fixture(true)
     const unrelatedWindow = { isDestroyed: () => false }
     try {
@@ -69,9 +70,35 @@ describe('enterprise Chat host boundary', () => {
       app.emit('browser-window-focus', {}, f.owner)
       expect(fake.views).toHaveLength(0)
       expect(f.enterprise.profileWindowFocused).toHaveBeenCalledTimes(1)
-    } finally { f.host.dispose() }
+    } finally { f.host.dispose(); vi.useRealTimers() }
     app.emit('browser-window-focus', {}, f.owner)
     expect(f.enterprise.profileWindowFocused).toHaveBeenCalledTimes(1)
+  })
+
+  it('collapses a focus burst into one profile read and releases the floor a second later', () => {
+    vi.useFakeTimers()
+    const f = fixture(true)
+    try {
+      app.emit('browser-window-focus', {}, f.owner)
+      vi.advanceTimersByTime(999)
+      app.emit('browser-window-focus', {}, f.owner)
+      expect(f.enterprise.profileWindowFocused).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(1)
+      app.emit('browser-window-focus', {}, f.owner)
+      expect(f.enterprise.profileWindowFocused).toHaveBeenCalledTimes(2)
+    } finally { f.host.dispose(); vi.useRealTimers() }
+  })
+
+  it('does not let the focus floor outlive the signed-out account', () => {
+    vi.useFakeTimers()
+    const f = fixture(true)
+    try {
+      app.emit('browser-window-focus', {}, f.owner)
+      expect(f.enterprise.profileWindowFocused).toHaveBeenCalledTimes(1)
+      f.change({ connected: false, connectionKey: 'tenant-a' })
+      app.emit('browser-window-focus', {}, f.owner)
+      expect(f.enterprise.profileWindowFocused).toHaveBeenCalledTimes(2)
+    } finally { f.host.dispose(); vi.useRealTimers() }
   })
 
   it('notifies a profile revision change through the existing subscription without changing the view epoch', async () => {

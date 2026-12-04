@@ -21,7 +21,7 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform)).each(['fallback', 'en
     await writeFile(join(directory, 'main.cjs'), '(' + main.toString() + ')()')
     const css = /style\.dataset\.plugin = 'bisheng-work-ui'\s+style\.textContent = `([^`]*)`/.exec(source)?.[1]
     expect(css, 'production Work UI stylesheet missing').toBeTruthy()
-    await writeFile(join(directory, 'page.html'), `<html data-platform="${process.platform}"><div id="root"></div><style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}:root{--dsw-alias-border-l3:currentColor}${css}</style></html>`)
+    await writeFile(join(directory, 'page.html'), `<html data-platform="${process.platform}"><div id="root"></div><style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}:root{--dsw-alias-border-l3:currentColor}${appFrameStylesheet(layout)}${css}</style></html>`)
     const environment = { ...process.env, RESIZE_CONTRIBUTION: contribution, RESIZE_REACT: resolve.resolve('react'), RESIZE_JSX: resolve.resolve('react/jsx-runtime'), RESIZE_DOM: resolve.resolve('react-dom/client') }
     delete environment.ELECTRON_RUN_AS_NODE
     const child = spawn(resolve('electron'), [join(directory, 'main.cjs')], { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -34,6 +34,14 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform)).each(['fallback', 'en
     if (!output.includes('NATIVE_RESIZE_SKIPPED')) expect(output, output).toContain('NATIVE_RESIZE_SUCCESS')
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 30000)
+
+function appFrameStylesheet(layout) {
+  const marker = 'stylesheets:{"src/client/AppFrame.module.css":{text:context=>`'
+  const start = layout.indexOf(marker)
+  const end = start < 0 ? -1 : layout.indexOf('`}}', start + marker.length)
+  if (start < 0 || end < 0) throw new Error('AppFrame stylesheet missing')
+  return layout.slice(start + marker.length, end)
+}
 
 function main() {
   const { app, BrowserWindow, WebContentsView, ipcMain, screen } = require('electron')

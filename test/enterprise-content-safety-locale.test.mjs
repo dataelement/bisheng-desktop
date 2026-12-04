@@ -8,13 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { Loader } from '@deepseek-ai/cordis-plugin-loader'
 import * as connectionPlugin from '@deepseek-ai/dsh-client-connection'
+import * as tokenPlugin from '@deepseek-ai/dsh-host-authentication-token'
 import { CookieJar, JSDOM } from 'jsdom'
 import { SessionStore, SessionId } from '@deepseek-ai/dsh-session'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -132,8 +133,9 @@ async function createFixture({ queueProtocol } = {}) {
   } })
   await context.plugin(Loader, { baseUrl: pathToFileURL(join(home, 'profile') + '/').href })
   await context.plugin(connectionPlugin)
+  await context.plugin(tokenPlugin)
   if (queueProtocol) {
-    for (const plugin of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, LlmRuntime, AgentLoop]) {
+    for (const plugin of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) {
       await context.plugin(plugin)
     }
     context.on('session/event', (_session, event) => { if (event.type === 'turn/end') turnEnds.push(event.data) })
@@ -192,12 +194,22 @@ async function createFixture({ queueProtocol } = {}) {
   const host = createServer(async (request, response) => {
     try {
       if (request.url === '/' || request.url.startsWith('/?')) {
-        if (context.connection.authorizeIndex(request, response)) response.end('<html></html>')
+        let admitted = false
+        await context.waterfall('webserver/request', request, response, async () => { admitted = true })
+        if (admitted && !response.writableEnded) response.end('<html></html>')
         return
       }
       const route = routes.find(route => route.kind === 'prefix' && request.url.startsWith(route.path)
         || route.kind === 'exact' && request.url === route.path)
-      if (route) await route.handler(request, response)
+      if (route?.auth === 'required') {
+        const admission = context.connection.admit(request)
+        if ('rejection' in admission) {
+          response.writeHead(admission.rejection, { 'cache-control': 'no-store' })
+          response.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden')
+          return
+        }
+        await route.handler(request, response, admission.peer)
+      } else if (route) await route.handler(request, response)
       else { response.writeHead(404); response.end() }
     } catch (error) {
       console.error('Synthetic fixture request failed', error)
@@ -205,7 +217,11 @@ async function createFixture({ queueProtocol } = {}) {
     }
   })
   const origin = await listen(host)
-  const login = await fetch(context.connection.authenticatedUrl(origin + '/'), { redirect: 'manual' })
+  const entries = []
+  context.emit('webserver/entry-url', origin + '/', entries)
+  const loginUrl = entries.find(entry => entry.label === 'dsh web')?.url
+  if (!loginUrl) throw new Error('Token authentication did not publish an entry URL')
+  const login = await fetch(loginUrl, { redirect: 'manual' })
   expect(login.status).toBe(303)
   const authCookie = login.headers.get('set-cookie').split(';')[0]
   const name = 'dshEnterpriseSafetyLocale_' + encodeURIComponent(new URL(origin).host.toLowerCase())

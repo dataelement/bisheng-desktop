@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import vm from 'node:vm'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
 import { describe, expect, it, vi } from 'vitest'
 
 const source = await readFile(new URL('../packages/dsh-desktop-enterprise/client.js', import.meta.url), 'utf8')
@@ -247,10 +247,23 @@ describe('enterprise client desktop bridge behavior', () => {
     client.hooks.dispose()
   })
 
-  it('replaces just the bundled sidebar utilities entry and restores it on disposal', () => {
+  it('replaces just the bundled sidebar utilities entry and restores it on disposal', async () => {
     const name = 'sidebar.settings.action'
     const client = loadClient({ dshDesktop: { openRepairAgent: vi.fn() } })
     const override = client.slots.find(slot => slot.options.name === name)
+    // The package root is the Host entry. Load SlotCore from the shipped browser bundle.
+    const slotsSource = await readFile(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-client-ui-slots/client'), 'utf8')
+    let SlotCore
+    vm.runInNewContext(slotsSource, {
+      queueMicrotask,
+      window: {
+        __ModuleLoader__: {
+          load({ factory }) {
+            SlotCore = factory(id => { throw new Error('Unexpected slot dependency: ' + id) }).SlotCore
+          }
+        }
+      }
+    })
     const core = new SlotCore()
     core.register({ name: 'root', children: { [name]: { kind: 'list', scope: 'root' } } }, () => null)
     const utilities = () => 'desktop utilities'

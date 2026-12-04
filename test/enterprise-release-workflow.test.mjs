@@ -68,7 +68,7 @@ describe('private desktop release YAML contracts', () => {
     ])
     expect(jobs['windows-x64']['runs-on']).toBe('windows-2022')
     for (const [name, job] of Object.entries(jobs)) {
-      for (const step of job.steps) {
+      for (const step of job.steps ?? []) {
         if (step.uses === 'actions/setup-node@v4') expect(step.with['node-version']).toBe('24.15.0')
       }
       if (job.permissions?.contents === 'write') expect(['publish', 'publish-prerelease']).toContain(name)
@@ -147,7 +147,8 @@ describe('private desktop release YAML contracts', () => {
             : step.with.name === (channel === 'release' ? 'windows-x64-unsigned' : 'windows-x64-dev'))
           const paths = interpolate(upload.with.path, context({ matrix: { arch } })).trim().split('\n')
           expect(paths).toEqual([...inventory.assets.slice(0, platform === 'win' && channel === 'release' ? 1 : undefined),
-            ...(platform === 'win' && channel === 'release' ? ['dist/win-unpacked.tar.gz', ...inventory.assets.slice(1)] : [])])
+            ...(platform === 'win' && channel === 'release' ? ['dist/win-unpacked.tar.gz', ...inventory.assets.slice(1)] : []),
+            ...(platform === 'mac' && channel === 'release' ? [`dist/bisheng-mac-${arch}.runtime.json`] : [])])
           expect(upload.with['if-no-files-found']).toBe('error')
           const verification = named(job, 'Verify all desktop build outputs')
           const ctx = context({ matrix: { arch } })
