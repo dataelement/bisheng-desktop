@@ -149,9 +149,12 @@ with patch.object(feishu.urllib.request, 'urlopen', return_value=response) as se
     feishu.send_feishu_notification('https://example.com/webhook', '1.0.0-test.1', 'download links', test_build=True)
     import json
     card = json.loads(send.call_args.args[0].data)['card']
-    assert card['header']['title']['content'].endswith('测试打包完成')
+    assert card['header']['title']['content'] == '🧪 BISHENG 1.0.0-test.1 测试打包完成'
     assert card['header']['template'] == 'orange'
     assert card['elements'][0]['text']['content'] == 'download links'
+    for prerelease, expected in [(True, '🧪 BISHENG 1.0.0-test.1（预发布）已发布'), (False, '✅ BISHENG 1.0.0-test.1 发布成功')]:
+        feishu.send_feishu_notification('https://example.com/webhook', '1.0.0-test.1', 'download links', prerelease=prerelease)
+        assert json.loads(send.call_args.args[0].data)['card']['header']['title']['content'] == expected
 print('signed test build behavior passed')
 `], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } })
     expect(output).toContain('signed test build behavior passed')
