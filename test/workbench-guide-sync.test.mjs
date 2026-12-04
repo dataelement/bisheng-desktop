@@ -233,13 +233,11 @@ describe('bundled workbench development guide', () => {
       expect(SITE_DOCUMENTS[en].alternatePageUrl).toBe(SITE_DOCUMENTS[zh].pageUrl)
       expect(SITE_DOCUMENTS[en].language).toBe('en')
     }
-    // F009: the Desktop no longer offers market submission, so only the development guide is linked from the client.
     const client = read('packages/dsh-desktop-workbenches/client.js')
-    for (const doc of [SITE_DOCUMENTS.development, SITE_DOCUMENTS.developmentEn]) {
+    for (const doc of [SITE_DOCUMENTS.development, SITE_DOCUMENTS.acceptance, SITE_DOCUMENTS.developmentEn, SITE_DOCUMENTS.acceptanceEn]) {
       expect(client).toContain(`'${doc.url}'`)
       expect(client).toContain(`'${doc.pageUrl}'`)
     }
-    expect(client).not.toContain(SITE_DOCUMENTS.acceptance.url)
   })
 
   it('renders a reading page that escapes the document and links its Markdown source', () => {

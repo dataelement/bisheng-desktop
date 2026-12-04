@@ -1170,11 +1170,12 @@ describe('desktop workbench client navigation', () => {
     expect(source).toContain('已安装')
     expect(source).toContain('service.createWorkbench(developmentPrompt)')
     expect(source).toContain('copySubmissionPrompt(completeDevelopmentPrompt)')
-    // The submission flow, PR status query and market acceptance guide are gone (plan v1.4 §4.8 item 4).
+    // The submission flow and PR status query are gone (plan v1.4 §4.8 item 4); the market acceptance
+    // standard is only named in the instructions for authors who want the public GitHub path.
     expect(source).not.toContain('复制提交指令')
     expect(source).not.toContain('SubmissionStatus')
     expect(source).not.toContain('acceptancePageUrl')
-    expect(code).not.toContain('market-acceptance')
+    expect(code).toContain('MARKET_LISTING_NOTE')
     expect(code).not.toContain('submission-status')
     expect(source).not.toContain('showSubmit')
     expect(source).not.toContain('setGuideOpen')
