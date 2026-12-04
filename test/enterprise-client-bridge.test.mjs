@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -201,89 +200,19 @@ describe('enterprise client desktop bridge behavior', () => {
     expect(text(render(late, LateAbout))).not.toContain('stale-version')
   })
 
-  it('shows and invokes the current mobile pairing capability', async () => {
-    const openMobilePairing = vi.fn(async () => {})
-    const client = loadClient({ dshDesktop: { openMobilePairing } })
-    const Launcher = client.component('desktop-account-menu')
-    const props = { wide: true, openSettings: vi.fn() }
-    accountMenu(render(client, Launcher, props)).props.anchor.props.onClick()
-    const tree = render(client, Launcher, props)
-    expect(accountMenu(tree).props.open).toBe(true)
-    accountMenuItem(tree, 'phone').props.onSelect()
-    await tick()
-    expect(openMobilePairing).toHaveBeenCalledOnce()
-    expect(accountMenu(render(client, Launcher, props)).props.open).toBe(false)
-    client.hooks.dispose()
-  })
-
-  it('keeps the menu open on repair failure and retries the same action', async () => {
-    const openRepairAgent = vi.fn()
-      .mockResolvedValueOnce({ ok: false, error: 'Harness is still starting' })
-      .mockRejectedValueOnce(new Error('IPC unavailable'))
-      .mockResolvedValueOnce({ ok: true })
-    const openMobilePairing = vi.fn()
-    const client = loadClient({ dshDesktop: { openRepairAgent, openMobilePairing } }, 'zh')
+  it.each([false, true])('leaves repair and phone to the native launcher (desktop capabilities: %s)', capabilities => {
+    const client = loadClient({ dshDesktop: capabilities ? { openRepairAgent: vi.fn(), openMobilePairing: vi.fn() } : { protocolVersion: 1 } })
     client.effects.get('enterprise: settings copy')()
     const slot = client.slots.find(entry => entry.options.id === 'desktop-account-menu')
-    const props = { ...slot.options.inject(), wide: false, openSettings: vi.fn() }
+    const props = { ...slot.options.inject(), wide: true, openSettings: vi.fn() }
     const view = () => render(client, slot.component, props)
     accountMenu(view()).props.anchor.props.onClick()
-    accountMenuItem(view(), '维修 Agent').props.onSelect()
-    expect(accountMenuItem(view(), '连接手机').props.disabled).toBe(true)
-    expect(accountMenuItem(view(), '正在打开维修…').props.disabled).toBe(true)
-    await tick()
-    let tree = view()
+    const tree = view()
     expect(accountMenu(tree).props.open).toBe(true)
-    expect(text(nodes(tree).find(node => node.props?.role === 'alert'))).toBe('Harness is still starting')
-    accountMenuItem(tree, '重试').props.onSelect()
-    await tick()
-    tree = view()
-    expect(text(nodes(tree).find(node => node.props?.role === 'alert'))).toBe('无法打开维修会话，请重试。')
-    accountMenuItem(tree, '重试').props.onSelect()
-    await tick()
-    expect(accountMenu(view()).props.open).toBe(false)
-    expect(openRepairAgent).toHaveBeenCalledTimes(3)
-    expect(openMobilePairing).not.toHaveBeenCalled()
-    client.hooks.dispose()
-  })
-
-  it('replaces just the bundled sidebar utilities entry and restores it on disposal', async () => {
-    const name = 'sidebar.settings.action'
-    const client = loadClient({ dshDesktop: { openRepairAgent: vi.fn() } })
-    const override = client.slots.find(slot => slot.options.name === name)
-    // The package root is the Host entry. Load SlotCore from the shipped browser bundle.
-    const slotsSource = await readFile(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-client-ui-slots/client'), 'utf8')
-    let SlotCore
-    vm.runInNewContext(slotsSource, {
-      queueMicrotask,
-      window: {
-        __ModuleLoader__: {
-          load({ factory }) {
-            SlotCore = factory(id => { throw new Error('Unexpected slot dependency: ' + id) }).SlotCore
-          }
-        }
-      }
-    })
-    const core = new SlotCore()
-    core.register({ name: 'root', children: { [name]: { kind: 'list', scope: 'root' } } }, () => null)
-    const utilities = () => 'desktop utilities'
-    const other = () => 'another plugin action'
-    core.register({ name, id: 'desktop-utilities' }, utilities)
-    core.register({ name, id: 'another-plugin-action' }, other)
-    const dispose = core.register(override.options, override.component)
-    const components = () => core.entriesOfSlot(name).map(entry => entry.component)
-    expect(override.component()).toBeNull()
-    expect(components()).toEqual([override.component, other])
-    dispose()
-    expect(components()).toEqual([utilities, other])
-  })
-
-  it('omits desktop actions and their sidebar override when neither capability is available', () => {
-    const client = loadClient({ dshDesktop: { protocolVersion: 1 } })
-    const tree = render(client, client.component('desktop-account-menu'), { wide: true, openSettings: vi.fn() })
-    expect(accountMenuItem(tree, 'phone')).toBeUndefined()
-    expect(accountMenuItem(tree, 'repair')).toBeUndefined()
-    expect(client.slots.some(slot => slot.options.name === 'sidebar.settings.action')).toBe(false)
+    expect(accountMenuItem(tree, 'Settings')).toBeDefined()
+    expect(accountMenuItem(tree, 'Connect phone')).toBeUndefined()
+    expect(accountMenuItem(tree, 'Repair Agent')).toBeUndefined()
+    expect(client.slots.some(entry => entry.options.id === 'desktop-utilities')).toBe(false)
     client.hooks.dispose()
   })
 

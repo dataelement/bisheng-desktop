@@ -103,7 +103,7 @@ async function runElectron(executable, fixture, environment) {
   }
 }
 
-it.skipIf(!supported)('opens settings and the Repair Agent from the real Electron account menu', async () => {
+it.skipIf(!supported)('opens account settings and keeps repair and phone in the real Electron launcher', async () => {
   const executable = createRequire(import.meta.url)('electron')
   if (typeof executable !== 'string') throw new Error('Run this suite in ordinary Node with the native Electron dependency installed')
   const fixture = await realpath(await mkdtemp(join(tmpdir(), 'dsh-enterprise-ui-')))
@@ -163,7 +163,9 @@ it.skipIf(!supported)('opens settings and the Repair Agent from the real Electro
     expect(proof).toEqual({
       signedOut: true, bridge: true, securePreferences: true, hostEndpoint: 200, accountConnected: false,
       accountPhase: 'idle', desktopVersion: version, harnessVersion: expect.any(String), loginForm: true, workModeMounted: true,
-      escapeClosed: true, repairEntries: 1, phoneEntries: 1, utilityButtonsMounted: false, repairDraftOpened: true
+      escapeClosed: true, accountRepairEntries: 0, accountPhoneEntries: 0, launcherRepairEntries: 1, launcherPhoneEntries: 1,
+      wideLauncherAligned: true,
+      repairDraftOpened: true
     })
     expect(proof.harnessVersion.length).toBeGreaterThan(0)
   } finally {
@@ -345,12 +347,32 @@ function electronFixture() {
           }
           const trigger = launcher.querySelector('button[aria-haspopup="menu"]')
           if (!trigger || trigger.disabled) throw new Error('Account launcher is unavailable')
+          const utilitySelector = '[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities]'
+          const wideUtilities = utilitySelector + '[data-wide="true"]'
+          const repairButton = await waitFor(wideUtilities + ' button[data-dsh-repair-entry]')
+          const phoneButton = await waitFor(wideUtilities + ' button[data-dsh-mobile-entry]')
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const triggerRect = trigger.getBoundingClientRect()
+          const repairRect = repairButton.getBoundingClientRect()
+          const phoneRect = phoneButton.getBoundingClientRect()
+          const centerY = rect => rect.top + rect.height / 2
+          const before = (left, right) => left.right <= right.left + 1
+          const wideLauncherAligned = [triggerRect, repairRect, phoneRect].every(rect => rect.width > 0 && rect.height > 0) &&
+            [repairRect, phoneRect].every(rect => Math.abs(centerY(rect) - centerY(triggerRect)) <= 2) &&
+            before(triggerRect, repairRect) && before(repairRect, phoneRect)
+          if (!wideLauncherAligned) {
+            throw new Error('Wide launcher controls must share one row: ' + JSON.stringify({ account: triggerRect, repair: repairRect, phone: phoneRect }))
+          }
           trigger.click()
           const menu = await waitFor('.dshAccountMenu[role="menu"]')
           const buttons = Array.from(menu.querySelectorAll('button'))
-          const repairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim())).length
-          const phoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(button.innerText.trim())).length
-          const utilityButtonsMounted = Boolean(document.querySelector('[data-dsh-desktop-utilities]'))
+          const accountRepairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim())).length
+          const accountPhoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(button.innerText.trim())).length
+          const launcherRepair = Array.from(document.querySelectorAll('button[data-dsh-repair-entry]'))
+          const launcherPhone = Array.from(document.querySelectorAll('button[data-dsh-mobile-entry]'))
+          if ([...launcherRepair, ...launcherPhone].some(button => menu.contains(button) || !button.closest(utilitySelector))) {
+            throw new Error('Repair and phone must be mounted in the launcher contribution outside the account menu')
+          }
           const signIn = buttons.find(button => /登录企业账号|^Sign in$/.test(button.innerText.trim()))
           if (!signIn) throw new Error('Enterprise Sign in menu item missing')
           signIn.click()
@@ -358,7 +380,8 @@ function electronFixture() {
           await waitFor('.dshEnterprise input[placeholder="https://bisheng.example.com"]')
           return { signedOut: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,
             desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm: true, workModeMounted: true,
-            repairEntries, phoneEntries, utilityButtonsMounted }
+            accountRepairEntries, accountPhoneEntries, launcherRepairEntries: launcherRepair.length, launcherPhoneEntries: launcherPhone.length,
+            wideLauncherAligned }
         }.toString() + ')()')
         await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         window.webContents.focus()
@@ -375,14 +398,9 @@ function electronFixture() {
           })
         }.toString() + ')()')
         const repairPageLoaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve))
-        await window.webContents.executeJavaScript('(' + async function () {
-          const trigger = document.querySelector('[data-dsh-account-launcher] button[aria-haspopup="menu"]')
-          if (!trigger || trigger.disabled) throw new Error('Account launcher is unavailable after closing settings')
-          trigger.click()
-          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-          const menu = document.querySelector('.dshAccountMenu[role="menu"]')
-          const repair = Array.from(menu?.querySelectorAll('button') ?? []).find(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim()))
-          if (!repair || repair.disabled) throw new Error('Repair Agent menu item is unavailable')
+        await window.webContents.executeJavaScript('(' + function () {
+          const repair = document.querySelector('[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities] button[data-dsh-repair-entry]')
+          if (!repair || repair.disabled) throw new Error('Repair Agent launcher button is unavailable after closing settings')
           repair.click()
         }.toString() + ')()')
         await repairPageLoaded
