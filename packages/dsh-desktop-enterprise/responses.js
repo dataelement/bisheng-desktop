@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { stream as streamResponses } from '@earendil-works/pi-ai/api/openai-responses'
 import { LlmError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { normalizeAuditContext } from './contract.js'
-import { contentSafetyFormatterForStream, parseSseEvents, projectEnterpriseMessagesForTextModel, requestFailure, responseFailure, streamAttributionHeaders } from './openai.js'
+import { contentSafetyFormatterForStream, parseSseEvents, projectEnterpriseMessagesForTextModel, recordModelResponse, requestFailure, responseFailure, streamAttributionHeaders } from './openai.js'
 import { enforceEnterpriseRequestSize, projectEnterpriseOffloadedImages, readEnterpriseRequestImages } from './request-images.js'
 
 const TRANSPORT_URL = 'https://enterprise.invalid/v1/responses'
@@ -88,7 +88,7 @@ export function serializeResponsesRequest(options, model, images, connectionKey,
 }
 
 /** Use pi-ai's public Responses engine with a transport owned by the enterprise broker. */
-export async function* streamEnterpriseResponses(options, model, hooks, connectionKey, session) {
+export async function* streamEnterpriseResponses(options, model, hooks, connectionKey, session, diagnostic, operationId, context) {
   const localizeContentSafety = contentSafetyFormatterForStream(options, hooks)
   if (!connectionKey || !hooks.requestResponses) throw new LlmError('Enterprise models are unavailable.', 'MISSING_CREDENTIAL')
   const assertAccount = () => {
@@ -98,7 +98,7 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
   assertAccount()
   const history = model.capabilities.vision ? projectEnterpriseOffloadedImages(options.messages) : projectEnterpriseMessagesForTextModel(options.messages)
   const images = model.capabilities.vision ? await readEnterpriseRequestImages(history, hooks.readImage, options.signal) : new Map()
-  const headers = streamAttributionHeaders(options.sessionId, options.purpose)
+  const headers = { ...streamAttributionHeaders(options.sessionId, options.purpose), 'x-trace-id': operationId }
   const auditContext = normalizeAuditContext({
     conversation_id: options.sessionId,
     request_kind: options.purpose ?? 'chat',
@@ -124,7 +124,10 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
     assertAccount()
     let response
     try {
+      context.phase = 'response_headers'
+      context.transportActive = true
       response = await hooks.requestResponses(request, signal, headers, connectionKey)
+      recordModelResponse(response, diagnostic, context)
       assertAccount()
       if (!response.ok) throw await responseFailure(response, localizeContentSafety)
       if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) throw new LlmError('Expected enterprise SSE response.', 'INVALID_RESPONSE')
@@ -133,6 +136,7 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
       failure = error
       throw error
     }
+    context.phase = 'stream_read'
     frames = parseSseEvents(response.body, signal, LIMITS)
     return new Response(new ReadableStream({
       async pull(out) {

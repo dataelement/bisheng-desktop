@@ -140,8 +140,9 @@ it('records first-chunk timeout with response metadata and no payload', async ()
   try {
     const pending = service['pipeSse'](upstream, response, caller.signal, true, report, caller.signal)
     await vi.advanceTimersByTimeAsync(300_000)
-    expect(report).toHaveBeenCalledWith('chat_timeout', { code: 'first_chunk', timeoutMs: 300_000, requestId: 'request-123', status: 200, bytes: 0 })
-    expect(response.destroy).toHaveBeenCalledOnce()
+    expect(report).toHaveBeenCalledWith('chat_timeout', expect.objectContaining({ phase: 'first_chunk', code: 'first_chunk', timeoutMs: 300_000, requestId: 'request-123', status: 200, bytes: 0, errorEventWritten: true }))
+    expect(response.end).toHaveBeenCalledWith(expect.stringContaining('event: error'))
+    expect(response.destroy).not.toHaveBeenCalled()
     caller.abort()
     await pending
   } finally {

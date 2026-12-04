@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { normalizeAuditContext } from './contract.js'
 import { CONTENT_SAFETY_ERROR_COPY, resolveContentSafetyError } from './error-copy.js'
 import {
@@ -17,13 +18,13 @@ import {
   readEnterpriseRequestImages
 } from './request-images.js'
 
-export const ALLOWED_ATTRIBUTION_HEADERS = Object.freeze(['user-agent', 'x-dsh-conversation-id', 'x-dsh-request-purpose'])
+export const ALLOWED_ATTRIBUTION_HEADERS = Object.freeze(['user-agent', 'x-dsh-conversation-id', 'x-dsh-request-purpose', 'x-trace-id'])
 
 export function pickAttributionHeaders(headers = {}) {
   const picked = {}
   for (const key of ALLOWED_ATTRIBUTION_HEADERS) {
     const value = headers[key] ?? headers[key.toUpperCase()]
-    if (typeof value === 'string' && value.length > 0) picked[key] = value
+    if (typeof value === 'string' && value.length > 0 && (key !== 'x-trace-id' || /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))) picked[key] = value
   }
   return picked
 }
@@ -47,6 +48,80 @@ export function streamAttributionHeaders(sessionId, purpose, auditFields) {
       ? { 'x-dsh-request-purpose': requested }
       : {})
   })
+}
+
+// Routing identifiers only: never accept arbitrary messages, URLs, bodies or credentials.
+function diagnosticId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? value : undefined
+}
+
+const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNABORTED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'])
+const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'])
+
+function networkCode(error) {
+  const seen = new Set()
+  for (let depth = 0; error && depth < 5 && !seen.has(error); depth++, error = error.cause) {
+    seen.add(error)
+    if (NETWORK_CODES.has(error.code)) return error.code
+  }
+}
+
+function correlatedFailure(failure, context) {
+  return failure.requestId ? failure : { ...failure, requestId: ProviderRequestId(context.requestId ?? context.traceId ?? context.operationId) }
+}
+
+function modelFailure(error, context) {
+  if (error instanceof LlmError) {
+    if (error.failure.requestId) return error
+    const code = networkCode(error)
+    return LlmError.fromFailure(correlatedFailure(error.failure, context), code ? { cause: Object.freeze({ code }) } : undefined)
+  }
+  if (!context.transportActive) return error
+  const code = networkCode(error)
+  const timeout = TIMEOUT_CODES.has(code) || error?.name === 'TimeoutError'
+  // A generic application/serialization error is not evidence of a transport failure.
+  const closed = /^(terminated|other side closed|read ECONNRESET|socket hang up)$/i.test(error?.message ?? '')
+  if (!code && !timeout && !closed && error?.code !== 'network_error' && !(error instanceof TypeError && /fetch failed|network|socket|terminated/i.test(error.message))) return error
+  const category = timeout ? 'TIMEOUT' : context.phase === 'stream_read' ? 'STREAM_CLOSED' : 'TRANSPORT'
+  const zh = isChineseLocale(readUiLanguage())
+  const summaries = {
+    TIMEOUT: zh ? '模型响应超时，请稍后手动重试。' : 'The model response timed out. Try again manually later.',
+    STREAM_CLOSED: zh ? '模型连接在响应完成前中断，请稍后手动重试。' : 'The model connection closed before the response completed. Try again manually later.',
+    TRANSPORT: zh ? '无法连接模型服务，请检查网络后手动重试。' : 'Could not connect to the model service. Check your network and try again manually.'
+  }
+  const requestId = ProviderRequestId(diagnosticId(error?.requestId) ?? context.requestId ?? context.traceId ?? context.operationId)
+  return new LlmError(summaries[category] + (zh ? ' 诊断 ID：' : ' Diagnostic ID: ') + requestId, category, {
+    requestId,
+    ...(code ? { cause: Object.freeze({ code }) } : {})
+  })
+}
+
+function diagnosticFailure(error) {
+  const failure = error?.failure ?? error
+  return {
+    code: diagnosticId(failure?.code),
+    ...(diagnosticId(failure?.requestId) ? { requestId: diagnosticId(failure.requestId) } : {}),
+    networkCode: networkCode(error),
+    ...(Number.isInteger(failure?.status) && failure.status >= 400 && failure.status <= 599 ? { status: failure.status } : {})
+  }
+}
+
+/** Observe response headers without consuming the body or affecting transport cleanup. */
+export function recordModelResponse(response, diagnostic, context) {
+  if (context) {
+    context.phase = 'response_headers'
+    context.requestId = diagnosticId(response.headers.get('x-request-id'))
+    context.traceId = diagnosticId(response.headers.get('x-trace-id')) ?? context.traceId
+  }
+  try {
+    diagnostic?.('model_response_headers', {
+      status: response.status,
+      requestId: diagnosticId(response.headers.get('x-request-id')),
+      traceId: diagnosticId(response.headers.get('x-trace-id')) ?? context?.traceId
+    })
+  } catch {
+    // Optional diagnostics must never change the request result.
+  }
 }
 
 function textContent(blocks) {
@@ -453,8 +528,8 @@ function contentSafetyMessage(safety, locale, localizeContentSafety) {
 
 export function requestFailure(status, requestId, payload, localizeContentSafety) {
   console.warn('[enterprise] model response failed', {
-    status, requestId: requestIdFrom(requestId, payload),
-    code: platformChatCode(payload), message: sanitizeChatMessage(rawChatMessage(payload))
+    ...(status >= 400 ? { status } : {}), requestId: diagnosticId(requestIdFrom(requestId, payload)),
+    code: diagnosticId(platformChatCode(payload))
   })
   const safety = resolveContentSafetyError(payloadError(payload)?.code, rawChatMessage(payload))
     ?? resolveContentSafetyError(payload?.code, payload?.message)
@@ -468,7 +543,7 @@ export function requestFailure(status, requestId, payload, localizeContentSafety
       : formatEnterpriseChatFailure(status, payload, language),
     safety?.code ?? classifyChatFailure(platformChatCode(payload), status),
     {
-      status,
+      ...(status >= 400 ? { status } : {}),
       ...(resolvedId ? { requestId: ProviderRequestId(resolvedId) } : {})
     }
   )
@@ -616,8 +691,65 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
   }
 
   async *stream(options) {
-    const model = this.options.models().find((candidate) => candidate.id === options.model)
-    if (!model) throw new LlmError(`BiSheng provider has no authorized model "${options.model}".`, 'UNKNOWN_MODEL')
+    const started = performance.now()
+    const operationId = randomUUID()
+    const context = { operationId, traceId: operationId, phase: 'preparation', transportActive: false }
+    let protocol = 'chat_completions'
+    let outcome = 'model_cancelled'
+    let failure
+    let first = true
+    const diagnostic = (event, fields = {}) => {
+      try {
+        const record = {
+          event, operationId, protocol, traceId: context.traceId, requestId: context.requestId, phase: context.phase,
+          model: diagnosticId(options.model), sessionId: diagnosticId(options.sessionId),
+          purpose: KNOWN_REQUEST_PURPOSES.has(options.purpose ?? 'chat') ? options.purpose ?? 'chat' : undefined,
+          durationMs: Math.max(0, Math.round(performance.now() - started)), ...fields,
+          requestId: context.requestId ?? fields.requestId,
+          diagnosticRequestId: diagnosticId(fields.requestId)
+        }
+        console.info('[enterprise-model]', JSON.stringify(record))
+      } catch {
+        // Logging is best effort and must not replace generation or cleanup failures.
+      }
+    }
+    try {
+      const model = this.options.models().find((candidate) => candidate.id === options.model)
+      protocol = model?.capabilities.responses === true ? 'responses' : 'chat_completions'
+      diagnostic('model_start')
+      if (!model) throw new LlmError(`BiSheng provider has no authorized model "${options.model}".`, 'UNKNOWN_MODEL')
+      for await (const chunk of this.streamModel(options, model, diagnostic, operationId, context)) {
+        // This is the first yielded adapter event (possibly block-start/usage/finish), not first token.
+        if (first) { first = false; diagnostic('model_first_event') }
+        if (chunk.type === 'finish') {
+          if (chunk.reason?.failure) chunk.reason = { ...chunk.reason, failure: correlatedFailure(chunk.reason.failure, context) }
+          failure = chunk.reason?.failure
+          outcome = failure || chunk.reason?.kind === 'error' ? 'model_failed' : 'model_finished'
+        }
+        yield chunk
+      }
+    } catch (error) {
+      failure = error
+      outcome = 'model_failed'
+      try {
+        if (options.signal?.aborted || error?.name === 'AbortError') outcome = 'model_cancelled'
+      } catch {
+        // Classification is diagnostic only; a throwing error accessor must not replace the error.
+      }
+      if (outcome !== 'model_cancelled') {
+        try { failure = modelFailure(error, context) } catch { /* Preserve hostile thrown values. */ }
+      }
+      throw failure
+    } finally {
+      // Generator return() also passes here, after the inner iterator performs its existing cleanup.
+      try { diagnostic(outcome, diagnosticFailure(failure)) } catch {
+        // Untrusted error objects may have throwing accessors; preserve the original result.
+        diagnostic(outcome)
+      }
+    }
+  }
+
+  async *streamModel(options, model, diagnostic, operationId, context) {
     let session
     try {
       session = this.options.resolveAuditSession?.(options.sessionId)
@@ -628,7 +760,7 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
     if (model.capabilities.responses === true) {
       const connectionKey = this.options.connectionKey?.()
       const { streamEnterpriseResponses } = await import('./responses.js')
-      yield* streamEnterpriseResponses(options, model, this.options, connectionKey, session)
+      yield* streamEnterpriseResponses(options, model, this.options, connectionKey, session, diagnostic, operationId, context)
       return
     }
     const localizeContentSafety = contentSafetyFormatterForStream(options, this.options)
@@ -640,7 +772,7 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
       : new Map()
     options.signal?.throwIfAborted()
     const auditFields = this.options.auditFields?.() ?? []
-    const headers = streamAttributionHeaders(options.sessionId, options.purpose, auditFields)
+    const headers = { ...streamAttributionHeaders(options.sessionId, options.purpose, auditFields), 'x-trace-id': operationId }
     const serialize = (messages) => serializeEnterpriseRequest({ ...options, messages }, model, images)
     enforceEnterpriseRequestSize(history, serialize, headers)
     const sourceItems = []
@@ -661,19 +793,21 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
       ...(sourceItems.length || truncated ? { message_sources: { items: sourceItems, truncated } } : {})
     }, auditFields, request.messages.length)
     if (auditContext) request.audit_context = auditContext
+    context.phase = 'response_headers'
+    context.transportActive = true
     const response = await this.options.request(
       request,
       options.signal,
       headers
     )
+    recordModelResponse(response, diagnostic, context)
     if (!response.ok) throw await responseFailure(response, localizeContentSafety)
     const contentType = response.headers.get('content-type') ?? ''
     if (!contentType.toLowerCase().startsWith('text/event-stream')) {
-      throw new LlmError('BiSheng returned a non-SSE model response.', 'INVALID_RESPONSE', {
-        status: response.status
-      })
+      throw new LlmError('BiSheng returned a non-SSE model response.', 'INVALID_RESPONSE')
     }
 
+    context.phase = 'stream_read'
     const blocks = []
     const tools = new Map()
     let textBlock
@@ -811,6 +945,7 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
     }
     tools.clear()
     if (usage) yield { type: 'usage', usage }
+    context.transportActive = false
     if (stopped.kind !== 'error') await this.options.onComplete?.(options.model)
     yield { type: 'finish', reason: stopped }
   }

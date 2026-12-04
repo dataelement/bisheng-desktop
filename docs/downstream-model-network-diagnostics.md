@@ -1,0 +1,93 @@
+# 企业模型网络与 adapter 诊断
+
+企业层已增加请求追踪、持久日志、模型流失败归一化和按ID汇总事件的本地工具；不改变 adapter 路由撤销、鉴权、目录可用性或自动重试策略。结构化网络失败通过既有 LlmError.failure.requestId 传到终止事件，不依赖修改公共底座。已核对源码存在以下机制，但历史故障的唯一触发原因仍需要对应时段日志证明：
+
+模型目录请求或 Token 刷新失败 → modelsAvailable=false / degraded → 企业状态发布 → registration.replace([]) → 后续会话可能在进入 adapter 前报 NO_ADAPTER。
+
+## 事件与用途
+
+| 来源 | 事件 | 主要字段 |
+| --- | --- | --- |
+| Desktop HTTP transport | http_start / http_headers / http_failed | traceId、operation、originHash、routeHash、method、status、durationMs、upstreamTraceId、requestId、outcome、networkCode |
+| JSON 请求正文读取 | http_body_failed | traceId、upstreamTraceId、requestId、status、networkCode |
+| Desktop service | catalog_unavailable | code、status、requestId |
+| Desktop model broker | chat_start / chat_headers / chat_retry / chat_failed / chat_finished / chat_timeout / chat_cancelled / chat_caller_aborted | traceId、clientRequestId、requestId、upstreamTraceId、attempt、phase、bytes、durationMs、networkCode、errorEventWritten |
+| Desktop service | enterprise_state_transition | old/newPhase、old/newModelsAvailable、old/newModelCount、revision、requestId、errorCode |
+| Host 企业插件 | enterprise_adapter_transition | action、provider、reason、instanceId、registrationId、phase、modelsAvailable、modelCount、revision、requestId、errorCode |
+| Host 企业插件 | broker_state_failed / adapter_ingest_failed / enterprise_adapter_disposed | instanceId、registrationId、安全错误 code/requestId、状态摘要 |
+| 模型 adapter（Chat 与 Responses） | model_start / model_response_headers / model_first_event / model_finished / model_failed / model_cancelled | operationId、protocol、model、sessionId、purpose、durationMs、code、status、requestId、traceId |
+
+状态转换日志仅在 phase、模型可用性或模型数量变化时输出。adapter 更新日志也按状态摘要去重，避免相同快照轮询反复输出。HTTP 事件按真实尝试记录，不逐流式 chunk 输出。
+
+model_first_event 表示第一个 adapter 输出事件，可为 block-start、usage 或 finish，不能作为首 token 指标。http_headers 的耗时只到响应头，不能作为整个流结束耗时。模型 finish 带业务 failure 时记录 model_failed；取消和消费方提前结束单独记录 model_cancelled。broker 的 chat_finished + outcome=body_eof 仅表示字节流EOF，模型是否协议完整仍由adapter判断；HTTP200和broker EOF均不能独立证明模型成功。
+
+## X-Trace-ID 与 ID 语义
+
+- adapter 每次调用生成 UUID v4 operationId；它也是初始 x-trace-id，贯穿Host→broker→BiSheng。
+- Desktop 模型 broker 每次真实HTTP尝试生成独立 clientRequestId，发送到 x-request-id；401原有重试保持相同traceId、增加attempt并更换requestId。非模型JSON请求通常两个header使用同一UUID。
+- Web模型直连同时发送 x-trace-id 与 x-request-id，值取adapter提供的trace；服务端仍可能返回不同ID。底层fetch为其他企业请求补trace，但不意味着所有服务都采用相同requestId协议。
+- HTTP 头大小写不敏感，x-trace-id 即 X-Trace-ID。
+- http_headers.traceId 为本地发送值；upstreamTraceId 为服务端返回值；requestId 为服务端 x-request-id。服务端覆盖 ID 时两者同时保留，不能认为它们天然相同。
+- Desktop 网络失败、无响应头时，EnterprisePlatformError.requestId 保留本地请求 UUID，因此目录失败、状态降级与 Host adapter 转换仍能关联原始 http_failed。
+- Desktop broker 模型响应回传稳定的本地逻辑trace；服务端x-trace-id如不同，另记upstreamTraceId，不静默当作同一ID。服务端x-request-id优先作为响应requestId；缺失时用本次尝试ID。Web直连收到的服务端trace进入adapter闭包，operationId仍保留最初本地值。
+- 原生断流/fetch失败按明确阶段转为 STREAM_CLOSED / TRANSPORT；只有明确timeout错误码才转TIMEOUT，不凭terminated或耗时猜测。已结构化业务错误保留分类，仅补缺失requestId。诊断requestId按服务端requestId→已知trace→本地operationId降级（已有安全拦截正文request_id优先级保持；终态另记diagnosticRequestId，与响应头requestId同时保留），通过现有公共failure字段持久化；不代表新trace字段已加入公共历史事件契约。
+- instanceId / registrationId仅代表插件/注册句柄；诊断工具不会用它们扩张到同实例全部模型调用。已有401重试会记录attempt，未引入OpenTelemetry或自动重放。
+- 自定义 provider 的网络追踪、Harness 通用 adapter_lookup_miss、注册表实例 ID、服务端日志接收与 trace 回显不在本次实现范围。
+
+## 流错误与用户反馈
+
+新网络错误使用可读摘要并附“诊断 ID”，既有失败对象公开requestId不会在Harness归一化中消失；中英文摘要沿现有运行时语言读取。暂不新增专用错误详情面板或复制按钮，也不扩展公共LlmFailure的trace/cause字段。正常输出和原有安全/额度/鉴权错误分类保留，用户取消维持原行为。
+
+broker记录响应头、首块、流idle及总时限阶段。原有时限分别为300s、300s、60s、30分钟；本次让总时限覆盖流阶段，未延长时限。完整SSE帧边界可尝试写event:error携安全code/request_id/trace_id；半帧无法安全拼接时destroy并记录errorEventWritten=false。true只表示已调用response.end写入，不证明对端消费。原生socket失败可查networkCode（如UND_ERR_SOCKET），不能据此直接判断是哪一跳关闭连接。
+
+## 日志保存
+
+Desktop 产品运行时把主进程 HTTP 事件和 service note 写入 Electron logs 目录下的 enterprise-network.log；单段上限约 4 MiB，保留上一段 .1，队列最多 256 条。写入带 ISO 时间，正常退出等待队列完成。磁盘失败或队列溢出只报告固定 diagnostic_log_unavailable，不改变业务请求结果。异常退出可能丢失尚未落盘的队列记录。
+
+Host 中的 enterprise-llm / enterprise-model console 事件沿现有 Host stdout 路径进入 Harness 日志。Web 模型事件进入 Web 服务进程 console，应由部署环境收集。JSON 正文读取失败的 http_body_failed 当前输出到当前进程 console，相关 network_error 与 requestId 仍会进入状态持久日志。
+
+新增日志采用字段白名单，不记录 Authorization、Cookie、token、connectionKey、capability、请求正文、图片、工具参数、远端自由文本、URL 查询参数。HTTP 域名和路径只保存 hash；operation 仅输出固定已知接口名称。其他存量日志不代表已经完成全仓脱敏审计。
+
+## 按诊断ID汇总本地事件
+
+从仓库运行以下命令。替换示例路径为实际日志；不会连接服务器，不读取Profile凭据或请求正文：
+
+~~~bash
+node packages/dsh-desktop-enterprise/diagnose-model.mjs <诊断ID> /path/to/harness.log /path/to/enterprise-network.log
+~~~
+
+[查询工具](../packages/dsh-desktop-enterprise/diagnose-model.mjs)以diagnosticRequestId、operationId、traceId、requestId、clientRequestId、upstreamTraceId关联事件，输出schemaVersion=1的JSON时间线。只输出字段白名单、source序号，不输出原日志行、路径、正文或原始错误message。无匹配时返回空events，不伪造原因。
+
+限制：最多4个显式文件，每个不超过16MiB、最多50000条可识别记录、默认200条输出；较大日志先按时段导出。文件不足或ID未记录时会缺链，truncated=true表示结果数量超限。只覆盖enterprise-*既定日志，不替代BiSheng服务器查trace。启动标记diagnostics_ready含schemaVersion和desktopVersion，便于区分旧版本是否具有该能力。
+
+## 排查顺序
+
+1. 在故障时刻前后查 enterprise_adapter_transition，确认是否 action=remove、modelsAvailable=false。用 instanceId / registrationId 排除另一个插件实例或释放事件。
+2. 用 revision、requestId 对照 enterprise_state_transition / catalog_unavailable / refresh_degraded，判断目录失败、刷新失败、空目录、退出登录等状态来源。
+3. 用 requestId / traceId 查询 http_failed 或 http_headers。检查 outcome、networkCode、status、durationMs，区分本地 DNS/TLS/连接异常、超时、主动取消、HTTP 业务拒绝。
+4. 拿 X-Trace-ID 到网关与后端查询；网关应记录收到的 trace、返回 trace / requestId、上游状态、耗时和服务实例。服务器无该 trace 只能说明未观测到对应请求，需结合网络侧证据判断。
+5. 若无 model_start 而出现 NO_ADAPTER，优先查看路由转换；若已有 model_start，则用 operationId 查响应头、首事件及最终结果，区分 HTTP 与 SSE 协议阶段。
+
+## 回归与验证记录
+
+- [HTTP 诊断回归](../test/enterprise-http-diagnostics.test.ts)：trace 生成/保留、响应 ID 映射、网络 cause 白名单、超时/取消与正文中断。
+- [模型事件回归](../test/enterprise-model-diagnostics.test.mjs)：Chat / Responses 生命周期、业务失败、消费者提前退出、日志异常隔离。
+- [adapter 诊断回归](../test/enterprise-adapter-diagnostics.test.mjs)：注册/移除/恢复、去重、poll 错误分类、Web trace。
+- [service 诊断回归](../test/enterprise-service-diagnostics.test.ts)：真实 mock 登录、目录 503/恢复/网络异常与 broker JSON/SSE trace 转发。
+- [Desktop note 回归](../test/enterprise-desktop-diagnostics.test.ts)：状态字段序列化保留 false / 0。
+- [持久日志回归](../test/enterprise-diagnostic-log.test.ts)：顺序、滚动、flush / close 与写入失败隔离。
+- [runtime 集成回归](../test/enterprise-desktop-runtime.test.mjs)：新增 logs 路径 mock 及 note 落盘接线/退出 drain 断言；保留原启动/IPC/窗口行为测试。
+
+另有[模型失败上下文](../test/enterprise-model-failure-context.test.mjs)、[真实broker流诊断](../test/enterprise-broker-stream-diagnostics.test.ts)、[按ID查询](../test/enterprise-diagnostic-query.test.mjs)三套回归。最终以上十个套件合计126项通过，包含真实socket、broker→adapter→终止失败跨层验证、并发与取消、timeout、ID覆盖及日志异常隔离。最终typecheck、桌面build、diff --check通过；CLI在已有实际持久日志上可查询出匹配事件。
+
+最近完整npm test：5302项通过、52项失败、11项跳过（审查修正前执行；修正后相关十套已重跑通过）。失败包含macOS sandbox-exec / Electron sandbox、缺失上游基准、安装/运行环境断言、Chat view续期用例等，未证明全部为既有失败，不能宣称全量通过。此次只改企业层及相关测试/文档；未放宽沙箱、未绕过边界门禁。
+
+独立PR分支已从原工作区提取诊断片段并rebase到V1.4.0；独立npm ci（含postinstall补丁）完成，12个相关套件215项通过，typecheck与diff --check通过。此前全量结果属于原工作区，不能视为独立分支全量通过。
+
+独立分支verify:boundary已找到upstream/V0.14.1，但被V1.4.0基线中已有的.tmp-work/create_holiday_notice.py非白名单文件阻断；该文件不在本PR变动中，不绕过门禁。web:pack被严格Node v24.15.0门禁拒绝，当前为v24.21.0。未安装、发布或在真实账号故障时段验证。
+
+## 后续行为修复与上游边界
+
+推荐后续单独评审 adapter 生命周期与临时目录可用性解耦：保留 provider 路由，让 adapter / broker 返回明确的暂时不可用、登录过期或无模型权限错误。只去掉 replace([]) 不足以恢复服务，broker 的 modelsAvailable 检查与目录解析也要一并评审；不得跳过鉴权或复用另一账户目录。
+
+旧快照覆盖与 dispose 后在途轮询属于独立竞态，应有行为回归再修改。本次日志不修复这些机制。公共 LLM 注册表诊断需要在上游完成测试与合入后同步，本仓库未修改公共底座或安装包。
