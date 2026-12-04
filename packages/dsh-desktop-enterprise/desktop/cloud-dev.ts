@@ -7,11 +7,11 @@
  * same `workbenchCloud` channel — with the employee's identity headers injected the way
  * the platform entrance does. Nothing here touches the project's `.bisheng/` records.
  */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { platform, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { c as createTar } from 'tar'
 import { CloudPublishError, PRIVATE_ENTRY, type CloudProjectSummary } from './cloud-publish'
@@ -20,8 +20,26 @@ export const DEV_HEALTH_TIMEOUT_MS = 60_000
 export const DEV_TICKET_TTL_MS = 10 * 60_000
 const PYTHON_ENTRIES = ['main.py', 'app.py']
 const NODE_ENTRIES = ['server.js', 'index.js', 'app.js', 'main.js']
-/** Model-side keys the platform injects; an absent credential must not leave the developer's own values behind. */
-const MODEL_ENV = ['OPENAI_BASE_URL', 'OPENAI_API_KEY', 'BISHENG_MODEL_BASE_URL']
+/**
+ * What the trial service may inherit from the Desktop process: enough to find tools and a
+ * home directory, nothing that could carry a secret the Desktop was started with.
+ */
+const INHERITED_ENV = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'TZ', 'TERM',
+  'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)'])
+/** The platform's development credential is a model credential: only these names may come from the server. */
+const CREDENTIAL_ENV = /^(?:OPENAI|BISHENG)_[A-Z0-9_]+$/u
+/** Names the trial sets itself; a server-supplied value never replaces them. */
+const PLATFORM_ENV = new Set(['PORT', 'BISHENG_APP_PORT', 'BISHENG_APP_BASE_PATH', 'BASE_PATH', 'UVICORN_ROOT_PATH', 'BISHENG_APP_DB_PATH', 'BISHENG_APP_DB_URL', 'BISHENG_APP_HEALTH_PATH', 'BISHENG_APP_SLUG', 'BISHENG_APP_VERSION', 'BISHENG_APP_LOCAL_TRIAL', 'BISHENG_APP_START'])
+
+/** Keep the credential's model keys and drop anything that could change what gets executed (PATH, NODE_OPTIONS, LD_PRELOAD, …). */
+export function credentialEnvironment(credentialEnv: Record<string, unknown>): Record<string, string> {
+  const kept: Record<string, string> = {}
+  for (const [key, value] of Object.entries(credentialEnv ?? {})) {
+    if (typeof value !== 'string' || !CREDENTIAL_ENV.test(key) || PLATFORM_ENV.has(key) || /[\0\r\n]/u.test(value)) continue
+    kept[key] = value
+  }
+  return kept
+}
 
 export interface StartupCommand { command: string[]; source: 'manifest' | 'env' | 'procfile' | 'package.json' | 'entry' }
 
@@ -71,16 +89,61 @@ export async function resolveStartupCommand(runtime: string, serviceDir: string,
 export function serviceEnvironment(project: CloudProjectSummary, port: number, credentialEnv: Record<string, string> = {}, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const slug = project.manifest.slug ?? 'dev'
   const dbPath = join(project.path, '.local', 'app.db')
-  const env: NodeJS.ProcessEnv = { ...base }
-  for (const key of MODEL_ENV) delete env[key]
-  Object.assign(env, {
+  // Start from an allowlist of the Desktop's variables, not from the whole process environment:
+  // the project's code must not read secrets the Desktop was launched with.
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(base)) if (typeof value === 'string' && (INHERITED_ENV.has(key) || key.startsWith('LC_'))) env[key] = value
+  Object.assign(env, credentialEnvironment(credentialEnv), {
     PORT: String(port), BISHENG_APP_PORT: String(port),
     BISHENG_APP_BASE_PATH: `/apps/${slug}`, BASE_PATH: `/apps/${slug}`, UVICORN_ROOT_PATH: `/apps/${slug}`,
     BISHENG_APP_DB_PATH: dbPath, BISHENG_APP_DB_URL: `sqlite:///${dbPath}`, BISHENG_APP_HEALTH_PATH: '/',
     BISHENG_APP_SLUG: slug, ...(project.packageVersion ? { BISHENG_APP_VERSION: project.packageVersion } : {}),
     BISHENG_APP_LOCAL_TRIAL: '1'
-  }, credentialEnv)
+  })
   return env
+}
+
+/** A manifest may pin the port; refuse to start when something else already listens there. */
+export async function assertPortFree(port: number): Promise<void> {
+  await new Promise<void>((resolveFree, reject) => {
+    const server = createServer()
+    server.once('error', () => reject(new CloudPublishError(`Port ${port} is already in use on this machine; the cloud service was not started.`, 'port_in_use')))
+    server.listen(port, '127.0.0.1', () => server.close(() => resolveFree()))
+  })
+}
+
+export interface ListenerProbe {
+  /** Process ids listening on the loopback port, or null when this platform cannot tell. */
+  listeners(port: number): Promise<number[] | null>
+  /** The process and everything it spawned (an `npm start` wrapper, say). */
+  family(pid: number): Promise<Set<number>>
+}
+
+function run(file: string, args: string[]): Promise<string> {
+  return new Promise(resolveOutput => {
+    execFile(file, args, { timeout: 5_000, windowsHide: true }, (error, stdout) => resolveOutput(error && !stdout ? '' : String(stdout)))
+  })
+}
+
+/** lsof + ps on macOS / Linux; elsewhere the pre-start port check is the guard. */
+export const systemListenerProbe: ListenerProbe = {
+  async listeners(port) {
+    if (platform() === 'win32') return null
+    const output = await run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])
+    if (!output.trim()) return null
+    return output.split(/\s+/u).map(Number).filter(Number.isInteger)
+  },
+  async family(pid) {
+    const family = new Set([pid])
+    if (platform() === 'win32') return family
+    const rows = (await run('ps', ['-axo', 'pid=,ppid='])).trim().split('\n').map(line => line.trim().split(/\s+/u).map(Number))
+    let grew = true
+    while (grew) {
+      grew = false
+      for (const [child, parent] of rows) if (parent !== undefined && family.has(parent) && !family.has(child as number)) { family.add(child as number); grew = true }
+    }
+    return family
+  }
 }
 
 export async function freePort(): Promise<number> {
@@ -138,7 +201,7 @@ export interface DevTryPayload {
 export class LocalCloudServices {
   private readonly records = new Map<string, { record: DevServiceRecord; child: ChildProcess }>()
   private readonly tickets = new Map<string, { payload: DevTryPayload; expiresAt: number }>()
-  constructor(private readonly fetchImpl: typeof fetch = fetch, private readonly now: () => number = Date.now) {}
+  constructor(private readonly fetchImpl: typeof fetch = fetch, private readonly now: () => number = Date.now, private readonly probe: ListenerProbe = systemListenerProbe) {}
 
   lookup(packageName: string): DevServiceRecord | undefined {
     return this.records.get(packageName)?.record
@@ -160,6 +223,7 @@ export class LocalCloudServices {
     const servicePath = resolve(project.path, project.manifest.service)
     const startup = await resolveStartupCommand(project.manifest.runtime, servicePath, { manifestCommand: project.startupCommand, env: options.env ?? process.env })
     const port = project.manifest.port ?? await freePort()
+    if (project.manifest.port) await assertPortFree(port)
     const localRoot = join(project.path, '.local')
     await mkdir(join(localRoot, 'logs'), { recursive: true })
     const logPath = join(localRoot, 'logs', 'service.log')
@@ -182,6 +246,13 @@ export class LocalCloudServices {
     this.records.set(options.packageName, { record, child })
     try {
       await Promise.race([waitForHealth(`${url}/`, child, options.healthTimeoutMs ?? DEV_HEALTH_TIMEOUT_MS, this.fetchImpl), spawnFailure])
+      // The answer must come from the process we started (or one it spawned), not from whatever else bound the port meanwhile:
+      // the identity headers and the access token are about to be sent there.
+      const listeners = await this.probe.listeners(port)
+      if (listeners && child.pid !== undefined) {
+        const family = await this.probe.family(child.pid)
+        if (!listeners.some(pid => family.has(pid))) throw new CloudPublishError(`Port ${port} is served by another process (pid ${listeners.join(', ')}), not by the cloud service that was started.`, 'port_hijacked')
+      }
     } catch (error) {
       await this.stop(options.packageName)
       const tail = await readFile(logPath, 'utf8').then(text => text.split('\n').slice(-40).join('\n')).catch(() => '')

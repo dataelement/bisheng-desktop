@@ -25,8 +25,8 @@ import {
   CLOUD_MENU_KEY, CLOUD_MENU_NAME, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
   readPublishProgress, temporaryArchivePath, validDeploymentIdentity, writePublishProgress, type PublishProgress
 } from './cloud-publish'
-import { LocalCloudServices, packWorkbenchPackage } from './cloud-dev'
-import { join } from 'node:path'
+import { LocalCloudServices, packWorkbenchPackage, resolveStartupCommand } from './cloud-dev'
+import { join, resolve as resolvePath } from 'node:path'
 import type { ServerResponse } from 'node:http'
 import type { AuditContextField } from 'dsh-desktop-enterprise/contract'
 import {
@@ -1246,7 +1246,14 @@ export class EnterpriseService {
       && (!previousRecord?.appId || !validDeploymentIdentity(previousRecord.deploymentId))
       ? await this.findCloudAppBySlug(epoch, connectionKey, project.manifest.slug, signal ?? new AbortController().signal)
       : undefined
-    if (action === 'inspect') return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null }
+    if (action === 'inspect') {
+      // The confirmation box shows exactly what a trial would execute; resolve it here, before anything runs.
+      const cwd = resolvePath(project.path, project.manifest.service)
+      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env })
+        .then(found => ({ ...found, cwd }))
+        .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), cwd }))
+      return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, startup }
+    }
     if (action === 'stopTry') {
       const running = this.cloudDev.forProject(project.path)
       if (running) await this.cloudDev.stop(running.packageName)

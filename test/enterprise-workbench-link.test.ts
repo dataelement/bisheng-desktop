@@ -10,7 +10,7 @@ import { CloudPublishError, readPublishProgress } from '../packages/dsh-desktop-
 const roots: string[] = []
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
 const parent = { isDestroyed: () => false } as BrowserWindow
-const summary = { server: 'https://bisheng.example.com', project: { manifest: { name: '客户回访台账', slug: 'customer-visits' }, packageName: '@acme/customer-visits', packageVersion: '0.1.0', serviceFiles: 3, serviceBytes: 2048 } }
+const summary = { server: 'https://bisheng.example.com', project: { path: '/p', manifest: { name: '客户回访台账', slug: 'customer-visits' }, packageName: '@acme/customer-visits', packageVersion: '0.1.0', serviceFiles: 3, serviceBytes: 2048 }, startup: { command: ['node', 'server.js'], source: 'entry', cwd: '/p/service' } }
 
 function fixture({ connected = true, context = { runtimeEnabled: true, cloudAllowed: true, canApply: false }, answer = 1, publish = { state: 'waiting_approval', approvers: ['王五'] }, inspect = summary as Record<string, unknown> } = {}) {
   const boxes: Array<Record<string, unknown>> = []
@@ -55,7 +55,9 @@ describe('bisheng://workbench links', () => {
     expect(outcome).toMatchObject({ outcome: 'done', action: 'publish', result: { state: 'waiting_approval' } })
     expect(calls.map(call => call.action)).toEqual(['inspect', 'publish'])
     expect(calls[1]).toMatchObject({ path: root, connectionKey: 'k'.repeat(16) })
-    expect(boxes[0]).toMatchObject({ type: 'question', message: '把「客户回访台账」发布到企业？', buttons: ['取消', '发布'], defaultId: 1, cancelId: 0, noLink: true })
+    // Cancel is the default answer: a link brings the window forward, Enter must not publish.
+    expect(boxes[0]).toMatchObject({ type: 'question', message: '把「客户回访台账」发布到企业？', buttons: ['取消', '发布'], defaultId: 0, cancelId: 0, noLink: true })
+    expect(String(boxes[0]!.detail)).toContain('项目目录：/p')
     expect(String(boxes[0]!.detail)).toContain('@acme/customer-visits v0.1.0')
     expect(String(boxes[0]!.detail)).toContain('3 个文件，2.0 KB')
     expect(String(boxes[0]!.detail)).toContain('发布到：https://bisheng.example.com')
@@ -99,7 +101,7 @@ describe('bisheng://workbench links', () => {
     expect(String(status.boxes[0]!.detail)).toContain('阶段：approval_created')
     const apply = fixture()
     expect(await handleWorkbenchLink({ url: '', action: 'apply', path: root }, { desktop: apply.desktop, parent, chinese: true, dialog: apply.dialog })).toMatchObject({ outcome: 'done', result: { state: 'pending' } })
-    expect(apply.boxes[0]).toMatchObject({ type: 'question', message: '申请「插件和工作台 → 使用云端服务」权限？', buttons: ['取消', '申请'] })
+    expect(apply.boxes[0]).toMatchObject({ type: 'question', message: '申请「插件和工作台 → 使用云端服务」权限？', buttons: ['取消', '申请'], defaultId: 0, cancelId: 0 })
     expect(apply.boxes[1]!.message).toBe('申请已提交，审批人：王五。')
     const noRelay = fixture()
     expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: noRelay.desktop, parent, chinese: true, dialog: noRelay.dialog })).toEqual({ outcome: 'unsupported', action: 'try' })
@@ -109,7 +111,13 @@ describe('bisheng://workbench links', () => {
     const started = await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: trial.desktop, parent, chinese: true, dialog: trial.dialog, notifyDevInstall: notify })
     expect(started).toMatchObject({ outcome: 'done', action: 'try', result: { state: 'started' } })
     expect(trial.calls.map(call => call.action)).toEqual(['inspect', 'try'])
-    expect(trial.boxes[0]).toMatchObject({ type: 'question', message: '把「客户回访台账」装到这台 BISHENG 试用？', buttons: ['取消', '试用'] })
+    expect(trial.boxes[0]).toMatchObject({ type: 'question', message: '把「客户回访台账」装到这台 BISHENG 试用？', buttons: ['取消', '试用'], defaultId: 0, cancelId: 0 })
+    expect(String(trial.boxes[0]!.detail)).toContain('项目目录：/p')
+    expect(String(trial.boxes[0]!.detail)).toContain('将在本机执行：node server.js')
+    expect(String(trial.boxes[0]!.detail)).toContain('工作目录：/p/service')
+    const noStartup = fixture({ inspect: { ...summary, startup: { error: 'no Procfile', cwd: '/p/service' } } })
+    expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: noStartup.desktop, parent, chinese: true, dialog: noStartup.dialog, notifyDevInstall: vi.fn() })).toMatchObject({ outcome: 'refused', reason: 'no_startup' })
+    expect(String(noStartup.boxes[0]!.message)).toContain('没法启动：no Procfile')
     expect(notify).toHaveBeenCalledWith('ticket-1')
     expect(trial.boxes[1]).toMatchObject({ type: 'info', message: expect.stringContaining('本机云端服务已启动'), detail: '服务日志：/p/.local/logs/service.log' })
     const declinedTrial = fixture({ answer: 0 })
