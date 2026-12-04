@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { normalizeEnterpriseServerUrl } from './deep-link.js'
+import { normalizeEnterpriseServerUrl, resolveEnterpriseUrl } from './deep-link.js'
 export { normalizeAuditContext } from './audit-context.js'
 export { parseAuditTitleUpdate } from './audit-title.js'
 export { parseAuditFeedbackUpdate } from './audit-feedback.js'
@@ -138,7 +138,8 @@ export function parseAuthorization(value, base) {
   if (!isObject(value)) throw new Error('BiSheng authorization response is invalid.')
   const authId = requiredString(value.auth_id, 'authorization id', 256)
   const authorizeUrl = new URL(requiredString(value.authorize_url, 'authorization URL', 4096))
-  if (authorizeUrl.origin !== base || authorizeUrl.pathname !== '/desktop-login') {
+  const expected = resolveEnterpriseUrl('/desktop-login', base)
+  if (authorizeUrl.origin !== expected.origin || authorizeUrl.pathname !== expected.pathname || authorizeUrl.username || authorizeUrl.password || authorizeUrl.hash) {
     throw new Error('BiSheng authorization URL left the confirmed platform origin.')
   }
   if (authorizeUrl.searchParams.get('auth_id') !== authId) {
@@ -407,8 +408,7 @@ export async function requestJson(baseValue, path, options = {}) {
     allowInsecureLoopback: options.allowInsecureLoopback === true,
     allowInsecurePrivateHttp: options.allowInsecurePrivateHttp === true
   })
-  const endpoint = new URL(path, `${base}/`)
-  if (endpoint.origin !== base) throw new Error('Enterprise request left the confirmed platform origin.')
+  const endpoint = resolveEnterpriseUrl(path, base)
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 15_000)
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   let response

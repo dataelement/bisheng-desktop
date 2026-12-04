@@ -36,7 +36,7 @@ const clientWindow = { sessionStorage, localStorage: {
   const client = factory((name) => {
     if (name === 'react') return { createElement() {}, Component: class {} }
     if (name === '@deepseek-ai/cordis') return { Service }
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return { Button: ({ children, icon, variant, ...props }) => React.createElement('button', props, icon, children), IconDownloadOutlineRegular: () => null, Menu: ({ anchor }) => anchor, Switch: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return { Button: ({ children, icon, variant, ...props }) => React.createElement('button', props, icon, children), IconDownloadOutlineRegular: () => null, Menu: ({ anchor }) => anchor, Switch: () => null }
     throw new Error(`Unexpected module ${name}`)
   })
   apply = client.apply
@@ -2476,6 +2476,24 @@ describe('workbench market screenshot and metadata display', () => {
     expect(element.style.maxHeight).toBe('0px')
     cleanup()
     expect(fixture.window.removeEventListener).toHaveBeenCalledWith('resize', resize)
+  })
+
+  it('limits the open workbench menu to the sidebar scrollport so the hidden rows can scroll', () => {
+    const fixture = sidebarSwitcher({ pinned: ['writer'] })
+    let tree = fixture.render()
+    fixture.find(tree, node => node.props?.className === 'dshWbModeSwitch')[0].props.onClick()
+    tree = fixture.render()
+    const menu = fixture.find(tree, node => node.props?.className === 'dshWbModeMenu')[0]
+    const scrollport = { getBoundingClientRect: () => ({ bottom: 520 }) }
+    const element = {
+      style: {},
+      getBoundingClientRect: () => ({ top: 160 }),
+      closest: selector => selector === '[data-sidebar-scrollport]' ? scrollport : null
+    }
+    menu.props.ref.current = element
+    fixture.runMenuLayout()
+    expect(element.style.maxHeight).toBe('352px')
+    expect(fixture.window.innerHeight).toBe(800)
   })
 
   it('renders a persistent Workbench home area beside the current mode and switch button', () => {

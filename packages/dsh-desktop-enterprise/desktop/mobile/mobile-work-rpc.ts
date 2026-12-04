@@ -110,13 +110,14 @@ function parseOffice(payload: unknown): WorkDispatch | { error: string } {
     endpoint !== 'state' &&
     endpoint !== 'mode' &&
     endpoint !== 'select' &&
-    endpoint !== 'deselect'
+    endpoint !== 'deselect' &&
+    endpoint !== 'preview'
   ) {
     return { error: 'Unknown Office operation.' }
   }
   const request: Record<string, unknown> = { endpoint }
-  // catalog and welcome-cases read shared catalogues and take no session.
-  const sessionless = endpoint === 'catalog' || endpoint === 'welcome-cases'
+  // catalog, welcome-cases and a single preview read shared catalogues.
+  const sessionless = endpoint === 'catalog' || endpoint === 'welcome-cases' || endpoint === 'preview'
   if (!sessionless || body.sessionId !== undefined) {
     if (!sessionless) {
       const sessionId = sessionIdOf(body.sessionId)
@@ -134,7 +135,16 @@ function parseOffice(payload: unknown): WorkDispatch | { error: string } {
     }
     request.mode = body.mode
   }
-  if (endpoint === 'select') {
+  if (endpoint === 'catalog') {
+    const page = templatePageQuery(body)
+    if (page !== undefined && 'error' in page) return page
+    if (page !== undefined) {
+      request.offset = page.offset
+      request.limit = page.limit
+      if (page.mode !== undefined) request.mode = page.mode
+    }
+  }
+  if (endpoint === 'select' || endpoint === 'preview') {
     const templateId = boundedString(body.templateId, 128)
     if (templateId === undefined) return { error: 'Choose an Office example.' }
     if (typeof body.revision !== 'string' && typeof body.revision !== 'number') {
@@ -142,6 +152,7 @@ function parseOffice(payload: unknown): WorkDispatch | { error: string } {
     }
     request.templateId = templateId
     request.revision = body.revision
+    if (endpoint === 'preview') request.page = 1
   }
   return { kind: 'office', payload: request }
 }
@@ -155,12 +166,27 @@ function parsePpt(payload: unknown): WorkDispatch | { error: string } {
     endpoint !== 'state' &&
     endpoint !== 'presentation/mode' &&
     endpoint !== 'template/select' &&
-    endpoint !== 'template/deselect'
+    endpoint !== 'template/deselect' &&
+    endpoint !== 'template/preview'
   ) {
     return { error: 'Unknown PPT operation.' }
   }
   const request: Record<string, unknown> = {}
-  if (endpoint !== 'template/catalog') {
+  if (endpoint === 'template/catalog') {
+    const page = templatePageQuery(body)
+    if (page !== undefined && 'error' in page) return page
+    if (page !== undefined) {
+      request.offset = page.offset
+      request.limit = page.limit
+    }
+  }
+  if (endpoint === 'template/preview') {
+    const templateId = boundedString(body.templateId, 128)
+    if (templateId === undefined) return { error: 'Choose a PPT example.' }
+    request.templateId = templateId
+    if (typeof body.revision === 'string' || typeof body.revision === 'number') request.revision = body.revision
+  }
+  if (endpoint !== 'template/catalog' && endpoint !== 'template/preview') {
     const sessionId = sessionIdOf(body.sessionId)
     if (sessionId === undefined) return { error: 'Choose an active session.' }
     request.sessionId = sessionId
@@ -352,6 +378,27 @@ function decodeChunk(data: string): Buffer | undefined {
   if (bytes.length === 0 || bytes.length > MAX_CHUNK_BYTES) return undefined
   if (bytes.toString('base64').replace(/=+$/, '') !== data.replace(/=+$/, '')) return undefined
   return bytes
+}
+
+/** Phone template sheet page. Absent paging fields keep the full name list. */
+export function templatePageQuery(
+  body: Record<string, unknown>
+): { offset: number; limit: number; mode?: 'word' | 'excel' } | { error: string } | undefined {
+  const paging = body.offset !== undefined || body.limit !== undefined
+  const mode = body.mode === 'word' || body.mode === 'excel' ? body.mode : undefined
+  if (paging && body.mode !== undefined && body.mode !== null && mode === undefined) {
+    return { error: 'Unknown Office mode.' }
+  }
+  if (!paging) return undefined
+  const offset = body.offset === undefined ? 0 : wholeNumber(body.offset, 10000)
+  const limit = body.limit === undefined ? 10 : wholeNumber(body.limit, 10)
+  if (offset === undefined || limit === undefined || limit < 1) return { error: 'Invalid template page.' }
+  return { offset, limit, ...(mode !== undefined ? { mode } : {}) }
+}
+
+function wholeNumber(value: unknown, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > max) return undefined
+  return value
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

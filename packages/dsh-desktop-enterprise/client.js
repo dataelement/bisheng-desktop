@@ -1957,9 +1957,18 @@ window.__ModuleLoader__.load({
         error && h('p', { role: 'alert' }, t(error)))
     }
 
+    // The host only accepts these reasons; 'window-focus' and 'profile-update' stay native.
+    const PROFILE_REFRESH_REASONS = ['account', 'foreground', 'image']
+    // Web has no EnterpriseProfileState throttle. Keep the same 60s account floor here.
+    const ACCOUNT_REFRESH_MS = 60_000
+
     async function accountRequest(operation, signal) {
-      const path = operation === 'logout' ? '/api/enterprise.logout' : '/api/enterprise.state'
-      const response = await fetch(path, { credentials: 'same-origin', signal, ...(operation === 'logout' ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' } : {}) })
+      const reason = PROFILE_REFRESH_REASONS.includes(operation) ? operation : undefined
+      const path = operation === 'logout'
+        ? '/api/enterprise.logout'
+        : reason ? '/api/enterprise.profile.refresh' : '/api/enterprise.state'
+      const body = operation === 'logout' ? '{}' : reason ? JSON.stringify({ reason }) : undefined
+      const response = await fetch(path, { credentials: 'same-origin', signal, ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body }) })
       const result = await response.json()
       if (!response.ok || !result || typeof result !== 'object' || typeof result.connected !== 'boolean' || result.ok === false || (operation === 'logout' && result.connected)) throw new Error('Enterprise account request failed')
       return result
@@ -1969,22 +1978,47 @@ window.__ModuleLoader__.load({
       const [account, setAccount] = useState()
       const [error, setError] = useState(false)
       const [busy, setBusy] = useState(false)
-      const lifetime = useRef({ alive: true, revision: 0, request: undefined })
-      const refresh = useCallback(async () => {
+      const [imageAttempt, setImageAttempt] = useState(0)
+      const lifetime = useRef({ alive: true, revision: 0, request: undefined, failure: null })
+      const refresh = useCallback(async (reason) => {
         const current = lifetime.current
+        // Signed avatar URLs change on every profile read. An image failure must not
+        // remount immediately, or a new signature retries the broken image in a loop.
+        if (reason === 'account' && current.accountRefreshAt !== undefined && Date.now() - current.accountRefreshAt < ACCOUNT_REFRESH_MS) return
         current.request?.abort()
         const request = new AbortController(), revision = ++current.revision
         current.request = request
         try {
-          const next = await accountRequest('state', request.signal)
-          if (current.alive && revision === current.revision) { setAccount(next); setError(false) }
-        } catch {
-          if (current.alive && revision === current.revision && !request.signal.aborted) setError(true)
+          const next = await accountRequest(reason ?? 'state', request.signal)
+          if (!current.alive || revision !== current.revision) return
+          const identity = `${next.connectionKey || next.base || ''}:${next.user?.id || ''}:${next.connected}`
+          const fresh = current.identity !== identity || current.avatar !== next.user?.avatar
+          const retryImage = reason === 'account' || reason === 'foreground'
+          if (next.connected === true) {
+            current.identity = identity
+            current.avatar = next.user?.avatar
+            if (reason === 'account') current.accountRefreshAt = Date.now()
+            if (retryImage && (fresh || current.failure)) { current.failure = null; setImageAttempt(value => value + 1) }
+          } else {
+            current.identity = undefined
+            current.avatar = undefined
+            current.failure = null
+            current.accountRefreshAt = undefined
+            if (fresh) setImageAttempt(value => value + 1)
+          }
+          setAccount(next); setError(false)
+          if (retryImage && fresh) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: true } }))
+        } catch (cause) {
+          if (!current.alive || revision !== current.revision || request.signal.aborted) return
+          // Profile freshness is best effort; the caller decides whether to fall back to a local read.
+          if (reason) throw cause
+          setError(true)
         }
       }, [])
       useEffect(() => {
-        lifetime.current.alive = true
-        const changed = () => { void refresh() }
+        const current = lifetime.current
+        current.alive = true
+        const changed = event => { if (event.detail?.source !== current) void refresh() }
         let identity
         const unsubscribe = window.dshEnterpriseChat?.subscribe(next => {
           const key = `${next.epoch}:${next.connected}`
@@ -1993,11 +2027,14 @@ window.__ModuleLoader__.load({
           if (!next.connected) setAccount({ connected: false })
           void refresh()
         })
-        window.addEventListener('dsh-desktop:enterprise-account-changed', changed)
-        void refresh()
+        window.addEventListener(ACCOUNT_CHANGED_EVENT, changed)
+        refresh('account').catch(() => {
+          // Display metadata is optional; a local read keeps the account usable offline.
+          if (current.alive) void refresh()
+        })
         return () => {
-          lifetime.current.alive = false; lifetime.current.revision++; lifetime.current.request?.abort(); lifetime.current.action?.abort()
-          unsubscribe?.(); window.removeEventListener('dsh-desktop:enterprise-account-changed', changed)
+          current.alive = false; current.revision++; current.request?.abort(); current.action?.abort()
+          unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
         }
       }, [refresh])
       const logout = async () => {
@@ -2008,10 +2045,24 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           const next = await accountRequest('logout', request.signal)
-          if (current.alive) { setAccount(next); setError(false); window.dispatchEvent(new CustomEvent('dsh-desktop:enterprise-account-changed')) }
+          if (current.alive) {
+            current.identity = undefined
+            current.avatar = undefined
+            current.failure = null
+            current.accountRefreshAt = undefined
+            setAccount(next); setError(false)
+            window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current } }))
+          }
         } finally { if (current.alive) setBusy(false) }
       }
-      return { account, error, busy, refresh, logout }
+      const imageFailed = src => {
+        const current = lifetime.current
+        if (current.failure?.src === src && Date.now() - current.failure.at < 60_000) return
+        current.failure = { src, at: Date.now() }
+        // Keep the letter. account/foreground applies whatever URL this read stored.
+        void refresh('image').catch(() => {})
+      }
+      return { account, error, busy, refresh, logout, imageFailed, imageAttempt }
     }
 
     function ApprovalsDialog({ open, onClose, t }) {
@@ -2023,8 +2074,14 @@ window.__ModuleLoader__.load({
         open && h(ApprovalsPanel, { onClose, t }))
     }
 
-    function AccountAvatar({ name }) {
-      return h('span', { className: 'dshAccountAvatar', 'aria-hidden': 'true' }, name ? Array.from(name).slice(0, 2).join('').toLocaleUpperCase() : h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }, h('circle', { cx: 12, cy: 8, r: 4 }), h('path', { d: 'M4 22v-2a8 8 0 0 1 16 0v2' })))
+    function AccountAvatar({ signedIn, nickname, src, attempt, onImageError }) {
+      const [failed, setFailed] = useState(false)
+      useEffect(() => setFailed(false), [attempt])
+      const showImage = Boolean(src) && !failed
+      const initial = (Array.from(nickname?.trim() ?? '')[0] ?? '?').toUpperCase()
+      return h('span', { className: 'dshAccountAvatar', 'data-avatar-variant': showImage ? 'image' : signedIn ? 'initial' : 'signed-out', 'aria-hidden': 'true' }, showImage
+        ? h('img', { key: `${src}:${attempt}`, src, alt: '', referrerPolicy: 'no-referrer', style: { width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }, onError: () => { setFailed(true); onImageError(src) } })
+        : signedIn ? initial : h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }, h('circle', { cx: 12, cy: 8, r: 4 }), h('path', { d: 'M4 22v-2a8 8 0 0 1 16 0v2' })))
     }
 
     function AccountMenuIcon({ kind }) {
@@ -2147,12 +2204,19 @@ window.__ModuleLoader__.load({
       }
       const badge = pending > 0 ? h(AccountBadge, { count: pending }) : null
       const triggerLabel = `${t('accountMenu')}: ${label}${pending > 0 ? ` · ${t('approvalsPending')} ${pending}` : ''}`
+      const avatarProps = {
+        signedIn: connected,
+        nickname: identity.account?.user?.username,
+        src: connected ? identity.account?.user?.avatar : null,
+        attempt: identity.imageAttempt,
+        onImageError: identity.imageFailed
+      }
       return h('div', { className: 'dshAccountLauncher', 'data-dsh-account-launcher': '' },
         h(Menu, { open: menuOpen, onClose: () => { if (!busy) setMenuOpen(false) }, side: 'top', align: 'start', portal: true, autoFocus: true, className: 'dshAccountMenuAnchor', listClassName: `dshAccountMenu${wide ? ' dshAccountMenuWide' : ''}`,
-          anchor: h('button', { ref: trigger, type: 'button', className: `dshAccountTrigger${wide ? '' : ' dshAccountTriggerRail'}`, 'aria-label': triggerLabel, title: wide ? undefined : label, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, disabled: settingsOpen || busy, onClick: () => { setMenuOpen(previous => !previous); setActionError(false); void identity.refresh() } },
-            h('span', { className: 'dshAccountAvatarWrap' }, h(AccountAvatar, { name }), badge),
+          anchor: h('button', { ref: trigger, type: 'button', className: `dshAccountTrigger${wide ? '' : ' dshAccountTriggerRail'}`, 'aria-label': triggerLabel, title: wide ? undefined : label, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, disabled: settingsOpen || busy, onClick: () => { setMenuOpen(previous => !previous); setActionError(false); if (!menuOpen) void identity.refresh('account').catch(() => {}) } },
+            h('span', { className: 'dshAccountAvatarWrap' }, h(AccountAvatar, avatarProps), badge),
             wide && h('span', { className: 'dshAccountTriggerCopy' }, h('span', null, label)), wide && h(IconChevronDownOutlineRegular)) },
-          h('div', { className: 'dshAccountMenuIdentity' }, h(AccountAvatar, { name }), h('div', null, h('strong', null, label), h('small', null, t(connected ? 'enterpriseAccount' : 'signInHint'))),
+          h('div', { className: 'dshAccountMenuIdentity' }, h(AccountAvatar, avatarProps), h('div', null, h('strong', null, label), h('small', null, t(connected ? 'enterpriseAccount' : 'signInHint'))),
             connected && h('div', { className: 'dshAccountMenuCredits', role: 'status' }, h('strong', null, credits ?? '—'), h('small', null, t(credits === null ? 'creditsUnavailable' : 'creditsRemaining')))),
           h(MenuItemButton, { icon: h(IconSettingsOutlineRegular), shortcut: settingsShortcut, disabled: busy, onSelect: () => { setMenuOpen(false); openSettings() } }, t('settings')),
           connected && h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'account' }), disabled: busy, onSelect: openAccountSettings }, t('accountSettings')),
@@ -2178,7 +2242,7 @@ window.__ModuleLoader__.load({
       .dshSettingsSection button:not([role=tab]):hover,.dshSettingsStatus button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshSettingsSection button:not([role=tab])[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}.dshSettingsSection button:not([role=tab]):disabled{opacity:.5;cursor:default}
       .dshSettingsVersions{display:grid;grid-template-columns:1fr auto;gap:20px;padding:20px 0;border-bottom:1px solid var(--dsw-alias-border-l2);font-size:14px}.dshSettingsVersions dd{margin:0;color:var(--dsw-alias-label-secondary)}.dshSettingsButtons{display:flex;gap:12px;padding:20px 0;flex-wrap:wrap}
       .dshAccountLauncher,.dshAccountMenuAnchor{display:block;width:100%;min-width:0}.dshAccountTrigger{anchor-name:--dsh-desktop-account-trigger;display:flex;align-items:center;gap:10px;width:100%;min-width:0;height:48px;box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}.dshAccountTrigger:hover,.dshAccountTrigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountTrigger:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.dshAccountTrigger:disabled{cursor:default}.dshAccountTriggerRail{width:36px;height:36px;padding:4px;margin:auto;justify-content:center}.dshAccountTrigger>svg{flex:none;color:var(--dsw-alias-label-tertiary)}
-      .dshAccountAvatar{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-size:11px;font-weight:600}.dshAccountAvatarWrap{position:relative;display:flex;flex:none}.dshAccountBadge{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--dsw-alias-state-error-primary);color:#fff;font-size:10px;font-weight:600;line-height:1}.dshAccountAvatarWrap>.dshAccountBadge{position:absolute;top:-4px;right:-6px}.dshAccountMenuRow{display:flex;align-items:center;gap:8px;min-width:0}.dshAccountTriggerCopy{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;font-size:13px}.dshAccountTriggerCopy>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountTriggerCopy small,.dshAccountMenuIdentity small{color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:400}
+      .dshAccountAvatar{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:50%;overflow:hidden;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-size:11px;font-weight:600}.dshAccountAvatar[data-avatar-variant='image']{background:none}.dshAccountAvatar[data-avatar-variant='initial']{--dsw-alias-user-avatar-fill:light-dark(rgb(202 205 212),rgb(95 95 96));--dsw-alias-user-avatar-ink:#fff;background:var(--dsw-alias-user-avatar-fill);color:var(--dsw-alias-user-avatar-ink);font-weight:500}.dshAccountAvatarWrap{position:relative;display:flex;flex:none}.dshAccountBadge{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--dsw-alias-state-error-primary);color:#fff;font-size:10px;font-weight:600;line-height:1}.dshAccountAvatarWrap>.dshAccountBadge{position:absolute;top:-4px;right:-6px}.dshAccountMenuRow{display:flex;align-items:center;gap:8px;min-width:0}.dshAccountTriggerCopy{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;font-size:13px}.dshAccountTriggerCopy>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountTriggerCopy small,.dshAccountMenuIdentity small{color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:400}
       .dshAccountMenu{min-width:248px;max-width:min(320px,calc(100vw - 24px))}.dshAccountMenuWide{position-anchor:--dsh-desktop-account-trigger;box-sizing:border-box;width:anchor-size(width);min-width:0;max-width:none;left:anchor(left)!important}.dshAccountMenuIdentity{display:flex;align-items:center;gap:12px;padding:10px 10px 14px;margin-bottom:4px;border-bottom:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}.dshAccountMenuIdentity>div{display:flex;flex-direction:column;gap:4px;min-width:0}.dshAccountMenuIdentity strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountMenuError{font-size:12px;line-height:1.5;padding:4px 10px;color:var(--dsw-alias-label-secondary)}
       .dshAccountMenuIdentity>.dshAccountMenuCredits{flex:none;margin-left:auto;text-align:right;max-width:48%}.dshAccountMenuCredits strong{font-variant-numeric:tabular-nums}.dshAccountMenuIdentity>div:not(.dshAccountMenuCredits){flex:1;min-width:0}
       .dshAccountDialog{width:min(420px,100%)}.dshAccountDialogActions{display:flex;justify-content:flex-end;gap:8px}.dshAccountDialogActions button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 14px;cursor:pointer}.dshAccountDialogActions button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountDialogActions button:disabled{opacity:.5;cursor:default}.dshAccountDialogActions .dshAccountDialogDanger{border-color:transparent;background:var(--dsw-alias-state-error-primary);color:#fff}.dshAccountDialogActions .dshAccountDialogDanger:hover{background:var(--dsw-alias-state-error-primary);opacity:.9}.dshAccountDialogError{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
@@ -2191,10 +2255,13 @@ window.__ModuleLoader__.load({
     `
 
     const CLAIMED_ECHO_EMPTY = []
+    // The chat user stack already caps itself at 70.2% of the content column
+    // and sits on the right of a full-width row. A second 70.2% box around
+    // that stack left the phone echo short of the same right edge.
     const CLAIMED_ECHO_CSS = `
       .dshClaimedEcho{display:flex;flex-direction:column;align-items:flex-end;gap:6px;width:100%}
-      .dshClaimedEchoStack{box-sizing:border-box;width:min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);max-width:82%;margin-left:auto}
-      .dshClaimedEchoBubble{box-sizing:border-box;background:var(--dsw-specific-bubble);border-radius:var(--dsw-radius-xl);padding:10px 16px;font-size:var(--dsh-content-font-size, 14px);line-height:calc(22px + var(--dsh-content-font-delta, 0px));color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
+      .dshClaimedEchoStack{box-sizing:border-box;width:100%;display:flex;flex-direction:column;align-items:flex-end}
+      .dshClaimedEchoBubble{box-sizing:border-box;max-width:min(calc(var(--dsh-chat-content-width, 748px) * .702), 82%);background:var(--dsw-specific-bubble);border-radius:var(--dsw-radius-xl);padding:10px 16px;font-size:var(--dsh-content-font-size, 14px);line-height:calc(22px + var(--dsh-content-font-delta, 0px));color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
     `
 
     function claimedEchoApi() {

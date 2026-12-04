@@ -21,7 +21,7 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform)).each(['fallback', 'en
     await writeFile(join(directory, 'main.cjs'), '(' + main.toString() + ')()')
     const selectors = ['.dshModes', '.dshModeStage', '.dshModeBody', '.dshWorkContent', '.dshWorkContent > [data-side="rightbar"]']
     const css = selectors.map(selector => { const index = source.indexOf(selector + '{'); return index < 0 ? '' : source.slice(index).split('}')[0] + '}' }).join('\n')
-    await writeFile(join(directory, 'page.html'), '<div id="root"></div><style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}' + css + '</style>')
+    await writeFile(join(directory, 'page.html'), '<div id="root"></div><style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}' + appFrameStylesheet(layout) + css + '</style>')
     const environment = { ...process.env, RESIZE_CONTRIBUTION: contribution, RESIZE_REACT: resolve.resolve('react'), RESIZE_JSX: resolve.resolve('react/jsx-runtime'), RESIZE_DOM: resolve.resolve('react-dom/client') }
     delete environment.ELECTRON_RUN_AS_NODE
     const child = spawn(resolve('electron'), [join(directory, 'main.cjs')], { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -34,6 +34,14 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform)).each(['fallback', 'en
     if (!output.includes('NATIVE_RESIZE_SKIPPED')) expect(output, output).toContain('NATIVE_RESIZE_SUCCESS')
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 30000)
+
+function appFrameStylesheet(layout) {
+  const marker = 'stylesheets:{"src/client/AppFrame.module.css":{text:context=>`'
+  const start = layout.indexOf(marker)
+  const end = start < 0 ? -1 : layout.indexOf('`}}', start + marker.length)
+  if (start < 0 || end < 0) throw new Error('AppFrame stylesheet missing')
+  return layout.slice(start + marker.length, end)
+}
 
 function main() {
   const { app, BrowserWindow, WebContentsView, ipcMain, screen } = require('electron')

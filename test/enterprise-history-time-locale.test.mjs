@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 import { expect, it } from 'vitest'
-import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives/src/relative-time.ts'
+import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives/src/client/relative-time.ts'
 
 const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
 const copySource = source.slice(source.indexOf('const MODES_COPY'), source.indexOf('const PALETTE_TOKENS'))

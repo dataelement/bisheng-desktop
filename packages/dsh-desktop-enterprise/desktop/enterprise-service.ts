@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { resolveEnterpriseAppAccess } from 'dsh-desktop-enterprise/auth-apps-host'
+import { createEnterpriseAppTokenCache, resolveEnterpriseAppAccess } from 'dsh-desktop-enterprise/auth-apps-host'
 import { EnterpriseAuthError as AppAuthError } from 'dsh-desktop-enterprise/auth'
 import { EnterpriseProfileState, type ProfileRefreshReason } from './profile-state'
 import type { MobileAccessAccount } from './shared/mobile-access-account'
@@ -208,6 +208,7 @@ export class EnterpriseService {
   private readonly authenticatedControllers = new Set<AbortController>()
   private allowPrivateHttpForSession = false
   private readonly authTransport = new EnterpriseAuthTransport()
+  private readonly appTokenCache = createEnterpriseAppTokenCache()
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
   private authEnabled = false
@@ -1009,8 +1010,13 @@ export class EnterpriseService {
     this.profileInFlight = undefined
     for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.authEnabled = false
+    this.appTokenCache.clear()
     this.authTransport.invalidate()
     this.publishMobileAccessAccount()
+  }
+
+  revokeAuthPlugin(plugin: { pluginId: string; instanceId: string }): void {
+    this.appTokenCache.clearPlugin(plugin)
   }
 
   async authRequest(plugin: { pluginId: string; instanceId: string }, input: unknown, signal: AbortSignal): Promise<Response> {
@@ -1044,7 +1050,7 @@ export class EnterpriseService {
           for (let attempt = 0; ; attempt++) {
             try {
               return await resolveEnterpriseAppAccess({
-                appId: request.appId, path: request.path, plugin, base, accessToken,
+                appId: request.appId, path: request.path, plugin, base, accessToken, tokenCache: this.appTokenCache,
                 appBaseUrl: request.appBaseUrl ?? '', appScopes: request.appScopes,
                 context: { base, userId: this.session?.user?.id ?? '', tenantId: this.session?.tenant?.id ?? '', sessionVersion: request.sessionVersion },
                 fetchImpl: (input, init) => createEnterpriseFetch(this.options.fetchImpl)(String(input), init), signal: requestSignal,

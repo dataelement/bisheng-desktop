@@ -1,3 +1,5 @@
+import { resolveEnterpriseUrl } from 'dsh-desktop-enterprise/deep-link'
+import { enterpriseChatPathname } from './shared/enterprise-chat-path'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -27,6 +29,7 @@ const LANDING_CASE_PREPARE_TIMEOUT_MS = 70
 const LANDING_TEXT_MOTION_TIMEOUT_MS = 155
 const INITIAL_BACKOFF_MS = [2_000, 5_000, 10_000]
 const RENEWAL_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000]
+const PROFILE_FOCUS_FLOOR_MS = 1_000
 const PROFILE_WRITE_METHODS = new Map([
   ['/api/v1/user/avatar', 'POST'],
   ['/api/v1/user/profile/nickname', 'PATCH']
@@ -105,9 +108,13 @@ export class EnterpriseChatView {
   private projectsRequested = false
   // Projects have no server push; re-read when any Desktop window regains focus.
   private readonly refreshProjectsOnFocus = (): void => { this.projects?.refreshIfStale() }
+  private profileFocusAt = -Infinity
+  // The short floor only absorbs focus bursts, the same way refreshIfStale does for projects.
   private readonly refreshProfileOnFocus = (_event: Electron.Event, window: BrowserWindow): void => {
     const main = this.notificationWindow?.()
     if (main !== window || window.isDestroyed()) return
+    if (Date.now() - this.profileFocusAt < PROFILE_FOCUS_FLOOR_MS) return
+    this.profileFocusAt = Date.now()
     void this.enterprise.profileWindowFocused().catch(() => this.note('[enterprise-chat] foreground_profile_refresh_failed'))
   }
   private projectFocusBound = false
@@ -125,6 +132,7 @@ export class EnterpriseChatView {
   private navigation?: ReturnType<typeof parseEnterpriseNavigation>
   private navigationRequest = 0
   private origin?: string
+  private base?: string
   private routes = new Map<string, string>()
   private deletedConversations = new Set<string>()
   /** Reported by the current enterprise document; a new document starts empty and reports again. */
@@ -176,7 +184,7 @@ export class EnterpriseChatView {
 
   snapshot(): EnterpriseChatViewState {
     const account = this.enterprise.snapshot()
-    const url = this.view ? new URL(this.view.webContents.getURL() || 'about:blank') : undefined
+    const url = this.view ? this.pageURL(this.view.webContents.getURL() || 'about:blank') : undefined
     const projectId = url?.pathname === '/workspace/c/new' ? url.searchParams.get('projectId') : undefined
     return {
       ...this.state,
@@ -207,7 +215,7 @@ export class EnterpriseChatView {
   private notifyWorkspaceProfileChanged(): void {
     const contents = this.view?.webContents
     if (!contents || contents.isDestroyed()) return
-    const url = new URL(contents.getURL() || 'about:blank')
+    const url = this.pageURL(contents.getURL() || 'about:blank')
     if (url.origin !== this.origin || !/^\/workspace(?:\/|$)/u.test(url.pathname)) return
     // The embedded page refreshes its own profile with its existing web session.
     contents.send('enterprise-chat:profile-changed')
@@ -247,7 +255,7 @@ export class EnterpriseChatView {
         window.webContents.isDestroyed() || view.webContents.isDestroyed() || this.state.phase !== 'ready' ||
         this.landing !== true || this.landingPath !== '/workspace/c/new' || this.modalOpen || this.settingsSection ||
         presentation.bounds.width <= 0 || presentation.bounds.height <= 0) return this.applyPresentation(window, presentation)
-    const url = view.webContents.getURL(), page = new URL(url || 'about:blank')
+    const url = view.webContents.getURL(), page = this.pageURL(url || 'about:blank')
     if (page.origin !== this.origin || page.pathname !== '/workspace/c/new') return this.applyPresentation(window, presentation)
     const frame = view.webContents.mainFrame
     const handoff = { view, url }
@@ -309,7 +317,7 @@ export class EnterpriseChatView {
       !window.webContents.isDestroyed() && !view.webContents.isDestroyed() && this.state.phase === 'ready' &&
       this.landing === true && this.landingPath === '/workspace/c/new' && !this.modalOpen && !this.settingsSection && !this.presentation?.settings
     if (!ready()) return
-    const url = view.webContents.getURL(), page = new URL(url || 'about:blank')
+    const url = view.webContents.getURL(), page = this.pageURL(url || 'about:blank')
     if (page.origin !== this.origin || page.pathname !== '/workspace/c/new') return
     // A cached Chat can be measured from Work. Keep it hidden but put its current seat in place.
     if (!presentation.visible) this.layout(true)
@@ -363,7 +371,7 @@ export class EnterpriseChatView {
         view.getVisible() !== visible || this.presentation?.visible !== visible || this.state.phase !== 'ready' ||
         this.landing !== true || this.landingPath !== '/workspace/c/new' || this.modalOpen || this.settingsSection || this.presentation.settings) return
     const frame = view.webContents.mainFrame
-    const url = view.webContents.getURL(), page = new URL(url || 'about:blank')
+    const url = view.webContents.getURL(), page = this.pageURL(url || 'about:blank')
     if (page.origin !== this.origin || page.pathname !== '/workspace/c/new') return
     const revision = ++this.landingTextMotionRevision
     const code = chatLandingTextMotionScript(url, phase, revision, Date.now() + LANDING_TEXT_MOTION_TIMEOUT_MS)
@@ -382,7 +390,7 @@ export class EnterpriseChatView {
 
   private isSettingsReady(): boolean {
     if (!this.view || !this.settingsSection || !this.settingsReady) return false
-    const url = new URL(this.view.webContents.getURL() || 'about:blank')
+    const url = this.pageURL(this.view.webContents.getURL() || 'about:blank')
     return url.origin === this.origin && url.pathname === `/workspace/settings/${this.settingsSection}` && url.searchParams.get('dshSettings') === '1'
   }
 
@@ -403,7 +411,7 @@ export class EnterpriseChatView {
     const read = async (path: string): Promise<unknown> => {
       const request = () => {
         assertCurrent()
-        return isolated.fetch(new URL(path, origin).href, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
+        return isolated.fetch(resolveEnterpriseUrl(path, this.base ?? origin).href, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
       }
       let response = await request()
       if (response.status === 401) {
@@ -489,7 +497,7 @@ export class EnterpriseChatView {
     const epoch = this.generation
     if (this.state.phase !== 'ready') await this.connect()
     if (epoch !== this.generation || !this.isolated || !this.origin || !this.enterprise.snapshot().connected) throw new Error('Chat identity changed.')
-    const response = await this.isolated.fetch(new URL(`/api/v1/chat/list?page=${page}&limit=40`, this.origin).href, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
+    const response = await this.isolated.fetch(resolveEnterpriseUrl(`/api/v1/chat/list?page=${page}&limit=40`, this.base ?? this.origin).href, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
     if (!response.ok) throw new Error('Chat history unavailable.')
     const result = await response.json() as { data?: unknown }
     if (epoch !== this.generation) throw new Error('Chat identity changed.')
@@ -513,7 +521,7 @@ export class EnterpriseChatView {
     }
     if (this.state.phase !== 'ready') await this.connect()
     if (epoch !== this.generation || !this.isolated || !this.origin) throw new Error('Chat identity changed.')
-    const response = await this.isolated.fetch(new URL(`/api/v1/chat/${id}`, this.origin).href, {
+    const response = await this.isolated.fetch(resolveEnterpriseUrl(`/api/v1/chat/${id}`, this.base ?? this.origin).href, {
       method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(15_000)
     })
     if (!response.ok) throw new Error(`Chat deletion failed (${response.status}).`)
@@ -557,7 +565,7 @@ export class EnterpriseChatView {
     }
     if (this.state.phase !== 'ready') await this.connect()
     if (epoch !== this.generation || !this.isolated || !this.origin) throw new Error('Chat identity changed.')
-    const response = await this.isolated.fetch(new URL('/api/v1/chat/conversation/rename', this.origin).href, {
+    const response = await this.isolated.fetch(resolveEnterpriseUrl('/api/v1/chat/conversation/rename', this.base ?? this.origin).href, {
       method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ conversationId: id, name }), signal: AbortSignal.timeout(15_000)
     })
@@ -599,8 +607,8 @@ export class EnterpriseChatView {
     if (!this.view || !this.origin || !this.enterprise.snapshot().connected || section === this.settingsSection) return
     const view = this.view, epoch = this.generation
     if (!view.webContents.getURL()) return
-    const current = new URL(view.webContents.getURL())
-    if (current.origin !== this.origin || !current.pathname.startsWith('/workspace')) return
+    const current = this.pageURL(view.webContents.getURL())
+    if (current.origin !== this.origin || !/^\/workspace(?:\/|$)/u.test(current.pathname)) return
     if (section && !this.settingsReturnRoute) {
       for (const key of ['embed', 'dshTheme', 'dshLocale', 'dshSettings']) current.searchParams.delete(key)
       this.settingsReturnRoute = current.pathname + current.search
@@ -638,7 +646,7 @@ export class EnterpriseChatView {
   private async navigate(route: string, resetDraft = false): Promise<void> {
     const view = this.view, origin = this.origin, epoch = this.generation
     if (!view || !origin) throw new Error('Enterprise page unavailable.')
-    const current = new URL(view.webContents.getURL())
+    const current = this.pageURL(view.webContents.getURL())
     current.searchParams.delete('embed')
     current.searchParams.delete('dshTheme')
     current.searchParams.delete('dshLocale')
@@ -656,7 +664,7 @@ export class EnterpriseChatView {
     this.state = { phase: 'loading' }
     this.layout()
     try {
-      await loadWithin(view.webContents.loadURL(this.entryURL(route, origin)), DOCUMENT_LOAD_TIMEOUT_MS)
+      await loadWithin(view.webContents.loadURL(this.entryURL(route, this.base ?? origin)), DOCUMENT_LOAD_TIMEOUT_MS)
     } catch (error) {
       if (request === this.navigationRequest && epoch === this.generation && this.view === view) {
         if (this.onWorkspace()) {
@@ -690,7 +698,7 @@ export class EnterpriseChatView {
     if (!shown && this.view.getVisible()) this.view.setVisible(false)
     // Settings hides the view while changing locale; its navigation labels still need updates.
     if (this.state.phase === 'ready') this.applyLocale()
-    const pathname = new URL(this.view.webContents.getURL() || 'about:blank').pathname
+    const pathname = this.pageURL(this.view.webContents.getURL() || 'about:blank').pathname
     const landingComposerWidth = pathname === '/workspace/c/new' ? this.presentation.landingComposerWidth : undefined
     if (!visible && !measureHiddenLanding && landingComposerWidth === undefined) return
     const [width = 0, height = 0] = this.owner.getContentSize()
@@ -711,7 +719,7 @@ export class EnterpriseChatView {
     } : undefined)
     if (this.state.phase === 'ready' &&
         (this.dialogViewport?.pathname !== pathname || this.dialogViewport.script !== viewportScript)) {
-      const script = guardChatDialogViewportScript(viewportScript, pathname, ++this.dialogViewportRevision)
+      const script = guardChatDialogViewportScript(viewportScript, new URL(this.view.webContents.getURL()).pathname, ++this.dialogViewportRevision)
       const ready = this.view.webContents.executeJavaScript(script).then(() => {}, () => {
         if (this.dialogViewport?.ready === ready) this.dialogViewport = undefined
         this.note('[enterprise-chat] dialog_viewport_failed')
@@ -737,7 +745,7 @@ export class EnterpriseChatView {
     const theme = this.presentation?.theme
     if (!this.view || !theme) return
     const palette = this.presentation?.palette
-    void this.view.webContents.executeJavaScript(moduleThemeScript(theme, palette)).then((result: unknown) => {
+    void this.view.webContents.executeJavaScript(moduleThemeScript(theme, palette, this.base ? new URL(this.base).pathname : '/')).then((result: unknown) => {
       const summary = `theme=${theme} palette=${palette ? palette.surface.join(' ') : 'absent'} ${typeof result === 'string' ? result : 'unreported'}`
       if (summary === this.appearance) return
       this.appearance = summary
@@ -745,8 +753,16 @@ export class EnterpriseChatView {
     }).catch(() => this.note('[enterprise-chat] appearance_delivery_failed'))
   }
 
+  /** Business routing uses a base-relative pathname; physical URLs stay at the browser boundary. */
+  private pageURL(value: string): URL {
+    const url = new URL(value)
+    const pathname = this.base && url.origin === this.origin ? enterpriseChatPathname(url.pathname, new URL(this.base).pathname) : ''
+    url.pathname = pathname || '/'
+    return url
+  }
+
   private entryURL(path: string, base: string): string {
-    const url = new URL(path, base)
+    const url = resolveEnterpriseUrl(path, base)
     url.searchParams.set('embed', 'dsh')
     url.searchParams.set('dshTheme', this.presentation?.theme ?? 'light')
     if (this.presentation?.locale) url.searchParams.set('dshLocale', this.presentation.locale)
@@ -790,21 +806,22 @@ export class EnterpriseChatView {
       if (!this.view) {
         const origin = new URL(credential.base).origin
         this.origin = origin
+        this.base = credential.base
         const isolated = session.fromPartition(`enterprise-chat-${randomUUID()}`)
         isolated.setPermissionRequestHandler((_contents, permission, callback, details) => {
           callback(permission === 'clipboard-sanitized-write' && details.requestingUrl.startsWith(origin + '/'))
         })
         isolated.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin)
-        const view = new WebContentsView({ webPreferences: { session: isolated, preload: resolvePreloadPath(), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true } })
+        const view = new WebContentsView({ webPreferences: { session: isolated, preload: resolvePreloadPath(), additionalArguments: ['--dsh-enterprise-base-path=' + encodeURIComponent(new URL(credential.base).pathname)], contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true } })
         // Observe successful saves on this identity-owned browser session. Use the
         // server's current profile and permissions rather than request data.
         isolated.webRequest.onCompleted({ urls: [
-          origin + '/api/v1/dsh/capabilities/*/availability',
-          ...[...PROFILE_WRITE_METHODS.keys()].flatMap(path => [origin + path, origin + '/workspace' + path])
+          resolveEnterpriseUrl('/api/v1/dsh/capabilities/*/availability', credential.base).href,
+          ...[...PROFILE_WRITE_METHODS.keys()].flatMap(path => [resolveEnterpriseUrl(path, credential.base).href, resolveEnterpriseUrl('/workspace' + path, credential.base).href])
         ] }, details => {
           if (generation !== this.generation || this.view !== view || this.key !== key) return
           if (details.webContentsId !== view.webContents.id || details.statusCode !== 200) return
-          const saved = new URL(details.url)
+          const saved = this.pageURL(details.url)
           if (saved.origin !== origin) return
           const apiPath = saved.pathname.replace(/^\/workspace\//u, '/')
           if (PROFILE_WRITE_METHODS.get(apiPath) === details.method) {
@@ -820,11 +837,12 @@ export class EnterpriseChatView {
           return { action: 'deny' }
         })
         const allowNavigation = (event: Electron.Event, url: string): void => {
-          if (new URL(url).origin !== origin) event.preventDefault()
+          try { resolveEnterpriseUrl(url, credential.base) }
+          catch { event.preventDefault() }
         }
         view.webContents.on('ipc-message', (event, channel, input: unknown) => {
           if (generation !== this.generation || this.view !== view || event.senderFrame !== view.webContents.mainFrame) return
-          const url = new URL(view.webContents.getURL())
+          const url = this.pageURL(view.webContents.getURL())
           if (url.origin !== origin || !url.pathname.startsWith('/workspace/')) return
           if (!input || typeof input !== 'object') return
           const report = input as Record<string, unknown>
@@ -939,12 +957,12 @@ export class EnterpriseChatView {
             // React's landing value, so the page may not report it a second time.
             // A report already delivered for the current path also survives the
             // navigation event; other routes must establish their own state.
-            if (this.landingPath !== new URL(view.webContents.getURL()).pathname) {
+            if (this.landingPath !== this.pageURL(view.webContents.getURL()).pathname) {
               this.landing = undefined
               this.landingPath = undefined
             }
             if (this.settingsSection) {
-              const url = new URL(view.webContents.getURL())
+              const url = this.pageURL(view.webContents.getURL())
               this.note(`[enterprise-settings] navigated section_match=${url.pathname === `/workspace/settings/${this.settingsSection}`} content_mode=${url.searchParams.get('dshSettings') === '1'}`)
             }
             if (!this.isSettingsReady()) this.settingsReady = false
@@ -963,7 +981,7 @@ export class EnterpriseChatView {
         })
         view.webContents.on('did-finish-load', () => {
           if (generation !== this.generation) return
-          if (new URL(view.webContents.getURL()).pathname.startsWith('/workspace')) {
+          if (this.pageURL(view.webContents.getURL()).pathname.match(/^\/workspace(?:\/|$)/u) !== null) {
             // Host-owned module styles live in this document until the next full load replaces it.
             void view.webContents.insertCSS(`${MODULE_THEME_CSS}\n${chatLayoutCss(process.platform)}`).catch(() => this.note('[enterprise-chat] module_style_failed'))
             this.dialogViewport = undefined
@@ -988,7 +1006,7 @@ export class EnterpriseChatView {
           epoch: generation, expectedUserId: account.user?.id, expectedTenantId: account.tenant?.id,
           fetch: (path, init) => {
             if (generation !== this.generation || isolated !== this.isolated || !this.enterprise.snapshot().connected) throw new Error('Project identity changed.')
-            return isolated.fetch(new URL(path, origin).href, init)
+            return isolated.fetch(resolveEnterpriseUrl(path, this.base ?? origin).href, init)
           },
           renew: () => this.connect(), note: this.note,
           changed: state => {
@@ -1045,7 +1063,7 @@ export class EnterpriseChatView {
   private onWorkspace(): boolean {
     const view = this.view
     if (!view || view.webContents.isDestroyed()) return false
-    try { return new URL(view.webContents.getURL()).pathname.startsWith('/workspace') }
+    try { return this.pageURL(view.webContents.getURL()).pathname.match(/^\/workspace(?:\/|$)/u) !== null }
     catch { return false }
   }
 
@@ -1175,6 +1193,8 @@ export class EnterpriseChatView {
 
   private clear(): void {
     this.connectionError = undefined
+    // A new account must not inherit the previous session's focus floor.
+    this.profileFocusAt = -Infinity
     if (this.projectFocusBound) { app.removeListener('browser-window-focus', this.refreshProjectsOnFocus); this.projectFocusBound = false }
     this.projects?.dispose()
     this.projects = undefined
@@ -1204,6 +1224,7 @@ export class EnterpriseChatView {
     this.pending = undefined
     this.key = undefined
     this.origin = undefined
+    this.base = undefined
     this.routes.clear()
     this.deletedConversations.clear()
     this.running = []
