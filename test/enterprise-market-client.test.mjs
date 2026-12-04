@@ -63,16 +63,17 @@ async function client(initial, language = 'zh', workbenches, stateResponses = []
 const account = { connected: true, base: 'https://bisheng.example', tenant: { id: '1', name: '企业一' }, user: { id: '20' }, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() }
 
 describe('enterprise plugins entry', () => {
-  it('adds 来自企业 after login, replaces account context on tenant switch, and removes it on logout', async () => {
+  it('adds the 企业市场 top-level tab after login, replaces account context on tenant switch, and removes it on logout', async () => {
     const app = await client({ connected: false })
     expect(app.registrations.has('enterprise-market')).toBe(false)
     app.set(account); await app.sync()
     const entry = app.registrations.get('enterprise-market')
-    expect(entry.config.name).toBe('plugins.item')
-    expect(app.injectedSlots).toContain('plugins.item')
+    expect(entry.config.name).toBe('plugins.tab')
+    expect(app.injectedSlots).toContain('plugins.tab')
+    expect(app.injectedSlots).not.toContain('plugins.item')
     expect(app.injectedSlots).not.toContain('settings.plugins.tab')
     expect(entry.config.label()).toBe('企业市场')
-    expect([...app.registrations.values()].some(({ config }) => config.name === 'settings.plugins.tab' && config.id === 'enterprise-market')).toBe(false)
+    expect([...app.registrations.values()].some(({ config }) => ['settings.plugins.tab', 'plugins.item'].includes(config.name) && config.id === 'enterprise-market')).toBe(false)
     expect(entry.component({ view: 'page' }).props.account.tenant.id).toBe('1')
     app.set({ ...account, tenant: { id: '2', name: '企业二' } }); await app.sync()
     expect(app.registrations.get('enterprise-market').component({ view: 'page' }).props.account.tenant.id).toBe('2')
@@ -128,7 +129,7 @@ describe('enterprise plugins entry', () => {
     await vi.advanceTimersByTimeAsync(15000)
     expect(app.registrations.has('enterprise-market')).toBe(false)
   })
-  it('localizes the market item label in English', async () => {
+  it('localizes the market tab label in English', async () => {
     const app = await client(account, 'en')
     expect(app.registrations.get('enterprise-market').config.label()).toBe('Enterprise Market')
   })
@@ -144,7 +145,7 @@ describe('enterprise plugins entry', () => {
     app.set({ ...account, sessionExpiresAt: '2000-01-01T00:00:00Z' }); await app.sync()
     expect(app.registrations.has('enterprise-market')).toBe(false)
   })
-  it('keeps the item registered and supplies updated display data for the same account', async () => {
+  it('keeps the tab registered and supplies updated display data for the same account', async () => {
     const app = await client(account)
     const entry = app.registrations.get('enterprise-market')
     app.set({ ...account, tenant: { ...account.tenant, name: '更新后的企业' } }); await app.sync()

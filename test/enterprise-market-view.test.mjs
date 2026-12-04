@@ -13,7 +13,7 @@ const localeSource = await readFile(new URL('../node_modules/@deepseek-ai/dsh-cl
 let cleanup
 afterEach(async () => { await cleanup?.(); vi.unstubAllGlobals() })
 
-async function mountMarket({ action, update = false, holdRefresh = false, plugins, installReady = true, catalogFailure, failureCode, language = 'zh-CN', view = 'page' } = {}) {
+async function mountMarket({ action, update = false, holdRefresh = false, plugins, installReady = true, catalogFailure, failureCode, language = 'zh-CN' } = {}) {
   const dom = new JSDOM('<html lang="zh-CN"><div id="root"></div></html>', { url: 'http://localhost/' })
   vi.stubGlobal('window', dom.window)
   vi.stubGlobal('document', dom.window.document)
@@ -63,7 +63,7 @@ async function mountMarket({ action, update = false, holdRefresh = false, plugin
   await act(async () => {
     extension.apply({ locale, effect: callback => { const dispose = callback(); if (dispose) disposers.push(dispose) }, slots: {
       inject: (_slot, callback) => callback(),
-      register: (config, component) => { if (config.id === 'enterprise-market') root.render(component({ view })); return () => {} }
+      register: (config, component) => { if (config.id === 'enterprise-market') root.render(component({})); return () => {} }
     } })
   })
   const text = () => dom.window.document.getElementById('root').textContent
@@ -84,14 +84,13 @@ async function mountMarket({ action, update = false, holdRefresh = false, plugin
 }
 
 it.each([
-  ['zh-CN', '浏览和管理企业提供的插件。'],
-  ['en-US', 'Browse and manage plugins provided by your enterprise.']
-])('renders the market summary without loading catalog actions in %s', async (language, copy) => {
-  const { text, requests } = await mountMarket({ view: 'summary', language })
+  ['zh-CN', '安装企业提供的插件，供当前企业账号使用。'],
+  ['en-US', 'Install plugins provided for your current enterprise account.']
+])('renders the market directly as a tab and loads its catalog in %s', async (language, copy) => {
+  const { text, requests } = await mountMarket({ language })
   expect(text()).toContain(copy)
-  expect(text()).not.toContain('JSON 格式化')
-  expect(text()).not.toContain('安装')
-  expect(requests.some(item => item.path.startsWith('/api/enterprise.market.catalog'))).toBe(false)
+  expect(text()).toContain('JSON 格式化')
+  expect(requests.some(item => item.path.startsWith('/api/enterprise.market.catalog'))).toBe(true)
 })
 
 it('shows current catalog identity and refreshes renamed companies while keeping install actions usable', async () => {

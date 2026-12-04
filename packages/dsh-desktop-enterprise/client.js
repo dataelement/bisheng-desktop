@@ -787,7 +787,7 @@ window.__ModuleLoader__.load({
         })))
     }
 
-    function bindEnterpriseMarketItem(ctx) {
+    function bindEnterpriseMarketTab(ctx) {
       let disposeTab, identity, currentAccount, expiryTimer, retryTimer, retries = 0, disposed = false, revision = 0
       const sync = async () => {
         const currentRevision = ++revision
@@ -809,9 +809,9 @@ window.__ModuleLoader__.load({
           if (identity === next) { retries = 0; return }
           stage = 'entry-registration'
           disposeTab?.(); disposeTab = undefined; identity = next
-          if (next) disposeTab = ctx.slots.inject('plugins.item', () => ctx.slots.register({
-            name: 'plugins.item', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
-          }, ({ view }) => view === 'summary' ? marketLabels().summary : h(EnterpriseMarketTab, { key: next, account: currentAccount })))
+          if (next) disposeTab = ctx.slots.inject('plugins.tab', () => ctx.slots.register({
+            name: 'plugins.tab', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
+          }, () => h(EnterpriseMarketTab, { key: next, account: currentAccount })))
           retries = 0
         } catch {
           if (!disposed && currentRevision === revision) {
@@ -2512,7 +2512,7 @@ window.__ModuleLoader__.load({
       const pricingHints = createPricingHintStore()
       ctx.effect(() => bindEnterpriseModelSync(pricingHints.ingest), 'enterprise: foreground model catalog sync')
       ctx.effect(() => bindModelPricingLabel(ctx.locale, pricingHints), 'enterprise: credit ratio in the Work model picker')
-      ctx.effect(() => bindEnterpriseMarketItem(ctx), 'enterprise-market: account-bound plugins item')
+      ctx.effect(() => bindEnterpriseMarketTab(ctx), 'enterprise-market: account-bound plugins tab')
       ctx.effect(() => bindEnterpriseWorkbenchCollection(ctx), 'enterprise-workbench: market collection')
       ctx.effect(() => bindEnterpriseWorkUi(ctx), 'enterprise: Chat and Work composition')
       ctx.effect(() => ctx.inject?.(['connection', 'remote', 'remote.agentPresets', 'desktopOffice', 'desktopPresentation'], scoped => bindEnterpriseWelcomeCases(scoped)), 'enterprise-welcome: example tasks')
