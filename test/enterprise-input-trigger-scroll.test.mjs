@@ -150,8 +150,9 @@ describe('input trigger menu scroll ownership', () => {
     expect(state.highlight.origin).toBe('keyboard')
   })
 
-  it('fits the Work home menu and command picker to the same scrollport, even before options load', async () => {
+  it.each(['direct', 'slot item'])('fits the Work home menu and pickers to the same scrollport (%s)', async layout => {
     const panel = document.createElement('div')
+    panel.className = 'dshWorkContent'
     panel.innerHTML = `<section data-content-phase="hero"><div data-conversation-scroll>
       <div data-composer-seat><div data-composer-overlay><div data-slot="conversation.input.overlay"></div></div></div></div></section>`
     document.body.append(panel)
@@ -164,6 +165,23 @@ describe('input trigger menu scroll ownership', () => {
     picker.dataset.menuMaterial = 'translucent'
     picker.style.maxHeight = '320px'
     picker.innerHTML = '<input type="text"><p>Loading…</p>'
+    const knowledge = document.createElement('div')
+    knowledge.dataset.dshWorkKnowledgePicker = ''
+    knowledge.dataset.menuMaterial = 'translucent'
+    knowledge.style.maxHeight = '320px'
+    const unrelated = document.createElement('div')
+    unrelated.dataset.menuMaterial = 'translucent'
+    unrelated.innerHTML = '<label><input type="text"></label>'
+    const renderPicker = element => {
+      if (layout === 'direct') return element
+      // Harness alpha.3 wraps each list contribution in a display:contents item.
+      const item = document.createElement('div')
+      item.dataset.slotItem = ''
+      item.style.display = 'contents'
+      item.append(element)
+      return item
+    }
+    const heightSelector = workUi.match(/(\.dshWorkContent \[data-content-phase="hero"\] \[data-composer-overlay\] :is\([\s\S]+?\))\s*\{\s*height: calc-size/)[1]
     const property = '--bsw-trigger-menu-space'
     const availableHeight = () => overlay.style.getPropertyValue(property)
     const nativeHeight = menu.style.maxHeight
@@ -176,6 +194,7 @@ describe('input trigger menu scroll ownership', () => {
       height: Math.min(parseFloat(nativeHeight), parseFloat(availableHeight()) || Infinity)
     })
     picker.getBoundingClientRect = () => ({ bottom, height: 320 })
+    knowledge.getBoundingClientRect = () => ({ bottom, height: 320 })
     let resized
     const context = vm.createContext({
       MutationObserver, Event,
@@ -192,22 +211,27 @@ describe('input trigger menu scroll ownership', () => {
       expect(availableHeight()).toBe('271.5px')
       expect(menu.style.maxHeight).toBe(nativeHeight)
       expect(updateHint).toHaveBeenCalledTimes(1)
+      expect(menu.matches(heightSelector)).toBe(true)
 
       bottom -= 24
       await act(async () => scrollport.dispatchEvent(new Event('scroll')))
       expect(availableHeight()).toBe('247.5px')
 
-      await act(async () => slot.replaceChildren(picker))
+      await act(async () => slot.replaceChildren(renderPicker(picker)))
       expect(availableHeight()).toBe('247.5px')
+      expect(picker.matches(heightSelector)).toBe(true)
       bottom += 48
       await act(async () => resized())
       expect(availableHeight()).toBe('295.5px')
       expect(picker.style.maxHeight).toBe('320px')
 
-      await act(async () => picker.remove())
+      await act(async () => slot.replaceChildren(renderPicker(unrelated)))
       expect(availableHeight()).toBe('')
-      await act(async () => slot.append(picker))
+      expect(unrelated.matches(heightSelector)).toBe(false)
+      await act(async () => slot.replaceChildren(renderPicker(knowledge)))
       expect(availableHeight()).toBe('295.5px')
+      expect(knowledge.matches(heightSelector)).toBe(true)
+      expect(knowledge.style.maxHeight).toBe('320px')
 
       await act(async () => { panel.firstElementChild.dataset.contentPhase = 'active' })
       expect(availableHeight()).toBe('')

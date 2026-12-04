@@ -1693,7 +1693,8 @@ function observeWorkTriggerMenu(panel) {
   const heightProperty = '--bsw-trigger-menu-space'
   const anchorSelector = '[data-composer-overlay]'
   const menuSelector = '[data-trigger-menu]'
-  const pickerSelector = '[data-slot="conversation.input.overlay"] > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])'
+  // The alpha.3 renderer wraps list contributions in a display:contents item.
+  const pickerSelector = ':is([data-slot="conversation.input.overlay"], [data-slot="conversation.input.overlay"] > [data-slot-item]) > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])'
   let anchor, scrollport
   const fit = () => {
     // The command picker replaces the slash menu inside the same composer anchor.
@@ -2228,7 +2229,8 @@ function installDesktopModes(ctx) {
           /* Preserve the native inline max-height and shrink-wrap short command lists. */
           .dshWorkContent [data-content-phase="hero"] [data-composer-overlay] :is(
             [data-trigger-menu],
-            [data-slot="conversation.input.overlay"] > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])
+            :is([data-slot="conversation.input.overlay"], [data-slot="conversation.input.overlay"] > [data-slot-item])
+              > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])
           ) {
             height: calc-size(auto, min(size, var(--bsw-trigger-menu-space)));
           }

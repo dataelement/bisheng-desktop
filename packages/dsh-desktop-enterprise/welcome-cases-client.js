@@ -363,19 +363,26 @@ export function mountWelcomeCases(React, ctx, catalog) {
 }
 /* The bound Composer dock is a centered flex row. Its slot uses display:contents,
    so a percentage on our contribution alone lets the row shrink to its content. */
-.dshWorkContent [data-composer-seat] :has(> [data-slot="conversation.composer.dock"] > .bsw-dock-root){width:100%;max-width:var(--dsh-composer-card-max-width,100%)}
+.dshWorkContent [data-composer-seat] :has(
+  > [data-slot="conversation.composer.dock"] > .bsw-dock-root,
+  > [data-slot="conversation.composer.dock"] > [data-slot-item] > .bsw-dock-root
+){width:100%;max-width:var(--dsh-composer-card-max-width,100%)}
 .bsw-dock-root{box-sizing:border-box;width:100%;min-width:0;padding-bottom:12px}
 /* Only the sessionless hero dock sits outside the InputBar's side clearance. */
-[data-slot="conversation.hero.dock"]>.bsw-dock-root{padding-inline:var(--dsh-composer-side-clearance)}
+[data-slot="conversation.hero.dock"] > .bsw-dock-root,
+[data-slot="conversation.hero.dock"] > [data-slot-item] > .bsw-dock-root{padding-inline:var(--dsh-composer-side-clearance)}
 .bsw-dock{box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width,100%);margin:8px auto 0;container-type:inline-size;color:var(--dsw-alias-label-primary);font-size:12px}
 .bsw-viewport{padding:4px 4px 12px}
 .bsw-reference-panel{display:flow-root}
 .bsw-reference-panel[data-closing]{overflow:clip}
 @container (max-width:540px){.bsw-quick-grid{grid-template-columns:1fr}.bsw-quick-heading{gap:8px}}
 
-/* The existing dock outlet uses display:contents. With both contributions
-   present, anchor the outlet and let the cases and native picker stack inside. */
-[data-composer-seat] :is([data-slot="conversation.hero.dock"],[data-slot="conversation.composer.dock"]):has(> [data-bsw-case-templates]) {
+/* A list contribution can have its own display:contents wrapper. With both
+   contributions present, anchor the outlet and let the cases and picker stack. */
+[data-composer-seat] :is([data-slot="conversation.hero.dock"],[data-slot="conversation.composer.dock"]):has(
+  > [data-bsw-case-templates],
+  > [data-slot-item] > [data-bsw-case-templates]
+) {
   display:block!important;
   position:absolute;
   position-anchor:--bsw-hero-composer;
@@ -383,34 +390,37 @@ export function mountWelcomeCases(React, ctx, catalog) {
   left:anchor(left);
   right:anchor(right);
   margin-block-start:4px;
+
+  & > .bsw-dock-root,
+  & > [data-slot-item] > .bsw-dock-root {
+    position:static;
+    margin:0;
+    padding:0;
+  }
+  /* Reuse the live picker and give scrolling to the conversation in this layout. */
+  & > :is(.dso-dock-root,[data-placement=fixed]:has(> [data-office-ppt-template-panel])),
+  & > [data-slot-item] > :is(.dso-dock-root,[data-placement=fixed]:has(> [data-office-ppt-template-panel])) {
+    height:auto;
+    padding-inline:0;
+  }
+  & :is([data-office-dock],[data-office-ppt-template-panel]) {
+    position:static;
+    transform:none;
+    width:100%;
+    max-width:none;
+    height:auto;
+    margin:0;
+  }
+  & :is(.dso-viewport,[data-office-ppt-template-viewport]) {
+    overflow:visible;
+    overscroll-behavior:auto;
+  }
 }
 [data-composer-seat]:has([data-bsw-case-templates]) {
   position:relative;
   anchor-scope:--bsw-hero-composer;
 }
 [data-composer-seat]:has([data-bsw-case-templates]) [data-composer-card] {anchor-name:--bsw-hero-composer}
-[data-composer-seat] [data-slot]:has(> [data-bsw-case-templates]) > .bsw-dock-root {
-  position:static;
-  margin:0;
-  padding:0;
-}
-/* Reuse the live picker and give scrolling to the conversation in this layout. */
-[data-slot]:has(> [data-bsw-case-templates]) > :is(.dso-dock-root,[data-placement=fixed]:has(> [data-office-ppt-template-panel])) {
-  height:auto;
-  padding-inline:0;
-}
-[data-composer-seat] [data-slot]:has(> [data-bsw-case-templates]) :is([data-office-dock],[data-office-ppt-template-panel]) {
-  position:static;
-  transform:none;
-  width:100%;
-  max-width:none;
-  height:auto;
-  margin:0;
-}
-[data-composer-seat] [data-slot]:has(> [data-bsw-case-templates]) :is(.dso-viewport,[data-office-ppt-template-viewport]) {
-  overflow:visible;
-  overscroll-behavior:auto;
-}
 
 .bsw-quick-card{--bsw-entry-delay:0ms}
 `
