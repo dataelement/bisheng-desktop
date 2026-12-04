@@ -12,8 +12,9 @@ const localeSource = await readFile(new URL('../node_modules/@deepseek-ai/dsh-cl
 const disposers = []
 afterEach(async () => { for (const dispose of disposers.splice(0).reverse()) await dispose(); vi.useRealTimers() })
 
-async function client(initial, language = 'zh', workbenches) {
+async function client(initial, language = 'zh', workbenches, stateResponses = []) {
   let account = initial, resolveState
+  const pluginDisposers = []
   const events = new Map(), registrations = new Map(), injectedSlots = []
   const dom = new JSDOM('<html lang="zh-CN"><head></head><body></body></html>', { url: 'http://localhost/' })
   const window = dom.window, definitions = new Map()
@@ -24,7 +25,7 @@ async function client(initial, language = 'zh', workbenches) {
   disposers.push(() => dom.window.close())
   vm.runInNewContext(localeSource + '\n' + source, {
     window, navigator: window.navigator, Date, AbortController, document: window.document,
-    fetch: async () => ({ ok: true, json: async () => resolveState ? new Promise(resolve => { resolveState(resolve) }) : structuredClone(account) })
+    fetch: async () => stateResponses.length ? stateResponses.shift() : ({ ok: true, json: async () => resolveState ? new Promise(resolve => { resolveState(resolve) }) : structuredClone(account) })
   })
   const plugin = definitions.get('dsh-desktop-enterprise').factory(id => {
     if (id === 'react') return React
@@ -37,7 +38,7 @@ async function client(initial, language = 'zh', workbenches) {
   disposers.push(() => localeContext.fiber.dispose())
   plugin.apply({
     locale,
-    effect: callback => { const dispose = callback(); if (dispose) disposers.push(dispose) },
+    effect: callback => { const dispose = callback(); if (dispose) { disposers.push(dispose); pluginDisposers.push(dispose) } },
     ...(workbenches ? { inject: (names, callback) => { const dispose = callback({ desktopWorkbenches: workbenches }); if (dispose) disposers.push(dispose) } } : {}),
     slots: {
       inject: (slot, callback) => { injectedSlots.push(slot); return callback() },
@@ -49,7 +50,14 @@ async function client(initial, language = 'zh', workbenches) {
   })
   const sync = () => events.get('dsh-desktop:enterprise-account-changed')()
   await new Promise(resolve => setImmediate(resolve))
-  return { registrations, injectedSlots, events, sync, set: value => { account = value }, defer: capture => { resolveState = capture } }
+  const disposePlugin = () => {
+    for (const dispose of pluginDisposers.splice(0).reverse()) {
+      dispose()
+      const index = disposers.indexOf(dispose)
+      if (index >= 0) disposers.splice(index, 1)
+    }
+  }
+  return { registrations, injectedSlots, events, sync, disposePlugin, set: value => { account = value }, defer: capture => { resolveState = capture } }
 }
 
 const account = { connected: true, base: 'https://bisheng.example', tenant: { id: '1', name: '企业一' }, user: { id: '20' }, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() }
@@ -89,6 +97,36 @@ describe('enterprise plugins entry', () => {
     const first = app.registrations.get('enterprise-market')
     app.set({ ...account, tenant: { id: '1' }, user: { id: '2|3' } }); await app.sync()
     expect(app.registrations.get('enterprise-market')).not.toBe(first)
+  })
+  it('recovers the entry after a transient account lookup failure without a focus or login event', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const app = await client(account, 'zh', undefined, [{ ok: false, status: 503 }])
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(app.registrations.get('enterprise-market').config.label()).toBe('企业市场')
+  })
+  it('bounds transient account retries', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const responses = Array.from({ length: 5 }, () => ({ ok: false, status: 503 }))
+    const app = await client(account, 'zh', undefined, responses)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(responses).toHaveLength(1)
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+  })
+  it('waits for an account signal after authorization failure without retrying', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const app = await client(account, 'zh', undefined, [{ ok: false, status: 401 }])
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(app.registrations.has('enterprise-market')).toBe(false)
+    await app.sync()
+    expect(app.registrations.has('enterprise-market')).toBe(true)
+  })
+  it('cancels pending account recovery when the plugin is disposed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const app = await client(account, 'zh', undefined, [{ ok: false, status: 503 }])
+    app.disposePlugin()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(app.registrations.has('enterprise-market')).toBe(false)
   })
   it('localizes the market item label in English', async () => {
     const app = await client(account, 'en')

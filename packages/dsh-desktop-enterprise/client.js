@@ -788,12 +788,16 @@ window.__ModuleLoader__.load({
     }
 
     function bindEnterpriseMarketItem(ctx) {
-      let disposeTab, identity, currentAccount, expiryTimer, disposed = false, revision = 0
+      let disposeTab, identity, currentAccount, expiryTimer, retryTimer, retries = 0, disposed = false, revision = 0
       const sync = async () => {
         const currentRevision = ++revision
+        window.clearTimeout(retryTimer)
+        let retryable = true, stage = 'account-state', status
         try {
           const response = await fetch('/api/enterprise.state', { credentials: 'same-origin', cache: 'no-store' })
-          if (!response.ok) throw new Error('Enterprise state unavailable')
+          status = response.status
+          retryable = response.status !== 401 && response.status !== 403
+          if (!response.ok) throw new Error(`Enterprise state unavailable (HTTP ${response.status})`)
           const account = await response.json()
           if (disposed || currentRevision !== revision) return
           const sessionExpires = account.sessionExpiresAt ? Date.parse(account.sessionExpiresAt) : undefined
@@ -802,13 +806,21 @@ window.__ModuleLoader__.load({
           currentAccount = account
           window.clearTimeout(expiryTimer)
           if (next && sessionExpires !== undefined) expiryTimer = window.setTimeout(() => { void sync() }, Math.min(sessionExpires - Date.now() + 1, 2_147_483_647))
-          if (identity === next) return
+          if (identity === next) { retries = 0; return }
+          stage = 'entry-registration'
           disposeTab?.(); disposeTab = undefined; identity = next
           if (next) disposeTab = ctx.slots.inject('plugins.item', () => ctx.slots.register({
             name: 'plugins.item', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
           }, ({ view }) => view === 'summary' ? marketLabels().summary : h(EnterpriseMarketTab, { key: next, account: currentAccount })))
+          retries = 0
         } catch {
-          if (!disposed && currentRevision === revision) { disposeTab?.(); disposeTab = undefined; identity = null }
+          if (!disposed && currentRevision === revision) {
+            disposeTab?.(); disposeTab = undefined; identity = null
+            console.warn('[enterprise-market] Enterprise market entry unavailable', { stage, status, retry: retryable && retries < 3 })
+            // Recover startup/network failures without requiring a focus event.
+            // Authentication failures wait for the existing account-change signal.
+            if (retryable && retries < 3) retryTimer = window.setTimeout(() => { void sync() }, 1000 * 2 ** retries++)
+          }
         }
       }
       const focus = () => { if (document.visibilityState === 'visible') void sync() }
@@ -818,7 +830,7 @@ window.__ModuleLoader__.load({
       document.addEventListener('visibilitychange', focus)
       void sync()
       return () => {
-        disposed = true; revision += 1; disposeTab?.(); unsubscribe?.(); window.clearTimeout(expiryTimer)
+        disposed = true; revision += 1; disposeTab?.(); unsubscribe?.(); window.clearTimeout(expiryTimer); window.clearTimeout(retryTimer)
         window.removeEventListener(ACCOUNT_CHANGED_EVENT, sync)
         window.removeEventListener('focus', focus)
         document.removeEventListener('visibilitychange', focus)
