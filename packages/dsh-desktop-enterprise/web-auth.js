@@ -144,7 +144,17 @@ export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSes
           parsed.headers.set('authorization', `Bearer ${token}`)
           parsed.headers.set('x-dsh-plugin-id', grant.pluginId)
           parsed.headers.set('x-dsh-plugin-instance-id', grant.instanceId)
-          const send = () => abortable(fetchImpl(target, { method: parsed.method, headers: parsed.headers, ...(parsed.body == null ? {} : { body: parsed.body }), redirect: 'error', credentials: 'omit', signal: controller.signal }), controller.signal)
+          const send = () => {
+            const pending = fetchImpl(target, {
+              method: parsed.method, headers: parsed.headers, ...(parsed.body == null ? {} : { body: parsed.body }),
+              redirect: 'error', credentials: 'omit', signal: controller.signal
+            })
+            // An adapter can return a response after the caller has stopped waiting.
+            return abortable(Promise.resolve(pending).then(response => {
+              if (controller.signal.aborted) void response.body?.cancel().catch(() => undefined)
+              return response
+            }), controller.signal)
+          }
           let upstream = await send()
           if (upstream.status === 401) invalidateAppToken?.()
           controller.signal.throwIfAborted()
