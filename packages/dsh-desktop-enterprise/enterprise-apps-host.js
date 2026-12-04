@@ -6,6 +6,8 @@ import { validateEnterpriseAppId } from './enterprise-apps-contract.js'
 export { createEnterpriseAppTokenCache } from './enterprise-app-token-cache.js'
 export { validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-contract.js'
 
+export const ENTERPRISE_APP_REQUEST_MAX_BYTES = 3 * 1024 * 1024
+
 const MAX_RESPONSE_BYTES = 64 * 1024
 const TIMEOUT_MS = 15_000
 
