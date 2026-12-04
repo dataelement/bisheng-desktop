@@ -604,7 +604,7 @@ window.__ModuleLoader__.load({
     const ACCOUNT_CHANGED_EVENT = 'dsh-desktop:enterprise-account-changed'
 
     const marketZh = {
-      tab: '来自企业', intro: '安装企业提供的插件，供当前企业账号使用。', refresh: '刷新',
+      tab: '企业市场', summary: '浏览和管理企业提供的插件。', intro: '安装企业提供的插件，供当前企业账号使用。', refresh: '刷新',
       loading: '正在读取企业插件…', empty: '企业暂未提供插件，请联系管理员导入。',
       failed: '暂时无法读取企业插件，请重试或联系管理员。',
       protocolMismatch: '当前客户端需要更新后的企业市场，请联系管理员升级服务端。',
@@ -616,7 +616,7 @@ window.__ModuleLoader__.load({
       installing: '安装中…', updating: '更新中…', enabling: '启用中…', disabling: '停用中…', uninstalling: '卸载中…', unsupported: '暂不支持', setup: '企业市场暂未就绪，可联系管理员完成配置。'
     }
     const marketEn = {
-      tab: 'From enterprise', intro: 'Install plugins provided for your current enterprise account.', refresh: 'Refresh',
+      tab: 'Enterprise Market', summary: 'Browse and manage plugins provided by your enterprise.', intro: 'Install plugins provided for your current enterprise account.', refresh: 'Refresh',
       loading: 'Loading enterprise plugins…', empty: 'Your enterprise has no plugins yet. Contact your administrator.',
       failed: 'Enterprise plugins are unavailable. Try again or contact your administrator.',
       protocolMismatch: 'This Desktop requires a newer enterprise market. Ask an administrator to upgrade the server.',
@@ -658,6 +658,14 @@ window.__ModuleLoader__.load({
       document.head.appendChild(style)
     }
 
+    // The market API identifies owners by base, tenant and user. Never equate
+    // incomplete identities: the entry may remain visible, but data cannot be bound safely.
+    function marketIdentity(account) {
+      const parts = [account?.base, account?.tenant?.id, account?.user?.id]
+      return account?.connected === true && parts.every(value => typeof value === 'string' && value.length > 0 && !value.includes('|'))
+        ? JSON.stringify(parts) : null
+    }
+
     function EnterpriseMarketTab({ account }) {
       const marketCopy = marketLabels()
       const [catalog, setCatalog] = useState(null)
@@ -668,18 +676,19 @@ window.__ModuleLoader__.load({
       const request = React.useRef(null)
       const mounted = React.useRef(true)
       const stateRequest = React.useRef(null)
-      const identity = `${account.base}|${account.tenant.id}|${account.user.id}`
+      const identity = marketIdentity(account)
       const refresh = useCallback(async () => {
         request.current?.abort(); stateRequest.current?.abort()
         const controller = new AbortController(); request.current = controller
         setLoading(true); setError('')
+        if (!identity) { setCatalog(null); setError(marketCopy.setup); setLoading(false); return }
         try {
           let page = 1, all = [], next
           do {
             if (page > 100) throw new Error('Enterprise catalog page limit exceeded.')
             next = await api(`/api/enterprise.market.catalog?page=${page}`, undefined, controller.signal)
             if (!Array.isArray(next.data) || !Number.isSafeInteger(next.total) || next.total < 0 || next.total > 10000) throw new Error('Invalid enterprise catalog pagination.')
-            if (!next.connected || `${next.base}|${next.tenant?.id}|${next.user?.id}` !== identity) throw new Error(marketCopy.failed)
+            if (!identity || marketIdentity(next) !== identity) throw new Error(marketCopy.failed)
             all.push(...next.data); page += 1
           } while (all.length < next.total && next.data.length)
           if (mounted.current && !controller.signal.aborted) setCatalog({ ...next, data: all })
@@ -693,12 +702,12 @@ window.__ModuleLoader__.load({
       }, [refresh])
       useEffect(() => {
         const updateRuntimeState = async () => {
-          if (pendingPlugins.current.size || stateRequest.current) return
+          if (!identity || pendingPlugins.current.size || stateRequest.current) return
           const controller = new AbortController(); stateRequest.current = controller
           try {
             const next = await api('/api/enterprise.market.state', undefined, controller.signal)
             if (mounted.current && !controller.signal.aborted && !pendingPlugins.current.size && next.connected && Array.isArray(next.installed) &&
-                `${next.base}|${next.tenant?.id}|${next.user?.id}` === identity) {
+                identity && marketIdentity(next) === identity) {
               setCatalog(current => current && ({ ...current, installed: next.installed }))
             }
           } catch {
@@ -718,7 +727,7 @@ window.__ModuleLoader__.load({
         setOperations(current => ({ ...current, [plugin.id]: { action } }))
         try {
           const result = await api('/api/enterprise.market.action', { action, plugin_id: plugin.id, ...(version ? { version_id: version.id } : {}) })
-          if (!result.connected || `${result.base}|${result.tenant?.id}|${result.user?.id}` !== identity) throw new Error(marketCopy.failed)
+          if (!identity || marketIdentity(result) !== identity) throw new Error(marketCopy.failed)
           if (mounted.current) {
             // A completed operation supersedes catalog requests started earlier.
             request.current?.abort(); stateRequest.current?.abort(); setLoading(false)
@@ -742,7 +751,7 @@ window.__ModuleLoader__.load({
       const showEmpty = !loading && catalog && !rows.length
       return h('section', { className: 'dshEnterpriseMarket' },
         h('div', { className: 'dshEnterpriseMarketHead' },
-          h('div', null, h('strong', null, catalog?.tenant?.name || account.tenant.name), showEmpty ? null : h('p', null, marketCopy.intro)),
+          h('div', null, h('strong', null, catalog?.tenant?.name || account.tenant?.name || marketCopy.tab), showEmpty ? null : h('p', null, marketCopy.intro)),
           h('button', { type: 'button', disabled: loading, onClick: refresh }, marketCopy.refresh)),
         loading ? h('p', { role: 'status' }, marketCopy.loading) : null,
         error ? h('div', { role: 'alert', className: 'dshEnterpriseMarketError' }, error) : null,
@@ -779,27 +788,39 @@ window.__ModuleLoader__.load({
     }
 
     function bindEnterpriseMarketTab(ctx) {
-      let disposeTab, identity, currentAccount, expiryTimer, disposed = false, revision = 0
+      let disposeTab, identity, currentAccount, expiryTimer, retryTimer, retries = 0, disposed = false, revision = 0
       const sync = async () => {
         const currentRevision = ++revision
+        window.clearTimeout(retryTimer)
+        let retryable = true, stage = 'account-state', status
         try {
           const response = await fetch('/api/enterprise.state', { credentials: 'same-origin', cache: 'no-store' })
-          if (!response.ok) throw new Error('Enterprise state unavailable')
+          status = response.status
+          retryable = response.status !== 401 && response.status !== 403
+          if (!response.ok) throw new Error(`Enterprise state unavailable (HTTP ${response.status})`)
           const account = await response.json()
           if (disposed || currentRevision !== revision) return
           const sessionExpires = account.sessionExpiresAt ? Date.parse(account.sessionExpiresAt) : undefined
           const notExpired = sessionExpires === undefined || sessionExpires > Date.now()
-          const next = account.connected && notExpired ? `${account.base}|${account.tenant.id}|${account.user.id}` : null
+          const next = account.connected === true && notExpired ? marketIdentity(account) || `incomplete:${currentRevision}` : null
           currentAccount = account
           window.clearTimeout(expiryTimer)
           if (next && sessionExpires !== undefined) expiryTimer = window.setTimeout(() => { void sync() }, Math.min(sessionExpires - Date.now() + 1, 2_147_483_647))
-          if (identity === next) return
+          if (identity === next) { retries = 0; return }
+          stage = 'entry-registration'
           disposeTab?.(); disposeTab = undefined; identity = next
-          if (next) disposeTab = ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-            name: 'settings.plugins.tab', id: 'enterprise-market', order: 20, label: () => marketLabels().tab
+          if (next) disposeTab = ctx.slots.inject('plugins.tab', () => ctx.slots.register({
+            name: 'plugins.tab', id: 'enterprise-market', order: -20, label: () => marketLabels().tab
           }, () => h(EnterpriseMarketTab, { key: next, account: currentAccount })))
+          retries = 0
         } catch {
-          if (!disposed && currentRevision === revision) { disposeTab?.(); disposeTab = undefined; identity = null }
+          if (!disposed && currentRevision === revision) {
+            disposeTab?.(); disposeTab = undefined; identity = null
+            console.warn('[enterprise-market] Enterprise market entry unavailable', { stage, status, retry: retryable && retries < 3 })
+            // Recover startup/network failures without requiring a focus event.
+            // Authentication failures wait for the existing account-change signal.
+            if (retryable && retries < 3) retryTimer = window.setTimeout(() => { void sync() }, 1000 * 2 ** retries++)
+          }
         }
       }
       const focus = () => { if (document.visibilityState === 'visible') void sync() }
@@ -809,7 +830,7 @@ window.__ModuleLoader__.load({
       document.addEventListener('visibilitychange', focus)
       void sync()
       return () => {
-        disposed = true; revision += 1; disposeTab?.(); unsubscribe?.(); window.clearTimeout(expiryTimer)
+        disposed = true; revision += 1; disposeTab?.(); unsubscribe?.(); window.clearTimeout(expiryTimer); window.clearTimeout(retryTimer)
         window.removeEventListener(ACCOUNT_CHANGED_EVENT, sync)
         window.removeEventListener('focus', focus)
         document.removeEventListener('visibilitychange', focus)
