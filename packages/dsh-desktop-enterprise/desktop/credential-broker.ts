@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { SlidingWindowLimiter } from './enterprise-rate-limit'
 import type { EnterpriseService } from './enterprise-service'
-import { createEnterpriseAuthBroker } from './enterprise-auth-broker'
+import { createEnterpriseAuthBroker, WORKBENCH_CLOUD_ROUTE } from './enterprise-auth-broker'
 
 export const ENTERPRISE_BROKER_HOST = '127.0.0.1'
 export const ENTERPRISE_BROKER_JSON_LIMIT = 256 * 1024
@@ -14,7 +14,8 @@ export const ENTERPRISE_ALLOW_INSECURE_LOOPBACK_ENV = 'DSH_DESKTOP_ENTERPRISE_AL
 const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/state', 'GET'],
   ['/v1/profile/refresh', 'POST'],
-  ['/v1/cloud', 'POST'],
+  ['/v1/workbench-cloud/context', 'POST'],
+  ['/v1/cloud-publish', 'POST'],
   ['/v1/login/start', 'POST'],
   ['/v1/login/manual', 'POST'],
   ['/v1/refresh', 'POST'],
@@ -84,7 +85,8 @@ export async function startEnterpriseCredentialBroker(
       sendJson(response, 400, { error: 'Invalid request.' })
       return
     }
-    if (path.startsWith('/v1/auth/')) {
+    // F009: the cloud workbench channel streams like a plugin auth request but is asserted by the owner.
+    if (path.startsWith('/v1/auth/') || path === WORKBENCH_CLOUD_ROUTE) {
       await authBroker.handle(request, response, path, authorize(request, capability))
       return
     }
@@ -106,18 +108,23 @@ export async function startEnterpriseCredentialBroker(
       return
     }
     try {
-      if (path === '/v1/cloud') {
-        const body = await readJsonBody(request, ENTERPRISE_BROKER_JSON_LIMIT)
-        // Launch tickets are consumed only by the main-process view controller.
-        if ((body as { operation?: unknown }).operation === 'launch') {
-          sendJson(response, 403, { error: 'Use the native cloud workbench view.' })
-          return
-        }
-        sendJson(response, 200, await service.cloudRequest(body))
-        return
-      }
       if (path === '/v1/state') {
         sendJson(response, 200, await service.readState())
+        return
+      }
+      if (path === '/v1/cloud-publish') {
+        // F009 C1: packaging and the deploy upload take a while; let a closed client abort them.
+        const body = await readJsonBody(request, ENTERPRISE_BROKER_JSON_LIMIT)
+        const controller = new AbortController()
+        const abort = () => { if (!response.writableFinished) controller.abort() }
+        request.on('aborted', abort)
+        response.on('close', abort)
+        try { sendJson(response, 200, await service.cloudPublish(body, controller.signal)) }
+        finally { request.off('aborted', abort); response.off('close', abort) }
+        return
+      }
+      if (path === '/v1/workbench-cloud/context') {
+        sendJson(response, 200, await service.workbenchCloudContext(await readJsonBody(request, ENTERPRISE_BROKER_JSON_LIMIT)))
         return
       }
       if (path === '/v1/chat' || path === '/v1/responses') {

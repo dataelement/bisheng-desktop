@@ -140,7 +140,7 @@ export function parseAuthorization(value, base) {
   const authorizeUrl = new URL(requiredString(value.authorize_url, 'authorization URL', 4096))
   const expected = resolveEnterpriseUrl('/desktop-login', base)
   if (authorizeUrl.origin !== expected.origin || authorizeUrl.pathname !== expected.pathname || authorizeUrl.username || authorizeUrl.password || authorizeUrl.hash) {
-    throw new Error('BiSheng authorization URL left the confirmed platform origin.')
+    throw new Error(`BiSheng authorization URL left the confirmed platform origin: the server's login page is at ${authorizeUrl.origin}${authorizeUrl.pathname}, you entered ${expected.origin}${expected.pathname}. Use the address the platform is published under.`)
   }
   if (authorizeUrl.searchParams.get('auth_id') !== authId) {
     throw new Error('BiSheng authorization URL does not match its authorization id.')

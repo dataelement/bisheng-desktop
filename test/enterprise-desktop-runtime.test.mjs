@@ -23,8 +23,7 @@ beforeEach(async () => {
   const views = []
   const environment = { DSH_DESKTOP_ENTERPRISE_BROKER_URL: 'http://127.0.0.1:1', DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY: 'test-only-capability' }
   const accountListeners = new Set()
-  const cloud = { open: vi.fn(async () => {}), close: vi.fn(), closeFor: vi.fn(), capture: vi.fn(async () => ({ dataURL: 'cloud-frame' })), resizeFor: vi.fn(), setHostOccluded: vi.fn() }
-  const desktop = { snapshot: vi.fn(() => ({ connected: true, connectionKey: 'account' })), cloudRequest: vi.fn(async () => ({ appId: 'a'.repeat(32), slug: 'board', ticket: 'ticket', launchUrl: 'https://enterprise.test/apps/board/_desktop', entryUrl: 'https://enterprise.test/apps/board/', connectionKey: 'account' })), subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) }, harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {}) }
+  const desktop = { snapshot: () => ({ connected: true, connectionKey: 'account' }), cloudPublish: vi.fn(async () => ({})), onCloudPublish: vi.fn(() => () => {}), subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) }, harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {}) }
   const start = vi.fn(async () => desktop)
   const ipcMain = {
     handle: vi.fn((channel, handler) => { if (handlers.has(channel)) throw new Error('duplicate handler'); handlers.set(channel, handler) }),
@@ -52,15 +51,19 @@ beforeEach(async () => {
   const argvLink = vi.fn(async () => undefined)
   const protocol = vi.fn()
   const harnessVersion = vi.fn(() => '0.2.2-test')
-  vi.doMock('electron', () => ({ app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {} }))
+  class FakeNotification { static isSupported() { return false } constructor() {} on() {} show() {} }
+  vi.doMock('electron', () => ({ app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {}, Notification: FakeNotification }))
   vi.doMock(root + 'enterprise-desktop', () => ({ startEnterpriseDesktop: start }))
-  vi.doMock(root + 'cloud-workbench-view', () => ({ CloudWorkbenchView: class { constructor() { return cloud } } }))
   vi.doMock(root + 'chat-view', () => ({ EnterpriseChatView: Chat }))
   vi.doMock(root + 'platform-fetch', () => ({ createElectronEnterpriseFetch: () => vi.fn() }))
-  vi.doMock(root + 'login-link', () => ({ allowInsecureEnterpriseLoopback: () => false, enterpriseLoginFromArgv: argvLink, parseEnterpriseLoginLink: parseLink, registerEnterpriseLoginProtocol: protocol }))
+  const parseWorkbench = vi.fn(async value => { const url = new URL(value); if (url.hostname !== 'workbench') throw new Error('not a workbench link'); return { url: value, action: url.pathname.slice(1), path: url.searchParams.get('path') } })
+  const workbenchArgv = vi.fn(async () => undefined)
+  const handleWorkbench = vi.fn(async () => ({ outcome: 'done' }))
+  vi.doMock(root + 'login-link', () => ({ allowInsecureEnterpriseLoopback: () => false, enterpriseLoginFromArgv: argvLink, parseEnterpriseLoginLink: parseLink, registerEnterpriseLoginProtocol: protocol, parseWorkbenchLink: parseWorkbench, workbenchLinkFromArgv: workbenchArgv }))
+  vi.doMock(root + 'workbench-link', () => ({ handleWorkbenchLink: handleWorkbench }))
   vi.doMock('../src/main/version-info', () => ({ bundledHarnessVersion: harnessVersion }))
   createRuntime = (await import('../packages/dsh-desktop-enterprise/desktop/runtime')).createEnterpriseProductRuntime
-  mocks = { cloud, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
+  mocks = { handleWorkbench, parseWorkbench, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
 })
 afterEach(async () => {
   for (const runtime of runtimes) await runtime.dispose()
@@ -286,121 +289,31 @@ describe('enterprise desktop product runtime', () => {
   })
 })
 
-describe('cloud launch authorization lifecycle', () => {
-  const appId = 'a'.repeat(32)
-  const bounds = { x: 0, y: 0, width: 400, height: 300 }
-  const launch = { appId, slug: 'board', ticket: 'ticket', launchUrl: 'https://enterprise.test/apps/board/_desktop', entryUrl: 'https://enterprise.test/apps/board/', connectionKey: 'account' }
-
-  it.each(['close', 'navigation', 'route', 'account', 'disconnect', 'dispose', 'window-close', 'replace-window'])(
-    'does not open a late authorization after %s', async action => {
-      const runtime = await startRuntime()
-      const { window, event } = attach(runtime)
-      const authorization = deferred()
-      mocks.desktop.cloudRequest.mockReturnValueOnce(authorization.promise)
-      const pending = handler('enterprise-cloud:open')(event, appId, bounds, 'account', 'owner')
-      expect(mocks.cloud.open).not.toHaveBeenCalled()
-      if (action === 'close') handler('enterprise-cloud:close')(event, 'owner')
-      if (action === 'navigation' || action === 'route') window.webContents.emit('did-start-navigation', {}, 'dsh-app://app/next', action === 'route', true)
-      if (action === 'account' || action === 'disconnect') {
-        for (const listener of mocks.accountListeners) listener({ connected: action !== 'disconnect', connectionKey: action === 'account' ? 'other' : 'account' })
-        // Even reconnecting to the same account must not revive the cancelled request.
-        for (const listener of mocks.accountListeners) listener({ connected: true, connectionKey: 'account' })
-      }
-      if (action === 'dispose') await runtime.dispose()
-      if (action === 'window-close') window.emit('closed')
-      if (action === 'replace-window') attach(runtime)
-      authorization.resolve(launch)
-      await expect(pending).rejects.toThrow('cancelled')
-      expect(mocks.cloud.open).not.toHaveBeenCalled()
-    }
-  )
-
-  it.each(['origin', 'frame', 'account', 'disconnect', 'destroyed'])('revalidates %s after authorization without relying on notifications', async change => {
-    const runtime = await startRuntime()
-    const { window, event } = attach(runtime)
-    const authorization = deferred()
-    mocks.desktop.cloudRequest.mockReturnValueOnce(authorization.promise)
-    const pending = handler('enterprise-cloud:open')(event, appId, bounds, 'account', 'owner')
-    if (change === 'origin') window.webContents.mainFrame.url = 'https://untrusted.test/'
-    if (change === 'frame') window.webContents.mainFrame = { url: 'dsh-app://app/' }
-    if (change === 'account') mocks.desktop.snapshot.mockReturnValue({ connected: true, connectionKey: 'other' })
-    if (change === 'disconnect') mocks.desktop.snapshot.mockReturnValue({ connected: false, connectionKey: 'account' })
-    if (change === 'destroyed') window.isDestroyed.mockReturnValue(true)
-    authorization.resolve(launch)
-    await expect(pending).rejects.toThrow()
-    expect(mocks.cloud.open).not.toHaveBeenCalled()
-  })
-
-  it('keeps a newer pending request cancellable when a superseded authorization finishes', async () => {
-    const runtime = await startRuntime()
-    const { event } = attach(runtime)
-    const first = deferred(), second = deferred()
-    mocks.desktop.cloudRequest.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    const oldOpen = handler('enterprise-cloud:open')(event, appId, bounds, 'account', 'old')
-    const newOpen = handler('enterprise-cloud:open')(event, appId, bounds, 'account', 'new')
-    first.resolve(launch)
-    await expect(oldOpen).rejects.toThrow('cancelled')
-    handler('enterprise-cloud:close')(event, 'old')
-    handler('enterprise-cloud:close')(event, 'new')
-    second.resolve(launch)
-    await expect(newOpen).rejects.toThrow('cancelled')
-    expect(mocks.cloud.open).not.toHaveBeenCalled()
-  })
-
-  it('ignores subframe navigation and unrelated owner closes while authorization is pending', async () => {
-    const runtime = await startRuntime()
-    const { window, event } = attach(runtime)
-    const authorization = deferred()
-    mocks.desktop.cloudRequest.mockReturnValueOnce(authorization.promise)
-    const pending = handler('enterprise-cloud:open')(event, appId, bounds, 'account', 'owner')
-    window.webContents.emit('did-start-navigation', {}, 'https://child.test/', false, false)
-    handler('enterprise-cloud:close')(event, 'other')
-    authorization.resolve(launch)
-    await pending
-    expect(mocks.cloud.open).toHaveBeenCalledOnce()
-  })
-
-  it('starts each document occluded and clears only on a trusted overlay snapshot', async () => {
-    const runtime = await startRuntime()
-    const { window, event } = attach(runtime)
-    expect(mocks.cloud.setHostOccluded).toHaveBeenLastCalledWith(true)
-    handler('enterprise-cloud:occluded')(event, false)
-    expect(mocks.cloud.setHostOccluded).toHaveBeenLastCalledWith(false)
-    expect(() => handler('enterprise-cloud:occluded')(event, 'false')).toThrow('Invalid occlusion')
-    window.webContents.emit('did-start-navigation', {}, 'dsh-app://app/', false, true)
-    expect(mocks.cloud.close).toHaveBeenCalled()
-    expect(mocks.cloud.setHostOccluded).toHaveBeenLastCalledWith(true)
-    await runtime.dispose()
-    expect(window.webContents.listenerCount('did-start-navigation')).toBe(0)
-  })
-
-  it('captures only the trusted attached main window and removes the channel on disposal', async () => {
-    const runtime = await startRuntime()
-    const { window, event } = attach(runtime)
-    const capture = handler('enterprise-cloud:capture')
-    await expect(capture(event)).resolves.toEqual({ dataURL: 'cloud-frame' })
-    expect(mocks.cloud.capture).toHaveBeenCalledExactlyOnceWith(window)
-    expect(() => capture(eventFor(fakeWindow()))).toThrow('unowned window or frame')
-    window.webContents.mainFrame.url = 'https://untrusted.test/'
-    expect(() => capture(event)).toThrow('untrusted application origin')
-    expect(mocks.cloud.capture).toHaveBeenCalledOnce()
-    await runtime.dispose()
-    expect(mocks.handlers.has('enterprise-cloud:capture')).toBe(false)
-    expect(() => capture(event)).toThrow('stopping')
-  })
+it('runs workbench links one at a time against the attached window and keeps login links separate', async () => {
+  const runtime = await startRuntime()
+  const preventDefault = vi.fn()
+  mocks.app.emit('open-url', { preventDefault }, 'bisheng://workbench/publish?path=%2Fp')
+  await tick()
+  expect(mocks.handleWorkbench).not.toHaveBeenCalled()
+  const { window } = attach(runtime)
+  await tick()
+  expect(mocks.handleWorkbench).toHaveBeenCalledOnce()
+  expect(mocks.handleWorkbench.mock.calls[0][0]).toMatchObject({ action: 'publish', path: '/p' })
+  expect(mocks.handleWorkbench.mock.calls[0][1]).toMatchObject({ parent: window, chinese: false })
+  expect(window.show).toHaveBeenCalled()
+  // The same link twice in a burst asks once; a different one queues behind it.
+  mocks.app.emit('open-url', { preventDefault }, 'bisheng://workbench/status?path=%2Fp')
+  mocks.app.emit('open-url', { preventDefault }, 'bisheng://workbench/status?path=%2Fp')
+  await tick()
+  expect(mocks.handleWorkbench).toHaveBeenCalledTimes(2)
+  expect(mocks.handleWorkbench.mock.calls[1][0]).toMatchObject({ action: 'status' })
+  expect(window.webContents.send).not.toHaveBeenCalled()
+  await runtime.dispose()
 })
 
-it('opens cloud apps only for the attached window and current account, and closes on account changes', async () => {
+it('releases account listeners on dispose', async () => {
   const runtime = await startRuntime()
-  const { window, event } = attach(runtime)
-  const bounds = { x: 0, y: 0, width: 400, height: 300 }
-  await expect(handler('enterprise-cloud:open')(event, 'a'.repeat(32), bounds, 'stale', 'owner')).rejects.toThrow('account changed')
-  expect(mocks.desktop.cloudRequest).not.toHaveBeenCalled()
-  await handler('enterprise-cloud:open')(event, 'a'.repeat(32), bounds, 'account', 'owner')
-  expect(mocks.cloud.open).toHaveBeenCalledWith(window, expect.objectContaining({ connectionKey: 'account' }), bounds, 'owner', expect.any(Function), expect.any(Function))
-  for (const listener of mocks.accountListeners) listener({ connected: false })
-  expect(mocks.cloud.close).toHaveBeenCalled()
-  expect(() => handler('enterprise-cloud:request')(event, { operation: 'publish' })).toThrow()
+  attach(runtime)
   await runtime.dispose()
   expect(mocks.accountListeners.size).toBe(0)
 })

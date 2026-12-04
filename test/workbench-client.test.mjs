@@ -43,15 +43,15 @@ const clientWindow = { sessionStorage, localStorage: {
   clientInject = client.inject
   Workbenches = client.Workbenches
   Market = client.Market
-  submissionAgentPrompt = client.submissionAgentPrompt
   developmentWorkbenchAgentPrompt = client.developmentWorkbenchAgentPrompt
-  submissionWorkbenchAgentPrompt = client.submissionWorkbenchAgentPrompt
+  externalWorkbenchAgentPrompt = client.externalWorkbenchAgentPrompt
+  cloudAvailability = client.cloudAvailability
   copySubmissionPrompt = client.copySubmissionPrompt
 } } }
 
 // Windows checkout may rewrite this file to CRLF; source-contract assertions use LF.
 const code = (await readFile(new URL('../packages/dsh-desktop-workbenches/client.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
-let apply, clientInject, Workbenches, Market, submissionAgentPrompt, developmentWorkbenchAgentPrompt, submissionWorkbenchAgentPrompt, copySubmissionPrompt
+let apply, clientInject, Workbenches, Market, developmentWorkbenchAgentPrompt, externalWorkbenchAgentPrompt, cloudAvailability, copySubmissionPrompt
 vm.runInNewContext(code, {
   window: clientWindow,
   console,
@@ -1139,65 +1139,56 @@ describe('desktop workbench client navigation', () => {
     service.dispose()
   })
 
-  it('prepares the original development instruction through the primary action and keeps clipboard available', async () => {
+  it('opens the development conversation and copies the external-tool instruction from the primary action', async () => {
     const { service } = await fixture()
     service.createWorkbench = vi.fn(async () => {})
     const clipboard = { writeText: vi.fn(async () => {}) }
-    const market = interactiveMarket(service, 'submit', clipboard)
+    const market = interactiveMarket(service, 'market', clipboard)
     const tree = market.render()
-    const create = market.button(tree, '创建工作台')
-    const copy = market.button(tree, '复制指令给其他 AI 助手')
-    expect(create.props.primary).toBe(true)
-    create.props.onClick()
+    const create = market.button(tree, '制作我的工作台')
+    expect(create.props.variant).toBe('primary')
+    await create.props.onClick()
     await service.queue
-    expect(service.createWorkbench).toHaveBeenCalledWith(developmentWorkbenchAgentPrompt())
-    await copy.props.onClick()
-    expect(clipboard.writeText.mock.calls[0][0]).toContain(developmentWorkbenchAgentPrompt())
+    // Without an enterprise context the instruction is the local-only version.
+    expect(service.createWorkbench).toHaveBeenCalledWith(developmentWorkbenchAgentPrompt(false, null))
+    expect(clipboard.writeText).toHaveBeenCalledOnce()
+    expect(clipboard.writeText.mock.calls[0][0]).toContain(externalWorkbenchAgentPrompt(false, null))
     expect(clipboard.writeText.mock.calls[0][0]).toContain('【工作台名称或用途】')
+    expect(clipboard.writeText.mock.calls[0][0]).toContain('bisheng://workbench/try?path=')
+    expect(market.find(market.render(), node => node.type?.name === 'Toast')[0].props).toMatchObject({ tone: 'success' })
     service.dispose()
   })
 
-  it('renders workbench creation as a separate action instead of a collection tab', () => {
+  it('renders workbench creation as a single action instead of a submission page', () => {
     const source = Market.toString()
-    expect(source).not.toContain("'aria-selected': tab === 'submit'")
-    expect(source).not.toContain("'aria-controls': 'dsh-workbench-submit-panel'")
-    expect(source).toContain("id: 'dsh-workbench-submit-panel'")
+    expect(source).not.toContain("'submit'")
+    expect(source).not.toContain('dsh-workbench-submit-panel')
     expect(source).toContain('制作我的工作台')
     expect(source).toContain('dshWbCreate')
     expect(source).toContain("'aria-selected': tab === collection.id")
     expect(source).toContain('我的收藏')
     expect(source).toContain('已安装')
-    expect(source).toContain("createText('title')")
-    expect(source).toContain("createText('hint')")
-    expect(source).toContain('重启 Harness，试试你的工作台')
-    expect(source).toContain('安装完成后，仅当提示需要重启时')
-    expect(source).toContain('试试你平时会用到的功能，看看是否符合预期')
-    expect(source).toContain('想上架？把提交指令发给 AI 助手')
-    // The website is the only visible document entry point in this flow.
-    expect(source).toContain('href: developmentPageUrl()')
-    expect(source).toContain('href: acceptancePageUrl()')
-    expect(source).not.toContain('离线查看')
     expect(source).toContain('service.createWorkbench(developmentPrompt)')
-    expect(source).toContain("createText('copy')")
-    expect(source).toContain('复制提交指令')
-    // Self-use must not read as a parallel alternative to submitting.
-    expect(source).not.toContain('选择交付方式')
-    expect(source).not.toContain('提交到工作台广场')
-    expect(source).not.toContain('submitMode')
-    expect(source).toContain("tab !== 'submit' && h('div', { className: 'dshWbToolbar'")
-    expect(source).toContain("tab !== 'submit' && h('section'")
+    expect(source).toContain('copySubmissionPrompt(completeDevelopmentPrompt)')
+    // The submission flow and PR status query are gone (plan v1.4 §4.8 item 4); the market acceptance
+    // standard is only named in the instructions for authors who want the public GitHub path.
+    expect(source).not.toContain('复制提交指令')
+    expect(source).not.toContain('SubmissionStatus')
+    expect(source).not.toContain('acceptancePageUrl')
+    expect(code).toContain('MARKET_LISTING_NOTE')
+    expect(code).not.toContain('submission-status')
     expect(source).not.toContain('showSubmit')
-    expect(source).not.toContain("'aria-expanded'")
     expect(source).not.toContain('setGuideOpen')
   })
 
-  it('provides one prompt for local development and one for submission', () => {
+  it('provides the in-client development prompt and the external-tool copy', () => {
     const development = developmentWorkbenchAgentPrompt()
     expect(development).not.toContain('workbench.json')
     expect(development).toContain('scripts/check-workbench-package.mjs')
     expect(development).toContain('已安装的工作台')
     expect(development).toContain('左侧入口')
-    expect(development).toContain('不需要上传或投稿')
+    expect(development).toContain('BISHENG 工作台')
+    expect(development).not.toContain('DSH Desktop')
     expect(development).toContain('这条通用指令没有提供业务需求')
     expect(development).toContain('每次只问一个必要问题')
     expect(development).toContain('不重复已提供的信息')
@@ -1208,7 +1199,8 @@ describe('desktop workbench client navigation', () => {
     expect(development).toContain('这个工作台想叫什么名字？')
     expect(development).toContain('等待我回答')
     expect(development).toContain('业务意图或范围仍不清楚时')
-    expect(development).toContain('此前不要创建或修改业务代码、界面或包文件，也不要构建、打包、安装或投稿')
+    expect(development).toContain('此前不要创建或修改业务代码、界面或包文件，也不要构建、打包、安装、试用或发布')
+    expect(development).toContain('调用 ask_user_question')
     expect(development).toContain('空目录且没有业务目标时，到提问为止')
     expect(development.indexOf('等待我回答')).toBeLessThan(development.indexOf('再按规范第 3 节'))
     expect(development).toContain('第 8 节“本地自测清单”')
@@ -1225,36 +1217,42 @@ describe('desktop workbench client navigation', () => {
     // Prompts give the website as the one link; the bundled copies are for offline reading.
     expect(development).toContain('https://dshdesktop.com/workbench/docs/development.md')
     expect(development).not.toContain('/api/desktop-workbenches/')
-    expect(development).toContain('不需要处理市场投稿或发布')
+    expect(development).toContain('要不要云端能力、带云端能力时怎么做，见下文')
     expect(development).not.toContain('dataelement/awesome-dsh-workbench')
     expect(development).not.toContain('CONTRIBUTING.md')
     // The preset-package document describes Agent presets, not workbench packages.
     expect(development).not.toContain('preset-packages')
     expect(development).not.toContain('review-checklist')
-    expect(submissionAgentPrompt('development')).toBe(development)
-    expect(submissionAgentPrompt()).toBe(development)
-
-    const submission = submissionWorkbenchAgentPrompt()
-    expect(submission).toContain('这条通用指令不代表这些前提已经完成')
-    expect(submission).toContain('不要凭空声称已验证或直接提交')
-    expect(submission).not.toContain('我的 DSH Desktop 工作台已经做好，也装到本机验证过了')
-    expect(submission).toContain('工作台市场验收规范')
-    expect(submission).toContain('https://dshdesktop.com/workbench/docs/market-acceptance.md')
-    expect(submission).not.toContain('/api/desktop-workbenches/')
-    expect(submission).toContain('catalog/README.md')
-    expect(submission).toContain('data/workbenches/<owner>__<repo>.yml')
-    expect(submission).toContain('description.en')
-    expect(submission).not.toContain('review-checklist')
-    expect(submission).toContain('npm 包')
-    expect(submission).toContain('GitHub Release')
-    expect(submission).toContain('真实 PR URL')
-    expect(submission).toContain('本机不保存投稿状态')
-    expect(submission).not.toContain('local-draft')
-    expect(submission).not.toContain('submissions.json')
-    expect(submission).not.toContain('$DSH_WEB_URL/api/desktop-workbenches/submissions')
-    expect(submission).not.toContain('不要把 pending 说成已经投稿成功')
-    expect(submission).not.toContain('preset-packages')
-    expect(submissionAgentPrompt('submission')).toBe(submission)
+    // Signed out: local only, with the reason spelled out and no cloud section.
+    expect(development).toContain('现在只能做本地工作台，原因是客户端还没登录企业账号')
+    expect(development).not.toContain('带云端能力的工作台（由 Agent 处理）')
+    expect(development).not.toContain('bisheng_cloud_workbench')
+    const external = externalWorkbenchAgentPrompt(false, null)
+    expect(external).toContain('这条提示词是从 BISHENG 客户端复制出来的')
+    expect(external).toContain('bisheng://workbench/try?path=')
+    expect(external).toContain('.bisheng/desktop-publish.json')
+    expect(external).not.toContain('install_local_workbench')
+    expect(external).not.toContain('bisheng_cloud_workbench')
+    // Cloud available: the cloud section, the server address and both closings appear.
+    const cloud = developmentWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: true, cloudAllowed: true, base: 'https://bisheng.example.com' })
+    expect(cloud).toContain('这台 BISHENG 已登录企业账号（https://bisheng.example.com）')
+    expect(cloud).toContain('带云端能力的工作台（由 Agent 处理）')
+    expect(cloud).toContain('bisheng_cloud_workbench 的 guide 操作')
+    expect(cloud).toContain('X-BiSheng-Access-Level')
+    expect(cloud).toContain('本地工作台：\n1. 开发结果')
+    expect(cloud).toContain('带云端能力的工作台：\n1. 开发结果')
+    const cloudExternal = externalWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: true, cloudAllowed: true, base: 'https://bisheng.example.com' })
+    expect(cloudExternal).toContain('https://bisheng.example.com/api/v1/dev-toolkit/cloud-workbench-guide.md')
+    expect(cloudExternal).toContain('bisheng://workbench/publish?path=')
+    expect(cloudExternal).not.toContain('bisheng_cloud_workbench')
+    // No permission: the reason names the role; the application route depends on the role setting.
+    const denied = developmentWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: true, base: 'https://bisheng.example.com' })
+    expect(denied).toContain('你的角色还没有开通「使用云端服务」')
+    expect(denied).toContain('bisheng_cloud_workbench 的 apply 操作')
+    expect(denied).not.toContain('带云端能力的工作台（由 Agent 处理）')
+    expect(developmentWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: false })).toContain('请我联系管理员在角色里开通')
+    expect(developmentWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: false })).toContain('公司服务器还没开通云端服务')
+    expect(cloudAvailability({ connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: true, base: 'b' })).toEqual({ available: false, reason: 'permission', canApply: true, server: 'b' })
   })
 
   it.each([false, true])('ends the copied development prompt with a truthful three-point usage handoff (English: %s)', english => {
@@ -1268,7 +1266,7 @@ describe('desktop workbench client navigation', () => {
     expect(handoff).toContain(english ? 'do not append any content after these three points' : '不能在这三点之后追加内容')
     const required = english
       ? ['1. Development result:', 'actual workbench name', 'installation failed', 'Do not claim it loaded', '2. How to restart:', 'click “Restart now” in the top banner', 'Harness → Restart Harness', 'normally only Harness needs restarting', 'current task finishes', '3. Where to open it:', 'upper left', 'Workbench Market → Installed', 'marked “Local,”', 'Restart complete', 'returning to the conversation is not required']
-      : ['1. 开发结果：', '工作台实际名称', '安装失败', '不得声称已加载', '2. 如何重启：', '点击顶部提示中的「立即重启」', 'Harness → 重启 Harness', '通常只需重启 Harness', '当前任务结束后', '3. 去哪里打开：', '左上角「工作台」', '工作台市场 → 已安装', '带「本地」标识', '重启好了', '不必返回对话才能使用']
+      : ['1. 开发结果：', '工作台实际名称', '安装失败', '不得声称已加载', '2. 如何重启：', '点击顶部提示中的「立即重启」', 'Harness → 重启 Harness', '通常只需重启 Harness', '当前任务结束后', '3. 去哪里打开：', '左上角「工作台」', '工作台页的「已安装」', '带「本地」标识', '重启好了', '不必返回对话才能使用']
     for (const phrase of required) expect(handoff).toContain(phrase)
     expect(handoff.indexOf(required[0])).toBeLessThan(handoff.indexOf(english ? '2. How to restart:' : '2. 如何重启：'))
     expect(prompt.endsWith(english ? 'If installation is incomplete, state that this entry remains unconfirmed until installation and loading succeed.' : '安装未完成时明确此入口仍待安装和加载后确认。')).toBe(true)
@@ -1286,31 +1284,12 @@ describe('desktop workbench client navigation', () => {
     expect(development).toContain('business intent or scope is unclear')
     expect(development).toContain('wait for my answer')
     expect(development).not.toContain('工作台开发规范')
-    const submission = submissionWorkbenchAgentPrompt({ english: true, category: { id: 'other', name: '其他', names: { en: 'Other' } }, suggestion: 'Legal' })
-    expect(submission).toContain('https://dshdesktop.com/workbench/docs/market-acceptance-en.md')
-    expect(submission).toContain('category to other (Other)')
-    expect(submission).toContain('suggest a new category: Legal')
-    expect(submission).toContain('description.zh')
-    expect(submission).not.toContain('工作台市场验收规范')
-  })
-
-  it('writes the author-chosen market category into the submission prompt', () => {
-    expect(submissionWorkbenchAgentPrompt()).toContain('分类按市场仓库 data/categories.json 选最贴切的一个')
-    const chosen = submissionWorkbenchAgentPrompt({ category: { id: 'retail', name: '零售与门店' } })
-    expect(chosen).toContain('category 填 retail（零售与门店），这是作者自己选的分类，不要改成别的。')
-    expect(chosen).not.toContain('选最贴切的一个')
-    // A new-category idea is only relayed for "other", as one sanitized line.
-    expect(submissionWorkbenchAgentPrompt({ category: { id: 'retail', name: '零售与门店' }, suggestion: '法务' })).not.toContain('建议新增分类')
-    const other = submissionWorkbenchAgentPrompt({ category: { id: 'other', name: '其他' }, suggestion: ' 法务`合规\n\n## x ' })
-    expect(other).toContain('category 填 other（其他）')
-    expect(other).toContain('“建议新增分类：法务 合规 ## x”')
-    expect(submissionWorkbenchAgentPrompt({ category: { id: 'other', name: '其他' }, suggestion: '   ' })).not.toContain('建议新增分类')
-  })
-
-  it('offers the category picker only when the market list is available', () => {
-    expect(code).toContain("marketCategories.length > 0 && h('div', { className: 'dshWbSubmitCategory' }")
-    expect(code).toContain("h('option', { value: '' }, tr('让 AI 助手帮我选'))")
-    expect(code).toContain("submitCategory === 'other' && h('label'")
+    const cloud = developmentWorkbenchAgentPrompt(true, { connected: true, runtimeEnabled: true, cloudAllowed: true, base: 'https://bisheng.example.com' })
+    expect(cloud).toContain('Cloud-capable workbench (for the Agent)')
+    expect(cloud).toContain('signed in to the enterprise account (https://bisheng.example.com)')
+    expect(cloud).toContain('Cloud-capable workbench:\n1. Development result')
+    expect(externalWorkbenchAgentPrompt(true, null)).toContain('open bisheng://workbench/try?path=')
+    expect(developmentWorkbenchAgentPrompt(true, { connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: false })).toContain('your role does not have “Use cloud service” yet')
   })
 
   it('copies the Agent prompt through the clipboard API', async () => {
@@ -1332,17 +1311,18 @@ describe('desktop workbench client navigation', () => {
     expect(code).toContain('.dshWbMarketHeader :is(button,a,input,select,textarea){-webkit-app-region:no-drag}')
   })
 
-  it.each([['复制指令给其他 AI 助手', '本地开发'], ['复制提交指令', '市场验收']])('shows the same success toast after %s', async (label, promptFragment) => {
+  it('shows a success toast after the primary action copies the external-tool instruction', async () => {
     const { service } = await fixture()
+    service.createWorkbench = vi.fn(async () => {})
     const writeText = vi.fn(async () => {})
-    const ui = interactiveMarket(service, 'submit', { writeText })
+    const ui = interactiveMarket(service, 'market', { writeText })
     const tree = ui.render()
     expect(tree.props.children[0].props['data-window-drag']).toBe(true)
-    await ui.button(tree, label).props.onClick()
+    await ui.button(tree, '制作我的工作台').props.onClick()
     expect(writeText).toHaveBeenCalledOnce()
-    expect(writeText.mock.calls[0][0]).toContain(promptFragment)
+    expect(writeText.mock.calls[0][0]).toContain('bisheng://')
     const toast = ui.find(ui.render(), node => node.type?.name === 'Toast')[0]
-    expect(toast.props).toMatchObject({ text: '已复制', tone: 'success' })
+    expect(toast.props).toMatchObject({ text: '已复制给外部工具用的指令，想用 Codex、Claude Code 做可以直接粘贴。', tone: 'success' })
     toast.props.onDone()
     expect(ui.find(ui.render(), node => node.type?.name === 'Toast')).toHaveLength(0)
     service.dispose()
@@ -1350,11 +1330,16 @@ describe('desktop workbench client navigation', () => {
 
   it('shows failure feedback when copying a workbench instruction fails', async () => {
     const { service } = await fixture()
-    const ui = interactiveMarket(service, 'submit', { writeText: vi.fn(async () => { throw new Error('denied') }) })
-    await ui.button(ui.render(), '复制指令给其他 AI 助手').props.onClick()
-    const toast = ui.find(ui.render(), node => node.type?.name === 'Toast')[0]
+    service.createWorkbench = vi.fn(async () => {})
+    const ui = interactiveMarket(service, 'market', { writeText: vi.fn(async () => { throw new Error('denied') }) })
+    await ui.button(ui.render(), '制作我的工作台').props.onClick()
+    const tree = ui.render()
+    const toast = ui.find(tree, node => node.type?.name === 'Toast')[0]
     expect(toast.props.text).toContain('复制失败')
     expect(toast.props.tone).toBeUndefined()
+    // The conversation still opens, and the external copy stays reachable in a text area.
+    expect(service.createWorkbench).toHaveBeenCalledOnce()
+    expect(ui.find(tree, node => node.type === 'textarea')[0].props.value).toContain('bisheng://workbench/try?path=')
     service.dispose()
   })
 
@@ -2425,7 +2410,7 @@ describe('workbench business layout contract', () => {
 describe('workbench market screenshot and metadata display', () => {
   const fullSource = code
   it('explains the workbench concept and the sidebar shortcut model', () => {
-    expect(fullSource).toContain("tab === 'submit' ? tr('制作属于你的工作台') : tr('工作台')")
+    expect(fullSource).toContain("h('h1', null, tr('工作台'))")
     expect(fullSource).toContain('工作台把专属界面、会话和资料组织在一起。可通过顶部快捷栏在会话与不同工作台之间切换。')
   })
 
@@ -2722,7 +2707,7 @@ describe('workbench market screenshot and metadata display', () => {
     // return statement parses fine but never renders, which silently breaks
     // "查看详情".
     const source = Market.toString()
-    const start = source.indexOf("return h('section'", source.indexOf('const copyPrompt'))
+    const start = source.indexOf("return h('section'", source.indexOf('const startBuilding'))
     expect(start).toBeGreaterThan(-1)
     let index = source.indexOf('(', start)
     let depth = 0
@@ -2776,19 +2761,6 @@ describe('workbench market screenshot and metadata display', () => {
     expect(fullSource).toContain('dshWbDetailLightbox')
     expect(fullSource).toContain('max-width:880px')
     expect(fullSource).not.toContain('dshWbDetailGallery')
-  })
-
-  it('queries a pasted PR link without keeping any local state', async () => {
-    const { service } = await fixture()
-    const original = service.request
-    const status = vi.fn(async () => Response.json({ number: 12, status: 'merged' }))
-    service.request = (url, options) => url.startsWith('/api/desktop-workbenches/submission-status') ? status(url) : original(url, options)
-    const before = JSON.stringify(service.getSnapshot())
-    expect(await service.readSubmissionStatus('https://github.com/dataelement/awesome-dsh-workbench/pull/12')).toEqual({ number: 12, status: 'merged' })
-    expect(status).toHaveBeenCalledWith('/api/desktop-workbenches/submission-status?url=https%3A%2F%2Fgithub.com%2Fdataelement%2Fawesome-dsh-workbench%2Fpull%2F12')
-    expect(JSON.stringify(service.getSnapshot())).toBe(before)
-    expect(Market.toString()).toContain('h(SubmissionStatus, { service })')
-    expect(code).toContain('需修改：审核者要求修改')
   })
 
 
@@ -4367,14 +4339,13 @@ describe('workbench market screenshot and metadata display', () => {
     expect(code).toContain('工作台安装变更需要重启 Harness 后生效')
   })
 
-  it('points the submit panel at a market PR instead of a local draft', () => {
+  it('keeps no submission page, local draft or PR copy in the market', () => {
     const source = Market.toString()
     expect(source).not.toContain('SubmitSuccess')
     expect(source).not.toContain('localDrafts')
     expect(fullSource).not.toContain('投稿已保存到本机')
-    expect(source).toContain('PR 是 GitHub 上的提交审核请求')
-    expect(source).toContain('审核通过、PR 合并并且市场目录更新后，工作台才会上架')
-    expect(source).toContain('工作台市场仓库')
+    expect(source).not.toContain('PR 是 GitHub 上的提交审核请求')
+    expect(source).not.toContain('工作台市场仓库')
   })
   it('uses a focused confirmation dialog for removal instead of inline card copy', () => {
     const source = Market.toString()
@@ -4436,12 +4407,11 @@ describe('workbench host localization', () => {
     const ui = interactiveMarket(service)
     let tree = ui.render()
     expect(ui.button(tree, 'Build my workbench')).toBeDefined()
-    ui.button(tree, 'Build my workbench').props.onClick()
+    service.createWorkbench = vi.fn(async () => {})
+    await ui.button(tree, 'Build my workbench').props.onClick()
+    expect(service.createWorkbench).toHaveBeenCalledWith(developmentWorkbenchAgentPrompt(true, null))
     tree = ui.render()
-    expect(ui.find(tree, node => node.type === 'h1')[0].props.children).toEqual(['Build your own workbench'])
-    expect(ui.button(tree, 'Create workbench')).toBeDefined()
-    expect(ui.button(tree, 'Copy submission instructions')).toBeDefined()
-    ui.button(tree, 'Back to Workbench Market').props.onClick()
+    expect(ui.find(tree, node => node.type === 'h1')[0].props.children).toEqual(['Workbenches'])
     ui.find(ui.render(), node => node.props?.id === 'dsh-workbench-mine-tab')[0].props.onClick()
     tree = ui.render()
     expect(ui.find(tree, node => node.props?.className === 'dshWbInstalled')).toHaveLength(0)

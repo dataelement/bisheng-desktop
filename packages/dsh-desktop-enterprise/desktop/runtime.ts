@@ -1,17 +1,17 @@
 import { createEnterpriseMobileExtension } from './mobile/mobile-extension'
 import { join } from 'node:path'
 import { adoptLegacyCloudState } from '../legacy-cloud-state.js'
-import { CloudWorkbenchView } from './cloud-workbench-view'
-import type { CloudLaunch } from './cloud-workbench'
-import { assertCloudRendererRequest, confirmCloudEffect } from './cloud-confirmation'
-import { app, ipcMain, net, safeStorage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, ipcMain, net, Notification, safeStorage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { PublishTracker, type TrackerEvent } from './publish-tracker'
 import { startEnterpriseDesktop } from './enterprise-desktop'
 import { EnterpriseChatView } from './chat-view'
 import { createElectronEnterpriseFetch } from './platform-fetch'
 import { assertEnterpriseSender, isEnterpriseAppUrl } from './ipc-policy'
 import { parseDesktopSettingsAction } from './shared/desktop-settings'
 import { bundledHarnessVersion } from '../../../src/main/version-info'
-import { allowInsecureEnterpriseLoopback, enterpriseLoginFromArgv, parseEnterpriseLoginLink, registerEnterpriseLoginProtocol } from './login-link'
+import { allowInsecureEnterpriseLoopback, enterpriseLoginFromArgv, parseEnterpriseLoginLink, parseWorkbenchLink, registerEnterpriseLoginProtocol, workbenchLinkFromArgv } from './login-link'
+import { handleWorkbenchLink } from './workbench-link'
+import type { WorkbenchDeepLink } from 'dsh-desktop-enterprise/deep-link'
 import { appendWindowLayoutLog, startWindowLayoutProbe } from './window-layout-probe'
 
 export interface EnterpriseProductContext {
@@ -31,24 +31,14 @@ export interface EnterpriseHostActions {
 export async function createEnterpriseProductRuntime(context: EnterpriseProductContext) {
   if (context.safeMode) return { hostEnvironment: () => ({}), attachWindow() {}, async dispose() {} }
   adoptLegacyCloudState(join(context.dshHome, 'desktop-workbenches'))
-  const cloudView = new CloudWorkbenchView()
   let mainWindow: BrowserWindow | undefined
   let layoutProbe: { stop(): void } | undefined
   let enterpriseChat: EnterpriseChatView | undefined
   let disposed = false
-  let cloudOpenEpoch = 0
-  let pendingCloudOpen: { epoch: number; owner: string } | undefined
-  // Launch authorization starts before the controller owns the requested view.
-  function cancelPendingCloudOpen(): void {
-    cloudOpenEpoch++
-    if (pendingCloudOpen) cloudView.closeFor(pendingCloudOpen.owner)
-    pendingCloudOpen = undefined
-  }
   let actions: EnterpriseHostActions | undefined
   const channels = new Set<string>()
   const enterpriseDesktop = await startEnterpriseDesktop({
     userDataPath: context.userDataPath,
-    confirmCloudEffect: effect => confirmCloudEffect(effect, mainWindow, app.getLocale().startsWith('zh')),
     desktopVersion: context.version,
     productName: app.getName(),
     activateDesktop: () => { mainWindow?.show(); mainWindow?.focus() },
@@ -57,18 +47,57 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     allowInsecureLoopback: allowInsecureEnterpriseLoopback(),
     note: line => console.info(line)
   })
-  let cloudAccountKey = enterpriseDesktop.snapshot().connectionKey
-  const unsubscribeCloud = enterpriseDesktop.subscribe(state => {
-    if (!state.connected || state.connectionKey !== cloudAccountKey) {
-      cancelPendingCloudOpen()
-      cloudView.close()
-    }
-    cloudAccountKey = state.connectionKey
+  // F009 F1: follow in-flight publishes and applications; notify on change; hand "online" to the Harness for the version swap.
+  const chinese = () => app.getLocale().startsWith('zh')
+  const pendingOnline: Array<{ path: string; packageName: string }> = []
+  const relayOnline = (): void => {
+    if (!mainWindow || mainWindow.isDestroyed() || !isEnterpriseAppUrl(mainWindow.webContents.getURL())) return
+    for (const item of pendingOnline.splice(0)) mainWindow.webContents.send('enterprise:workbench-publish-online', item)
+  }
+  const notifyPublishChange = (event: TrackerEvent): void => {
+    const zh = chinese()
+    const name = event.item.name || event.item.packageName || (zh ? '工作台' : 'Workbench')
+    const approvers = Array.isArray(event.progress.approvers) ? (event.progress.approvers as unknown[]).filter((value): value is string => typeof value === 'string') : []
+    const reason = typeof event.progress.rejectReason === 'string' ? event.progress.rejectReason : ''
+    const labels: Record<string, [string, string]> = event.item.action === 'apply'
+      ? { approved: ['权限申请已通过', 'Permission application approved'], rejected: ['权限申请被驳回', 'Permission application rejected'], cancelled: ['权限申请已取消', 'Permission application cancelled'], failed: ['权限申请出错', 'Permission application failed'] }
+      : { waiting_approval: ['等待审批', 'Waiting for approval'], online: ['已上线', 'Online'], rejected: ['被驳回', 'Rejected'], failed: ['上线失败', 'Failed to go online'], checking: ['平台检查中', 'Platform checks running'] }
+    const label = labels[event.item.state]
+    if (!label) return
+    const body = reason ? (zh ? `原因：${reason}` : `Reason: ${reason}`) : approvers.length ? (zh ? `审批人：${approvers.join('、')}` : `Approvers: ${approvers.join(', ')}`) : undefined
+    if (typeof Notification?.isSupported === 'function' && !Notification.isSupported()) return
+    try {
+      const notification = new Notification({ title: `${name} · ${label[zh ? 0 : 1]}`, ...(body ? { body } : {}) })
+      notification.on('click', () => { mainWindow?.show(); mainWindow?.focus() })
+      notification.show()
+    } catch (error) { console.warn('[enterprise] publish notification failed', error) }
+  }
+  const tracker = new PublishTracker({
+    file: join(context.userDataPath, 'cloud-publish-tracking.json'),
+    poll: async item => {
+      const state = enterpriseDesktop.snapshot()
+      if (!state.connected || !state.connectionKey) return null
+      const result = await enterpriseDesktop.cloudPublish({ action: 'status', path: item.path, connectionKey: state.connectionKey })
+      return result && typeof result === 'object' ? result as Record<string, unknown> : null
+    },
+    changed: event => {
+      notifyPublishChange(event)
+      if (event.item.action === 'publish' && event.item.state === 'online' && event.item.packageName) {
+        pendingOnline.push({ path: event.item.path, packageName: event.item.packageName })
+        relayOnline()
+      }
+    },
+    log: line => console.warn(line)
   })
+  const unsubscribePublish = enterpriseDesktop.onCloudPublish(({ path, progress }) => {
+    if (progress.action !== 'publish' && progress.action !== 'apply') return
+    void tracker.track(path, progress.action, progress.state, { ...(progress.slug ? { name: progress.slug } : {}), ...(progress.packageName ? { packageName: progress.packageName } : {}) })
+  })
+  void tracker.restore()
   // A missing broker must not silently activate Web/session authentication in Desktop.
   const environment = enterpriseDesktop.harnessEnvironment()
   if (!environment.DSH_DESKTOP_ENTERPRISE_BROKER_URL || !environment.DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY) {
-    unsubscribeCloud()
+    unsubscribePublish(); tracker.stop()
     await enterpriseDesktop.stop()
     throw new Error('Enterprise desktop broker failed to initialize.')
   }
@@ -81,54 +110,30 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     return assertEnterpriseSender(mainWindow, event)
   }
   function deliverPendingEnterpriseLogin(): void {
+    drainWorkbenchLinks()
+    relayOnline()
     if (!pendingLoginUrl || !mainWindow || mainWindow.isDestroyed()) return
     if (!isEnterpriseAppUrl(mainWindow.webContents.getURL())) return
     mainWindow.webContents.send('enterprise:login-link', pendingLoginUrl)
     pendingLoginUrl = undefined
   }
-  const launchCloud = async (appId: string): Promise<CloudLaunch> => {
-    const value = await enterpriseDesktop.cloudRequest({ operation: 'launch', appId })
-    if (!value || typeof value !== 'object') throw new Error('Invalid cloud launch.')
-    const record = value as Record<string, unknown>
-    if (typeof record.appId !== 'string' || typeof record.slug !== 'string' || typeof record.ticket !== 'string' || typeof record.launchUrl !== 'string' || typeof record.entryUrl !== 'string' || typeof record.connectionKey !== 'string') throw new Error('Invalid cloud launch.')
-    return { appId: record.appId, slug: record.slug, ticket: record.ticket, launchUrl: record.launchUrl, entryUrl: record.entryUrl, connectionKey: record.connectionKey }
+  // F009 D1: one link at a time, only with a live main window to host the native confirmation.
+  let drainingWorkbenchLinks = false
+  function drainWorkbenchLinks(): void {
+    if (drainingWorkbenchLinks || disposed || !mainWindow || mainWindow.isDestroyed() || !pendingWorkbenchLinks.length) return
+    const link = pendingWorkbenchLinks.shift() as WorkbenchDeepLink
+    const parent = mainWindow
+    drainingWorkbenchLinks = true
+    parent.show(); parent.focus()
+    void handleWorkbenchLink(link, {
+      desktop: enterpriseDesktop, parent, chinese: app.getLocale().startsWith('zh'),
+      notifyDevInstall: ticket => { if (!parent.isDestroyed() && isEnterpriseAppUrl(parent.webContents.getURL())) parent.webContents.send('enterprise:workbench-dev-install', { ticket }) }
+    })
+      .then(outcome => console.info(`[enterprise] workbench link ${link.action}: ${outcome.outcome}`))
+      .catch(error => console.warn('[enterprise] workbench link failed', error))
+      .finally(() => { drainingWorkbenchLinks = false; drainWorkbenchLinks() })
   }
   function registerEnterpriseChatHandlers(): void {
-    for (const channel of ['enterprise-cloud:request', 'enterprise-cloud:open', 'enterprise-cloud:resize', 'enterprise-cloud:close', 'enterprise-cloud:occluded', 'enterprise-cloud:capture']) channels.add(channel)
-    ipcMain.handle('enterprise-cloud:request', (event, input: unknown) => {
-      assertTrustedMainWindowEvent(event)
-      assertCloudRendererRequest(input)
-      return enterpriseDesktop.cloudRequest(input)
-    })
-    ipcMain.handle('enterprise-cloud:open', async (event, id: unknown, bounds: unknown, key: unknown, owner: unknown) => {
-      const parent = assertTrustedMainWindowEvent(event)
-      if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || typeof owner !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(owner) || key !== enterpriseDesktop.snapshot().connectionKey) throw new Error('Invalid cloud request or account changed.')
-      cancelPendingCloudOpen()
-      const request = { epoch: cloudOpenEpoch, owner }
-      pendingCloudOpen = request
-      try {
-        const launch = await launchCloud(id)
-        if (request.epoch !== cloudOpenEpoch || pendingCloudOpen !== request) throw new Error('Cloud workbench opening was cancelled.')
-        // Authorization may outlive the initiating window, document or account.
-        if (assertTrustedMainWindowEvent(event) !== parent) throw new Error('Workbench window changed.')
-        const state = enterpriseDesktop.snapshot()
-        if (!state.connected || launch.connectionKey !== key || state.connectionKey !== key) throw new Error('Enterprise account changed.')
-        await cloudView.open(parent, launch, bounds, owner, () => {
-          const current = enterpriseDesktop.snapshot()
-          return current.connected ? current.connectionKey : undefined
-        }, launchCloud)
-      } finally {
-        if (pendingCloudOpen === request) pendingCloudOpen = undefined
-      }
-    })
-    ipcMain.handle('enterprise-cloud:resize', (event, bounds: unknown, owner: unknown) => { assertTrustedMainWindowEvent(event); cloudView.resizeFor(owner, bounds) })
-    ipcMain.handle('enterprise-cloud:close', (event, owner: unknown) => {
-      assertTrustedMainWindowEvent(event)
-      if (pendingCloudOpen?.owner === owner) cancelPendingCloudOpen()
-      cloudView.closeFor(owner)
-    })
-    ipcMain.handle('enterprise-cloud:capture', event => cloudView.capture(assertTrustedMainWindowEvent(event)))
-    ipcMain.handle('enterprise-cloud:occluded', (event, value: unknown) => { assertTrustedMainWindowEvent(event); if (typeof value !== 'boolean') throw new Error('Invalid occlusion.'); cloudView.setHostOccluded(value) })
     for (const channel of [
       'enterprise-chat:present',
       'enterprise-chat:capture',
@@ -224,24 +229,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
 
 
   const stopLayoutProbe = (): void => { layoutProbe?.stop(); layoutProbe = undefined }
-  const onCloudNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => {
-    if (!isMainFrame) return
-    // Route changes invalidate the old selection; new documents must report overlays again.
-    cancelPendingCloudOpen()
-    if (!isInPlace) {
-      cloudView.close()
-      cloudView.setHostOccluded(true)
-    }
-  }
-  const closeWindow = (): void => {
-    stopLayoutProbe()
-    cancelPendingCloudOpen()
-    mainWindow?.webContents.removeListener('did-start-navigation', onCloudNavigation)
-    cloudView.close()
-    enterpriseChat?.dispose()
-    enterpriseChat = undefined
-    mainWindow = undefined
-  }
+  const closeWindow = (): void => { stopLayoutProbe(); enterpriseChat?.dispose(); enterpriseChat = undefined; mainWindow = undefined }
   try {
     registerEnterpriseChatHandlers()
     for (const channel of ['enterprise:settings-info', 'enterprise:settings-action']) channels.add(channel)
@@ -261,9 +249,11 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     registerEnterpriseLoginProtocol()
     const link = await enterpriseLoginFromArgv(process.argv)
     if (link) pendingLoginUrl = link.url
+    const workbenchLink = await workbenchLinkFromArgv(process.argv)
+    if (workbenchLink) pendingWorkbenchLinks.push(workbenchLink)
   } catch (error) {
     for (const channel of channels) ipcMain.removeHandler(channel)
-    unsubscribeCloud()
+    unsubscribePublish(); tracker.stop()
     await enterpriseDesktop.stop()
     throw error
   }
@@ -280,15 +270,9 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
         stopLayoutProbe()
         mainWindow.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
         mainWindow.removeListener('closed', closeWindow)
-        mainWindow.webContents.removeListener('did-start-navigation', onCloudNavigation)
-        cancelPendingCloudOpen()
-        cloudView.close()
         enterpriseChat?.dispose()
       }
       mainWindow = window
-      // Fail closed until this document reports its first overlay snapshot.
-      cloudView.setHostOccluded(true)
-      window.webContents.on('did-start-navigation', onCloudNavigation)
       // Work mode may never create the Chat view. Watch the host window itself.
       layoutProbe = startWindowLayoutProbe({
         window,
@@ -308,7 +292,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       mainWindow?.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
       mainWindow?.removeListener('closed', closeWindow)
       closeWindow()
-      unsubscribeCloud()
+      unsubscribePublish(); tracker.stop()
       await enterpriseDesktop.stop()
     }
   }
@@ -316,6 +300,9 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
 
 // Capture deep links before Electron ready; no credentials or native runtime are created here.
 let pendingLoginUrl: string | undefined
+const pendingWorkbenchLinks: WorkbenchDeepLink[] = []
+const recentWorkbenchLinks = new Map<string, number>()
+const MAX_PENDING_WORKBENCH_LINKS = 8
 const loginListeners = new Set<() => void>()
 async function acceptLogin(value: string): Promise<void> {
   try {
@@ -325,7 +312,29 @@ async function acceptLogin(value: string): Promise<void> {
     console.warn('[enterprise] invalid login link rejected')
   }
 }
-app.on('open-url', (event, value) => { event.preventDefault(); void acceptLogin(value) })
+async function acceptWorkbenchLink(value: string): Promise<boolean> {
+  let link: WorkbenchDeepLink
+  try { link = await parseWorkbenchLink(value) } catch { return false }
+  // A burst of identical links (double click, retrying tool) asks once.
+  const now = Date.now()
+  const last = recentWorkbenchLinks.get(link.url)
+  if (pendingWorkbenchLinks.some(pending => pending.url === link.url) || (last !== undefined && now - last < 3_000)) return true
+  recentWorkbenchLinks.set(link.url, now)
+  for (const [url, seen] of recentWorkbenchLinks) if (now - seen >= 3_000) recentWorkbenchLinks.delete(url)
+  if (pendingWorkbenchLinks.length >= MAX_PENDING_WORKBENCH_LINKS) { console.warn('[enterprise] workbench link dropped: queue full'); return true }
+  pendingWorkbenchLinks.push(link)
+  for (const listener of loginListeners) listener()
+  return true
+}
+async function acceptDeepLink(value: string): Promise<void> {
+  if (await acceptWorkbenchLink(value)) return
+  await acceptLogin(value)
+}
+app.on('open-url', (event, value) => { event.preventDefault(); void acceptDeepLink(value) })
 app.on('second-instance', (_event, argv) => {
-  void enterpriseLoginFromArgv(argv).then(link => { if (link) return acceptLogin(link.url) }).catch(() => { console.warn('[enterprise] invalid login arguments rejected') })
+  void workbenchLinkFromArgv(argv).then(async link => {
+    if (link) { await acceptWorkbenchLink(link.url); return }
+    const login = await enterpriseLoginFromArgv(argv)
+    if (login) await acceptLogin(login.url)
+  }).catch(() => { console.warn('[enterprise] invalid link arguments rejected') })
 })
