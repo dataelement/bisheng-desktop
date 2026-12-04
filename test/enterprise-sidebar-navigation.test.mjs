@@ -12,30 +12,47 @@ let root
 let host
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 afterEach(() => { if (root) act(() => root.unmount()); root = undefined; document.body.replaceChildren() })
-function mount({ panels = [], connected = true, wide = true, actualMenu } = {}) {
-  const state = { mode: 'work', connected, epoch: 1, activePanelId: 'tools', navigation: { entries: [{ id: 'knowledge', label: 'Knowledge' }] } }
+function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, primitives = {} } = {}) {
+  const state = { mode: 'work', connected, epoch: 1, activePanelId: 'tools', navigation: { entries } }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
-  const context = vm.createContext({ React, window, CustomEvent, NavigationIcon: () => null,
-    Menu: actualMenu || (({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
-      open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label))))) })
+  const context = vm.createContext({ React, window, CustomEvent,
+    Tooltip: ({ children }) => children,
+    IconPluginPinwheelOutlineRegular: undefined, IconClockOutlineRegular: undefined,
+    Menu: ({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
+      open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label)))),
+    ...primitives })
   vm.runInContext(source.slice(source.indexOf('const NAV_ICON_PATHS ='), source.indexOf('function PrimaryNavigation(')), context)
   vm.runInContext(source.slice(source.indexOf('function PrimaryNavigation('), source.indexOf('function installDesktopModes(')), context)
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
-  act(() => root.render(React.createElement(context.PrimaryNavigation, { wide, panels, navigation, selectPanel, expandSidebar,
-    renderPanelIcon: () => { throw new Error("slot 'sidebar.panellist' is not declared by this entry's children") }, t: key => key,
-    renderAction: ({ id, label, icon, onClick }) => React.createElement('button', { 'data-action': id, onClick }, icon, label) })))
-  const open = () => act(() => host.querySelector('[data-action="more"]').click())
+  function Sidebar({ width }) {
+    // The Harness sidebar defines this component inside its width-dependent render.
+    function NavigationRow({ id, label, icon, onClick }) {
+      return React.createElement('button', { 'data-navigation-id': id, onClick }, icon, label)
+    }
+    return React.createElement('div', { style: { width } }, React.createElement(context.PrimaryNavigation, {
+      wide, panels, navigation, selectPanel, expandSidebar,
+      renderPanelIcon: () => { throw new Error("slot 'sidebar.panellist' is not declared by this entry's children") }, t: key => key,
+      renderAction: props => React.createElement(NavigationRow, props)
+    }))
+  }
+  const resize = width => act(() => root.render(React.createElement(Sidebar, { width })))
+  resize(330)
+  const trigger = () => host.querySelector('[data-navigation-id="more"]')
+  const open = () => act(() => trigger().click())
   const select = id => act(() => host.querySelector(`[data-id="${id}"]`).click())
-  return { navigation, selectPanel, expandSidebar, open, select }
+  return { navigation, selectPanel, expandSidebar, open, select, resize, trigger }
 }
 it('keeps Plugins in More when it is no longer a panel, and routes all entries', () => {
   const { open, select, navigation, selectPanel } = mount({ panels: [{ id: 'tools', label: 'Tools' }] })
   const listener = vi.fn()
   window.addEventListener('dsh-desktop:open-settings-section', listener)
   try {
-    expect(host.querySelectorAll('[data-action]')).toHaveLength(1)
-    expect(host.querySelector('[data-action=more] svg path').getAttribute('d')).toBe('M5 12h.01M12 12h.01M19 12h.01')
+    expect(host.querySelectorAll('[data-navigation-id]')).toHaveLength(1)
+    const button = host.querySelector('[data-navigation-id=more]')
+    expect(button.getAttribute('aria-current')).toBe('page')
+    expect(button.getAttribute('aria-haspopup')).toBe('menu')
+    expect(button.querySelector('svg path').getAttribute('d')).toBe('M5 12h.01M12 12h.01M19 12h.01')
     open()
     expect(host.querySelectorAll('[role="menuitem"]')).toHaveLength(3)
     expect(host.querySelector('[data-id="local:tools"]').getAttribute('aria-current')).toBe('true')
@@ -48,6 +65,25 @@ it('keeps Plugins in More when it is no longer a panel, and routes all entries',
     open(); select('web:knowledge')
     expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
   } finally { window.removeEventListener('dsh-desktop:open-settings-section', listener) }
+})
+it('preserves the More trigger and its focus while the sidebar width changes', () => {
+  const { trigger, open, select, resize, navigation } = mount()
+  const button = trigger()
+  button.focus()
+
+  resize(331)
+  expect(trigger()).toBe(button)
+  expect(document.activeElement).toBe(button)
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+
+  open()
+  resize(332)
+  expect(trigger()).toBe(button)
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  expect(host.querySelector('[role="menu"]')).not.toBeNull()
+  select('web:knowledge')
+  expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
+  expect(button.getAttribute('aria-expanded')).toBe('false')
 })
 it('preserves one legacy Plugins panel entry in More', () => {
   const { open, select, selectPanel } = mount({ panels: [{ id: 'plugins', label: 'Plugins' }], connected: false })
@@ -72,18 +108,35 @@ it('allows the account settings bridge to open the Plugins section', async () =>
   expect(openSettingsSection).toHaveBeenCalledWith('plugins')
 })
 
-it('renders More with the installed primitive Menu rather than a menu mock', async () => {
+it.each([false, true])('renders native and third-party panel icons in More (legacy Plugins panel: %s)', async hasPluginPanel => {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js', 'utf8')
-  const context = vm.createContext({ ...React, ...jsxRuntime, react: React, react_jsx_runtime: jsxRuntime, createPortal, window, document, navigator, Element, HTMLElement, Node, getComputedStyle, setTimeout, clearTimeout,
+  const context = vm.createContext({ react: React, react_jsx_runtime: jsxRuntime, react_dom: { createPortal },
+    window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
     clsx: (...args) => args.filter(Boolean).join(' ') })
-  for (const match of primitives.matchAll(/import (css[\w$]*) from/g)) context[match[1]] = new Proxy({}, { get: (_, key) => String(key) })
-  vm.runInContext(shippedFixture(primitives).declarations('Menu'), context)
-  mount({ connected: false, actualMenu: context.Menu })
-  expect(host.querySelector('[data-action="more"]')).not.toBeNull()
+  const primitiveNames = ['Menu', 'Tooltip', 'IconPluginPinwheelOutlineRegular', 'IconClockOutlineRegular', 'IconSparkleRegular']
+  vm.runInContext(shippedFixture(primitives).declarations(...primitiveNames), context)
+  const panels = [
+    { id: 'schedules', label: 'Schedules' },
+    { id: 'publisher-studio', label: 'Creator Workspace' },
+    { id: 'apps', label: 'Research Workspace' }
+  ]
+  if (hasPluginPanel) panels.unshift({ id: 'plugins', label: 'plugins' })
+  const nativePrimitives = vm.runInContext(`({ ${primitiveNames.join(', ')} })`, context)
+  const { open, selectPanel } = mount({ entries: [{ id: 'apps', label: 'Apps' }], panels, primitives: nativePrimitives })
+  open()
+  const rows = [...document.querySelectorAll('.dshNavigationMenuList [role="menuitem"]')]
+  expect(rows.map(row => row.textContent)).toEqual(['Apps', 'plugins', 'Schedules', 'Creator Workspace', 'Research Workspace'])
+  expect(rows[0].querySelector('svg path')).not.toBeNull()
+  expect(rows.map(row => row.querySelector('svg[data-icon] use')?.getAttribute('href'))).toEqual([
+    undefined, '#dsw-icon-plugin-pinwheel-outline-regular', '#dsw-icon-clock-outline-regular',
+    '#dsw-icon-sparkle-regular', '#dsw-icon-sparkle-regular'
+  ])
+  await act(async () => rows[3].click())
+  expect(selectPanel).toHaveBeenCalledExactlyOnceWith('publisher-studio')
 })
 
-it('places the legacy More launcher in the rc.5 navigation grid seat rather than the gutter', async () => {
+it('places the More launcher in the shipped navigation grid seat rather than the gutter', async () => {
   const sidebar = await readFile('node_modules/@deepseek-ai/dsh-client-ui-sidebar/lib/client.js', 'utf8')
   const panelListClass = sidebar.match(/"panelList":`([^`]+)`/)[1]
   const nativeRule = sidebar.match(new RegExp('\\.' + panelListClass + '\\{([^}]+)\\}'))[1]

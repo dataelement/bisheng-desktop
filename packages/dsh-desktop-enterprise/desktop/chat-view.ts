@@ -229,9 +229,14 @@ export class EnterpriseChatView {
     this.presentation = presentation
     if (!presentation.visible || presentation.settings) this.preparingLanding = undefined
     if (this.owner !== window) {
+      this.owner?.off('resize', this.fitVisibleViewToWindow)
       this.clear()
       this.owner = window
-      window.once('closed', () => { this.clear(); this.owner = undefined })
+      window.on('resize', this.fitVisibleViewToWindow)
+      window.once('closed', () => {
+        window.off('resize', this.fitVisibleViewToWindow)
+        if (this.owner === window) { this.clear(); this.owner = undefined }
+      })
       window.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
         if (isMainFrame && this.presentation) {
           this.preparingLanding = undefined
@@ -330,6 +335,7 @@ export class EnterpriseChatView {
       window.getContentSize().join(',') === contentSize && JSON.stringify(view.getBounds()) === JSON.stringify(bounds) &&
       this.presentation?.visible === presentation.visible && this.presentation.theme === presentation.theme &&
       this.presentation.locale === presentation.locale && this.presentation.landingComposerWidth === presentation.landingComposerWidth &&
+      this.presentation.landingComposerCenter === presentation.landingComposerCenter &&
       JSON.stringify(this.presentation.bounds) === JSON.stringify(presentation.bounds)
     const code = chatLandingGeometryScript(url, seatWidth, seatHeight)
     const deadline = Date.now() + LANDING_GEOMETRY_TIMEOUT_MS
@@ -684,6 +690,20 @@ export class EnterpriseChatView {
     if (window === this.owner) this.layout()
   }
 
+  private readonly fitVisibleViewToWindow = (): void => {
+    const owner = this.owner
+    const view = this.view
+    if (!owner || owner.isDestroyed() || !view?.getVisible()) return
+    if (this.modalOpen) { this.layout(); return }
+    const [width = 0, height = 0] = owner.getContentSize()
+    const bounds = view.getBounds()
+    // Resize the surface in place. The window can shrink before the host
+    // commits its responsive sidebar, so only the host may move the top/left edges.
+    const nextWidth = Math.max(0, Math.min(width - bounds.x, bounds.width))
+    const nextHeight = Math.max(0, Math.min(height - bounds.y, bounds.height))
+    if (nextWidth !== bounds.width || nextHeight !== bounds.height) view.setBounds({ ...bounds, width: nextWidth, height: nextHeight })
+  }
+
   private layout(measureHiddenLanding = false): void {
     if (!this.view || !this.owner || this.owner.isDestroyed() || !this.presentation) return
     // A WebContentsView has independent Chromium zoom. Resize alone only changes
@@ -710,12 +730,18 @@ export class EnterpriseChatView {
     const surface = modulePage ? this.presentation.palette?.surface : undefined
     const background = surface ? `#${surface.map((channel) => channel.toString(16).padStart(2, '0')).join('')}` : theme === 'dark' ? '#141416' : '#ffffff'
     const viewZoom = this.view.webContents.getZoomFactor()
+    const hostCenter = this.presentation.landingComposerCenter
+    // Native bounds are clipped for the resize handle and rounded in DIPs.
+    const center = hostCenter === undefined ? undefined : (hostCenter * zoom - x) / viewZoom
+    const landingComposerCenter = landingComposerWidth !== undefined && center !== undefined &&
+      center - landingComposerWidth / 2 >= 0 && center + landingComposerWidth / 2 <= contentBounds.width / viewZoom
+      ? center : undefined
     // Install the seat before any modal appears. CSS follows native resizing in the same paint;
     // opening/closing a dialog must not asynchronously replace root positioning or transparency.
     const viewportScript = chatDialogViewportScript(!this.presentation.settings ? {
       x: x / viewZoom, y: y / viewZoom, width: contentBounds.width / viewZoom, height: contentBounds.height / viewZoom,
       windowWidth: width / viewZoom, windowHeight: height / viewZoom, background,
-      followNativeView: process.platform === 'darwin' && modulePage, landingComposerWidth
+      landingComposerWidth, landingComposerCenter
     } : undefined)
     if (this.state.phase === 'ready' &&
         (this.dialogViewport?.pathname !== pathname || this.dialogViewport.script !== viewportScript)) {
@@ -1245,6 +1271,7 @@ export class EnterpriseChatView {
 
   dispose(): void {
     app.removeListener('browser-window-focus', this.refreshProfileOnFocus)
+    this.owner?.off('resize', this.fitVisibleViewToWindow)
     this.unsubscribe()
     this.clear()
   }

@@ -1,8 +1,9 @@
 /** Enterprise Chat/Work composition migrated from V1.3.1; public desktop UI remains upstream-owned. */
 export function createWorkUi(React, primitives = {}) {
-  const { Menu, MenuItemButton, Modal, Button, HoverCard, StateDot, relativeTime,
-    IconChevronRightOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
-    IconNewChatOutlineRegular, IconPlusOutlineRegular, IconTrashOutlineRegular, IconTriangleRightFillRegular } = primitives
+  const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, Tooltip, HoverCard, StateDot, relativeTime,
+    IconCheckOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
+    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
+    IconTrashOutlineRegular, IconTriangleRightFillRegular } = primitives
     // Paths are copied from build/bisheng-logo-mark.svg. Keeping the browser
     // occupant self-contained makes it replayable when Harness loads plugins
     // from an installed Profile rather than the repository.
@@ -446,8 +447,9 @@ function ChatProjectRow({ project, chats, state, currentChat, navigation, t, pro
       return React.createElement('div', { className: 'dshChatProject', 'data-chat-project': project.id },
         React.createElement('div', { className: 'dshSidebarItem dshChatProjectHeading', 'data-menu-open': menu.open || undefined, onContextMenu: menu.onContextMenu, onKeyDown: menu.onKeyDown },
           React.createElement('button', { type: 'button', className: 'dshChatProjectToggle', 'aria-expanded': open, 'aria-controls': open ? panelId : undefined, onClick: () => store.toggle(project.id), title: project.name },
-            React.createElement(open ? IconFolderOpenRegular : IconFolderCloseRegular, { className: 'dshChatProjectFolder', 'data-current': current || undefined, 'aria-hidden': true }),
-            React.createElement(IconTriangleRightFillRegular, { className: 'dshChatProjectChevron', 'aria-hidden': true }),
+            React.createElement('span', { className: 'dshChatProjectFolder', 'data-current': current || undefined, 'aria-hidden': true },
+              React.createElement(open ? IconFolderOpenRegular : IconFolderCloseRegular)),
+            React.createElement('span', { className: 'dshChatProjectChevron', 'aria-hidden': true }, React.createElement(IconTriangleRightFillRegular)),
             React.createElement('span', { className: 'dshChatProjectName' }, project.name)),
           React.createElement('div', { className: 'dshSidebarItemTools' },
             React.createElement(Menu, { open: menu.open, onClose: menu.close, closeOnPointerLeave: menu.closeOnPointerLeave, portal: true, align: 'end', autoFocus: true, dense: true,
@@ -460,7 +462,7 @@ function ChatProjectRow({ project, chats, state, currentChat, navigation, t, pro
                 if (latest.epoch === state.epoch && latest.scope === state.scope) store.edit(mode, project.id, project.name)
               }, 0)
             } }, projectText(mode)))),
-            React.createElement('button', { type: 'button', className: 'dshChatProjectAction', 'aria-label': `${projectText('startChat')} · ${project.name}`, title: projectText('startChat'), onClick: () => navigation.startProjectChat(project.id) },
+            React.createElement('button', { type: 'button', className: 'dshChatProjectAction dshChatProjectStart', 'aria-label': `${projectText('startChat')} · ${project.name}`, title: projectText('startChat'), onClick: () => navigation.startProjectChat(project.id) },
               React.createElement(IconNewChatOutlineRegular, { 'aria-hidden': true })))),
         open && React.createElement('div', { id: panelId },
           ...chats.map(item => React.createElement(CloudHistoryRow, { key: item.id, item, now, selected: currentChat === item.id, navigation, t, projectText, deleteText })),
@@ -1087,9 +1089,14 @@ function SharedCollection({ projects, items, mode, query, archivedOnly, searchPe
     }
 
 function observeHostOverlays(report, { passive = false, gateName = '', gateModals = false } = {}) {
-      // HoverCard exposes its content, not the portal element. Measure the entire card,
-      // including its padding, when a cloud history preview crosses into the native view.
-      const selector = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], dialog, [popover], [data-dsh-host-overlay], [data-dsh-workbench-notice], #dsh-desktop-about-root, #dsh-desktop-update-root, :has(> [data-dsh-chat-history-preview])'
+      const selector = [
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], dialog, [popover]',
+        '[data-dsh-host-overlay], [data-dsh-workbench-notice], #dsh-desktop-about-root, #dsh-desktop-update-root',
+        // Compact HoverCard puts its CSS anchor reference on the body-portaled card.
+        // This identifies the whole workspace preview even while it shows copy feedback.
+        '[style*="position-anchor: --dsh-hover-card-"]',
+        ':has(> [data-dsh-chat-history-preview])'
+      ].join(', ')
       const elements = new Set()
       const identities = new WeakMap()
       const pending = new Set()
@@ -1336,7 +1343,7 @@ function createNativeSurfacePresenter(bridge, target) {
       }
       const releases = new Set()
       const releaseOverlays = () => { for (const release of releases) release(); releases.clear() }
-      const frameKey = value => JSON.stringify([value.bounds, value.settings, value.theme, value.locale, value.landingComposerWidth])
+      const frameKey = value => JSON.stringify([value.bounds, value.settings, value.theme, value.locale, value.landingComposerWidth, value.landingComposerCenter])
       const clearWarm = retained => {
         warmGeneration++; warmReady = undefined; warmPending = undefined; clearTimeout(warmTimer)
         if (warmImage && warmImage !== retained) { cancelPaint?.(); warmImage.remove() }
@@ -1520,13 +1527,23 @@ const hasSharedLanding = state => state.connected && state.phase === 'ready' && 
 
 const workLandingComposer = panel => panel?.querySelector('[data-content-phase="hero"] [data-composer-card]');
 
-const workLandingWidth = card => {
-      // During the morph the original slot is represented by a stable placeholder.
-      const placeholder = card?.previousElementSibling
-      const width = placeholder?.hasAttribute('data-dsh-landing-morph-placeholder')
-        ? parseFloat(placeholder.style.width) : card?.getBoundingClientRect().width
-      return Number.isFinite(width) && width > 0 && width <= 20000 ? width : undefined
-    };
+function workLandingHorizontalGeometry(card) {
+  // The placeholder stays at the Work endpoint while the card itself animates.
+  const placeholder = card?.previousElementSibling
+  const anchor = placeholder?.hasAttribute('data-dsh-landing-morph-placeholder') ? placeholder : card
+  const rect = anchor?.getBoundingClientRect()
+  if (!rect || !Number.isFinite(rect.width) || rect.width <= 0 || rect.width > 20000) return
+  const center = rect.x + rect.width / 2
+  return {
+    landingComposerWidth: rect.width,
+    ...(Number.isFinite(center) && center >= 0 && center <= 20000 ? { landingComposerCenter: center } : {})
+  }
+}
+
+function sameLandingHorizontalGeometry(left, right) {
+  return left?.landingComposerWidth === right?.landingComposerWidth &&
+    left?.landingComposerCenter === right?.landingComposerCenter
+}
 
 function afterWorkFirstFrame(callback) {
       let first, second, timeout, pending = true
@@ -1687,6 +1704,56 @@ function reserveSidebarResizeBounds(bounds) {
     ? bounds : { ...bounds, x: left, width: right - left }
 }
 
+function observeWorkTriggerMenu(panel) {
+  const heightProperty = '--bsw-trigger-menu-space'
+  const anchorSelector = '[data-composer-overlay]'
+  const menuSelector = '[data-trigger-menu]'
+  // The alpha.3 renderer wraps list contributions in a display:contents item.
+  const pickerSelector = ':is([data-slot="conversation.input.overlay"], [data-slot="conversation.input.overlay"] > [data-slot-item]) > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])'
+  let anchor, scrollport
+  const fit = () => {
+    // The command picker replaces the slash menu inside the same composer anchor.
+    const trigger = anchor?.querySelector(menuSelector)
+    const menu = trigger ?? anchor?.querySelector(pickerSelector)
+    if (!menu || !scrollport) return
+    const before = menu.getBoundingClientRect()
+    const clipTop = scrollport.getBoundingClientRect().top + scrollport.clientTop
+    const available = `${Math.max(0, before.bottom - clipTop - 8)}px`
+    if (anchor.style.getPropertyValue(heightProperty) === available) return
+    anchor.style.setProperty(heightProperty, available)
+    // Refresh Harness's scroll hint when the host makes the list shorter or taller.
+    if (trigger && trigger.getBoundingClientRect().height !== before.height) {
+      trigger.querySelector('[role="listbox"]')?.dispatchEvent(new Event('scroll'))
+    }
+  }
+  const resize = new ResizeObserver(fit)
+  const detach = () => {
+    resize.disconnect()
+    scrollport?.removeEventListener('scroll', fit)
+    anchor?.style.removeProperty(heightProperty)
+  }
+  const bind = () => {
+    const next = panel.querySelector(`[data-content-phase="hero"] ${anchorSelector} :is(${menuSelector}, ${pickerSelector})`)?.closest(anchorSelector)
+    if (next === anchor) return
+    detach()
+    anchor = next
+    scrollport = anchor?.closest('[data-conversation-scroll]')
+    const seat = anchor?.closest('[data-composer-seat]')
+    if (!scrollport || !seat) return
+    resize.observe(scrollport)
+    resize.observe(seat)
+    scrollport.addEventListener('scroll', fit)
+    fit()
+  }
+  const mounts = new MutationObserver(bind)
+  mounts.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-content-phase'] })
+  bind()
+  return () => {
+    mounts.disconnect()
+    detach()
+  }
+}
+
 function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
       const projectState = React.useSyncExternalStore(navigation.projects.subscribe, navigation.projects.snapshot)
@@ -1712,13 +1779,16 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const workPanel = React.useRef(null)
       const surfacePresenter = React.useRef(null)
       const presentSurface = React.useRef(null)
-      const presentedComposerWidth = React.useRef(undefined)
+      const presentedComposer = React.useRef(undefined)
       const revealMorph = React.useRef(null)
       const yieldedWorkMorph = React.useRef(null)
       const enterChatCases = React.useRef(false)
       const modeIntent = React.useRef(0)
       const [animateWork, setAnimateWork] = React.useState(false)
       const tabs = React.useRef({})
+      React.useLayoutEffect(() => {
+        if (mode === 'work' && state.workLanding && !morph && workPanel.current) return observeWorkTriggerMenu(workPanel.current)
+      }, [mode, state.workLanding, morph])
       React.useEffect(() => {
         if (mode !== 'work') setAnimateWork(false)
       }, [mode])
@@ -1803,7 +1873,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
         if (!bridge) return
         const appRoot = document.getElementById('root')
         const macModuleFrame = usesModuleFrame && document.documentElement.dataset.platform === 'darwin'
-        let observedLeading, observedComposer, observedSeat
+        let observedLeading, observedComposer, observedScrollport, observedSeat
         const presenter = surfacePresenter.current || (surfacePresenter.current = createNativeSurfacePresenter(bridge, value => value.settings
           ? document.querySelector(`[data-dsh-native-surface="${value.settings}"]`) : panel.current))
         const present = (landingHandoff) => {
@@ -1812,11 +1882,15 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
           const composer = workLanding ? workLandingComposer(workPanel.current) : undefined
           if (composer !== observedComposer) {
             if (observedComposer) resize.unobserve(observedComposer)
+            if (observedScrollport) resize.unobserve(observedScrollport)
             if (composer) resize.observe(composer)
             observedComposer = composer
+            // The scroll gutter can move a capped card without changing its width.
+            observedScrollport = composer?.closest('[data-conversation-scroll]')
+            if (observedScrollport) resize.observe(observedScrollport)
           }
-          const landingComposerWidth = workLandingWidth(composer)
-          presentedComposerWidth.current = landingComposerWidth
+          const composerGeometry = workLandingHorizontalGeometry(composer)
+          presentedComposer.current = composerGeometry
           // Native WebContentsView paints above DOM chrome regardless of z-index.
           // macOS moves the sidebar opener into this seat when the rail disappears.
           const leading = document.querySelector('[data-shell-leading]')
@@ -1825,16 +1899,13 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
             observedLeading = leading
             if (leading) resize.observe(leading)
           }
-          // The collapsed sidebar's inner rail still has a rect, but the zero-width
-          // grid column clips it. The content panel tracks the actual grid edge.
-          const sidebarRight = document.querySelector('[data-dsh-sidebar-root]')?.getBoundingClientRect().right || 0
-          const contentLeft = macModuleFrame ? rect.x : Math.max(rect.x, sidebarRight)
+          // The panel follows the grid edge while the clipped sidebar holds its old width during collapse.
           const chrome = leading?.getBoundingClientRect()
-          const overlapsLeading = chrome && chrome.bottom > rect.y && chrome.left < rect.right && chrome.right > contentLeft
+          const overlapsLeading = chrome && chrome.bottom > rect.y && chrome.left < rect.right && chrome.right > rect.x
           // Square keeps its tab height while the buttons move. Its banner paints the
           // reserved strip in both states. Other module pages only reserve it on overlap.
           // Chat uses the inline title row and still needs horizontal clearance.
-          const x = overlapsLeading && !macModuleFrame ? chrome.right : contentLeft
+          const x = overlapsLeading && !macModuleFrame ? chrome.right : rect.x
           const reserveTitlebar = macModuleFrame && (squarePage || overlapsLeading)
           const titlebarHeight = reserveTitlebar ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')) || 48 : 0
           const y = reserveTitlebar ? Math.min(rect.bottom, Math.max(rect.y, titlebarHeight, overlapsLeading ? chrome.bottom : 0)) : rect.y
@@ -1868,7 +1939,7 @@ const occluded = overlays.intersects(bounds, surface)
 const revealChat = visible && !remote && !occluded && mode === 'chat' &&
   (chatHandoff && landingHandoff === true || !morph && enterChatCases.current)
 if (revealChat) enterChatCases.current = false
-return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), ...(palette ? { palette } : {}), ...(landingComposerWidth === undefined ? {} : { landingComposerWidth }), bounds, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }, occluded, () => overlays.defer(bounds, surface))
+return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), ...(palette ? { palette } : {}), ...composerGeometry, bounds, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }, occluded, () => overlays.defer(bounds, surface))
         }
         // The native view follows the host's modal interaction boundary.
         // Onboarding makes #root inert while its dialog lives in a body portal.
@@ -1877,7 +1948,8 @@ return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : 
 // About covers Chat and remote settings. The recovery page covers Chat only.
 interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         const resize = new ResizeObserver(entries => {
-          if (entries.some(({ target }) => target !== observedComposer) || workLandingWidth(observedComposer) !== presentedComposerWidth.current) present()
+          if (entries.some(({ target }) => target !== observedComposer && target !== observedScrollport) ||
+              !sameLandingHorizontalGeometry(workLandingHorizontalGeometry(observedComposer), presentedComposer.current)) present()
         })
         if (panel.current) resize.observe(panel.current)
         if (workPanel.current) resize.observe(workPanel.current)
@@ -1886,8 +1958,6 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (!observedComposer?.isConnected && workLandingComposer(workPanel.current) !== observedComposer) present()
         }) : null
         composerMount?.observe(workPanel.current, { childList: true, subtree: true })
-        const sidebar = document.querySelector('[data-dsh-sidebar-root]')
-        if (sidebar) resize.observe(sidebar)
         // The leading seat mounts/unmounts as a direct frame child on collapse.
         // Observe only that boundary, not streaming conversation descendants.
         const chromeLayout = new MutationObserver(present)
@@ -1954,8 +2024,8 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (stillCurrent()) commit(canMorph() ? chat : undefined)
         }
         const measure = async () => {
-          const width = workLandingWidth(workLandingComposer(workPanel.current))
-          if (width !== presentedComposerWidth.current) await presentSurface.current?.()
+          const geometry = workLandingHorizontalGeometry(workLandingComposer(workPanel.current))
+          if (!sameLandingHorizontalGeometry(geometry, presentedComposer.current)) await presentSurface.current?.()
           if (stillCurrent()) return bridge.landingGeometry()
         }
         void measure().then(measured, () => measured())
@@ -2033,7 +2103,17 @@ function NavigationIcon({ id, size = 16 }) {
         React.createElement('path', { d: NAV_ICON_PATHS[id === 'capabilities' ? 'skills' : id] || NAV_ICON_PATHS.apps }))
     }
 
-function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPanel, navigation, t }) {
+const NATIVE_PANEL_ICONS = new Map([
+      ['plugins', IconPluginPinwheelOutlineRegular],
+      ['schedules', IconClockOutlineRegular]
+    ])
+
+function PanelNavigationIcon({ id }) {
+      const Icon = NATIVE_PANEL_ICONS.get(id) ?? IconSparkleRegular
+      return Icon ? React.createElement(Icon, { size: 16 }) : React.createElement(NavigationIcon, { id })
+    }
+
+function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigation, t }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
       const [menuOpen, setMenuOpen] = React.useState(false)
       React.useEffect(() => { setMenuOpen(false) }, [state.epoch])
@@ -2048,14 +2128,14 @@ function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPa
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
+      const active = Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId))
+      const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
       const hasPluginPanel = panels.some(panel => panel.id === 'plugins')
-      // Panel icons belong to a host factory slot; the legacy callback cannot render
-      // them from this entry's child scope. Keep menu-owned icons independent.
       const items = [
         ...entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) })),
-        ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(NavigationIcon, { id: 'apps' }) }] : []),
-        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(NavigationIcon, { id: panel.id }) }))
+        ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(PanelNavigationIcon, { id: 'plugins' }) }] : []),
+        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
       ]
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
         items.length > 0 && React.createElement(Menu, {
@@ -2068,7 +2148,14 @@ function PrimaryNavigation({ wide, renderAction, expandSidebar, panels, selectPa
             else if (id.startsWith('web:')) void navigation.openPage(id.slice(4))
             else { navigation.select('work'); selectPanel(id.slice(6)) }
           },
-          anchor: renderAction({ id: 'more', label: t('moreNavigation'), icon: React.createElement(NavigationIcon, { id: 'more' }), active: Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId)), expanded: menuOpen, onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) } })
+          // The sidebar's renderAction recreates its row component on every resize. Keep this anchor mounted.
+          anchor: React.createElement(Tooltip, { label: moreLabel, delayMs: 500, side: 'right', disabled: wide },
+            React.createElement('button', {
+              type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': 'more',
+              'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-current': active ? 'page' : undefined,
+              onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) }
+            }, React.createElement(NavigationIcon, { id: 'more' }),
+            wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel)))
         }))
     }
 
@@ -2092,10 +2179,26 @@ function installDesktopModes(ctx) {
         const style = document.createElement('style')
         style.dataset.plugin = 'bisheng-work-ui'
         style.textContent = `
-          /* rc.5 sidebar uses a grid: navigation occupies the same seat as the native panel list. */
+          /* Match the native sidebar panel list's grid seat. */
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
           .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+          .dshNavigationTrigger{
+            display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap,6px);box-sizing:border-box;min-height:32px;margin:0;
+            padding:5px calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));
+            border:0;border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;border-radius:var(--dsw-radius-md);
+            background:transparent;background-clip:padding-box;color:var(--dsw-alias-label-primary);font:inherit;line-height:22px;text-align:start;cursor:pointer;
+          }
+          .dshNavigationTrigger>svg{flex:none}
+          .dshNavigationTriggerLabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+          @media(prefers-reduced-motion:no-preference){
+            .dshNavigationTriggerLabel{animation:dshNavigationLabelIn 200ms var(--ds-ease-in-out,ease-in-out)}
+            @keyframes dshNavigationLabelIn{from{opacity:0}}
+          }
+          .dshPrimaryNavigation[data-wide=false] .dshNavigationTrigger{width:36px;height:36px;justify-content:center;padding:0;border-inline:0;background-clip:border-box}
+          .dshNavigationTrigger[aria-expanded=true]{background-color:var(--dsw-alias-interactive-bg-hover)}
+          .dshNavigationTrigger:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          @media(hover:hover){.dshNavigationTrigger:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
@@ -2124,10 +2227,23 @@ function installDesktopModes(ctx) {
           .dshWorkContent [data-dsh-landing-morph-footer]{position:absolute;inset-inline:0;inset-block-end:0;z-index:1}
           .dshWorkContent [data-dsh-landing-morph-model]{position:relative;box-sizing:border-box;justify-content:flex-end}
           .dshWorkContent [data-dsh-landing-morph-model-label]{position:absolute;inset-inline:8px 24px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;pointer-events:none}
-          /* Match the borderless Chat surface. The frame owns the resize handle separately. */
-          html[data-platform=darwin] .dshWorkContent > [data-dsh-layout-center]{border-left:0}
+          /* The Work slot places the conversation column before the rightbar. The frame owns the resize handle. */
+          html[data-platform=darwin] .dshWorkContent > :has(+ [data-rightbar-col]){border-left:0}
           /* rc.5 places the default badge beside the title slot; enterprise branding has no badge. */
           .dshWorkContent [data-content-phase="hero"] span:has(> [data-slot="conversation.hero.brand.title"]) + span {display:none}
+          /* The model menu is portaled to body. Its sticky title needs an opaque backing over the scrolling rows. */
+          [data-menu-material="translucent"] > [id$="-models"] > [data-menu-group] > [data-menu-group-heading][data-stuck] {
+            background: linear-gradient(var(--dsw-menu-surface-fill), var(--dsw-menu-surface-fill)),
+              var(--dsw-alias-bg-base);
+          }
+          /* Preserve the native inline max-height and shrink-wrap short command lists. */
+          .dshWorkContent [data-content-phase="hero"] [data-composer-overlay] :is(
+            [data-trigger-menu],
+            :is([data-slot="conversation.input.overlay"], [data-slot="conversation.input.overlay"] > [data-slot-item])
+              > :is([data-menu-material="translucent"]:has(> input[type="text"]), [data-dsh-work-knowledge-picker])
+          ) {
+            height: calc-size(auto, min(size, var(--bsw-trigger-menu-space)));
+          }
           .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]) {
             animation: dshWorkControlsRise 240ms cubic-bezier(.25,.5,.35,1);
           }
@@ -2142,6 +2258,43 @@ function installDesktopModes(ctx) {
             .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]){animation:none}
           }
           .dshSharedCollection{min-width:0}
+          /* The native drag preview mounts a keyless copy of the workspace row under body. */
+          .dshSharedCollection,
+          body > [inert][aria-hidden=true]:has(> [role=treeitem][aria-expanded][draggable=true]:not([data-row-key])){
+            /* The native toolbar's 28px buttons and 4px gap put their centers 32px apart. */
+            --bsw-sidebar-action-gap:calc(32px - (var(--bsw-sidebar-create-size) + var(--bsw-sidebar-menu-size)) / 2);
+            --bsw-sidebar-action-inset:1px;
+            --bsw-sidebar-create-size:28px;
+            --bsw-sidebar-menu-size:22px;
+            --bsw-sidebar-action-icon-size:16px;
+          }
+          /* Match project actions while keeping the native workspace controls in the row's flex layout. */
+          .dshSharedCollection [role=treeitem][data-row-key^="workspace:"],
+          body > [inert][aria-hidden=true] > [role=treeitem][aria-expanded][draggable=true]:not([data-row-key]){
+            & > span:has(> button){
+              gap:var(--bsw-sidebar-action-gap);
+              /* Compensate for the native row's 8px trailing padding and transparent border. */
+              margin-inline-end:calc(var(--bsw-sidebar-action-inset) - 8px - var(--dsh-sidebar-paint-inset,3px));
+            }
+            & > span > button{
+              width:var(--bsw-sidebar-create-size);height:var(--bsw-sidebar-create-size);margin:0;
+            }
+            & > span > button[data-context-menu-trigger]{
+              width:var(--bsw-sidebar-menu-size);height:var(--bsw-sidebar-menu-size);
+            }
+            & > span > button > svg{
+              width:var(--bsw-sidebar-action-icon-size);height:var(--bsw-sidebar-action-icon-size);
+            }
+          }
+          /* Draw the drag surface within the row's paint inset and keep its hover controls visible. */
+          body > [inert][aria-hidden=true]:has(> [role=treeitem][aria-expanded][draggable=true]:not([data-row-key])){
+            background:transparent;
+            & > [role=treeitem]{
+              background-color:var(--dsw-alias-interactive-bg-hover-solid);
+              & > span:has(> svg[data-icon^="dsw-icon-folder-"]){display:none}
+              & > span:has(> svg[data-icon="dsw-icon-triangle-right-fill-regular"],> button){display:inline-flex}
+            }
+          }
           .dshRecentHistory{margin-top:12px;min-width:0}
           .dshRecentHistoryRows{display:flex;flex-direction:column;gap:2px}
           /* Match the native workspace section's title inset, line height and spacing. */
@@ -2154,26 +2307,33 @@ function installDesktopModes(ctx) {
           .dshEnterpriseSectionToggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
           .dshRecentHistory>div[hidden],.dshChatProjects>div[hidden]{display:none}
           .dshChatProjects{margin-top:12px;min-width:0}
-          /* The native list already accounts for the scrollbar. Match the workspace header's trailing button. */
-          .dshChatProjects>.dshHistoryHeading>.dshChatProjectAction{width:28px;height:28px}
+          .dshChatProject + .dshChatProject{margin-block-start:4px}
+          /* Align both creation actions with the workspace toolbar's button size and trailing inset. */
+          .dshChatProjects>.dshHistoryHeading>.dshChatProjectAction,.dshChatProjectHeading .dshChatProjectStart{width:var(--bsw-sidebar-create-size);height:var(--bsw-sidebar-create-size);margin-inline-end:var(--bsw-sidebar-action-inset)}
           .dshSidebarItem{position:relative;min-width:0;border-radius:var(--dsw-radius-md)}
-          .dshSidebarItem:is(:hover,[data-selected],[data-menu-open],:has(:focus-visible)){background:var(--dsw-alias-interactive-bg-hover)}
-          .dshSidebarItemTools{position:absolute;inset-block:0;inset-inline-end:8px;display:flex;align-items:center;gap:10px;pointer-events:none}
+          .dshSidebarItem:is(:hover,[data-selected],[data-menu-open],:has(:focus-visible)){background-color:var(--dsw-alias-interactive-bg-hover)}
+          .dshSidebarItemTools{position:absolute;inset-block:0;inset-inline-end:8px;display:flex;align-items:center;gap:var(--bsw-sidebar-action-gap);pointer-events:none}
+          .dshChatProjectHeading{
+            --bsw-chat-project-title-clearance:calc(64px - var(--dsh-sidebar-paint-inset,3px));
+            border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;
+            background-clip:padding-box;
+          }
+          .dshChatProjectHeading>.dshSidebarItemTools{inset-inline-end:calc(-1 * var(--dsh-sidebar-paint-inset,3px))}
           .dshSidebarItemTools :is(.dshChatProjectAction,.dshCloudHistoryActions){opacity:0;pointer-events:none}
           /* Hidden tools stay in the Tab order. Focus reveals the tools even without a pointer. */
           .dshSidebarItem:is(:hover,[data-menu-open],:has(:focus-visible)) .dshSidebarItemTools :is(.dshChatProjectAction,.dshCloudHistoryActions){opacity:1;pointer-events:auto}
           .dshChatProjectToggle,.dshChatProjectCreate,.dshHistoryRow{box-sizing:border-box;display:flex;align-items:center;gap:6px;min-width:0;width:100%;border:0;border-radius:inherit;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:start;cursor:pointer}
-          .dshChatProjectToggle{height:34px;padding:0 8px}
-          .dshChatProjectToggle svg{flex:none;width:16px;height:16px}
+          .dshChatProjectToggle{height:32px;padding:0 8px;padding-inline-start:calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));gap:var(--dsh-sidebar-label-gap,6px)}
+          .dshChatProjectToggle > :is(.dshChatProjectFolder,.dshChatProjectChevron){flex:none;width:16px;height:20px;display:inline-flex;align-items:center;justify-content:center}
           .dshChatProjectName,.dshHistoryTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px}
           .dshChatProjectFolder[data-current]{color:var(--dsw-alias-state-business-primary)}
-          .dshChatProjectToggle .dshChatProjectChevron{display:none;color:var(--dsw-alias-label-caption)}
-          .dshChatProjectToggle[aria-expanded=true] .dshChatProjectChevron{transform:rotate(90deg)}
+          .dshChatProjectToggle > .dshChatProjectChevron{display:none;color:var(--dsw-alias-label-caption)}
+          .dshChatProjectToggle[aria-expanded=true] .dshChatProjectChevron svg{transform:rotate(90deg)}
           .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectFolder{display:none}
-          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectChevron{display:block}
-          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectToggle{padding-inline-end:64px}
-          .dshChatProjectAction,.dshCloudHistoryActions{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;padding:0;border:0;border-radius:var(--dsw-radius-xs);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
-          :is(.dshChatProjectAction,.dshCloudHistoryActions) svg{width:16px;height:16px}
+          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectChevron{display:inline-flex}
+          .dshChatProjectHeading:is(:hover,[data-menu-open],:has(:focus-visible)) .dshChatProjectToggle{padding-inline-end:var(--bsw-chat-project-title-clearance)}
+          .dshChatProjectAction,.dshCloudHistoryActions{display:inline-grid;place-items:center;flex:none;width:var(--bsw-sidebar-menu-size);height:var(--bsw-sidebar-menu-size);padding:0;border:0;border-radius:var(--dsw-radius-xs);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+          :is(.dshChatProjectAction,.dshCloudHistoryActions) svg{width:var(--bsw-sidebar-action-icon-size);height:var(--bsw-sidebar-action-icon-size)}
           :is(.dshChatProjectAction,.dshCloudHistoryActions):is(:hover,[aria-expanded=true]){color:var(--dsw-alias-label-primary)}
           .dshChatProjectAction:disabled{opacity:.5;cursor:default}
           .dshChatProjectCreate{width:100%;padding:6px 8px;border-radius:8px;color:var(--dsw-alias-label-secondary)}.dshChatProjectCreate:hover{background:var(--dsw-alias-interactive-bg-hover)}
@@ -2233,7 +2393,7 @@ function installDesktopModes(ctx) {
           .dshChatRenameError{margin-top:8px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}.dshChatRenameError p{margin:0}
           @media(hover:none){
             .dshSidebarItem .dshSidebarItemTools :is(.dshChatProjectAction,.dshCloudHistoryActions){opacity:1;pointer-events:auto}
-            .dshChatProjectHeading .dshChatProjectToggle{padding-inline-end:64px}
+            .dshChatProjectHeading .dshChatProjectToggle{padding-inline-end:var(--bsw-chat-project-title-clearance)}
             .dshCloudHistoryRow .dshHistoryRow{padding-inline-end:36px}
           }
           .dshHistoryNotice{padding:8px;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);background:transparent;border:0;text-align:left}.dshHistoryNotice:is(button){cursor:pointer}
@@ -2256,8 +2416,8 @@ function installDesktopModes(ctx) {
 const RESOURCE_NS = 'desktop-work-resources';
 
 const RESOURCE_COPY = {
-      zh: { tools: '工具', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', cancel: '取消', confirm: '确认添加', close: '关闭', remove: '移除', department: '部门知识空间', mine: '我创建的', joined: '我加入的', selectKnowledge: '选择知识空间', modified: '修改时间', selected: '已选 {count} 个知识空间', limit: '最多选择 50 个空间' },
-      en: { tools: 'Tools', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', cancel: 'Cancel', confirm: 'Add selected', close: 'Close', remove: 'Remove', department: 'Department spaces', mine: 'Created by me', joined: 'Joined spaces', selectKnowledge: 'Select knowledge spaces', modified: 'Modified', selected: '{count} knowledge spaces selected', limit: 'Select up to 50 spaces' }
+      zh: { tools: '工具', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', skillGroupUploaded: '已上传技能', skillGroupProvided: '企业与内置技能', skillGroupLocal: '本地技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', selectKnowledge: '选择知识空间', unavailable: '已从输入框移除不可用的知识空间。', limit: '最多选择 50 个空间' },
+      en: { tools: 'Tools', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', skillGroupUploaded: 'Uploaded skills', skillGroupProvided: 'Enterprise and built-in skills', skillGroupLocal: 'Local skills', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', selectKnowledge: 'Select knowledge spaces', unavailable: 'Unavailable knowledge spaces were removed from the draft.', limit: 'Select up to 50 spaces' }
     };
 
 async function workResourceRequest(operation, sessionId, spaceIds, signal) {
@@ -2304,6 +2464,7 @@ const decodeToolReference = ref => {
 
 const toolReferenceSource = {
       trigger: '/', name: TOOL_REFERENCE_SOURCE, candidates: async () => [], onPick: () => undefined, openReference: () => false,
+      selectReferenceBeforeDelete: true,
       codec: {
         clipboardText: ref => `/${decodeToolReference(ref).label}`,
         serialize: async (ref, signal) => {
@@ -2365,6 +2526,7 @@ const decodeSkillReference = ref => {
 
 const skillReferenceSource = {
       trigger: '/', name: SKILL_REFERENCE_SOURCE, candidates: async () => [], onPick: () => undefined, openReference: () => false,
+      selectReferenceBeforeDelete: true,
       codec: {
         clipboardText: ref => `/${decodeSkillReference(ref).label}`,
         serialize: async (ref, signal) => {
@@ -2376,12 +2538,13 @@ const skillReferenceSource = {
     };
 
 const KNOWLEDGE_REFERENCE_SOURCE = 'desktop-knowledge';
+const MAX_WORK_KNOWLEDGE_SPACES = 50
 const KNOWLEDGE_ICON_MASK = 'data:image/svg+xml,' + encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
       RESOURCE_ICON_PATHS.knowledge.map(d => `<path d="${d}"/>`).join('') + '</svg>'
     )
 
-function createWorkKnowledgeComposer({ inputFor, ensureSession, request }) {
+function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyRevoked }) {
       const used = new WeakSet()
       const decode = ref => {
         const space = JSON.parse(ref)
@@ -2416,6 +2579,7 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request }) {
       }
       const source = {
         trigger: '@', name: KNOWLEDGE_REFERENCE_SOURCE,
+        selectReferenceBeforeDelete: true,
         candidates: async () => [],
         onPick: () => undefined,
         openReference: () => false,
@@ -2436,12 +2600,28 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request }) {
           const allowed = new Set(spaces.map(space => space.id))
           const current = read(sessionId)
           const retained = current.filter(space => allowed.has(space.id))
-          if (retained.length < current.length) update(sessionId, retained)
+          if (retained.length < current.length) {
+            update(sessionId, retained)
+            notifyRevoked?.(input)
+          }
         }
       }
-      const choose = async (sessionId, ids, captureInsertion, signal) => {
-        const spaces = await catalogFor(sessionId, signal)
-        update(sessionId, spaces.filter(space => ids.includes(space.id)), captureInsertion)
+      const setSelected = (sessionId, space, selected, captureInsertion) => {
+        // The picker displays the authorized catalog. Refresh reconciles draft access, and prepare rechecks on send.
+        const { id } = space
+        const current = read(sessionId)
+        if (!selected) {
+          update(sessionId, current.filter(space => space.id !== id))
+          return
+        }
+        const selectedIds = new Set(current.map(space => space.id))
+        if (selectedIds.has(id)) return
+        if (selectedIds.size >= MAX_WORK_KNOWLEDGE_SPACES) return 'limit'
+        update(sessionId, [...current, space], () => {
+          // Place the chip after the current selection without replacing selected text.
+          const span = captureInsertion()
+          return { ...span, start: span.end }
+        })
       }
       const prepare = async ({ sessionId, references, signal, command }) => {
         // Goal control commands keep the active objective's retrieval scope.
@@ -2453,19 +2633,11 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request }) {
         await request('select', sessionId, ids, signal)
         used.add(inputFor(sessionId).input)
       }
-      return { read, update, source, prepare, refresh, choose, state: sessionId => inputFor(sessionId).input.state }
+      return { read, update, source, prepare, refresh, setSelected, state: sessionId => inputFor(sessionId).input.state }
     }
 
-function WorkResourceAccessory({ sessionId, controls, t, inputActions, knowledge }) {
-      const [open, setOpen] = React.useState(false)
-      const [spaces, setSpaces] = React.useState([])
-      const [draft, setDraft] = React.useState([])
-      const [keyword, setKeyword] = React.useState('')
-      const [loading, setLoading] = React.useState(false)
-      const [saving, setSaving] = React.useState(false)
-      const [error, setError] = React.useState('')
+function WorkKnowledgeAccess({ sessionId, knowledge }) {
       const [accessError, setAccessError] = React.useState('')
-      const [revision, retry] = React.useReducer(value => value + 1, 0)
       React.useEffect(() => {
         let pending
         let signature
@@ -2496,85 +2668,145 @@ function WorkResourceAccessory({ sessionId, controls, t, inputActions, knowledge
           document.removeEventListener('visibilitychange', visible)
         }
       }, [sessionId, knowledge])
-      const commitAbort = React.useRef()
+      return accessError && React.createElement('div', { role: 'alert', className: 'dshWorkResourceError' }, accessError)
+    }
+
+function WorkKnowledgePicker({ sessionId, controls, t, inputActions, knowledge, focusComposer }) {
+      const [openSession, setOpenSession] = React.useState(null)
+      const open = openSession === sessionId
+      const [spaces, setSpaces] = React.useState([])
+      const [selectedIds, setSelectedIds] = React.useState([])
+      const [keyword, setKeyword] = React.useState('')
+      const [loading, setLoading] = React.useState(false)
+      const [loadError, setLoadError] = React.useState('')
+      const [selectionError, setSelectionError] = React.useState('')
+      const [revision, retry] = React.useReducer(value => value + 1, 0)
+      const descriptionPrefix = React.useId()
+      const panelRef = React.useRef(null)
+      const searchRef = React.useRef(null)
+      const maxHeight = useAnchoredMaxHeight(panelRef, 320, open)
       React.useEffect(() => {
-        setSaving(false)
-        return () => commitAbort.current?.abort()
-      }, [sessionId])
-      React.useEffect(() => {
-        const control = { open: () => { setKeyword(''); setOpen(true) }, captureInsertion: () => inputActions.captureInsertion() }
+        const control = { open: () => {
+          if (open) return
+          setKeyword(''); setSpaces([]); setLoadError(''); setSelectionError(''); setLoading(true)
+          setOpenSession(sessionId)
+        } }
         controls.set(sessionId, control)
         return () => { if (controls.get(sessionId) === control) controls.delete(sessionId) }
-      }, [sessionId, controls, inputActions])
+      }, [sessionId, controls, open])
+      React.useEffect(() => {
+        if (!open) return
+        const sync = () => setSelectedIds(knowledge.read(sessionId).map(space => space.id))
+        const unsubscribe = knowledge.state(sessionId).subscribe(sync)
+        sync()
+        return unsubscribe
+      }, [open, sessionId, knowledge])
       React.useEffect(() => {
         if (!open) return
         const abort = new AbortController()
-        setLoading(true); setError('')
+        setLoading(true); setLoadError('')
         workResourceRequest('catalog', sessionId, undefined, abort.signal)
-          .then(catalog => { if (!abort.signal.aborted) { setSpaces(catalog.spaces); setDraft(knowledge.read(sessionId).map(space => space.id)) } })
-          .catch(reason => { if (!abort.signal.aborted) setError(reason.message) })
+          .then(catalog => { if (!abort.signal.aborted) setSpaces(catalog.spaces) })
+          .catch(reason => { if (!abort.signal.aborted) setLoadError(reason.message) })
           .finally(() => { if (!abort.signal.aborted) setLoading(false) })
         return () => abort.abort()
       }, [open, revision, sessionId, knowledge])
-      const close = () => { if (!saving) setOpen(false) }
-      const commit = async ids => {
-        const abort = new AbortController()
-        commitAbort.current?.abort()
-        commitAbort.current = abort
-        setSaving(true); setError('')
-        try {
-          await knowledge.choose(sessionId, ids, () => inputActions.captureInsertion(), abort.signal)
-          setOpen(false)
+      React.useEffect(() => {
+        if (!open) return
+        searchRef.current?.focus({ preventScroll: true })
+        const dismissOutside = event => {
+          if (panelRef.current?.contains(event.target)) return
+          setOpenSession(null)
         }
-        catch (reason) { if (!abort.signal.aborted) setError(reason.message) }
-        finally { if (!abort.signal.aborted) setSaving(false) }
+        document.addEventListener('pointerdown', dismissOutside, true)
+        return () => document.removeEventListener('pointerdown', dismissOutside, true)
+      }, [open])
+      const toggle = (space, checked) => {
+        try {
+          const error = knowledge.setSelected(sessionId, space, checked, () => inputActions.captureInsertion())
+          setSelectionError(error ? t(error) : '')
+        }
+        catch (reason) { setSelectionError(reason.message) }
       }
+      if (!open) return null
       const visible = spaces.filter(space => space.name.toLowerCase().includes(keyword.trim().toLowerCase())).sort((a, b) => {
         const an = a.name.trim(), bn = b.name.trim()
         const aIsEn = an.length > 0 && an.charCodeAt(0) < 128
         const bIsEn = bn.length > 0 && bn.charCodeAt(0) < 128
         return aIsEn !== bIsEn ? (aIsEn ? -1 : 1) : an.localeCompare(bn, aIsEn ? 'en' : 'zh-Hans-u-co-pinyin', { sensitivity: 'base' })
       })
-      const icon = kind => React.createElement('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-        kind === 'search' ? [React.createElement('circle', { key: 'circle', cx: 11, cy: 11, r: 8 }), React.createElement('path', { key: 'handle', d: 'm21 21-4.3-4.3' })] :
-        kind === 'close' ? React.createElement('path', { d: 'm18 6-12 12M6 6l12 12' }) :
-        [React.createElement('path', { key: 'left', d: 'M12 7v14m0-14C10 5 8 5 2 5v14c6 0 8 0 10 2' }), React.createElement('path', { key: 'right', d: 'M12 7c2-2 4-2 10-2v14c-6 0-8 0-10 2' })])
-      return React.createElement(React.Fragment, null,
-        (error || accessError) && !open && React.createElement('div', { role: 'alert', className: 'dshWorkResourceError' }, error || accessError),
-        React.createElement(Modal, { open, onClose: close, title: t('selectKnowledge'), headless: true, backdropBlur: false, className: 'dshWorkKnowledgeDialog' },
-          React.createElement('header', { className: 'dshWorkKnowledgeHeader' },
-            React.createElement('h2', null, t('selectKnowledge')),
-            React.createElement('button', { type: 'button', onClick: close, disabled: saving, 'aria-label': t('close') }, icon('close'))),
-          React.createElement('div', { className: 'dshWorkKnowledgeBody' },
-            React.createElement('div', { className: 'dshWorkKnowledgeSearchField' }, icon('search'),
-              React.createElement('input', { className: 'dshWorkKnowledgeSearch', 'data-modal-autofocus': true, type: 'search', placeholder: t('search'), 'aria-label': t('search'), value: keyword, onChange: event => setKeyword(event.target.value) })),
-            React.createElement('div', { className: 'dshWorkKnowledgeColumns' }, React.createElement('span', null, t('knowledge')), React.createElement('span', null, t('modified'))),
-            React.createElement('div', { className: 'dshWorkKnowledgeList', 'aria-busy': loading },
-              loading ? React.createElement('p', { role: 'status' }, t('loading')) : error ? React.createElement('div', { role: 'alert' }, error, React.createElement(Button, { onClick: retry }, t('retry'))) : visible.length === 0 ? React.createElement('p', { role: 'status' }, t(keyword ? 'noMatch' : 'empty')) :
-              ['department', 'mine', 'joined'].map(group => {
-                const rows = visible.filter(space => space.group === group)
-                return rows.length > 0 && React.createElement('section', { key: group }, React.createElement('h3', null, t(group)), rows.map(space => {
-                  const checked = draft.includes(space.id)
-                  const date = space.updatedAt ? new Date(space.updatedAt) : null
-                  const validDate = date && !Number.isNaN(date.getTime())
-                  return React.createElement('label', { key: space.id, className: 'dshWorkKnowledgeRow', 'data-selected': checked },
-                    React.createElement('input', { type: 'checkbox', checked, 'aria-label': space.name, disabled: saving || (!checked && draft.length >= 50), onChange: event => setDraft(ids => event.target.checked ? [...ids, space.id] : ids.filter(id => id !== space.id)) }),
-                    React.createElement('span', { className: 'dshWorkKnowledgeIcon' }, icon('book')),
-                    React.createElement('span', { className: 'dshWorkResourceName', title: space.name }, space.name),
-                    React.createElement('time', { className: 'dshWorkKnowledgeModified', dateTime: validDate ? space.updatedAt : undefined }, validDate ? date.toLocaleDateString() : '—'))
-                }))
-              })),
-            draft.length >= 50 && React.createElement('p', { role: 'status' }, t('limit'))),
-          React.createElement('footer', { className: 'dshWorkKnowledgeFooter' },
-            React.createElement('span', { className: 'dshWorkSelectionCount', 'aria-live': 'polite' }, t('selected', { count: draft.length })),
-            React.createElement(Button, { variant: 'outline', className: 'dshWorkKnowledgeCancel', disabled: saving, onClick: close }, t('cancel')),
-            React.createElement(Button, { variant: 'primary', className: 'dshWorkKnowledgeConfirm', disabled: loading || saving || Boolean(error), onClick: () => commit(draft) }, t('confirm')))))
+      const rows = ['department', 'mine', 'joined'].flatMap(group => visible.filter(space => space.group === group))
+      const selected = new Set(selectedIds)
+      return React.createElement(MenuSurface, {
+        ref: panelRef, className: 'dshWorkKnowledgePanel', 'data-dsh-work-knowledge-picker': '', style: { maxHeight },
+        role: 'region', 'aria-label': t('selectKnowledge'),
+        onKeyDown: event => {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Escape') {
+            event.preventDefault(); event.stopPropagation()
+            setOpenSession(null); focusComposer()
+            return
+          }
+          const searching = event.target === searchRef.current
+          if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return
+          const options = Array.from(event.currentTarget.querySelectorAll('.dshWorkKnowledgeRow input:enabled'))
+          const index = options.indexOf(event.target)
+          if (index < 0 && !searching) return
+          if (event.key === 'Enter') {
+            event.preventDefault(); event.stopPropagation()
+            options[searching ? 0 : index]?.click()
+            return
+          }
+          const nextIndex = index + (event.key === 'ArrowDown' ? 1 : -1)
+          const next = nextIndex === -1 ? searchRef.current : options[nextIndex]
+          if (!next) return
+          event.preventDefault(); event.stopPropagation()
+          next.focus()
+        }
+      },
+          React.createElement('input', { ref: searchRef, className: 'dshWorkKnowledgeSearch', type: 'text', role: 'searchbox', placeholder: t('search'), 'aria-label': t('search'), value: keyword, onChange: event => setKeyword(event.target.value) }),
+          selectionError && React.createElement('p', { role: 'alert', className: 'dshWorkKnowledgeSelectionError' }, selectionError),
+          !selectionError && selected.size >= MAX_WORK_KNOWLEDGE_SPACES && React.createElement('p', { role: 'status', className: 'dshWorkKnowledgeLimit' }, t('limit')),
+          React.createElement('div', { className: 'dshWorkKnowledgeList scrollable', 'aria-busy': loading },
+            loading ? React.createElement('p', { role: 'status', className: 'dshWorkKnowledgeMessage' }, t('loading')) :
+            loadError ? React.createElement('div', { role: 'alert', className: 'dshWorkKnowledgeMessage' }, loadError, React.createElement(Button, { variant: 'outline', onClick: retry }, t('retry'))) :
+            rows.length === 0 ? React.createElement('p', { role: 'status', className: 'dshWorkKnowledgeMessage' }, t(keyword ? 'noMatch' : 'empty')) :
+            rows.map(space => {
+              const checked = selected.has(space.id)
+              const description = typeof space.description === 'string' ? space.description.trim() : ''
+              const descriptionId = description ? descriptionPrefix + '-' + space.id : undefined
+              return React.createElement('label', { key: space.id, className: 'dshWorkKnowledgeRow',
+                onMouseDown: event => {
+                  // The focusable composer wraps this label. Keep focus in the picker until the checkbox activates.
+                  if (event.button === 0) event.preventDefault()
+                } },
+                React.createElement('input', { type: 'checkbox', checked, 'aria-label': space.name, 'aria-describedby': descriptionId, disabled: !checked && selected.size >= MAX_WORK_KNOWLEDGE_SPACES, onChange: event => toggle(space, event.target.checked) }),
+                React.createElement('span', { className: 'dshWorkKnowledgeName', title: space.name }, space.name),
+                description && React.createElement('span', { id: descriptionId, className: 'dshWorkKnowledgeDescription' }, description),
+                React.createElement('span', { className: 'dshWorkKnowledgeCheck', 'aria-hidden': true }, checked && React.createElement(IconCheckOutlineRegular, { size: 14 })))
+            })))
+    }
+
+function insertWorkPopupReference(ctx, sessionId, token, reference, failure) {
+      const scope = ctx.sessions.scope(sessionId)
+      if (!scope) throw new Error('Work task changed.')
+      const input = ctx.conversation.input.for(scope)
+      if (!['plain', 'claimed'].includes(input.state.getSnapshot().phase)) throw new Error(failure)
+      scope.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token } })
+      const { draftRev, occurrences } = input.state.getSnapshot()
+      if (reference.source === TOOL_REFERENCE_SOURCE &&
+          occurrences.some(item => item.source === TOOL_REFERENCE_SOURCE && decodeToolReference(item.ref).name === decodeToolReference(reference.ref).name)) return
+      // Settle the pick with the editor focused so returning from the popup cannot replace the new caret.
+      input.focus()
+      if (!input.insertReference(reference, { start: 0, end: 0, draftRev })) throw new Error(failure)
     }
 
 function installWorkResources(ctx) {
       const controls = new Map()
       const ensureSession = (sessionId, signal) => ctx.sessions.using(sessionId, { source: 'workResources', signal }, async () => undefined)
-      const knowledge = createWorkKnowledgeComposer({ ensureSession, request: workResourceRequest, inputFor: sessionId => {
+      ctx.effect(() => ctx.locale.register(RESOURCE_NS, RESOURCE_COPY), 'desktop Work resources locale')
+      const t = ctx.locale.bind(RESOURCE_NS)
+      const knowledge = createWorkKnowledgeComposer({ ensureSession, request: workResourceRequest, notifyRevoked: input => input.notify('info', t('unavailable')), inputFor: sessionId => {
         const scope = ctx.sessions.scope(sessionId)
         if (!scope) throw new Error('Work task changed.')
         return { scope, input: ctx.conversation.input.for(scope) }
@@ -2583,8 +2815,6 @@ function installWorkResources(ctx) {
       ctx.effect(() => ctx.inputTriggers.registerSource(skillReferenceSource), 'desktop skill references')
       ctx.effect(() => ctx.inputTriggers.registerSource(toolReferenceSource), 'desktop tool references')
       ctx.on('conversation/input-before-submit', knowledge.prepare)
-      ctx.effect(() => ctx.locale.register(RESOURCE_NS, RESOURCE_COPY), 'desktop Work resources locale')
-      const t = ctx.locale.bind(RESOURCE_NS)
       const available = session => ctx.sessions.subagentAddress(session.sessionId) === undefined
       ctx.commandUi.register({ name: 'skills', label: () => t('skills'), description: () => t('skillsHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'skills' }), available,
         ui: { kind: 'popupSelect', searchMode: 'fuzzy-label',
@@ -2604,22 +2834,16 @@ function installWorkResources(ctx) {
               detail: skill.description
             }))
             const groupOf = rank => SKILL_GROUPS[[0, 1, 1, 2][rank]]
-            const counts = new Map()
-            for (const { rank } of options) counts.set(groupOf(rank), (counts.get(groupOf(rank)) || 0) + 1)
             // The popup keeps groups in first-occurrence order, so emit them in display order.
             return options.sort((a, b) => a.rank - b.rank).map(({ rank, ...option }) => {
               const [name, key] = groupOf(rank)
-              return { ...option, group: { name, label: t(key, { count: counts.get(groupOf(rank)) }) } }
+              return { ...option, group: { name, label: t(key) } }
             })
           }),
           onSelect: (option, { sessionId }) => {
-            const scope = ctx.sessions.scope(sessionId)
-            if (!scope) throw new Error('Work task changed.')
-            const input = ctx.conversation.input.for(scope)
-            scope.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token: '/skills' } })
-            const state = input.state.getSnapshot()
-            const applied = input.insertReference({ source: SKILL_REFERENCE_SOURCE, appearance: 'skill', ref: option.id, label: option.label, clipboardText: `/${option.label}` }, { start: 0, end: 0, draftRev: state.draftRev })
-            if (!applied) throw new Error('Finish editing the current command, then choose a skill.')
+            insertWorkPopupReference(ctx, sessionId, '/skills', {
+              source: SKILL_REFERENCE_SOURCE, appearance: 'skill', ref: option.id, label: option.label, clipboardText: `/${option.label}`
+            }, 'Finish editing the current command, then choose a skill.')
           }
         } })
       ctx.commandUi.register({ name: 'tools', label: () => t('tools'), description: () => t('toolsHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'tools' }), available,
@@ -2629,66 +2853,52 @@ function installWorkResources(ctx) {
             return catalog.tools.map(tool => ({ id: JSON.stringify({ name: tool.name, label: tool.label, connectionKey: catalog.connectionKey }), label: tool.label, detail: tool.description }))
           },
           onSelect: (option, { sessionId }) => {
-            const scope = ctx.sessions.scope(sessionId)
-            if (!scope) throw new Error('Work task changed.')
-            const input = ctx.conversation.input.for(scope)
-            scope.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token: '/tools' } })
-            const state = input.state.getSnapshot()
-            if (state.occurrences.some(item => item.source === TOOL_REFERENCE_SOURCE && decodeToolReference(item.ref).name === decodeToolReference(option.id).name)) return
-            if (!input.insertReference({ source: TOOL_REFERENCE_SOURCE, appearance: 'tool', ref: option.id, label: option.label, clipboardText: `/${option.label}` }, { start: 0, end: 0, draftRev: state.draftRev })) throw new Error('Finish editing the current command, then choose a tool.')
+            insertWorkPopupReference(ctx, sessionId, '/tools', {
+              source: TOOL_REFERENCE_SOURCE, appearance: 'tool', ref: option.id, label: option.label, clipboardText: `/${option.label}`
+            }, 'Finish editing the current command, then choose a tool.')
           }
         } })
       ctx.commandUi.register({ name: 'knowledge', label: () => t('knowledge'), description: () => t('knowledgeHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'knowledge' }), available,
         ui: { kind: 'action', run: ({ sessionId }) => controls.get(sessionId)?.open() } })
-      ctx.slots.inject('conversation.input.accessory', () => ctx.slots.register({ name: 'conversation.input.accessory', id: 'desktop-work-resources', order: 20, inject: sessionId => ({ sessionId, controls, t, knowledge }) }, WorkResourceAccessory))
+      ctx.slots.inject('conversation.input.accessory', () => ctx.slots.register({ name: 'conversation.input.accessory', id: 'desktop-work-resources', order: 20, inject: sessionId => ({ sessionId, knowledge }) }, WorkKnowledgeAccess))
+      ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+        name: 'conversation.input.overlay', id: 'desktop-work-knowledge-picker', order: 20,
+        inject: sessionId => ({
+          sessionId, controls, t, knowledge,
+          focusComposer: () => {
+            const scope = ctx.sessions.scope(sessionId)
+            if (scope) ctx.conversation.input.for(scope).focus()
+          }
+        })
+      }, WorkKnowledgePicker))
       ctx.effect(() => {
         if (document.getElementById('desktop-work-resources-style')) return
         const style = document.createElement('style')
         style.dataset.plugin = 'bisheng-work-ui'
         style.id = 'desktop-work-resources-style'
-        // Match the Chat KnowledgeSpaceDialog layout using the native Work modal's focus and dismissal handling.
+        // Use the model selector's menu material, row geometry and selection treatment on the composer anchor.
         style.textContent = `
           /* Keep the native chip's size and color while displaying the book for this reference source. */
           [data-composer-chip="${KNOWLEDGE_REFERENCE_SOURCE}"] > span > svg{background-color:currentColor;mask:url("${KNOWLEDGE_ICON_MASK}") center / contain no-repeat}
           [data-composer-chip="${KNOWLEDGE_REFERENCE_SOURCE}"] > span > svg > *{display:none}
-          .dshWorkKnowledgeDialog{width:min(600px,100%);max-height:100%;padding:0;gap:0;border:1px solid var(--dsw-alias-border-l2);border-radius:16px;background:var(--dsw-alias-bg-layer-2);font-size:14px;line-height:20px}
-          .dshWorkKnowledgeHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px}
-          .dshWorkKnowledgeHeader h2{margin:0;font-size:16px;line-height:24px;font-weight:600}
-          .dshWorkKnowledgeHeader button{display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
-          .dshWorkKnowledgeHeader button:hover{background:var(--dsw-alias-interactive-bg-hover)}
-          .dshWorkKnowledgeBody{padding:0 16px;min-height:0;overflow:auto}
-          .dshWorkKnowledgeSearchField{position:relative;display:flex;align-items:center;color:var(--dsw-alias-label-tertiary)}
-          .dshWorkKnowledgeSearchField>svg{position:absolute;left:12px;pointer-events:none}
-          .dshWorkKnowledgeSearch{box-sizing:border-box;width:100%;height:32px;padding:5px 12px 5px 36px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit}
-          .dshWorkKnowledgeSearch::placeholder{color:var(--dsw-alias-label-tertiary)}
-          .dshWorkKnowledgeColumns{display:flex;justify-content:space-between;margin-top:20px;padding:0 8px 10px;color:var(--dsw-alias-label-tertiary);font-size:12px;border-bottom:1px solid var(--dsw-alias-border-l2)}
-          .dshWorkKnowledgeList{height:min(440px,48vh);flex:none;overflow:auto;margin-top:8px}
-          .dshWorkKnowledgeList section{margin-bottom:16px}
-          .dshWorkKnowledgeList h3{margin:0 0 8px;font-size:12px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-tertiary)}
-          .dshWorkKnowledgeRow{box-sizing:border-box;display:flex;align-items:center;gap:12px;min-height:60px;padding:12px 8px;border-radius:8px;border-bottom:1px solid var(--dsw-alias-border-l2);cursor:pointer;min-width:0}
-          .dshWorkKnowledgeRow:hover,.dshWorkKnowledgeRow[data-selected=true]{background:var(--dsw-alias-interactive-bg-hover)}
-          .dshWorkKnowledgeRow input{appearance:none;flex:none;width:16px;height:16px;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:4px;background:transparent;cursor:pointer}
-          .dshWorkKnowledgeRow input:checked{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3 3 7-7' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E")}
-          .dshWorkKnowledgeRow input:disabled{opacity:.4;cursor:default}
-          .dshWorkKnowledgeIcon{box-sizing:border-box;display:grid;place-items:center;flex:none;width:32px;height:36px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-label-secondary)}
-          .dshWorkResourceName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary)}
-          .dshWorkKnowledgeModified{flex:none;font-size:12px;color:var(--dsw-alias-label-tertiary)}
-          .dshWorkKnowledgeFooter{display:flex;align-items:center;gap:12px;flex:none;padding:16px}
-          .dshWorkSelectionCount{margin-right:auto;color:var(--dsw-alias-label-tertiary)}
-          .dshWorkKnowledgeFooter button{height:32px;padding:0 16px;border-radius:6px;font:inherit;white-space:nowrap}
-          .dshWorkKnowledgeCancel{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
-          .dshWorkKnowledgeConfirm{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground);border:1px solid var(--dsw-alias-state-business-primary)}
-          .dshWorkKnowledgeConfirm:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 88%,var(--dsw-alias-label-primary))}
-          .dshWorkKnowledgeConfirm:disabled{opacity:.5}
+          .dshWorkKnowledgePanel[data-dsh-work-knowledge-picker]{position:absolute;inset-inline:0;bottom:calc(100% + 4px);z-index:100;box-sizing:border-box;display:flex;flex-direction:column;padding:4px;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:13px;line-height:18px;--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2)}
+          .dshWorkKnowledgeSearch{flex:none;margin:2px 2px 3px;padding:5px 7px;border:.5px solid transparent;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font-size:12px;outline:none}
+          .dshWorkKnowledgeSearch::placeholder{color:var(--dsw-alias-label-caption)}
+          .dshWorkKnowledgeList{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
+          .dshWorkKnowledgeRow{position:relative;box-sizing:border-box;display:flex;align-items:center;gap:6px;min-height:34px;padding:5px 7px;border-radius:var(--dsw-radius-md);cursor:pointer;min-width:0}
+          .dshWorkKnowledgeRow input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;pointer-events:none}
+          .dshWorkKnowledgeRow:has(input:disabled){color:var(--dsw-alias-label-dimmed);cursor:not-allowed}
+          .dshWorkKnowledgeRow:has(input:focus-visible){background:var(--dsw-alias-interactive-bg-hover);outline:none}
+          @media(hover:hover){.dshWorkKnowledgeRow:not(:has(input:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
+          .dshWorkKnowledgeName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+          .dshWorkKnowledgeName:has(+ .dshWorkKnowledgeDescription){flex:none;max-width:50%}
+          .dshWorkKnowledgeDescription{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+          .dshWorkKnowledgeCheck{display:grid;place-items:center;flex:0 0 14px;color:var(--dsw-alias-label-primary)}
+          .dshWorkKnowledgeMessage{display:flex;margin:0;padding:8px;align-items:center;justify-content:center;flex-direction:column;gap:4px;color:var(--dsw-alias-label-tertiary);font-size:12px;text-align:center}
+          .dshWorkKnowledgeLimit,.dshWorkKnowledgeSelectionError{margin:0;padding:2px 6px;color:var(--dsw-alias-label-tertiary);font-size:12px}
+          .dshWorkKnowledgeSelectionError{color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
           .dshWorkResourceError{padding:8px 12px;color:var(--dsw-alias-state-error-primary);font-size:12px}
-          /* /skills group headings read as section titles, in the skill reference blue so they stand
-             apart from skill names, and scroll with their rows. The upstream sticky heading stays
-             transparent until an async observer marks it stuck, so rows showed through it
-             mid-scroll. Only this picker is grouped. */
-          [role=listbox][aria-label^="/skills "]>[data-menu-group]+[data-menu-group]{margin-top:4px}
-          [role=listbox][aria-label^="/skills "]>[data-menu-group]>[data-menu-group-heading]{position:static;background:transparent;padding:10px 7px 4px;color:var(--dsw-alias-link);font-size:12px;font-weight:500}
-          @media(max-width:1023px){.dshWorkKnowledgeDialog{width:min(400px,100%)}}
-          @media(max-width:575px){.dshWorkKnowledgeModified{max-width:80px}.dshWorkKnowledgeFooter{flex-wrap:wrap}.dshWorkSelectionCount{flex:1 0 100%}}
+          @media(pointer:coarse){.dshWorkKnowledgeRow{min-height:44px}.dshWorkKnowledgeSearch{font-size:16px}}
         `
         document.head.appendChild(style)
         return () => style.remove()

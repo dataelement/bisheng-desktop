@@ -19,9 +19,9 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform)).each(['fallback', 'en
     await writeFile(join(directory, 'layout.cjs'), layout.replace('function AppFrame(', 'window.ResizeAppFrame=AppFrame;function AppFrame('))
     await writeFile(join(directory, 'client.cjs'), source.slice(start, end) + '\n(' + renderer.toString() + ')()')
     await writeFile(join(directory, 'main.cjs'), '(' + main.toString() + ')()')
-    const selectors = ['.dshModes', '.dshModeStage', '.dshModeBody', '.dshWorkContent', '.dshWorkContent > [data-side="rightbar"]']
-    const css = selectors.map(selector => { const index = source.indexOf(selector + '{'); return index < 0 ? '' : source.slice(index).split('}')[0] + '}' }).join('\n')
-    await writeFile(join(directory, 'page.html'), '<div id="root"></div><style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}' + appFrameStylesheet(layout) + css + '</style>')
+    const css = /style\.dataset\.plugin = 'bisheng-work-ui'\s+style\.textContent = `([^`]*)`/.exec(source)?.[1]
+    expect(css, 'production Work UI stylesheet missing').toBeTruthy()
+    await writeFile(join(directory, 'page.html'), `<html data-platform="${process.platform}"><div id="root"></div><style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}:root{--dsw-alias-border-l3:currentColor}${appFrameStylesheet(layout)}${css}</style></html>`)
     const environment = { ...process.env, RESIZE_CONTRIBUTION: contribution, RESIZE_REACT: resolve.resolve('react'), RESIZE_JSX: resolve.resolve('react/jsx-runtime'), RESIZE_DOM: resolve.resolve('react-dom/client') }
     delete environment.ELECTRON_RUN_AS_NODE
     const child = spawn(resolve('electron'), [join(directory, 'main.cjs')], { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -126,10 +126,12 @@ function renderer() {
       snapshot = { innerWidth, innerHeight, viewport: state.layoutInfo.viewportWidth, sides: document.querySelectorAll('[data-side]').length, centerHeight: document.getElementById('center')?.offsetHeight ?? 0 }
       return snapshot.sides === 2 && snapshot.centerHeight > 0
     })
+    const rightbar = document.querySelector('[data-rightbar-col]')
+    const center = rightbar.previousElementSibling
     const measure = () => {
       const handle = document.querySelector('[data-side="rightbar"]'), bounds = rect(handle)
       const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
-      return { center: rect(document.getElementById('center')), handles: [...document.querySelectorAll('[data-side]')].map(element => ({ side: element.dataset.side, ...rect(element) })), rightbar: rect(document.querySelector('[data-rightbar-col]')), stateRightbar: state.layoutInfo.rightbar, pointerDowns, pointerMoves, pointerUps, hit: hit?.outerHTML.slice(0, 400) }
+      return { center: rect(center), handles: [...document.querySelectorAll('[data-side]')].map(element => ({ side: element.dataset.side, ...rect(element) })), rightbar: rect(rightbar), stateRightbar: state.layoutInfo.rightbar, pointerDowns, pointerMoves, pointerUps, hit: hit?.outerHTML.slice(0, 400) }
     }
     const maxSidebar = Math.min(420, Math.floor(state.layoutInfo.viewportWidth) - 700)
     check(maxSidebar >= 264, 'Viewport cannot keep the rightbar while resizing the sidebar')
@@ -145,6 +147,14 @@ function renderer() {
     stage = 'rightbar handle alignment'
     const aligned = snapshot.handles.find(handle => handle.side === 'rightbar')
     check(aligned.x + aligned.width / 2 === snapshot.rightbar.x, 'Real rightbar handle center must equal rightbar left edge')
+    stage = 'Work sidebar border and resize hit area'
+    const sidebarHandle = document.querySelector('[data-side="sidebar"]')
+    const sidebar = rect(sidebarHandle)
+    const hitsSidebar = sidebarHandle.contains(document.elementFromPoint(sidebar.x + sidebar.width / 2, sidebar.y + sidebar.height / 2))
+    const borderWidth = getComputedStyle(center).borderLeftWidth
+    const nativeBorder = process.platform === 'darwin' && process.env.RESIZE_CONTRIBUTION === 'fallback'
+    check((parseFloat(borderWidth) > 0) === nativeBorder, 'Unexpected center border width: ' + borderWidth)
+    check(hitsSidebar, 'The sidebar drag handle must remain hittable')
     stage = 'unreserved native bounds'
     const initial = await ipcRenderer.invoke('resize:bounds', snapshot.center)
     check(Object.keys(snapshot.center).every(key => initial[key] === snapshot.center[key]), 'Native view must initially cover the whole center')

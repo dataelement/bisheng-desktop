@@ -7,7 +7,7 @@ import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { LlmRuntime, LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
@@ -153,7 +153,7 @@ describe('usage public Harness event adapter', () => {
     let report
     let handle
     try {
-      for (const plugin of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, LlmRuntime, AgentLoop]) await ctx.plugin(plugin)
+      for (const plugin of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(plugin)
       class FixtureModel extends LlmAdapter {
         async *stream() {
           yield { type: 'text-delta', index: 0, text: 'private model output' }
@@ -217,7 +217,7 @@ describe('usage public Harness event adapter', () => {
       })
       const routes = new Map()
       ctx.provide('connection', { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } })
-      for (const dependency of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, LlmRuntime, AgentLoop]) await ctx.plugin(dependency)
+      for (const dependency of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(dependency)
       class OwnerModel extends LlmAdapter {
         async *stream() {
           yield { type: 'text-delta', index: 0, text: 'private model output' }
