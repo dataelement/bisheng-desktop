@@ -270,6 +270,12 @@ describe('image settings save and provider requests', () => {
 })
 
 describe('image tool and durable Office assets', () => {
+  it('preserves Windows temporary-directory launch variables without leaking credentials', () => {
+    const env = { SystemRoot: 'C:\\Windows', TEMP: 'C:\\fixture\\temp', Tmp: 'D:\\fixture\\tmp', NODE_OPTIONS: '--require secret.js', API_KEY: 'private-key' }
+    expect(writerEnvironment({ env, platform: 'win32', versions: { node: '24.15.0' } })).toEqual({
+      SystemRoot: env.SystemRoot, TEMP: env.TEMP, Tmp: env.Tmp, NODE_OPTIONS: undefined, API_KEY: undefined,
+    })
+  })
   it('starts an Electron Host child in Node mode while keeping credentials and Node options outside the writer', () => {
     const env = { ELECTRON_RUN_AS_NODE: '0', NODE_OPTIONS: '--require secret.js', API_KEY: 'private-key', PATH: '/host/bin' }
     expect(writerEnvironment({ env, platform: 'darwin', versions: { electron: '43.4.0' } })).toEqual({
