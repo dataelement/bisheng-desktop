@@ -12,8 +12,12 @@ export async function writerPlan(ctx, root, exec) {
 export function writerEnvironment(runtime = process) {
   // Tombstones clear ordinary parent entries too: no launch credentials or
   // NODE_OPTIONS enter the asset writer, even if the host inherited them.
-  const env = Object.fromEntries(Object.keys(runtime.env).map(key => [key, undefined]))
-  if (runtime.platform === 'win32') env.SystemRoot = runtime.env.SystemRoot
+  // The Windows ACL runner also uses TEMP/TMP for its lock directory. Clearing
+  // them makes Node fall back to SystemRoot, which is not writable by users.
+  // Preserve the original key spelling because Windows keys are case-insensitive.
+  const env = Object.fromEntries(Object.entries(runtime.env).map(([key, value]) => [key,
+    runtime.platform === 'win32' && /^(SystemRoot|TEMP|TMP)$/i.test(key) ? value : undefined,
+  ]))
   // Desktop's macOS Host is an Electron utility process. Its executable runs
   // this child script only in Node mode; this constant is launch configuration.
   if (runtime.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
