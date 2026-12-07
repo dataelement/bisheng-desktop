@@ -7,7 +7,7 @@ import { classifyInstallFailure } from '@deepseek-ai/dsh-plugin-manager'
 import { runProfilePnpm, saveManifest } from '@deepseek-ai/dsh-plugin-manager/operations'
 
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u
-const HOST_BUNDLES = new Set(['dsh-desktop-client-ui', 'dsh-desktop-enterprise', 'dsh-desktop-workbenches', 'dsh-desktop-office', 'dsh-ppt-composer', 'dsh-ppt', 'dsh-image-generation'])
+const HOST_BUNDLES = new Set(['dsh-desktop-client-ui', 'dsh-desktop-enterprise', 'dsh-desktop-workbenches', 'dsh-desktop-office', 'dsh-ppt-composer', 'dsh-ppt'])
 
 async function optionalStat(path) {
   try { return await lstat(path) } catch (error) {

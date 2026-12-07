@@ -474,11 +474,11 @@ def send_feishu_notification(
     test_build: bool = False,
 ) -> None:
     card_title = (
-        f"🧪 DSH Desktop {release_tag} 测试打包完成"
+        f"🧪 BISHENG {release_tag} 测试打包完成"
         if test_build
-        else f"🧪 DSH Desktop {release_tag}（预发布）已发布"
+        else f"🧪 BISHENG {release_tag}（预发布）已发布"
         if prerelease
-        else f"✅ DSH Desktop {release_tag} 发布成功"
+        else f"✅ BISHENG {release_tag} 发布成功"
     )
     card_template = "orange" if prerelease or test_build else "green"
     payload = {

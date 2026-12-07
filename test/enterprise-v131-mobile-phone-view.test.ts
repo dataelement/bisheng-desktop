@@ -1,6 +1,11 @@
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boundedMobileResponse, chunkFramePieces, MAX_CHUNK_FRAME_BYTES, MAX_MOBILE_FRAME_BYTES } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-access-client'
 import { projectChangesSummary, projectLiveAssistantFrame, projectMobileOfficeCatalog, projectTranscriptFrame, projectTranscriptHistory } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-phone-view'
+import { TEMPLATE_PAGE_BYTE_BUDGET, mobileCoverShrinkCount, projectMobileTemplatePage, projectMobileTemplatePreview, resetMobileTemplateCaches } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-template-page'
+import { parseWorkDispatch } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-work-rpc'
 
 describe('phone transcript projection', () => {
   it('keeps the fields the phone parser uses and drops tool output', () => {
@@ -504,5 +509,218 @@ describe('phone office catalogue projection', () => {
     })).toEqual({
       templates: [{ id: 'minutes', title: '会议纪要', revision: '9', mode: 'word' }]
     })
+  })
+})
+
+describe('paged template covers', () => {
+  function hasJpegCover(row: Record<string, unknown> | undefined): boolean {
+    return typeof row?.cover === 'string' && row.cover.startsWith('data:image/jpeg;base64,')
+  }
+  it('puts a new personal ppt template ahead of built-ins', async () => {
+    const page = await projectMobileTemplatePage({
+      templates: [
+        { id: 'built-a', title: 'Neo-Grid Bold' },
+        { id: 'built-b', title: 'Playful' },
+        { id: 'older', title: '旧模板', origin: 'personal', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'newer', title: '流程图', origin: 'personal', createdAt: '2026-12-01T00:00:00.000Z' }
+      ]
+    }, { kind: 'ppt', offset: 0, limit: 10 })
+    expect(page.templates.map((row) => row.id)).toEqual(['newer', 'older', 'built-a', 'built-b'])
+    const next = await projectMobileTemplatePage({
+      templates: [
+        { id: 'built', title: '内置', mode: 'word' },
+        { id: 'mine', title: '我的', mode: 'word', origin: 'personal', createdAt: '2026-12-01T00:00:00.000Z' }
+      ]
+    }, { kind: 'office', mode: 'word', offset: 0, limit: 10 })
+    expect(next.templates.map((row) => row.id)).toEqual(['built', 'mine'])
+  })
+
+  it('filters one mode and omits a cover that cannot be decoded', async () => {
+    const page = await projectMobileTemplatePage({
+      templates: [
+        { id: 'a', title: '甲', mode: 'excel', thumbnail: 'data:image/png;base64,aaaa' },
+        {
+          id: 'b',
+          title: '乙',
+          mode: 'word',
+          thumbnail: 'data:image/png;base64,YmFk',
+          previewImages: ['data:image/png;base64,cHJldmlldw==']
+        }
+      ]
+    }, { kind: 'office', mode: 'word', offset: 0, limit: 10 })
+    expect(page.hasMore).toBe(false)
+    expect(page.templates).toHaveLength(1)
+    expect(page.templates[0]).toMatchObject({ id: 'b', title: '乙', mode: 'word' })
+    expect(page.templates[0]?.cover).toBeUndefined()
+  })
+
+  it('uses the first preview when the cover is missing and shrinks a full page under the frame', async () => {
+    const sharp = (await import('sharp')).default
+    const noisy = await sharp({
+      create: {
+        width: 800,
+        height: 800,
+        channels: 3,
+        background: { r: 128, g: 128, b: 128 },
+        noise: { type: 'gaussian', mean: 128, sigma: 40 }
+      }
+    }).jpeg({ quality: 95 }).toBuffer()
+    const cover = `data:image/jpeg;base64,${noisy.toString('base64')}`
+    const templates = Array.from({ length: 11 }, (_, index) => ({
+      id: `row-${index}`,
+      title: `模版${index}`,
+      mode: 'word',
+      previewImages: [cover]
+    }))
+    const page = await projectMobileTemplatePage({ templates }, {
+      kind: 'office',
+      mode: 'word',
+      offset: 0,
+      limit: 10
+    })
+    const encoded = Buffer.byteLength(JSON.stringify(page))
+    expect(page.templates).toHaveLength(10)
+    expect(page.hasMore).toBe(true)
+    expect(encoded).toBeLessThan(TEMPLATE_PAGE_BYTE_BUDGET)
+    for (const row of page.templates) {
+      expect(hasJpegCover(row)).toBe(true)
+    }
+    const next = await projectMobileTemplatePage({ templates }, {
+      kind: 'office',
+      mode: 'word',
+      offset: 10,
+      limit: 10
+    })
+    expect(next.templates).toHaveLength(1)
+    expect(next.hasMore).toBe(false)
+  })
+
+  it('reads the first curated ppt preview page from the installed references', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ppt-cover-'))
+    const slide = path.join(root, 'business/demo/pages')
+    await mkdir(slide, { recursive: true })
+    const sharp = (await import('sharp')).default
+    const bytes = await sharp({
+      create: { width: 32, height: 18, channels: 3, background: { r: 12, g: 80, b: 160 } }
+    }).jpeg().toBuffer()
+    await writeFile(path.join(slide, '04.jpg'), bytes)
+    const page = await projectMobileTemplatePage({
+      templates: [{
+        id: 'blue',
+        title: '蓝',
+        referenceDirectory: 'business/demo',
+        previewSlides: [4]
+      }]
+    }, { kind: 'ppt', offset: 0, limit: 10, pptReferenceRoot: root })
+    expect(hasJpegCover(page.templates[0])).toBe(true)
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('leaves a row without a cover when the catalogue has no image', async () => {
+    const page = await projectMobileTemplatePage({
+      templates: [{ id: 'plain', title: '无封面', revision: 3, mode: 'excel' }]
+    }, {
+      kind: 'office',
+      mode: 'excel',
+      offset: 0,
+      limit: 10
+    })
+    expect(page.templates[0]?.cover).toBeUndefined()
+  })
+
+  it('reuses a shrunk cover until the revision changes', async () => {
+    resetMobileTemplateCaches()
+    const sharp = (await import('sharp')).default
+    const bytes = await sharp({
+      create: { width: 80, height: 48, channels: 3, background: { r: 10, g: 20, b: 30 } }
+    }).png().toBuffer()
+    const cover = `data:image/png;base64,${bytes.toString('base64')}`
+    const catalog = {
+      templates: [{ id: 'cached', title: '缓存', revision: '1', mode: 'word', thumbnail: cover }]
+    }
+    await projectMobileTemplatePage(catalog, { kind: 'office', mode: 'word', offset: 0, limit: 10 })
+    const shrunk = mobileCoverShrinkCount()
+    expect(shrunk).toBeGreaterThan(0)
+    await projectMobileTemplatePage(catalog, { kind: 'office', mode: 'word', offset: 0, limit: 10 })
+    expect(mobileCoverShrinkCount()).toBe(shrunk)
+    await projectMobileTemplatePage({
+      templates: [{ id: 'cached', title: '缓存', revision: '2', mode: 'word', thumbnail: cover }]
+    }, { kind: 'office', mode: 'word', offset: 0, limit: 10 })
+    expect(mobileCoverShrinkCount()).toBeGreaterThan(shrunk)
+  })
+
+  it('shrinks one large preview under the page budget', async () => {
+    resetMobileTemplateCaches()
+    const sharp = (await import('sharp')).default
+    const bytes = await sharp({
+      create: { width: 2400, height: 1600, channels: 3, background: { r: 40, g: 90, b: 140 } }
+    }).png().toBuffer()
+    const preview = await projectMobileTemplatePreview({
+      image: `data:image/png;base64,${bytes.toString('base64')}`,
+      item: { id: 'wide', revision: '1' }
+    })
+    expect(hasJpegCover({ cover: preview.image })).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(preview), 'utf8')).toBeLessThan(TEMPLATE_PAGE_BYTE_BUDGET)
+  })
+
+  it('accepts a sessionless cover preview for office and ppt', () => {
+    expect(parseWorkDispatch('office.call', {
+      endpoint: 'preview',
+      templateId: 'minutes',
+      revision: '1'
+    })).toEqual({
+      kind: 'office',
+      payload: { endpoint: 'preview', templateId: 'minutes', revision: '1', page: 1 }
+    })
+    expect(parseWorkDispatch('ppt.call', {
+      endpoint: 'template/preview',
+      templateId: 'blue',
+      revision: '4'
+    })).toEqual({
+      kind: 'ppt',
+      endpoint: 'template/preview',
+      payload: { templateId: 'blue', revision: '4' }
+    })
+    expect(parseWorkDispatch('ppt.call', {
+      endpoint: 'template/preview',
+      templateId: 'blue'
+    })).toEqual({
+      kind: 'ppt',
+      endpoint: 'template/preview',
+      payload: { templateId: 'blue' }
+    })
+    expect(parseWorkDispatch('office.call', {
+      endpoint: 'preview',
+      templateId: 'minutes'
+    })).toEqual({ error: 'Choose an Office example.' })
+  })
+
+  it('copies paging fields onto the office and ppt catalog requests', () => {
+    expect(parseWorkDispatch('office.call', {
+      endpoint: 'catalog',
+      offset: 10,
+      limit: 10,
+      mode: 'word'
+    })).toEqual({
+      kind: 'office',
+      payload: { endpoint: 'catalog', offset: 10, limit: 10, mode: 'word' }
+    })
+    expect(parseWorkDispatch('ppt.call', {
+      endpoint: 'template/catalog',
+      offset: 0,
+      limit: 10
+    })).toEqual({
+      kind: 'ppt',
+      endpoint: 'template/catalog',
+      payload: { offset: 0, limit: 10 }
+    })
+    expect(parseWorkDispatch('office.call', {
+      endpoint: 'catalog'
+    })).toEqual({ kind: 'office', payload: { endpoint: 'catalog' } })
+    expect(parseWorkDispatch('office.call', {
+      endpoint: 'catalog',
+      offset: -1,
+      limit: 10
+    })).toEqual({ error: 'Invalid template page.' })
   })
 })

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { claimedUserMessages, visibleClaimedMessages } from '../packages/dsh-desktop-enterprise/claimed-echo.js'
 
@@ -11,6 +12,13 @@ const runtime = {
   source: { kind: 'runtime-context' },
   content: [{ type: 'text', text: '不要显示' }]
 }
+
+it('aligns a phone echo with the right edge of a normal user row', () => {
+  const source = readFileSync(new URL('../packages/dsh-desktop-enterprise/client.js', import.meta.url), 'utf8')
+  const css = source.slice(source.indexOf('const CLAIMED_ECHO_CSS'), source.indexOf('function claimedEchoApi'))
+  expect(css).toContain('.dshClaimedEchoStack{box-sizing:border-box;width:100%;display:flex;flex-direction:column;align-items:flex-end}')
+  expect(css).toContain('.dshClaimedEchoBubble{box-sizing:border-box;max-width:min(calc(var(--dsh-chat-content-width, 748px) * .702), 82%)')
+})
 
 it('keeps only user messages removed by one claim', () => {
   const pending = {

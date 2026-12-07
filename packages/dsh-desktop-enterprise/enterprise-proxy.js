@@ -1,5 +1,6 @@
 import http from 'node:http'
 import https from 'node:https'
+import { resolveEnterpriseUrl } from './deep-link.js'
 import { URL } from 'node:url'
 import { EnterpriseClient } from './enterprise-client.js'
 
@@ -74,9 +75,13 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
     }
 
     const forward = async (sessionAuth, isRetry = false) => {
-      const targetBase = sessionAuth.base.replace(/\/+$/, '')
-      const targetUrl = new URL(req.url, targetBase)
-      const signedObject = req.method === 'GET' && targetUrl.pathname.startsWith('/workspace/bisheng/') &&
+      let targetUrl
+      try { targetUrl = resolveEnterpriseUrl(req.url, sessionAuth.base) } catch {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Enterprise request origin is invalid.' }))
+        return
+      }
+      const signedObject = req.method === 'GET' && targetUrl.pathname.startsWith(resolveEnterpriseUrl('/workspace/bisheng/', sessionAuth.base).pathname) &&
         targetUrl.searchParams.has('X-Amz-Algorithm') && targetUrl.searchParams.has('X-Amz-Credential') && targetUrl.searchParams.has('X-Amz-Signature')
       const isHttps = targetUrl.protocol === 'https:'
       const httpClient = isHttps ? https : http

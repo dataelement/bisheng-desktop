@@ -7,7 +7,7 @@ const FADE_IN_MS = 135
 /** The isolated Chat document animates its own writing region without exporting any text. */
 export function chatLandingTextMotionScript(url: string, phase: 'out' | 'in', revision: number, deadline: number): string {
   return `(() => {
-    if (location.href !== ${JSON.stringify(url)} || location.pathname !== '/workspace/c/new' || Date.now() > ${deadline}) return;
+    if (location.href !== ${JSON.stringify(url)} || location.pathname !== ${JSON.stringify(new URL(url).pathname)} || Date.now() > ${deadline}) return;
     const previous = window.__dshChatLandingTextMotion;
     if (previous && previous.revision >= ${revision}) return;
     previous?.animation?.cancel();

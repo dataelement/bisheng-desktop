@@ -63,7 +63,7 @@ async function mountMarket({ action, update = false, holdRefresh = false, plugin
   await act(async () => {
     extension.apply({ locale, effect: callback => { const dispose = callback(); if (dispose) disposers.push(dispose) }, slots: {
       inject: (_slot, callback) => callback(),
-      register: (config, component) => { if (config.id === 'enterprise-market') root.render(component()); return () => {} }
+      register: (config, component) => { if (config.id === 'enterprise-market') root.render(component({})); return () => {} }
     } })
   })
   const text = () => dom.window.document.getElementById('root').textContent
@@ -82,6 +82,16 @@ async function mountMarket({ action, update = false, holdRefresh = false, plugin
     finishRefresh: async () => { await act(async () => pendingCatalogs.splice(0).forEach(resolve => resolve())) }
   }
 }
+
+it.each([
+  ['zh-CN', '安装企业提供的插件，供当前企业账号使用。'],
+  ['en-US', 'Install plugins provided for your current enterprise account.']
+])('renders the market directly as a tab and loads its catalog in %s', async (language, copy) => {
+  const { text, requests } = await mountMarket({ language })
+  expect(text()).toContain(copy)
+  expect(text()).toContain('JSON 格式化')
+  expect(requests.some(item => item.path.startsWith('/api/enterprise.market.catalog'))).toBe(true)
+})
 
 it('shows current catalog identity and refreshes renamed companies while keeping install actions usable', async () => {
   const { text, click, requests, plugin, rename } = await mountMarket()

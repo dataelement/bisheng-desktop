@@ -3,7 +3,8 @@ import {
   enterpriseLoginDeepLinkFromArgv,
   isInsecurePrivateHttpOrigin,
   normalizeEnterpriseServerUrl,
-  parseEnterpriseLoginDeepLink
+  parseEnterpriseLoginDeepLink,
+  resolveEnterpriseUrl
 } from '../packages/dsh-desktop-enterprise/deep-link.js'
 
 describe('BiSheng enterprise deep link', () => {
@@ -55,6 +56,29 @@ describe('BiSheng enterprise deep link', () => {
     const link = 'bisheng://login?server=' + encodeURIComponent(base)
     expect(() => parseEnterpriseLoginDeepLink(link)).toThrow('explicit confirmation')
     expect(parseEnterpriseLoginDeepLink(link, { allowInsecurePrivateHttp: true }).serverUrl).toBe(base)
+  })
+
+  it.each(['https://bisheng.example.com/bisheng', 'https://bisheng.example.com/team/platform'])('preserves deployment prefixes: %s', (base) => {
+    expect(normalizeEnterpriseServerUrl(base + '/')).toBe(base)
+    const link = 'bisheng://login?server=' + encodeURIComponent(base + '/')
+    expect(parseEnterpriseLoginDeepLink(link).serverUrl).toBe(base)
+    expect(resolveEnterpriseUrl('/api/v1/dsh/config', base).href).toBe(base + '/api/v1/dsh/config')
+    expect(resolveEnterpriseUrl('api/v1/dsh/config', base + '/').href).toBe(base + '/api/v1/dsh/config')
+    expect(resolveEnterpriseUrl(base + '/workspace', base).href).toBe(base + '/workspace')
+  })
+
+  it.each(['https://other.example.com/api', '//other.example.com/api', '../api', '/%2e%2e/api', 'https://bisheng.example.com/team-other/api', 'https://bisheng.example.com/api'])('rejects requests escaping the platform base: %s', (path) => {
+    expect(() => resolveEnterpriseUrl(path, 'https://bisheng.example.com/team')).toThrow()
+  })
+
+  it.each(['https://bisheng.example.com/team?token=x', 'https://bisheng.example.com/team#fragment', 'https://user:secret@bisheng.example.com/team'])('still rejects unsafe server addresses: %s', (base) => {
+    expect(() => normalizeEnterpriseServerUrl(base)).toThrow()
+  })
+
+  it('requires HTTP confirmation for a deployment prefix', () => {
+    const base = 'http://bisheng.example.com/team'
+    expect(() => normalizeEnterpriseServerUrl(base)).toThrow('explicit confirmation')
+    expect(normalizeEnterpriseServerUrl(base, { allowInsecurePrivateHttp: true })).toBe(base)
   })
 
   it('keeps HTTPS warning-free', () => {

@@ -170,3 +170,24 @@ it('automatically retries an expanded project page after transport recovery at t
   store.apply(snapshot())
   await vi.waitFor(() => expect(store.snapshot().rows[id].phase).toBe('ready'))
 })
+it('keeps the confirmed project page and its revision while a reload is in flight', async () => {
+  const { store, bridge } = await fixture()
+  const id = await createProject(store)
+  await store.load(id)
+  const confirmed = store.snapshot().rows[id]
+  expect(confirmed.phase).toBe('ready')
+  expect(confirmed.items[0].id).toBe('older-chat')
+  let release
+  bridge.projectConversations.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  const pending = store.load(id)
+  const loading = store.snapshot().rows[id]
+  // A visible project keeps its last confirmed page and revision, so the row can
+  // hold its empty state instead of flashing the loading placeholder on refresh.
+  expect(loading.phase).toBe('loading')
+  expect(loading.revision).toBe(confirmed.revision)
+  expect(loading.items[0].id).toBe('older-chat')
+  release({ epoch: 4, revision: '9', items: [{ id: 'created-chat', title: '新聊天', updatedAt: '' }], nextCursor: null })
+  await pending
+  expect(store.snapshot().rows[id]).toMatchObject({ phase: 'ready', revision: '9' })
+  expect(store.snapshot().rows[id].items.map(item => item.id)).toEqual(['created-chat'])
+})

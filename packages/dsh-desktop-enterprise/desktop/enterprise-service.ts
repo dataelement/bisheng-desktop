@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { resolveEnterpriseAppAccess } from 'dsh-desktop-enterprise/auth-apps-host'
+import { createEnterpriseAppTokenCache, resolveEnterpriseAppAccess } from 'dsh-desktop-enterprise/auth-apps-host'
 import { EnterpriseAuthError as AppAuthError } from 'dsh-desktop-enterprise/auth'
 import { EnterpriseProfileState, type ProfileRefreshReason } from './profile-state'
 import type { MobileAccessAccount } from './shared/mobile-access-account'
@@ -126,6 +126,8 @@ export interface EnterprisePublicState {
   auditTitleEpoch?: number
   audit_message_feedback?: { version: 1 }
   auditFeedbackEpoch?: number
+  usage_telemetry?: { version: 1 }
+  usageTelemetryEpoch?: number
 }
 
 export interface EnterpriseLoginStartResult {
@@ -206,6 +208,7 @@ export class EnterpriseService {
   private readonly authenticatedControllers = new Set<AbortController>()
   private allowPrivateHttpForSession = false
   private readonly authTransport = new EnterpriseAuthTransport()
+  private readonly appTokenCache = createEnterpriseAppTokenCache()
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
   private authEnabled = false
@@ -217,6 +220,8 @@ export class EnterpriseService {
   private auditTitleInFlight = false
   private auditFeedbackAvailable = false
   private auditFeedbackInFlight = false
+  private usageTelemetryAvailable = false
+  private usageTelemetryInFlight = false
 
   constructor(private readonly options: EnterpriseServiceOptions) {
     this.phase = options.vault.available ? 'idle' : 'disabled'
@@ -329,6 +334,7 @@ export class EnterpriseService {
       ...(connected && this.auditFields.length ? { audit_context: { fields: [...this.auditFields] } } : {}),
       ...(connected && this.auditTitleAvailable ? { audit_conversation_title: { version: 1 as const }, auditTitleEpoch: this.epoch } : {}),
       ...(connected && this.auditFeedbackAvailable ? { audit_message_feedback: { version: 1 as const }, auditFeedbackEpoch: this.epoch } : {}),
+      ...(connected && this.usageTelemetryAvailable ? { usage_telemetry: { version: 1 as const }, usageTelemetryEpoch: this.epoch } : {}),
       secureStorageAvailable: this.options.vault.available,
       phase: this.phase,
       revision: this.revision,
@@ -1004,8 +1010,13 @@ export class EnterpriseService {
     this.profileInFlight = undefined
     for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.authEnabled = false
+    this.appTokenCache.clear()
     this.authTransport.invalidate()
     this.publishMobileAccessAccount()
+  }
+
+  revokeAuthPlugin(plugin: { pluginId: string; instanceId: string }): void {
+    this.appTokenCache.clearPlugin(plugin)
   }
 
   async authRequest(plugin: { pluginId: string; instanceId: string }, input: unknown, signal: AbortSignal): Promise<Response> {
@@ -1039,7 +1050,7 @@ export class EnterpriseService {
           for (let attempt = 0; ; attempt++) {
             try {
               return await resolveEnterpriseAppAccess({
-                appId: request.appId, path: request.path, plugin, base, accessToken,
+                appId: request.appId, path: request.path, plugin, base, accessToken, tokenCache: this.appTokenCache,
                 appBaseUrl: request.appBaseUrl ?? '', appScopes: request.appScopes,
                 context: { base, userId: this.session?.user?.id ?? '', tenantId: this.session?.tenant?.id ?? '', sessionVersion: request.sessionVersion },
                 fetchImpl: (input, init) => createEnterpriseFetch(this.options.fetchImpl)(String(input), init), signal: requestSignal,
@@ -1072,6 +1083,58 @@ export class EnterpriseService {
       fetch: this.options.fetchImpl,
       audit: entry => this.note('auth_request', entry)
     })
+  }
+
+  async reportUsageEvents(input: unknown, signal?: AbortSignal): Promise<unknown> {
+    const invalid = () => Object.assign(new Error('Invalid usage telemetry request.'), { status: 400 })
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.keys(input).sort().join(',') !== 'batch,connectionKey,usageTelemetryEpoch') throw invalid()
+    const request = input as Record<string, unknown>
+    const contract = await loadEnterpriseContract()
+    let batch: ReturnType<typeof contract.parseUsageEventBatch>
+    try { batch = contract.parseUsageEventBatch(request.batch) } catch { throw invalid() }
+    const epoch = this.epoch
+    const assertConnection = () => {
+      if (!this.session?.base || !this.snapshot().connected || !this.usageTelemetryAvailable ||
+          epoch !== this.epoch || request.usageTelemetryEpoch !== epoch || request.connectionKey !== this.connectionKey() ||
+          (this.session.session_expires_at !== undefined && !(Date.parse(this.session.session_expires_at) > this.now()))) {
+        throw Object.assign(new Error('Enterprise usage connection changed.'), { status: 409 })
+      }
+      signal?.throwIfAborted()
+    }
+    const controller = new AbortController()
+    assertConnection()
+    if (this.usageTelemetryInFlight) throw Object.assign(new Error('Usage telemetry synchronization busy.'), { status: 429 })
+    this.usageTelemetryInFlight = true
+    this.chatControllers.add(controller)
+    const combined = AbortSignal.any([controller.signal, ...(signal ? [signal] : [])])
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const accessToken = await this.ensureAccess(epoch)
+        assertConnection()
+        const base = this.session?.base
+        if (!base) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+        try {
+          const result = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.usageEvents, {
+            ...this.platformRequestOptions(), method: 'POST', body: batch, accessToken, timeoutMs: 5000, signal: combined
+          })
+          assertConnection()
+          return contract.parseUsageAccepted(result.body, batch.events.length)
+        } catch (error) {
+          assertConnection()
+          if (error instanceof EnterprisePlatformError && error.status === 401 && attempt === 0) {
+            await this.refresh()
+            assertConnection()
+            continue
+          }
+          const status = error instanceof EnterprisePlatformError ? error.status ?? 503 : 503
+          throw Object.assign(new Error('Usage telemetry synchronization unavailable.'), { status })
+        }
+      }
+    } finally {
+      this.usageTelemetryInFlight = false
+      this.chatControllers.delete(controller)
+    }
   }
 
   async reportAuditTitle(input: unknown, signal?: AbortSignal): Promise<unknown> {
@@ -1777,6 +1840,7 @@ export class EnterpriseService {
     this.auditFields = []
     this.auditTitleAvailable = false
     this.auditFeedbackAvailable = false
+    this.usageTelemetryAvailable = false
   }
 
   private auditRefreshStillCurrent(generation: number, epoch: number, base: string | undefined, connectionKey: string): boolean {
@@ -1815,6 +1879,7 @@ export class EnterpriseService {
       this.auditFields = config.enabled ? config.audit_context?.fields ?? [] : []
       this.auditTitleAvailable = config.enabled && config.audit_conversation_title?.version === 1
       this.auditFeedbackAvailable = config.enabled && config.audit_message_feedback?.version === 1
+      this.usageTelemetryAvailable = config.enabled && config.usage_telemetry?.version === 1
     } catch {
       // Only optional audit capability is lost; do not replay or reject model calls.
       if (!this.auditRefreshStillCurrent(generation, epoch, base, connectionKey)) return
@@ -1967,6 +2032,8 @@ function publicStateSignature(state: EnterprisePublicState): string {
     auditTitleEpoch: state.auditTitleEpoch,
     audit_message_feedback: state.audit_message_feedback,
     auditFeedbackEpoch: state.auditFeedbackEpoch,
+    usage_telemetry: state.usage_telemetry,
+    usageTelemetryEpoch: state.usageTelemetryEpoch,
     base: state.base,
     user: state.user,
     tenant: state.tenant,

@@ -41,6 +41,16 @@ SDK 方法仍是 app().request()；旧插件若只调用 app('xpie')，需要在
 
 当前接入以 BiSheng 已支持 Desktop 主会话作为换证来源为部署前提；没有通过真实用户请求验证115的部署版本。参考 [BiSheng 换证规格](https://github.com/dataelement/bisheng/blob/feat/026-token-exchange-alpha1/features/v3.1.0-beta1/026-oauth2-oidc-provider/token-exchange/first-party-extension.md)。
 
+## 应用令牌复用
+
+Desktop 的 EnterpriseService 与独立 Web 的授权宿主各自持有内存缓存，不落盘、不向插件暴露令牌。缓存隔离企业地址、用户、租户、登录 sessionVersion、插件 ID/实例、应用 ID、目标服务地址（含部署前缀）及 scope 集合；同一会话内主 access token 的正常刷新不改变缓存授权上下文。
+
+有效期按服务端 expires_in 从换证发起时计时，提前30秒停止复用；不超过30秒的短令牌仅供当前换证的等待者使用。同一上下文且使用相同平台凭据的并发请求共享一次换证；平台凭据轮换时隔离在途交换，避免把旧凭据的401归因到新凭据。调用者独立取消，全部等待者取消后才中止共享换证。失败不缓存；缓存有256条上限，优先淘汰已完成且无等待者的条目。
+
+退出、账号/登录会话变化、宿主停止时清空缓存，插件撤权/停用时清除对应实例条目并中止换证。目标应用返回401时只淘汰本次使用的条目，迟到的旧401不会删除新条目；业务请求保持原响应，不自动重放。下一次显式请求重新换证。
+
+缓存只减少 OAuth Token Endpoint 的往返。每次请求仍检查当前宿主会话和插件授权，并发送到目标业务服务；Xpie 的身份、撤权和项目权限在线检查保持原有职责。仓库集成测试统计连续/并发业务请求的换证次数；这不代表已安装宿主或真实企业部署已完成性能实测。
+
 ## 保留的边界
 
 企业地址与业务服务地址均支持 HTTP/HTTPS，不强制 HTTPS，也不要求额外 HTTP 许可开关。仍拒绝地址中的账号密码、query/fragment、路径绕过、loopback、link-local、metadata 等特殊地址，禁止重定向和 Cookie。baseUrl 的部署路径前缀会保留。

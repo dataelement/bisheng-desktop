@@ -131,6 +131,36 @@ it('yields to an overlapping workbench notice and restores the native view on di
   expect(f.present.mock.lastCall[0].visible).toBe(true)
 })
 
+it('yields only where a workspace hover card overlaps Chat and restores Chat on dismissal', async () => {
+  const f = fixture()
+  const anchor = document.createElement('span')
+  anchor.setAttribute('style', 'anchor-name: --dsh-hover-card-r1;')
+  document.getElementById('root').append(anchor)
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+
+  const portal = document.createElement('span')
+  const card = document.createElement('div')
+  card.setAttribute('style', 'position-anchor: --dsh-hover-card-r1;')
+  card.setAttribute('role', 'button')
+  card.getBoundingClientRect = () => new DOMRect(80, 160, 120, 80)
+  portal.append(card)
+  document.body.append(portal)
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+
+  card.getBoundingClientRect = () => new DOMRect(196, 160, 244, 80)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+
+  card.textContent = 'Copied'
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  portal.remove(); await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+})
+
 it('yields to host settings and work pages', async () => {
   const f = fixture()
   await f.change({ settingsOpen: true })
@@ -184,6 +214,41 @@ it('stabilizes square banner presentation without feeding back its own style mut
   const count = f.present.mock.calls.length
   await flush()
   expect(f.present).toHaveBeenCalledTimes(count)
+})
+it('follows the macOS landing panel when the sidebar collapses with its inner width frozen', async () => {
+  document.documentElement.dataset.platform = 'darwin'
+  const f = fixture({ initialState: { conversationId: 'new', landing: true } })
+  const panel = document.getElementById('dsh-panel-chat')
+  let panelBounds = new DOMRect(264, 56, 761, 544)
+  panel.getBoundingClientRect = () => panelBounds
+  const sidebar = document.createElement('div')
+  sidebar.dataset.dshSidebarRoot = ''
+  sidebar.getBoundingClientRect = () => new DOMRect(0, 0, 264, 600)
+  const divider = document.createElement('div')
+  divider.dataset.side = 'sidebar'
+  divider.getBoundingClientRect = () => new DOMRect(260, 0, 8, 600)
+  document.body.append(sidebar, divider)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, bounds: { x: 268, y: 56, width: 757, height: 544 } })
+
+  // The frame has collapsed its grid track, but the fading sidebar retains its former width.
+  divider.remove()
+  const leading = document.createElement('div')
+  leading.dataset.shellLeading = ''
+  leading.getBoundingClientRect = () => new DOMRect(88, 11, 64, 28)
+  document.body.append(leading)
+  panelBounds = new DOMRect(0, 56, 849, 544)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, bounds: { x: 0, y: 56, width: 849, height: 544 } })
+
+  // A manual reopen at the same narrow width keeps the measured sidebar edge.
+  leading.remove()
+  panelBounds = new DOMRect(264, 56, 585, 544)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, bounds: { x: 264, y: 56, width: 585, height: 544 } })
 })
 it('does not reveal Chat when its host seat is hidden by another page', async () => {
   const f = fixture()

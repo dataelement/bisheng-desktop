@@ -6,6 +6,7 @@ it.each(['complete', 'logout', 'revoke'])('keeps twelve plugin requests in fligh
   const transport = new EnterpriseAuthTransport()
   const streams = [], audit = vi.fn()
   const service = {
+    revokeAuthPlugin: vi.fn(),
     authState: () => ({ connected: true, sessionVersion: 'v1' }),
     authRequest: (plugin, input, signal) => transport.request(plugin, input, signal, {
       assertSession: version => { if (version !== 'v1') throw new Error('wrong session') },
@@ -35,6 +36,7 @@ it.each(['complete', 'logout', 'revoke'])('keeps twelve plugin requests in fligh
     else {
       const revoked = await request('/v1/auth/revoke', broker.capability, { capability })
       expect(revoked.status).toBe(200)
+      expect(service.revokeAuthPlugin).toHaveBeenCalledWith(expect.objectContaining({ pluginId: 'fixture', instanceId: 'one' }))
       await revoked.text()
     }
     const results = await bodies
