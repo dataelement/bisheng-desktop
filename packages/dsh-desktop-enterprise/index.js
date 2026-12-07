@@ -1447,7 +1447,8 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
     onReplayDegrade: (reason) => ctx.logger?.info?.(`Enterprise Responses replay degraded: ${reason}`),
     readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, {
       ...requestImageDimensions(ref.width, ref.height, 4_194_304),
-      maxBytes: 5 * 1024 * 1024
+      maxImageBytes: 5 * 1024 * 1024,
+      imageTargetBytes: 5 * 1024 * 1024
     }, signal)
   })
 
