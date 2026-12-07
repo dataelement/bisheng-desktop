@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `@deepseek-ai+cordis-plugin-loader+1.2.0-alpha.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+dsh-agent-instructions+0.2.3-alpha.3.patch` | BISHENG 兼容改动 | Windows 问答准备阶段检查 Git 根标记，按精确哈希校验 |
 | `@deepseek-ai+dsh-agent-loop+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-api-remotes+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-api-session-controller+0.2.3-alpha.3.patch` | `upstream/V0.14.1` + BISHENG 兼容改动 | 已登记工作区的会话 cwd 回退，按精确哈希校验 |

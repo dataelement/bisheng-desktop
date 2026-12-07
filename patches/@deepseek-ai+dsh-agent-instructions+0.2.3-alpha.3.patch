@@ -1,0 +1,45 @@
+diff --git a/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js b/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js
+--- a/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js
+@@ -617,14 +617,34 @@
+ async function statFile(path, fileSystem, signal) {
+ 	return fileSystem === void 0 ? nodeStatFile(path, signal) : fsStatFile(path, fileSystem, signal);
+ }
++function isWindowsGitMarkerRealpathError(path, error) {
++	if (process.platform !== "win32" || !/^[a-z]:[/\\]/i.test(path) || basename(path) !== ".git") return false;
++	const cause = error?.cause;
++	return (error?.code === "FS_PERMISSION_DENIED" || error?.code === "FS_IO_ERROR") && cause?.syscall === "realpath"
++		&& ["EPERM", "EACCES", "UNKNOWN"].includes(cause.code) && (cause.path === path || cause.path === dirname(path));
++}
+ async function existsAsMarker(path, fileSystem, signal) {
+-	if (fileSystem !== void 0) try {
+-		const target = await fileSystem.resolve(path, signalOptions(signal));
+-		return await fileSystem.stat(target, signal) !== void 0;
+-	} catch (error) {
+-		signal?.throwIfAborted();
+-		if (isMissingProviderPathError(error)) return false;
+-		throw error;
++	if (fileSystem !== void 0) {
++		let target;
++		try {
++			target = await fileSystem.resolve(path, signalOptions(signal));
++		} catch (error) {
++			signal?.throwIfAborted();
++			if (isMissingProviderPathError(error)) return false;
++			if (!isWindowsGitMarkerRealpathError(path, error)) throw error;
++			// Git worktrees may use a regular file. Never infer a symlink target from entry metadata.
++			const entry = await fileSystem.lstat(path, void 0, signal);
++			if (entry === void 0) return false;
++			if (entry.type === "file" || entry.type === "directory") return true;
++			throw error;
++		}
++		try {
++			return await fileSystem.stat(target, signal) !== void 0;
++		} catch (error) {
++			signal?.throwIfAborted();
++			if (isMissingProviderPathError(error)) return false;
++			throw error;
++		}
+ 	}
+ 	try {
+ 		signal?.throwIfAborted();
