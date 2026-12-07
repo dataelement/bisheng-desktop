@@ -16,6 +16,7 @@ import { applyWorkResources } from './work-resources.js'
 import { applyEnterpriseSearchPolicy } from './search-policy.js'
 import { applyWorkCapabilities } from './work-capabilities.js'
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
+import { MAX_IMAGE_BYTES } from './request-images.js'
 import { applyEnterpriseMarket } from './market.js'
 import { applyEnterpriseWorkbenchMarket } from './workbench-market.js'
 import { applyWorkbenchFavorites } from './workbench-favorites.js'
@@ -1346,6 +1347,17 @@ function contentSafetyLocale(request) {
   }
 }
 
+const ENTERPRISE_REQUEST_IMAGE_PIXEL_BUDGET = 4_194_304
+
+/** Harness 0.2.3 requires a hard byte cap and a soft target no greater than that cap. */
+export function enterpriseImageRequestTarget(ref) {
+  return {
+    ...requestImageDimensions(ref.width, ref.height, ENTERPRISE_REQUEST_IMAGE_PIXEL_BUDGET),
+    maxImageBytes: MAX_IMAGE_BYTES,
+    imageTargetBytes: MAX_IMAGE_BYTES
+  }
+}
+
 function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
   const safetyLocale = new AsyncLocalStorage()
   const disposeSafetyLocale = typeof ctx.on === 'function'
@@ -1445,10 +1457,7 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
     connectionKey: () => latest.connectionKey,
     contentSafetyFormatterFor: options => safetyLocaleScope.formatterFor(options),
     onReplayDegrade: (reason) => ctx.logger?.info?.(`Enterprise Responses replay degraded: ${reason}`),
-    readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, {
-      ...requestImageDimensions(ref.width, ref.height, 4_194_304),
-      maxBytes: 5 * 1024 * 1024
-    }, signal)
+    readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, enterpriseImageRequestTarget(ref), signal)
   })
 
   const ingest = (state) => {

@@ -6,7 +6,7 @@ import {
   requiredImageOffload
 } from '@deepseek-ai/dsh-llm'
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024
 const MAX_IMAGE_URL_LENGTH = 7_000_000
 const MAX_TOTAL_URL_LENGTH = 28_000_000
