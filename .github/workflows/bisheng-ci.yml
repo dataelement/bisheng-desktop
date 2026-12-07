@@ -95,6 +95,7 @@ jobs:
           test/enterprise-generation-lifecycle.test.mjs
           test/enterprise-community-package.test.ts
           test/enterprise-market.test.ts
+          test/enterprise-windows-workspace-realpath.test.mjs
           test/enterprise-proxy.test.mjs
           test/enterprise-content-safety-runtime.test.ts
           test/enterprise-cloud-workbench-tools.test.mjs

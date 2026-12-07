@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { test } from 'vitest'
 
-test('the shipped workspace resolver recovers from Windows drive-path EPERM only for directories', () => {
+test('the shipped workspace resolver recovers from Windows drive-path realpath errors only for directories', () => {
   execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
     import assert from 'node:assert/strict'
     import fs from 'node:fs/promises'
-    import { syncBuiltinESMExports } from 'node:module'
-    import { createRequire } from 'node:module'
+    import { createRequire, syncBuiltinESMExports } from 'node:module'
+    import { Context } from '@deepseek-ai/cordis'
     import { dirname, join } from 'node:path'
     import { pathToFileURL } from 'node:url'
 
@@ -20,11 +20,15 @@ test('the shipped workspace resolver recovers from Windows drive-path EPERM only
     const canonical = await nativeRealpath(process.cwd())
     const eperm = Object.assign(new Error('realpath failed'), { code: 'EPERM' })
     const enoent = Object.assign(new Error('directory missing'), { code: 'ENOENT' })
-    const denied = Object.assign(new Error('directory denied'), { code: 'EACCES' })
+    const ioError = Object.assign(new Error('I/O failure'), { code: 'EIO' })
+    const driveRoot = 'P:\\'
+    const unknown = Object.assign(new Error('realpath failed at drive root'), { code: 'UNKNOWN' })
     let statCalls = 0
     fs.realpath = async input => {
+      if (input === driveRoot || input === 'P:/') throw unknown
       if (input === 'P:/good') return 'P:\\good'
-      if (input === 'P:/denied') throw denied
+      if (input === 'P:/io-error') throw ioError
+      if (input.startsWith('P:/error-')) throw Object.assign(new Error('realpath failed'), { code: input.slice(9) })
       if (input === '/workspace' || /^[Pp]:/.test(input) || input.startsWith('//')) throw eperm
       return nativeRealpath(input)
     }
@@ -46,8 +50,12 @@ test('the shipped workspace resolver recovers from Windows drive-path EPERM only
       await assert.rejects(resolve('P:relative'), /not fully qualified/)
       await assert.rejects(resolve('P:/alias/../workspace'), error => error === eperm)
       await assert.rejects(resolve('//server/share/workspace'), error => error === eperm)
-      await assert.rejects(resolve('P:/denied'), error => error === denied)
+      await assert.rejects(resolve('P:/io-error'), error => error === ioError)
       assert.equal(statCalls, start)
+      assert.equal(await resolve(driveRoot), driveRoot)
+      for (const code of ['EPERM', 'UNKNOWN', 'EACCES', 'ENOENT']) {
+        assert.equal(await resolve('P:/error-' + code), 'P:\\error-' + code)
+      }
       assert.equal(await resolve('P:/workspace/'), 'P:\\workspace')
       assert.equal(await resolve('P:\\workspace'), 'P:\\workspace')
       await assert.rejects(resolve('P:/file'), error => error === eperm)
@@ -55,5 +63,27 @@ test('the shipped workspace resolver recovers from Windows drive-path EPERM only
       Object.defineProperty(process, 'platform', { value: 'linux' })
       await assert.rejects(resolve('/workspace'), error => error === eperm)
     }
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    const records = new Map()
+    records.put = records.set.bind(records)
+    let state = { initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] }
+    const ctx = new Context()
+    ctx.provide('sessionPersistence', { list: () => [] })
+    ctx.provide('storageDomain', { open: () => ({
+      global: { get: () => state, set: next => { state = next } },
+      table: () => records,
+      close() {}
+    }) })
+    await ctx.plugin(bundled.WorkspaceRegistry)
+    const registry = ctx.workspaceRegistry
+    const created = await registry.create('P:/javadev5')
+    assert.equal(created.path, 'P:\\javadev5')
+    assert.equal((await registry.resolveByPath('P:/javadev5/')).id, created.id)
+    assert.equal((await registry.create('P:\\javadev5')).id, created.id)
+    const root = await registry.create(driveRoot)
+    assert.equal(root.path, driveRoot)
+    assert.equal((await registry.create('P:/')).id, root.id)
+    assert.equal(records.size, 2)
+    await ctx.fiber.dispose()
   `], { timeout: 10_000, stdio: 'pipe' })
 })

@@ -9,7 +9,7 @@ diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js b/node_modules
 +	try {
 +		return await realpath(path);
 +	} catch (error) {
-+		if (process.platform !== "win32" || error?.code !== "EPERM") throw error;
++		if (process.platform !== "win32" || !["EPERM", "EACCES", "UNKNOWN", "ENOENT"].includes(error?.code)) throw error;
 +		if (!/^[a-z]:[/\\]/i.test(path) || path.split(/[/\\]/).includes("..")) throw error;
 +		if (!(await stat(path)).isDirectory()) throw error;
 +		return win32.resolve(path);
@@ -111,7 +111,7 @@ diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js b/node_m
 +    try {
 +        return await realpath(path);
 +    } catch (error) {
-+        if (process.platform !== "win32" || error?.code !== "EPERM") throw error;
++        if (process.platform !== "win32" || !["EPERM", "EACCES", "UNKNOWN", "ENOENT"].includes(error?.code)) throw error;
 +        if (!/^[a-z]:[/\\]/i.test(path) || path.split(/[/\\]/).includes("..")) throw error;
 +        if (!(await stat(path)).isDirectory()) throw error;
 +        return win32.resolve(path);
