@@ -1,0 +1,130 @@
+diff --git a/node_modules/@deepseek-ai/dsh-working-directory/lib/index.js b/node_modules/@deepseek-ai/dsh-working-directory/lib/index.js
+index 4ea3650..16de801 100644
+--- a/node_modules/@deepseek-ai/dsh-working-directory/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-working-directory/lib/index.js
+@@ -123,16 +123,15 @@ var WorkingDirectoryService = class extends Service {
+ 			signal: control
+ 		}, async () => {
+ 			const current = this.get(agent.session);
+-			const target = await this.ctx.fs.resolve(current, { signal: control });
+-			const info = await this.ctx.fs.stat(target, control);
++			const directory = await this.inspectDirectory(current, current, control, "current");
+ 			control.throwIfAborted();
+ 			agent.ctx.fiber.assertActive();
+-			if (info?.type === "directory") {
++			if (directory !== undefined) {
+ 				if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) agent.session.append("workspace-root/change", { cwd: current });
+ 				return current;
+ 			}
+ 			const original = agent.session.header.cwd ?? this.defaultDirectory;
+-			const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`, "WORKING_DIRECTORY_UNAVAILABLE"));
++			const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`, "WORKING_DIRECTORY_UNAVAILABLE"), "restore");
+ 			this.commit(agent, restored, true, control);
+ 			return restored;
+ 		}));
+@@ -165,15 +164,26 @@ var WorkingDirectoryService = class extends Service {
+ 	contextText(session) {
+ 		return `Current working directory: ${JSON.stringify(this.get(session))}.`;
+ 	}
+-	async directory(path, cwd, signal, missing = () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(path)}`, "WORKING_DIRECTORY_NOT_FOUND")) {
+-		const target = await this.ctx.fs.resolve(path, {
+-			cwd,
+-			signal
+-		});
+-		const info = await this.ctx.fs.stat(target, signal);
++	async directory(path, cwd, signal, missing = () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(path)}`, "WORKING_DIRECTORY_NOT_FOUND"), purpose = "move") {
++		const directory = await this.inspectDirectory(path, cwd, signal, purpose);
+ 		signal.throwIfAborted();
+-		if (info?.type !== "directory") throw missing();
+-		return this.ctx.fs.processPath(target);
++		if (directory === undefined) throw missing();
++		return directory;
++	}
++	async inspectDirectory(path, cwd, signal, purpose) {
++		let target;
++		try {
++			target = await this.ctx.fs.resolve(path, { cwd, signal });
++		} catch (error) {
++			signal.throwIfAborted();
++			if (purpose === "move" || process.platform !== "win32") throw error;
++			const registry = this.ctx.get("workspaceRegistry");
++			if (!registry?.readableSessionCwd) throw error;
++			return registry.readableSessionCwd(path, error);
++		}
++		const info = await this.ctx.fs.stat(target, signal);
++		if (info?.type !== "directory") return undefined;
++		return purpose === "current" ? path : this.ctx.fs.processPath(target);
+ 	}
+ 	commit(agent, directory, recovered, signal) {
+ 		signal.throwIfAborted();
+diff --git a/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.js b/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.js
+index 2271c80..d6c8779 100644
+--- a/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.js
++++ b/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.js
+@@ -96,18 +96,17 @@ export class WorkingDirectoryService extends Service {
+     ensure(agent, signal) {
+         return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
+             const current = this.get(agent.session);
+-            const target = await this.ctx.fs.resolve(current, { signal: control });
+-            const info = await this.ctx.fs.stat(target, control);
++            const directory = await this.inspectDirectory(current, current, control, "current");
+             control.throwIfAborted();
+             agent.ctx.fiber.assertActive();
+-            if (info?.type === 'directory') {
++            if (directory !== undefined) {
+                 if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) {
+                     agent.session.append('workspace-root/change', { cwd: current });
+                 }
+                 return current;
+             }
+             const original = agent.session.header.cwd ?? this.defaultDirectory;
+-            const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`, 'WORKING_DIRECTORY_UNAVAILABLE'));
++            const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`, 'WORKING_DIRECTORY_UNAVAILABLE'), "restore");
+             this.commit(agent, restored, true, control);
+             return restored;
+         }));
+@@ -137,13 +136,26 @@ export class WorkingDirectoryService extends Service {
+     contextText(session) {
+         return `Current working directory: ${JSON.stringify(this.get(session))}.`;
+     }
+-    async directory(path, cwd, signal, missing = () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(path)}`, 'WORKING_DIRECTORY_NOT_FOUND')) {
+-        const target = await this.ctx.fs.resolve(path, { cwd, signal });
+-        const info = await this.ctx.fs.stat(target, signal);
++    async directory(path, cwd, signal, missing = () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(path)}`, 'WORKING_DIRECTORY_NOT_FOUND'), purpose = "move") {
++        const directory = await this.inspectDirectory(path, cwd, signal, purpose);
+         signal.throwIfAborted();
+-        if (info?.type !== 'directory')
+-            throw missing();
+-        return this.ctx.fs.processPath(target);
++        if (directory === undefined) throw missing();
++        return directory;
++    }
++    async inspectDirectory(path, cwd, signal, purpose) {
++        let target;
++        try {
++            target = await this.ctx.fs.resolve(path, { cwd, signal });
++        } catch (error) {
++            signal.throwIfAborted();
++            if (purpose === "move" || process.platform !== "win32") throw error;
++            const registry = this.ctx.get("workspaceRegistry");
++            if (!registry?.readableSessionCwd) throw error;
++            return registry.readableSessionCwd(path, error);
++        }
++        const info = await this.ctx.fs.stat(target, signal);
++        if (info?.type !== "directory") return undefined;
++        return purpose === "current" ? path : this.ctx.fs.processPath(target);
+     }
+     commit(agent, directory, recovered, signal) {
+         signal.throwIfAborted();
+diff --git a/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.d.ts b/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.d.ts
+index d033a8f..35ec585 100644
+--- a/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.d.ts
++++ b/node_modules/@deepseek-ai/dsh-working-directory/lib/types/index.d.ts
+@@ -119,6 +119,7 @@ export declare class WorkingDirectoryService extends Service {
+     set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>;
+     private contextText;
+     private directory;
++    private inspectDirectory;
+     private commit;
+     private serialize;
+ }

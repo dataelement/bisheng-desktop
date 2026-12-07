@@ -14,7 +14,8 @@ describe('downstream patch provenance', () => {
     expect(patches.length).toBeGreaterThan(0)
     const baselinePatches = git('ls-tree', '--name-only', `${commit}:patches`).trim().split('\n')
       .filter(name => name.endsWith('.patch')).sort()
-    expect(patches).toEqual(baselinePatches)
+    const reviewed = [...PUBLIC_OVERRIDE_BY_FILE.keys()].filter(file => file.startsWith('patches/')).map(file => path.basename(file))
+    expect(patches).toEqual([...new Set([...baselinePatches, ...reviewed])].sort())
     const report = readFileSync(path.join(root, 'docs/downstream-patch-provenance.md'), 'utf8')
     for (const name of patches) {
       const file = `patches/${name}`

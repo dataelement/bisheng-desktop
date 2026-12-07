@@ -124,3 +124,44 @@ jobs:
         run: node ops/ci/desktop-artifacts.mjs development ${{ matrix.artifact-platform }} ${{ matrix.arch }}
       - name: Verify tracked sources remain clean
         run: git diff --exit-code
+
+  mapped-drive:
+    if: github.event_name == 'pull_request' || !inputs.extended
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Preserve repository bytes on checkout
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check for Windows workspace changes
+        id: changes
+        shell: bash
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD -- 'patches/@deepseek-ai+dsh-workspace+*' 'patches/@deepseek-ai+dsh-api-session-controller+*' 'patches/@deepseek-ai+dsh-working-directory+*' test/enterprise-windows-workspace-realpath.test.mjs .github/workflows/bisheng-ci.yml)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || -n "$files" ]]; then echo "test=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.test == 'true'
+        with:
+          node-version: '24.15.0'
+          cache: npm
+      - name: Fetch reviewed upstream baseline
+        if: steps.changes.outputs.test == 'true'
+        shell: bash
+        run: |
+          git remote add upstream https://github.com/dataelement/dsh-desktop.git
+          baseline_commit=$(node -e "const b=require('./ops/ci/upstream-baseline.json');if(!/^[a-f0-9]{40}$/.test(b.commit))process.exit(1);process.stdout.write(b.commit)")
+          git fetch --no-tags upstream "$baseline_commit"
+          git update-ref refs/remotes/upstream/V0.14.1 "$baseline_commit"
+          git rev-parse --verify upstream/V0.14.1
+      # PRs have one independent boundary check; manual runs must enforce it here.
+      - run: npm run verify:boundary
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          UPSTREAM_BASE: upstream/V0.14.1
+      - if: steps.changes.outputs.test == 'true'
+        run: node ops/ci/npm-ci.mjs --prefer-offline --no-audit --no-fund
+      - if: steps.changes.outputs.test == 'true'
+        run: node node_modules/vitest/vitest.mjs run test/enterprise-windows-workspace-realpath.test.mjs

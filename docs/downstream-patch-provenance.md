@@ -8,7 +8,7 @@
 | `@deepseek-ai+dsh+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-agent-loop+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-api-remotes+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
-| `@deepseek-ai+dsh-api-session-controller+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+dsh-api-session-controller+0.2.3-alpha.3.patch` | `upstream/V0.14.1` + BISHENG 兼容改动 | 已登记工作区的会话 cwd 回退，按精确哈希校验 |
 | `@deepseek-ai+dsh-app-boot+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-client-file-upload+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-client-modules+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
@@ -43,6 +43,7 @@
 | `@deepseek-ai+dsh-subprocess-local+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-system-prompt+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-web-frontend+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+dsh-working-directory+0.2.3-alpha.3.patch` | BISHENG 兼容改动 | 消息准备与恢复时检查已登记工作目录，按精确哈希校验 |
 | `@deepseek-ai+dsh-workspace+0.2.3-alpha.3.patch` | `upstream/V0.14.1` + BISHENG 兼容改动 | 精确哈希登记，见 [Windows 映射盘工作区兼容](bisheng-windows-workspace-realpath.md) |
 | `@deepseek-ai+libreoffice-kit+0.2.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+node-addon-system+0.1.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |

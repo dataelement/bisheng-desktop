@@ -1,7 +1,16 @@
 diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js b/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
+index c1556b5..c8386f3 100644
 --- a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
-@@ -47,7 +47,14 @@
+@@ -1,6 +1,6 @@
+ import { randomUUID } from "node:crypto";
+ import { brandString } from "@deepseek-ai/dsh-brand";
+-import { mkdir, realpath, stat } from "node:fs/promises";
++import { access, constants, mkdir, opendir, realpath, stat } from "node:fs/promises";
+ import { Service } from "@deepseek-ai/cordis";
+ import { posix, win32 } from "node:path";
+ import { z } from "zod";
+@@ -47,7 +47,14 @@ function defaultWorkspaceTitle(path, platform = process.platform) {
  */
  async function realpathNormalize(path) {
  	if (!fullyQualifiedWorkspacePath(path)) throw new TypeError(`Workspace path is not fully qualified: '${path}'`);
@@ -17,7 +26,7 @@ diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js b/node_modules
  }
  //#endregion
  //#region lib/types/entity.js
-@@ -555,6 +562,26 @@
+@@ -555,6 +562,26 @@ var WorkspaceRegistry = class extends Service {
  			}
  		});
  	}
@@ -44,10 +53,45 @@ diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js b/node_modules
  	/**
  	* Unarchive one session durably by dropping it from the registry-global
  	* archive set; the accounting slot was never touched, so the session
+@@ -643,6 +670,24 @@ var WorkspaceRegistry = class extends Service {
+ 			for (const failure of failures) this.ctx.logger.warn(`workspace: stopping session '${sessionId}' for archive failed: ${String(failure)}`);
+ 		}
+ 	}
++	/** Recover a Session cwd only for the exact registered directory whose native realpath failed. */
++	async readableSessionCwd(path, error) {
++		const cause = error?.cause;
++		if (process.platform !== "win32" || !/^[a-z]:[/\\]/i.test(path) || path.split(/[/\\]/).includes("..")) throw error;
++		if (!["FS_NOT_FOUND", "FS_PERMISSION_DENIED", "FS_IO_ERROR"].includes(error?.code) || cause?.syscall !== "realpath"
++			|| !["ENOENT", "EPERM", "EACCES", "UNKNOWN"].includes(cause.code) || typeof cause.path !== "string") throw error;
++		const directory = win32.resolve(path);
++		if (win32.resolve(cause.path) !== directory || !this.list().some(workspace => workspace.path === directory)) throw error;
++		// A readable cwd is Session metadata, never a filesystem target or a trust decision.
++		await access(directory, constants.R_OK | constants.X_OK);
++		const handle = await opendir(directory);
++		try {
++			await handle.read();
++		} finally {
++			await handle.close();
++		}
++		return directory;
++	}
+ 	/**
+ 	* Resolve by canonical directory path without creating or mutating a
+ 	* workspace. A missing path rejects during `realpath`; an existing unowned
 diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts b/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts
+index 7ab6c4e..aa9c6cd 100644
 --- a/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts
 +++ b/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts
-@@ -228,6 +228,8 @@
+@@ -173,6 +173,8 @@ export declare class WorkspaceRegistry extends Service {
+      * @returns the initialized Workspace, or undefined when automatic creation is ineligible.
+      */
+     initializeDefault(resolveDirectory: () => Promise<string>): Promise<Workspace | undefined>;
++    /** Return a readable registered Windows cwd after a native realpath failure, or rethrow. */
++    readableSessionCwd(path: string, error: unknown): Promise<string>;
+     /**
+      * Look up a workspace by id.
+      * @param id - Workspace id.
+@@ -228,6 +230,8 @@ export declare class WorkspaceRegistry extends Service {
       * @returns resolution after durability, any stop requests, and follow-up admission.
       */
      archiveSession(sessionId: SessionId, options?: ArchiveSessionOptions): Promise<void>;
@@ -57,9 +101,22 @@ diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts b/node
       * Unarchive one session durably by dropping it from the registry-global
       * archive set; the accounting slot was never touched, so the session
 diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.js b/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.js
+index 2dcf559..66a4369 100644
 --- a/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.js
 +++ b/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.js
-@@ -318,6 +318,31 @@
+@@ -4,9 +4,10 @@
+  * domain data form.
+  * @module @deepseek-ai/dsh-workspace
+  */
++import { win32 } from 'node:path';
+ import { randomUUID } from 'node:crypto';
+ import { brandString } from '@deepseek-ai/dsh-brand';
+-import { mkdir, stat } from 'node:fs/promises';
++import { access, constants, mkdir, opendir, stat } from 'node:fs/promises';
+ import { Service } from '@deepseek-ai/cordis';
+ import { WorkspaceEntity } from "./entity.js";
+ export { WorkspaceMoveInvalidError } from "./entity.js";
+@@ -318,6 +319,31 @@ export class WorkspaceRegistry extends Service {
              }
          });
      }
@@ -91,6 +148,31 @@ diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.js b/node_m
      /**
       * Unarchive one session durably by dropping it from the registry-global
       * archive set; the accounting slot was never touched, so the session
+@@ -425,6 +451,24 @@ export class WorkspaceRegistry extends Service {
+             }
+         }
+     }
++    /** Recover a Session cwd only for the exact registered directory whose native realpath failed. */
++    async readableSessionCwd(path, error) {
++        const cause = error?.cause;
++        if (process.platform !== "win32" || !/^[a-z]:[/\\]/i.test(path) || path.split(/[/\\]/).includes("..")) throw error;
++        if (!["FS_NOT_FOUND", "FS_PERMISSION_DENIED", "FS_IO_ERROR"].includes(error?.code) || cause?.syscall !== "realpath"
++            || !["ENOENT", "EPERM", "EACCES", "UNKNOWN"].includes(cause.code) || typeof cause.path !== "string") throw error;
++        const directory = win32.resolve(path);
++        if (win32.resolve(cause.path) !== directory || !this.list().some(workspace => workspace.path === directory)) throw error;
++        // A readable cwd is Session metadata, never a filesystem target or a trust decision.
++        await access(directory, constants.R_OK | constants.X_OK);
++        const handle = await opendir(directory);
++        try {
++            await handle.read();
++        } finally {
++            await handle.close();
++        }
++        return directory;
++    }
+     /**
+      * Resolve by canonical directory path without creating or mutating a
+      * workspace. A missing path rejects during `realpath`; an existing unowned
 diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js b/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js
 --- a/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js
 +++ b/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js
