@@ -8,7 +8,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'docs/enterprise-workbench-offline-install.md', oid: '6398c7ad1b65465b4817a26985b52da765b2b7ad', reason: 'enterprise workbench install guide' },
   { file: 'packages/dsh-desktop-client-ui/client.js', oid: 'e2ddeb3689f05a49f3869cc2c935468f78c42c45', reason: 'downstream client UI extension points and Office template controls' },
   { file: 'packages/dsh-desktop-workbenches/client.js', oid: 'aef4e08bb855ec12fe0d7eadc75214d039e14ceb', reason: 'downstream workbench UI integration' },
-  { file: 'patches/@deepseek-ai+dsh-agent-instructions+0.2.3-alpha.3.patch', oid: '5bc85290ced1a7e9f104d8435ff4068892d7b666', reason: 'BISHENG Windows mapped-drive Git marker discovery pending upstream support' },
+  { file: 'patches/@deepseek-ai+dsh-agent-instructions+0.2.3-alpha.3.patch', oid: 'eb1aa6d19ca790ca2dadd47b3b6b55150319771a', reason: 'BISHENG Windows mapped-drive project marker discovery pending upstream support' },
   { file: 'patches/@deepseek-ai+dsh-api-session-controller+0.2.3-alpha.3.patch', oid: '022d33caeaf494e252da609b96a176a627d1aa37', reason: 'BISHENG Windows mapped-drive session directory compatibility pending upstream support' },
   { file: 'patches/@deepseek-ai+dsh-working-directory+0.2.3-alpha.3.patch', oid: '2a19d1d31492c7c91366c8af878ea45633b9f201', reason: 'BISHENG Windows mapped-drive session directory compatibility pending upstream support' },
   { file: 'patches/@deepseek-ai+dsh-workspace+0.2.3-alpha.3.patch', oid: 'dc27310a32fcde3c08e663840a09d80c793c984a', reason: 'BISHENG Windows mapped-drive session directory compatibility pending upstream support' },

@@ -7,6 +7,7 @@ test('instruction discovery on a Windows drive can reach the model and save the 
     import assert from 'node:assert/strict'
     import fs from 'node:fs'
     import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises'
+    import { syncBuiltinESMExports } from 'node:module'
     import { tmpdir } from 'node:os'
     import { join } from 'node:path'
     import { Context } from '@deepseek-ai/cordis'
@@ -27,7 +28,9 @@ test('instruction discovery on a Windows drive can reach the model and save the 
     const marker = join(cwd, '.git')
     const ctx = new Context()
     const native = fs.realpath.native
-    let faultPath, faultCode
+    const nativeLstat = fs.promises.lstat
+    let faultPath, faultCode, deniedEntry
+    let faults = 0
     const requests = []
     try {
       process.env.DSH_HOME = join(root, 'profile')
@@ -37,11 +40,17 @@ test('instruction discovery on a Windows drive can reach the model and save the 
       await writeFile(join(root, 'AGENTS.md'), 'parent instruction fixture')
       fs.realpath.native = (path, ...args) => {
         if (path === faultPath) {
+          faults++
           const error = Object.assign(new Error('fixture native realpath'), { path, code: faultCode, syscall: 'realpath' })
           return args.at(-1)(error)
         }
         return native(path, ...args)
       }
+      fs.promises.lstat = async (path, options) => {
+        if (path === deniedEntry) throw Object.assign(new Error('fixture entry denied'), { path, code: 'EACCES', syscall: 'lstat' })
+        return nativeLstat(path, options)
+      }
+      syncBuiltinESMExports()
       const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
       await ctx.plugin(LocalFileSystem, { cwd })
       ctx.provide('workspaceRegistry', {
@@ -51,7 +60,7 @@ test('instruction discovery on a Windows drive can reach the model and save the 
       for (const plugin of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt,
         ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(plugin)
       await ctx.plugin(WorkingDirectoryService, { defaultDirectory: cwd })
-      await ctx.plugin(AgentInstructions, { maxBytes: 8192 })
+      await ctx.plugin(AgentInstructions, { maxBytes: 8192, projectRootMarkers: ['.git', '.project-root'] })
 
       class Model extends LlmAdapter {
         async *stream(request) {
@@ -91,17 +100,20 @@ test('instruction discovery on a Windows drive can reach the model and save the 
 
       await send('normal-turn', root)
       faultPath = marker
-      faultCode = 'EIO'
-      await send('io-error')
       faultCode = 'EPERM'
       if (process.platform === 'win32') {
+        deniedEntry = marker
+        await send('metadata-denied')
+        deniedEntry = undefined
         // The missing marker reports ENOENT first, then native realpath of its parent reports EPERM.
         faultPath = cwd
         await assert.rejects(ctx.fs.resolve(marker), error => error.cause?.path === cwd && error.cause.code === 'EPERM')
         await send('absent-marker', root)
         faultPath = marker
         await writeFile(marker, 'gitdir: ../checkout')
+        const beforeMarker = faults
         await send('git-worktree-file', cwd)
+        assert.equal(faults, beforeMarker, 'a regular marker needs no realpath')
         await rm(marker)
         await mkdir(marker)
         faultCode = 'UNKNOWN'
@@ -109,11 +121,22 @@ test('instruction discovery on a Windows drive can reach the model and save the 
         await rm(marker, { recursive: true })
         await symlink(join(root, '.git'), marker, 'junction')
         await send('unresolved-junction')
+        await rm(marker)
+        const custom = join(cwd, '.project-root')
+        await writeFile(custom, '')
+        faultPath = custom
+        const beforeCustom = faults
+        await send('custom-project-marker', cwd)
+        assert.equal(faults, beforeCustom, 'configured markers use the same metadata probe')
       } else {
         await send('posix-denied')
+        faultCode = 'EIO'
+        await send('posix-io-error')
       }
     } finally {
       fs.realpath.native = native
+      fs.promises.lstat = nativeLstat
+      syncBuiltinESMExports()
       await ctx.fiber.dispose()
       await rm(root, { recursive: true, force: true })
     }
