@@ -1,7 +1,23 @@
 diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js b/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
 --- a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
-@@ -555,6 +555,26 @@
+@@ -47,7 +47,14 @@
+ */
+ async function realpathNormalize(path) {
+ 	if (!fullyQualifiedWorkspacePath(path)) throw new TypeError(`Workspace path is not fully qualified: '${path}'`);
+-	return await realpath(path);
++	try {
++		return await realpath(path);
++	} catch (error) {
++		if (process.platform !== "win32" || error?.code !== "EPERM") throw error;
++		if (!/^[a-z]:[/\\]/i.test(path) || path.split(/[/\\]/).includes("..")) throw error;
++		if (!(await stat(path)).isDirectory()) throw error;
++		return win32.resolve(path);
++	}
+ }
+ //#endregion
+ //#region lib/types/entity.js
+@@ -555,6 +562,26 @@
  			}
  		});
  	}
@@ -75,3 +91,30 @@ diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.js b/node_m
      /**
       * Unarchive one session durably by dropping it from the registry-global
       * archive set; the accounting slot was never touched, so the session
+diff --git a/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js b/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js
+--- a/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js
++++ b/node_modules/@deepseek-ai/dsh-workspace/lib/types/paths.js
+@@ -2,7 +2,7 @@
+  * Path canonicalization for workspace identity.
+  * @module @deepseek-ai/dsh-workspace/src/paths
+  */
+-import { realpath } from 'node:fs/promises';
++import { realpath, stat } from 'node:fs/promises';
+ import { posix, win32 } from 'node:path';
+ /**
+  * Check whether a path names one fixed Host location without process cwd or
+@@ -44,6 +44,13 @@
+     if (!fullyQualifiedWorkspacePath(path)) {
+         throw new TypeError(`Workspace path is not fully qualified: '${path}'`);
+     }
+-    return await realpath(path);
++    try {
++        return await realpath(path);
++    } catch (error) {
++        if (process.platform !== "win32" || error?.code !== "EPERM") throw error;
++        if (!/^[a-z]:[/\\]/i.test(path) || path.split(/[/\\]/).includes("..")) throw error;
++        if (!(await stat(path)).isDirectory()) throw error;
++        return win32.resolve(path);
++    }
+ }
+ //# sourceMappingURL=paths.js.map

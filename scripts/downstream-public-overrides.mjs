@@ -8,6 +8,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'docs/enterprise-workbench-offline-install.md', oid: '6398c7ad1b65465b4817a26985b52da765b2b7ad', reason: 'enterprise workbench install guide' },
   { file: 'packages/dsh-desktop-client-ui/client.js', oid: 'e2ddeb3689f05a49f3869cc2c935468f78c42c45', reason: 'downstream client UI extension points and Office template controls' },
   { file: 'packages/dsh-desktop-workbenches/client.js', oid: 'aef4e08bb855ec12fe0d7eadc75214d039e14ceb', reason: 'downstream workbench UI integration' },
+  { file: 'patches/@deepseek-ai+dsh-workspace+0.2.3-alpha.3.patch', oid: 'b788c67d01a4552eca2acf2bc0a7799e979f207e', reason: 'BISHENG Windows mapped-drive compatibility pending equivalent upstream support' },
   { file: 'src/main/shell/deep-links.ts', oid: '773bac89cc2bb952c2c7098fb2d5ec77eca3d12b', reason: 'enterprise deep-link routing' },
   { file: 'src/main/shell/product-identity.ts', oid: 'cb05239f6d749634d4be2fb74e2a99debdc0cc45', reason: 'upstream candidate: configurable product deep-link protocol scheme' },
   { file: 'test/desktop-client-locales.test.mjs', oid: '5bc5e52caab6b0451105b42d7818a35ab6b1ed5a', reason: 'downstream client UI regression coverage' },
