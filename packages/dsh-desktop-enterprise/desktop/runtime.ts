@@ -236,11 +236,19 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   const closeWindow = (): void => {
     stopLayoutProbe()
     cancelPendingCloudOpen()
-    mainWindow?.webContents.removeListener('did-start-navigation', onCloudNavigation)
+    // `closed` runs after Electron has destroyed the native window.
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.removeListener('did-start-navigation', onCloudNavigation)
     cloudView.close()
     enterpriseChat?.dispose()
     enterpriseChat = undefined
     mainWindow = undefined
+  }
+  const releaseMainWindow = (window: BrowserWindow | undefined): void => {
+    if (!window) return
+    window.removeListener('closed', closeWindow)
+    if (window.isDestroyed()) return
+    window.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
+    window.webContents.removeListener('did-start-navigation', onCloudNavigation)
   }
   try {
     registerEnterpriseChatHandlers()
@@ -278,9 +286,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       if (mainWindow === window) return
       if (mainWindow) {
         stopLayoutProbe()
-        mainWindow.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
-        mainWindow.removeListener('closed', closeWindow)
-        mainWindow.webContents.removeListener('did-start-navigation', onCloudNavigation)
+        releaseMainWindow(mainWindow)
         cancelPendingCloudOpen()
         cloudView.close()
         enterpriseChat?.dispose()
@@ -305,8 +311,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       disposed = true
       loginListeners.delete(onLogin)
       for (const channel of channels) ipcMain.removeHandler(channel)
-      mainWindow?.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
-      mainWindow?.removeListener('closed', closeWindow)
+      releaseMainWindow(mainWindow)
       closeWindow()
       unsubscribeCloud()
       await enterpriseDesktop.stop()
