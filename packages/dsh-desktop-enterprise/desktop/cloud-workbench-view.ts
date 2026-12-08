@@ -1,4 +1,4 @@
-import { WebContentsView, session, shell, type BrowserWindow } from 'electron'
+import { WebContentsView, session, shell, type BrowserWindow, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { CloudLaunch } from './cloud-workbench'
 
@@ -14,6 +14,17 @@ export function cloudBounds(input: unknown, width: number, height: number): Clou
     height: Math.max(0, Math.min(height - y, Math.floor(value.height as number))) }
 }
 interface RetainedView { view: WebContentsView; partition: Electron.Session; connectionKey: string; appId: string; renewedAt: number; renewing?: boolean }
+
+/** The host window destroys child views before `closed`. The webContents getter then throws. */
+function liveWebContents(view: WebContentsView): WebContents | undefined {
+  try {
+    const contents = view.webContents
+    return contents.isDestroyed() ? undefined : contents
+  } catch (error) {
+    if (error instanceof TypeError && error.message === 'Object has been destroyed') return undefined
+    throw error
+  }
+}
 
 /** Application pages run in distinct, nonpersistent, unprivileged sessions. */
 export class CloudWorkbenchView {
@@ -114,7 +125,7 @@ export class CloudWorkbenchView {
       // Superseded opens may share a retained page with the newer open.
       if (!superseded && created && item && this.retained.get(cacheKey) === item) {
         this.retained.delete(cacheKey)
-        if (!item.view.webContents.isDestroyed()) item.view.webContents.close()
+        liveWebContents(item.view)?.close()
         void item.partition.clearStorageData()
       }
       if (generation === this.generation) this.hide()
@@ -148,7 +159,7 @@ export class CloudWorkbenchView {
     if (!item) return
     this.retained.delete(key)
     if (this.active === item) this.hide()
-    if (!item.view.webContents.isDestroyed()) item.view.webContents.close()
+    liveWebContents(item.view)?.close()
     await item.partition.clearStorageData()
   }
 
@@ -209,7 +220,7 @@ export class CloudWorkbenchView {
     if (this.timer) clearInterval(this.timer)
     this.timer = undefined
     for (const item of this.retained.values()) {
-      if (!item.view.webContents.isDestroyed()) item.view.webContents.close()
+      liveWebContents(item.view)?.close()
       void item.partition.clearStorageData()
     }
     this.retained.clear()
