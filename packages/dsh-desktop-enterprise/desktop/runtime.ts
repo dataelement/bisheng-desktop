@@ -229,7 +229,19 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
 
 
   const stopLayoutProbe = (): void => { layoutProbe?.stop(); layoutProbe = undefined }
-  const closeWindow = (): void => { stopLayoutProbe(); enterpriseChat?.dispose(); enterpriseChat = undefined; mainWindow = undefined }
+  const closeWindow = (): void => {
+    stopLayoutProbe()
+    enterpriseChat?.dispose()
+    enterpriseChat = undefined
+    mainWindow = undefined
+  }
+  // `closed` and updater restart can run after Electron has destroyed the native window.
+  const releaseMainWindow = (window: BrowserWindow | undefined): void => {
+    if (!window) return
+    window.removeListener('closed', closeWindow)
+    if (window.isDestroyed()) return
+    window.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
+  }
   try {
     registerEnterpriseChatHandlers()
     for (const channel of ['enterprise:settings-info', 'enterprise:settings-action']) channels.add(channel)
@@ -268,8 +280,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       if (mainWindow === window) return
       if (mainWindow) {
         stopLayoutProbe()
-        mainWindow.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
-        mainWindow.removeListener('closed', closeWindow)
+        releaseMainWindow(mainWindow)
         enterpriseChat?.dispose()
       }
       mainWindow = window
@@ -289,8 +300,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       disposed = true
       loginListeners.delete(onLogin)
       for (const channel of channels) ipcMain.removeHandler(channel)
-      mainWindow?.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
-      mainWindow?.removeListener('closed', closeWindow)
+      releaseMainWindow(mainWindow)
       closeWindow()
       unsubscribePublish(); tracker.stop()
       await enterpriseDesktop.stop()

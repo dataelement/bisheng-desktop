@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { app, session, shell, WebContentsView, type BrowserWindow, type Session } from 'electron'
+import { app, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
@@ -59,6 +59,20 @@ function isRetryableChatExchangeError(error: unknown): boolean {
   if (isEnterprisePlatformError(error) && (error.code === 'network_error' || error.uncertain)) return true
   const code = (error as { code?: unknown }).code
   return typeof code === 'string' && RETRYABLE_NETWORK_CODES.has(code)
+}
+
+/**
+ * macOS quitAndInstall destroys the host window and its child views, then emits `closed`.
+ * The webContents getter throws once that native object is gone.
+ */
+function liveWebContents(view: WebContentsView): WebContents | undefined {
+  try {
+    const contents = view.webContents
+    return contents.isDestroyed() ? undefined : contents
+  } catch (error) {
+    if (error instanceof TypeError && error.message === 'Object has been destroyed') return undefined
+    throw error
+  }
 }
 
 function exchangeErrorLabel(error: unknown): string {
@@ -1260,7 +1274,7 @@ export class EnterpriseChatView {
     this.isolated = undefined
     if (view) {
       if (this.owner && !this.owner.isDestroyed()) this.owner.contentView.removeChildView(view)
-      if (!view.webContents.isDestroyed()) view.webContents.close()
+      liveWebContents(view)?.close()
     }
     if (isolated) {
       isolated.webRequest.onCompleted(null)
