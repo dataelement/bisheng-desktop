@@ -19,26 +19,39 @@ async function mount(assignments, list) {
   const projectState = { epoch: 1, phase: 'ready', connection: 'live', revision: '1', projects: [project], assignments }
   let chatListener, projectListener, collection
   const history = vi.fn(async () => ({ epoch: 1, items: [], hasMore: false }))
+  const projectAction = vi.fn(async () => ({}))
   window.dshEnterpriseChat = {
     state: async () => snapshot,
     subscribe: listener => { chatListener = listener; return () => { chatListener = undefined } },
     onProjectsChanged: listener => { projectListener = listener; return () => { projectListener = undefined } },
     history,
+    projectAction,
     projectsState: async () => ({ ...projectState }),
     projectConversations: async () => ({ epoch: 1, revision: projectState.revision, items: await list(), nextCursor: null })
   }
 
   const icon = () => null
   createWorkUi(React, {
-    Menu: ({ anchor }) => anchor,
+    Menu: function TestMenu({ anchor, open, items, onSelect }) {
+      const [active, setActive] = React.useState(null)
+      return React.createElement(React.Fragment, null, anchor, open && items.map(item =>
+        React.createElement(React.Fragment, { key: item.id },
+          React.createElement('button', { onClick: () => item.submenu ? setActive(item.id) : onSelect(item.id) }, item.icon, item.label),
+          active === item.id && item.submenu.map(child => React.createElement('button', {
+            key: child.id, onClick: () => { setActive(null); onSelect(child.id) }
+          }, child.icon, child.label)))))
+    },
     HoverCard: ({ anchor }) => anchor,
     StateDot: ({ state }) => React.createElement('svg', { 'data-state': state }),
+    MenuItemButton: ({ children }) => React.createElement('button', null, children),
     IconChevronRightOutlineRegular: icon,
+    IconEditOutlineRegular: icon,
     IconEllipsisOutlineRegular: icon,
     IconFolderCloseRegular: icon,
     IconFolderOpenRegular: icon,
     IconNewChatOutlineRegular: icon,
     IconPlusOutlineRegular: icon,
+    IconTrashOutlineRegular: icon,
     IconTriangleRightFillRegular: icon
   }).apply({
     uiWorkspace: { registerNavigationHandler: () => () => {} },
@@ -71,7 +84,7 @@ async function mount(assignments, list) {
     }))
   })
   return {
-    container, history,
+    container, history, projectAction,
     projectRow: () => container.querySelector('[data-chat-project="project-a"]'),
     async publishMembership(id) {
       projectState.revision = '2'
@@ -116,4 +129,18 @@ it.each([
   await act(async () => refresh.resolve([created, ...initialItems]))
   expect(projectRow().querySelector(createdRow)).not.toBeNull()
   expect(container.querySelectorAll(createdRow)).toHaveLength(1)
+})
+
+it('shows a decorative return icon for the move-out action and clears the project assignment when selected', async () => {
+  const chat = { id: 'project-chat', title: 'Project conversation', updatedAt: '' }
+  const { container, projectRow, projectAction } = await mount({ [chat.id]: project.id }, async () => [chat])
+  await act(async () => projectRow().querySelector('.dshChatProjectToggle').click())
+  await act(async () => projectRow().querySelector('.dshCloudHistoryActions').click())
+  const button = label => [...container.querySelectorAll('button')].find(node => node.textContent === label)
+  await act(async () => button('Move to project').click())
+  const moveOut = button('Move out of project')
+  expect(moveOut?.firstElementChild?.matches('svg[aria-hidden="true"]')).toBe(true)
+  await act(async () => moveOut.click())
+  expect(projectAction).toHaveBeenCalledExactlyOnceWith({ operation: 'assign', chat_id: chat.id, project_id: null }, 1)
+  expect(button('Move out of project')).toBeUndefined()
 })

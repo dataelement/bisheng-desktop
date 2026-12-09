@@ -960,7 +960,14 @@ function CloudHistoryRow({ item, selected, navigation, t, projectText, deleteTex
               ...projects.projects.filter(project => project.id !== currentProject).map(project => ({
                 id: `project:${project.id}`, label: project.name, icon: React.createElement(IconFolderCloseRegular)
               })),
-              ...(currentProject ? [{ id: 'move-out', label: React.createElement('span', { className: 'dshChatProjectMenuRemove' }, projectText('moveOut')) }] : [])
+              ...(currentProject ? [{
+                id: 'move-out',
+                label: React.createElement('span', { className: 'dshChatProjectMenuRemove' }, projectText('moveOut')),
+                icon: React.createElement('svg', {
+                  'aria-hidden': true, width: '1em', height: '1em', viewBox: '0 0 16 16',
+                  fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round'
+                }, React.createElement('path', { d: 'M5 2.5 2 5.5l3 3m-3-3h7.5a4.5 4.5 0 0 1 0 9H4' }))
+              }] : [])
             ] : undefined
           })
         }
