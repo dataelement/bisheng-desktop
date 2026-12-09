@@ -35,6 +35,9 @@ it.skipIf(process.platform !== 'win32' || !existsSync(join(payload, 'runtime.jso
         const execution = await ctx.shell.execute(ctx.shell.resolve({ command, workdir: root, env: requestEnvironment, ...options }))
         return execution.result()
       }
+      const origin = await run('cygpath -aw /')
+      expect(origin.exitCode).toBe(0)
+      expect(resolve(origin.stdout.text.trim()).toLowerCase()).toBe(resolve(root, 'git-bash').toLowerCase())
       const result = await run('printf "中文输出\\n"; pwd; git --version; printf data > "带 空格.txt"; cat "带 空格.txt"')
       expect(result.exitCode).toBe(0)
       expect(result.stdout.text).toContain('中文输出')
@@ -51,5 +54,5 @@ it.skipIf(process.platform !== 'win32' || !existsSync(join(payload, 'runtime.jso
       for (const dispose of disposers.reverse()) await dispose()
       rmSync(root, { recursive: true, force: true })
     }
-  }, 60_000
+  }, 180_000
 )

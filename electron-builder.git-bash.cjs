@@ -23,7 +23,17 @@ module.exports = {
     await require('./scripts/release/prepare-dmg-background.cjs')(context)
   },
   afterPack: async context => {
-    verifyPayload(path.join(context.appOutDir, 'resources/git-bash'), lock)
+    const resources = path.join(context.appOutDir, 'resources')
+    verifyPayload(path.join(resources, 'git-bash'), lock)
+    const manifest = JSON.parse(require('@electron/asar').extractFile(path.join(resources, 'app.asar'), 'package.json').toString('utf8'))
+    if (manifest.name !== 'bisheng-dev' || manifest.dshDesktopGitBash?.mode !== 'fallback' || manifest.dshDesktopGitBash.version !== lock.version) {
+      throw new Error('Packaged development application is missing its Git Bash fallback metadata')
+    }
+    const fs = require('node:fs')
+    const overlay = 'dsh-desktop-git-bash.patch.yml'
+    if (!fs.readFileSync(path.join(resources, overlay)).equals(fs.readFileSync(path.join(context.packager.projectDir, 'build', overlay)))) {
+      throw new Error('Packaged Git Bash overlay differs from its build input')
+    }
     await require('./scripts/release/after-pack.cjs')(context)
   }
 }
