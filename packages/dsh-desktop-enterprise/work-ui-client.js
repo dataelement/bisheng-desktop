@@ -954,8 +954,7 @@ function CloudHistoryRow({ item, selected, navigation, t, projectText, deleteTex
         if (projectText) {
           actions.push({
             id: 'move', disabled: !canMove,
-            label: React.createElement('span', { className: 'dshChatProjectMenuLabel' }, projectText('move'),
-              React.createElement(IconChevronRightOutlineRegular, { 'aria-hidden': true })),
+            label: projectText('move'),
             icon: React.createElement(IconFolderOpenRegular),
             submenu: canMove ? [
               { id: 'new-project', label: React.createElement('span', { className: 'dshChatProjectMenuCreate' }, projectText('create')), icon: React.createElement(IconPlusOutlineRegular) },
@@ -2377,8 +2376,6 @@ function installDesktopModes(ctx) {
           .dshChatProjectForm input{box-sizing:border-box;min-width:0;width:100%;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit}
           .dshChatProjectForm input:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
           .dshCloudHistoryMenu{anchor-scope:--dsh-chat-project-menu-row}
-          .dshChatProjectMenuLabel{display:flex;align-items:center;justify-content:space-between;gap:8px}
-          .dshChatProjectMenuLabel svg{flex:none;color:var(--dsw-alias-label-tertiary)}
           .dshCloudHistoryMenu button[aria-haspopup=menu]{anchor-name:--dsh-chat-project-menu-row}
           .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}
           /* Native submenus are meant for short lists. Fit project lists on screen and

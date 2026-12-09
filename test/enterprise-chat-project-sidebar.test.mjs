@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -11,17 +13,33 @@ let cleanup
 afterEach(async () => {
   await cleanup?.()
   cleanup = undefined
-  window.localStorage.clear()
+  try { window.localStorage?.clear() }
+  catch { /* Node leaves page storage disabled unless a storage file is configured. Each mount keeps its own section state. */ }
+  vi.unstubAllGlobals()
 })
 
-async function mount(assignments, list, { cloudItems = [] } = {}) {
+function loadMenuPrimitives() {
+  const require = createRequire(import.meta.url)
+  const chunks = new Map()
+  let primitives
+  const loader = { load({ chunk, factory }) {
+    const exports = factory(name => chunks.get(name) ?? (name === '@deepseek-ai/dsh-client-store' ? {} : require(name)))
+    if (chunk) chunks.set(`./${chunk}`, exports)
+    else primitives = exports
+  } }
+  const bundle = require.resolve('@deepseek-ai/dsh-client-ui-primitives/client')
+  new Function('__ModuleLoader__', readFileSync(bundle, 'utf8').replaceAll('window.__ModuleLoader__.load(', '__ModuleLoader__.load('))(loader)
+  return primitives
+}
+
+async function mount(assignments, list, { cloudItems = [], primitives = {} } = {}) {
   const disposers = [], dictionaries = new Map()
   const snapshot = { connected: true, phase: 'ready', epoch: 1, conversationId: 'new', projectScope: 'account', navigation: { entries: [] } }
   const projectState = { epoch: 1, phase: 'ready', connection: 'live', revision: '1', projects: [project], assignments }
-let chatListener, projectListener
-const slots = new Map()
-const history = vi.fn(async () => ({ epoch: 1, items: cloudItems, hasMore: false }))
-const projectAction = vi.fn(async () => ({}))
+  let chatListener, projectListener
+  const slots = new Map()
+  const history = vi.fn(async () => ({ epoch: 1, items: cloudItems, hasMore: false }))
+  const projectAction = vi.fn(async () => ({}))
   window.dshEnterpriseChat = {
     state: async () => snapshot,
     subscribe: listener => { chatListener = listener; return () => { chatListener = undefined } },
@@ -34,6 +52,7 @@ const projectAction = vi.fn(async () => ({}))
 
   const icon = () => null
   createWorkUi(React, {
+
     Menu: function TestMenu({ anchor, open, items, onSelect }) {
       const [active, setActive] = React.useState(null)
       return React.createElement(React.Fragment, null, anchor, open && items.map(item =>
@@ -43,7 +62,7 @@ const projectAction = vi.fn(async () => ({}))
             key: child.id, onClick: () => { setActive(null); onSelect(child.id) }
           }, child.icon, child.label)))))
     },
-    HoverCard: ({ anchor }) => anchor,
+
     StateDot: ({ state }) => React.createElement('svg', { 'data-state': state }),
     MenuItemButton: ({ children }) => React.createElement('button', null, children),
     IconChevronRightOutlineRegular: icon,
@@ -54,7 +73,10 @@ const projectAction = vi.fn(async () => ({}))
     IconNewChatOutlineRegular: icon,
     IconPlusOutlineRegular: icon,
     IconTrashOutlineRegular: icon,
-    IconTriangleRightFillRegular: icon
+    IconTriangleRightFillRegular: icon,
+    ...primitives,
+    HoverCard: ({ anchor }) => anchor
+
   }).apply({
     uiWorkspace: { registerNavigationHandler: () => () => {} },
     sessions: { list: { getSnapshot: () => ({ phase: 'ready', byId: {} }), subscribe: () => () => {} } },
@@ -89,7 +111,7 @@ const projectAction = vi.fn(async () => ({}))
   await act(async () => { disposers.push(collection.props.navigation.start()) })
   await render()
   return {
-container, history, projectAction, render,
+    container, history, projectAction, render,
     projectRow: () => container.querySelector('[data-chat-project="project-a"]'),
     async publishMembership(id) {
       projectState.revision = '2'
@@ -101,6 +123,25 @@ container, history, projectAction, render,
     }
   }
 }
+
+it('renders one submenu chevron and opens the project actions from a sidebar conversation', async () => {
+  // jsdom has no layout observer for the real submenu.
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const chat = { id: 'project-chat', title: 'Project conversation', updatedAt: '' }
+  const { projectRow } = await mount({ [chat.id]: project.id }, async () => [chat], { primitives: loadMenuPrimitives() })
+  await act(async () => projectRow().querySelector('.dshChatProjectToggle').click())
+  await act(async () => projectRow().querySelector('.dshCloudHistoryActions').click())
+
+  const move = document.querySelector('.dshCloudHistoryMenu [role=menuitem][aria-haspopup=menu]')
+  expect(move?.textContent).toBe('Move to project')
+  // The folder is in the leading icon slot. The only top-level SVG is the menu's chevron.
+  expect(move.querySelectorAll('svg')).toHaveLength(2)
+  expect(move.querySelectorAll(':scope > svg[aria-hidden=true]')).toHaveLength(1)
+  await act(async () => move.click())
+  expect(move.getAttribute('aria-expanded')).toBe('true')
+  expect([...document.querySelectorAll('[role=menu] [role=menuitem]')].map(item => item.textContent))
+    .toEqual(expect.arrayContaining(['New project', 'Move out of project']))
+})
 
 it.each([
   ['empty', []],
