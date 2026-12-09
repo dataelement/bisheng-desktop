@@ -1032,8 +1032,8 @@ function createSidebarSections() {
       }
     }
 
-function SidebarSectionToggle({ collapsed, onClick, controls, children }) {
-      return React.createElement('button', { type: 'button', className: 'dshEnterpriseSectionToggle', 'aria-expanded': !collapsed, 'aria-controls': controls, onClick }, children,
+function SidebarSectionToggle({ collapsed, onClick, children }) {
+      return React.createElement('button', { type: 'button', className: 'dshEnterpriseSectionToggle', 'aria-expanded': !collapsed, onClick }, children,
         React.createElement('span', { className: 'dshEnterpriseSectionChevron', 'aria-hidden': true, style: { transform: collapsed ? 'rotate(0deg)' : 'rotate(90deg)' } },
           React.createElement(IconChevronRightOutlineRegular)))
     }
@@ -1049,13 +1049,16 @@ function renderWorkRow(item, active) {
     }
 
 function UngroupedWorkSessions({ items, active, label }) {
-      const [collapsed, setCollapsed] = React.useState(false)
+      const [open, setOpen] = React.useState(false)
       const rowsId = React.useId()
       if (items.length === 0) return null
       return React.createElement('section', { className: 'dshUngroupedWorkSessions', 'aria-label': label },
-        React.createElement('div', { className: 'dshHistoryHeading' },
-          React.createElement(SidebarSectionToggle, { collapsed, onClick: () => setCollapsed(value => !value), controls: rowsId }, label)),
-        React.createElement('div', { id: rowsId, hidden: collapsed },
+        React.createElement('div', { className: 'dshSidebarItem dshChatProjectHeading' },
+          React.createElement('button', { type: 'button', className: 'dshChatProjectToggle', 'aria-expanded': open, 'aria-controls': rowsId, onClick: () => setOpen(value => !value) },
+            React.createElement('span', { className: 'dshChatProjectFolder', 'aria-hidden': true }, React.createElement(open ? IconFolderOpenRegular : IconFolderCloseRegular)),
+            React.createElement('span', { className: 'dshChatProjectChevron', 'aria-hidden': true }, React.createElement(IconTriangleRightFillRegular)),
+            React.createElement('span', { className: 'dshChatProjectName' }, label))),
+        React.createElement('div', { id: rowsId, hidden: !open },
           React.createElement('div', { className: 'dshRecentHistoryRows' }, items.map(item => renderWorkRow(item, active)))))
     }
 
@@ -2320,7 +2323,8 @@ function installDesktopModes(ctx) {
           }
           .dshRecentHistory{margin-top:12px;min-width:0}
           .dshRecentHistoryRows{display:flex;flex-direction:column;gap:2px}
-          .dshUngroupedWorkSessions>.dshHistoryHeading{padding-inline-start:var(--dsh-sidebar-row-padding,12px)}
+          .dshUngroupedWorkSessions .dshRecentHistoryRows{padding-inline-start:calc(16px + var(--dsh-sidebar-label-gap,6px))}
+          .dshUngroupedWorkSessions .dshChatProjectHeading{--bsw-chat-project-title-clearance:8px}
           /* Match the native workspace section's title inset, line height and spacing. */
           .dshHistoryHeading{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;height:36px;margin-block-end:4px;padding-inline-start:4px;color:var(--dsw-alias-label-tertiary);line-height:20px}
           /* The workspace label sits 1px before its row padding; align only the conversation heading. */

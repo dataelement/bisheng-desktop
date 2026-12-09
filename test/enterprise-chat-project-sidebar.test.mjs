@@ -38,8 +38,8 @@ async function mount(assignments, list, { cloudItems = [] } = {}) {
     IconChevronRightOutlineRegular: icon,
     IconEditOutlineRegular: icon,
     IconEllipsisOutlineRegular: icon,
-    IconFolderCloseRegular: icon,
-    IconFolderOpenRegular: icon,
+    IconFolderCloseRegular: () => React.createElement('svg', { 'data-icon': 'folder-closed' }),
+    IconFolderOpenRegular: () => React.createElement('svg', { 'data-icon': 'folder-open' }),
     IconNewChatOutlineRegular: icon,
     IconPlusOutlineRegular: icon,
     IconTrashOutlineRegular: icon,
@@ -139,21 +139,27 @@ it('keeps local sessions in Workspaces / Ungrouped when the host removes their p
   expect(bucket()).toBeNull()
 
   // The grouped host slot now supplies the same session via its ungrouped items.
-  await render({ items: [session] })
-  expect(container.querySelector('[data-test-workspace]')).toBeNull()
+  await render({ items: [session], projects: () => React.createElement('div', { 'data-test-workspace': '' }, 'Other workspace') })
+  expect(container.querySelectorAll('[data-test-workspace]')).toHaveLength(1)
+  expect(bucket().previousElementSibling.textContent).toBe('Other workspace')
   expect(bucket().querySelector(localRow).textContent).toBe('Local session')
   expect(conversations().querySelector(localRow)).toBeNull()
   expect(conversations().querySelector('[aria-label="Ordinary cloud chat"]')).not.toBeNull()
-  await act(async () => bucket().querySelector(`${localRow} button`).click())
-  expect(open).toHaveBeenCalledOnce()
-
   const toggle = bucket().querySelector('button[aria-controls]')
   const rows = document.getElementById(toggle.getAttribute('aria-controls'))
-  await act(async () => toggle.click())
+  expect(toggle.textContent).toBe('Ungrouped')
+  expect(bucket().querySelector('[aria-haspopup=menu]')).toBeNull()
+  expect(toggle.querySelector('[data-icon=folder-closed]')).not.toBeNull()
   expect(toggle.getAttribute('aria-expanded')).toBe('false')
   expect(rows.hidden).toBe(true)
   await act(async () => toggle.click())
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(toggle.querySelector('[data-icon=folder-open]')).not.toBeNull()
   expect(rows.hidden).toBe(false)
+  await act(async () => bucket().querySelector(`${localRow} button`).click())
+  expect(open).toHaveBeenCalledOnce()
+  await act(async () => toggle.click())
+  expect(rows.hidden).toBe(true)
 
   const workspaceToggle = [...container.querySelectorAll('button')].find(button => button.textContent === 'Workspaces')
   await act(async () => workspaceToggle.click())
