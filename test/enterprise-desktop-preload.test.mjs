@@ -76,6 +76,25 @@ describe('enterprise desktop preload bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('enterprise:settings-info')
   })
 
+  it('delivers the empty project snapshot when loading completes and releases the listener', async () => {
+    const { chat } = await loadPreload()
+    const loading = { epoch: 1, phase: 'loading', connection: 'live', revision: '0', projects: [], assignments: {} }
+    const ready = { ...loading, phase: 'ready', revision: '1' }
+    invoke.mockResolvedValueOnce(loading)
+    await expect(chat.projectsState()).resolves.toEqual(loading)
+
+    const listener = vi.fn()
+    const dispose = chat.onProjectsChanged(listener)
+    ipc.emit('enterprise-chat:projects-changed', { sender: 'private-event' }, ready)
+    expect(listener).toHaveBeenCalledExactlyOnceWith(ready)
+
+    dispose()
+    expect(ipc.listenerCount('enterprise-chat:projects-changed')).toBe(0)
+    ipc.emit('enterprise-chat:projects-changed', {}, loading)
+    expect(listener).toHaveBeenCalledOnce()
+    expect(() => chat.onProjectsChanged(null)).toThrow('listener must be a function')
+  })
+
   it('validates the three settings actions before invoking IPC and propagates rejected calls', async () => {
     const { enterprise } = await loadPreload()
     for (const value of ['install', '', null, {}, 42]) expect(() => enterprise.settingsAction(value)).toThrow('Invalid Desktop settings action')
