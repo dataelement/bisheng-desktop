@@ -1,7 +1,10 @@
 diff --git a/node_modules/@deepseek-ai/dsh-agent-preset-registry/lib/index.js b/node_modules/@deepseek-ai/dsh-agent-preset-registry/lib/index.js
 --- a/node_modules/@deepseek-ai/dsh-agent-preset-registry/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-agent-preset-registry/lib/index.js
-@@ -8,0 +9,22 @@
+@@ -6,6 +6,28 @@
+ import { z as z$1 } from "zod";
+ import { EntryTree, isJsExpr } from "@deepseek-ai/cordis-plugin-loader";
+ import { prepareProfileEntries } from "@deepseek-ai/dsh-app-boot";
 +// Apply package shell policy to the effective preset, including user-saved compositions.
 +// Keep the Windows row's activation condition and scope. Nested groups own their PTYs.
 +export function gitBashPresetRows(rows, executable) {
@@ -24,8 +27,17 @@ diff --git a/node_modules/@deepseek-ai/dsh-agent-preset-registry/lib/index.js b/
 +    }
 +  });
 +}
-@@ -225 +247,3 @@
+ //#region lib/types/definition.js
+ /** Validate a parsed Cordis entry list, including nested groups.
+ * @param rows Parsed YAML value.
+@@ -222,7 +244,9 @@
+ 	ctx.effect(() => () => {
+ 		tree.root.stop();
+ 	}, "agent-preset.tree");
 -	await tree.root.update(prepareProfileEntries(ctx, plugins, ctx.baseUrl));
 +	const executable = process.platform === "win32" && process.env.DSH_DESKTOP_GIT_BASH_ACTIVE === "1" && process.env.DSH_DESKTOP_GIT_BASH_EXE;
 +	const effective = executable ? gitBashPresetRows(plugins, executable) : plugins;
 +	await tree.root.update(prepareProfileEntries(ctx, effective, ctx.baseUrl));
+ 	const audit = await auditRows(tree);
+ 	const leaked = leakedServices(ctx, ctx.fiber);
+ 	if (audit.failed.length > 0) throw new Error(audit.failed.join("\n"));

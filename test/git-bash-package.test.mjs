@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { payloadFiles, verifyPayload, REQUIRED_FILES } from '../scripts/git-bash/payload.cjs'
 import { loadOverlayPatches, composeEntries } from '@deepseek-ai/dsh-app-boot'
 
@@ -61,7 +61,7 @@ it('rejects missing files, links and mismatched release identities', () => {
   expect(() => verifyPayload(third, lock)).toThrow('lock')
 })
 
-it('switches both executor and model-facing tool while retaining the sandbox provider', () => {
+it('selects the Bash executor and leaves model tools scoped to session presets', () => {
   const patches = loadOverlayPatches('fixture', fileURLToPath(new URL('../build/dsh-desktop-git-bash.patch.yml', import.meta.url)))
   const entries = composeEntries([[{ insert: [
     { id: 'bash-sandbox', name: '@deepseek-ai/dsh-bash-sandbox', disabled: true },
@@ -71,7 +71,7 @@ it('switches both executor and model-facing tool while retaining the sandbox pro
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local' },
     { id: 'terminal-controller', name: '@deepseek-ai/dsh-api-terminal-controller' }
   ] }], patches])
-  expect(entries.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['bash-sandbox', 'tool-bash', 'sandbox', 'terminal-controller'])
+  expect(entries.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['bash-sandbox', 'sandbox', 'terminal-controller'])
   expect(entries.find(row => row.id === 'terminal-controller').config.shell.name).toBe('Git Bash')
   expect(readFileSync(new URL('../build/dsh-desktop-git-bash.patch.yml', import.meta.url), 'utf8')).not.toContain('danger-full-access')
 })
@@ -94,5 +94,44 @@ it.each(['standard', 'ptc', 'cordis', 'minimal'])('adapts the installed %s prese
   if (preset === 'minimal') {
     expect(windowsShell.config.description).toBeUndefined()
     expect(flat.find(row => row.id === 'terminal-pwsh').config).toMatchObject({ shellPath: exe, shellDialect: 'bash' })
+  }
+})
+
+it('mounts a standard session with a Bash-only model tool catalog', async () => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { Loader } = await import('@deepseek-ai/cordis-plugin-loader')
+  const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
+  const { ToolRuntime } = await import('@deepseek-ai/dsh-tools')
+  const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
+  const { default: AgentPresetRegistry } = await import('@deepseek-ai/dsh-agent-preset-registry')
+  const ctx = new Context()
+  vi.stubEnv('DSH_DESKTOP_GIT_BASH_ACTIVE', '1')
+  vi.stubEnv('DSH_DESKTOP_GIT_BASH_EXE', 'C:/BISHENG Dev/resources/git-bash/usr/bin/bash.exe')
+  try {
+    ctx.provide('shell', {})
+    ctx.provide('shellEnv', {})
+    ctx.provide('workingDirectory', {})
+    ctx.provide('agents', { list: () => [], get: () => undefined })
+    for (const plugin of [SessionProjectionRegistry, Loader, SystemPrompt, ToolRuntime]) await ctx.plugin(plugin)
+    await ctx.plugin(AgentPresetRegistry, { default: 'standard' })
+    const file = join(require.resolve('@deepseek-ai/dsh-web-app/package.json'), '..', 'presets/standard.patch.yml')
+    const [entry] = composeEntries([loadOverlayPatches('fixture', file)])
+    const plugins = entry.config.plugins.filter(row => ['tool-bash', 'tool-pwsh', 'persona'].includes(row.id))
+    await ctx.loader.create({ name: entry.name, config: { id: 'standard', plugins } })
+    await ctx.loader.await()
+    const lease = await ctx.agentPresets.acquireScope('standard')
+    try {
+      const { tree } = ctx.agentPresets.definitions.get('standard').generation.mount
+      const tool = [...tree.entries()].find(row => !row.disabled && row.options.name === '@deepseek-ai/dsh-tool-bash')
+      const catalog = tool.fiber.context.tools.names(lease.key).known
+      expect(catalog.has('bash')).toBe(true)
+      expect(catalog.has('pwsh')).toBe(false)
+      if (process.platform === 'win32') {
+        expect([...tree.entries()].find(row => row.options.id === 'persona').options.config.suffix).toContain('Git Bash')
+      }
+    } finally { await lease[Symbol.asyncDispose]() }
+  } finally {
+    await ctx.fiber.dispose()
+    vi.unstubAllEnvs()
   }
 })

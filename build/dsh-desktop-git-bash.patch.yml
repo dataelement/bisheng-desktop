@@ -4,8 +4,9 @@
   disabled: false
 - id: pwsh-sandbox
   disabled: true
+# Model tools belong to the session preset. A host-level tool would leak into other presets.
 - id: tool-bash
-  disabled: false
+  disabled: true
 - id: tool-pwsh
   disabled: true
 - id: terminal-controller

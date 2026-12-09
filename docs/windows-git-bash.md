@@ -38,7 +38,7 @@ Host 检查本安装的 Git Bash 载荷并执行有时限的无业务副作用�
 继续保留真实的 Windows 平台、工作目录、用户 HOME、凭据与原有进程/权限管理。
 不运行用户 Bash profile，不翻译 PowerShell 命令，不把已有 .ps1 当作 Bash 脚本执行。
 
-运行时覆盖层同步启用现有 bash-sandbox/tool-bash，停用 pwsh-sandbox/tool-pwsh，并将终端默认 shell 设为 Git Bash。
+Host 启用 bash-sandbox，并将终端默认 shell 设为 Git Bash。会话预设负责注册模型能调用的 Bash 工具和命令说明。
 执行器、后台任务、超时、取消及 Windows sandbox provider 都沿用 Harness；不会退回无沙箱执行。
 维修模式也读取 Host 的选择。普通 Profile 与 Safe Mode 使用同一规则，用户 manifest/patch 文件不改写。
 该覆盖层作为安装包拥有的运行时 overlay，每次配置重组继续生效。
