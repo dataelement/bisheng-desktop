@@ -510,6 +510,8 @@ function ChatProjects({ navigation, t, projectText, deleteText, now }) {
 
 const MODES_NS = 'desktop.chatWork';
 
+const UNGROUPED_COPY = { zh: { ungrouped: '未分组' }, en: { ungrouped: 'Ungrouped' } }
+
 const MODES_COPY = {
       zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
       en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
@@ -1030,8 +1032,8 @@ function createSidebarSections() {
       }
     }
 
-function SidebarSectionToggle({ collapsed, onClick, children }) {
-      return React.createElement('button', { type: 'button', className: 'dshEnterpriseSectionToggle', 'aria-expanded': !collapsed, onClick }, children,
+function SidebarSectionToggle({ collapsed, onClick, controls, children }) {
+      return React.createElement('button', { type: 'button', className: 'dshEnterpriseSectionToggle', 'aria-expanded': !collapsed, 'aria-controls': controls, onClick }, children,
         React.createElement('span', { className: 'dshEnterpriseSectionChevron', 'aria-hidden': true, style: { transform: collapsed ? 'rotate(0deg)' : 'rotate(90deg)' } },
           React.createElement(IconChevronRightOutlineRegular)))
     }
@@ -1040,6 +1042,21 @@ function WorkspaceSectionTitle({ flat, navigation, t }) {
       const sections = React.useSyncExternalStore(navigation.sections.subscribe, navigation.sections.snapshot)
       if (flat) return t('all')
       return React.createElement(SidebarSectionToggle, { collapsed: sections.workspace, onClick: () => navigation.sections.toggle('workspace') }, t('projects'))
+    }
+
+function renderWorkRow(item, active) {
+      return React.createElement('div', { key: item.key, 'data-history-kind': 'work' }, item.render(active))
+    }
+
+function UngroupedWorkSessions({ items, active, label }) {
+      const [collapsed, setCollapsed] = React.useState(false)
+      const rowsId = React.useId()
+      if (items.length === 0) return null
+      return React.createElement('section', { className: 'dshUngroupedWorkSessions', 'aria-label': label },
+        React.createElement('div', { className: 'dshHistoryHeading' },
+          React.createElement(SidebarSectionToggle, { collapsed, onClick: () => setCollapsed(value => !value), controls: rowsId }, label)),
+        React.createElement('div', { id: rowsId, hidden: collapsed },
+          React.createElement('div', { className: 'dshRecentHistoryRows' }, items.map(item => renderWorkRow(item, active)))))
     }
 
 function SharedCollection({ projects, items, mode, query, archivedOnly, searchPending = false, navigation, t, projectText, deleteText }) {
@@ -1062,9 +1079,12 @@ function SharedCollection({ projects, items, mode, query, archivedOnly, searchPe
       const cloudItems = [...new Map([...state.items, ...(search && projectState.search.query === search ? projectState.search.items : [])].map(item => [item.id, item])).values()]
       const cloud = !showCloud ? [] : cloudItems.filter(item => (!showProjects || !Object.hasOwn(projectState.assignments, item.id)) && (item.title || t('newChat')).toLocaleLowerCase().includes(search))
         .map(conversation => ({ key: `chat:${state.epoch}:${conversation.id}`, kind: 'chat', updatedAt: Date.parse(conversation.updatedAt) || 0, conversation }))
-      const rows = [...local, ...cloud].sort((a, b) => Number(!!b.blank) - Number(!!a.blank) || Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+      // In projects mode the host supplies only ungrouped local sessions as items.
+      // Keep that bucket in Workspaces and reuse the host's row renderers and archive filtering.
+      const rows = [...(groupedMode ? [] : local), ...cloud].sort((a, b) => Number(!!b.blank) - Number(!!a.blank) || Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
       return React.createElement('div', { className: 'dshSharedCollection', 'data-mode': state.mode },
         (!groupedMode || !sections.workspace) && projects(state.mode === 'work'),
+        groupedMode && !sections.workspace && React.createElement(UngroupedWorkSessions, { items: local, active: state.mode === 'work', label: t('ungrouped') }),
         showProjects && React.createElement(ChatProjects, { navigation, t, projectText, deleteText, now }),
         showCloud && projectState.editor && React.createElement(ChatProjectDialog, { key: `${projectState.scope}:${projectState.editor.mode}:${projectState.editor.id || ''}`, store: navigation.projects, state: projectState, t: projectText }),
         React.createElement('section', { className: 'dshRecentHistory', 'aria-label': t(mode === 'projects' ? 'recent' : mode === 'search' ? 'results' : 'all') },
@@ -1075,7 +1095,7 @@ function SharedCollection({ projects, items, mode, query, archivedOnly, searchPe
           React.createElement('div', { hidden: groupedMode && sections.conversations },
           rows.length > 0 && React.createElement('div', { className: 'dshRecentHistoryRows' },
             rows.map(row => row.kind === 'work'
-              ? React.createElement('div', { key: row.key, 'data-history-kind': 'work' }, row.render(state.mode === 'work'))
+              ? renderWorkRow(row, state.mode === 'work')
               : React.createElement(CloudHistoryRow, { key: row.key, item: row.conversation, now, selected: state.mode === 'chat' && !state.pageId && state.conversationId === row.conversation.id, navigation, t, projectText, deleteText }))),
           showCloud && state.historyPhase === 'error' && React.createElement('button', { type: 'button', className: 'dshHistoryNotice', onClick: () => navigation.refreshHistory() }, t('historyError')),
           showCloud && !showProjects && projectState.error === 'failed' && !projectState.editor && React.createElement('div', { role: 'alert', className: 'dshHistoryNotice' }, projectText('failed')),
@@ -2163,7 +2183,10 @@ function installDesktopModes(ctx) {
       const navigation = createChatNavigation(ctx)
       navigation.sections = createSidebarSections()
       ctx.effect(() => () => { navigation.deletion.dispose(); navigation.renaming.dispose() })
-      ctx.effect(() => ctx.locale.register(MODES_NS, MODES_COPY), 'desktop: Chat and Work locale')
+      ctx.effect(() => ctx.locale.register(MODES_NS, {
+        zh: { ...MODES_COPY.zh, ...UNGROUPED_COPY.zh },
+        en: { ...MODES_COPY.en, ...UNGROUPED_COPY.en }
+      }), 'desktop: Chat and Work locale')
       ctx.effect(() => ctx.locale.register(CLOUD_DELETE_NS, CLOUD_DELETE_COPY))
       ctx.effect(() => ctx.locale.register(CLOUD_RENAME_NS, CLOUD_RENAME_COPY))
       ctx.effect(() => ctx.locale.register(PROJECTS_NS, PROJECTS_COPY))
@@ -2297,6 +2320,7 @@ function installDesktopModes(ctx) {
           }
           .dshRecentHistory{margin-top:12px;min-width:0}
           .dshRecentHistoryRows{display:flex;flex-direction:column;gap:2px}
+          .dshUngroupedWorkSessions>.dshHistoryHeading{padding-inline-start:var(--dsh-sidebar-row-padding,12px)}
           /* Match the native workspace section's title inset, line height and spacing. */
           .dshHistoryHeading{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;height:36px;margin-block-end:4px;padding-inline-start:4px;color:var(--dsw-alias-label-tertiary);line-height:20px}
           /* The workspace label sits 1px before its row padding; align only the conversation heading. */

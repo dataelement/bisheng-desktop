@@ -11,14 +11,16 @@ let cleanup
 afterEach(async () => {
   await cleanup?.()
   cleanup = undefined
+  window.localStorage.clear()
 })
 
-async function mount(assignments, list) {
+async function mount(assignments, list, { cloudItems = [] } = {}) {
   const disposers = [], dictionaries = new Map()
   const snapshot = { connected: true, phase: 'ready', epoch: 1, conversationId: 'new', projectScope: 'account', navigation: { entries: [] } }
   const projectState = { epoch: 1, phase: 'ready', connection: 'live', revision: '1', projects: [project], assignments }
-  let chatListener, projectListener, collection
-  const history = vi.fn(async () => ({ epoch: 1, items: [], hasMore: false }))
+  let chatListener, projectListener
+  const slots = new Map()
+  const history = vi.fn(async () => ({ epoch: 1, items: cloudItems, hasMore: false }))
   window.dshEnterpriseChat = {
     state: async () => snapshot,
     subscribe: listener => { chatListener = listener; return () => { chatListener = undefined } },
@@ -34,11 +36,13 @@ async function mount(assignments, list) {
     HoverCard: ({ anchor }) => anchor,
     StateDot: ({ state }) => React.createElement('svg', { 'data-state': state }),
     IconChevronRightOutlineRegular: icon,
+    IconEditOutlineRegular: icon,
     IconEllipsisOutlineRegular: icon,
     IconFolderCloseRegular: icon,
     IconFolderOpenRegular: icon,
     IconNewChatOutlineRegular: icon,
     IconPlusOutlineRegular: icon,
+    IconTrashOutlineRegular: icon,
     IconTriangleRightFillRegular: icon
   }).apply({
     uiWorkspace: { registerNavigationHandler: () => () => {} },
@@ -51,8 +55,8 @@ async function mount(assignments, list) {
       bind: ns => key => dictionaries.get(ns).en[key]
     },
     slots: {
-      inject(name, fn) { if (name === 'sidebar.workspaces.collection') fn() },
-      register(meta, Component) { collection = { Component, props: meta.inject() } }
+      inject(name, fn) { if (['sidebar.workspaces.collection', 'sidebar.workspaces.title'].includes(name)) fn() },
+      register(meta, Component) { slots.set(meta.name, { Component, props: meta.inject() }) }
     }
   })
   const container = document.createElement('div')
@@ -64,14 +68,17 @@ async function mount(assignments, list) {
     container.remove()
     delete window.dshEnterpriseChat
   }
-  await act(async () => {
-    disposers.push(collection.props.navigation.start())
-    root.render(React.createElement(collection.Component, {
-      ...collection.props, mode: 'projects', query: '', archivedOnly: false, items: [], projects: () => null
-    }))
-  })
+  const collection = slots.get('sidebar.workspaces.collection')
+  const title = slots.get('sidebar.workspaces.title')
+  const render = props => act(async () => root.render(React.createElement(React.Fragment, null,
+    React.createElement(title.Component, { ...title.props, flat: props?.mode === 'all' }),
+    React.createElement(collection.Component, {
+      ...collection.props, mode: 'projects', query: '', archivedOnly: false, items: [], projects: () => null, ...props
+    }))))
+  await act(async () => { disposers.push(collection.props.navigation.start()) })
+  await render()
   return {
-    container, history,
+    container, history, render,
     projectRow: () => container.querySelector('[data-chat-project="project-a"]'),
     async publishMembership(id) {
       projectState.revision = '2'
@@ -116,4 +123,60 @@ it.each([
   await act(async () => refresh.resolve([created, ...initialItems]))
   expect(projectRow().querySelector(createdRow)).not.toBeNull()
   expect(container.querySelectorAll(createdRow)).toHaveLength(1)
+})
+
+it('keeps local sessions in Workspaces / Ungrouped when the host removes their project', async () => {
+  const cloud = { id: 'cloud-chat', title: 'Ordinary cloud chat', updatedAt: '' }
+  const { container, render } = await mount({}, async () => [], { cloudItems: [cloud] })
+  const open = vi.fn()
+  const session = { id: 'work-session', updatedAt: 0, render: () => React.createElement('button', { onClick: open }, 'Local session') }
+  const localRow = '[data-history-kind=work]'
+  const bucket = () => container.querySelector('section[aria-label=Ungrouped]')
+  const conversations = () => container.querySelector('section[aria-label=Conversations]')
+
+  await render({ projects: active => React.createElement('div', { 'data-test-workspace': '' }, session.render(active)) })
+  expect(container.querySelector('[data-test-workspace]').textContent).toBe('Local session')
+  expect(bucket()).toBeNull()
+
+  // The grouped host slot now supplies the same session via its ungrouped items.
+  await render({ items: [session] })
+  expect(container.querySelector('[data-test-workspace]')).toBeNull()
+  expect(bucket().querySelector(localRow).textContent).toBe('Local session')
+  expect(conversations().querySelector(localRow)).toBeNull()
+  expect(conversations().querySelector('[aria-label="Ordinary cloud chat"]')).not.toBeNull()
+  await act(async () => bucket().querySelector(`${localRow} button`).click())
+  expect(open).toHaveBeenCalledOnce()
+
+  const toggle = bucket().querySelector('button[aria-controls]')
+  const rows = document.getElementById(toggle.getAttribute('aria-controls'))
+  await act(async () => toggle.click())
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(rows.hidden).toBe(true)
+  await act(async () => toggle.click())
+  expect(rows.hidden).toBe(false)
+
+  const workspaceToggle = [...container.querySelectorAll('button')].find(button => button.textContent === 'Workspaces')
+  await act(async () => workspaceToggle.click())
+  expect(bucket()).toBeNull()
+  expect(conversations().querySelector(localRow)).toBeNull()
+  await act(async () => workspaceToggle.click())
+  expect(bucket().querySelector(localRow)).not.toBeNull()
+})
+
+it.each([['all', ''], ['search', 'Local session']])('keeps local session rows in %s mode', async (mode, query) => {
+  const { container, render } = await mount({}, async () => [])
+  const session = { id: 'work-session', updatedAt: 0, render: () => 'Local session' }
+  await render({ mode, query, items: [session] })
+  expect(container.querySelector('section[aria-label=Ungrouped]')).toBeNull()
+  expect(container.querySelector('.dshRecentHistory [data-history-kind=work]').textContent).toBe('Local session')
+})
+
+it('renders archived ungrouped rows supplied by the host in archived-only mode', async () => {
+  const { container, render } = await mount({}, async () => [], {
+    cloudItems: [{ id: 'cloud-chat', title: 'Ordinary cloud chat', updatedAt: '' }]
+  })
+  const archived = { id: 'archived-work', updatedAt: 0, render: () => 'Archived local session' }
+  await render({ archivedOnly: true, items: [archived] })
+  expect(container.querySelector('[aria-label=Ungrouped] [data-history-kind=work]').textContent).toBe('Archived local session')
+  expect(container.querySelector('[data-history-kind=chat]')).toBeNull()
 })
