@@ -30,7 +30,7 @@ it('only includes the complete payload in the explicit Windows custom configurat
   const custom = require('../electron-builder.git-bash.cjs')
   expect(build.extraMetadata?.dshDesktopGitBash).toBeUndefined()
   expect(JSON.stringify(build.extraResources)).not.toContain('git-bash')
-  expect(custom.extraMetadata.dshDesktopGitBash).toEqual({ schema: 1, mode: 'fallback', version: lock.version })
+  expect(custom.extraMetadata.dshDesktopGitBash).toEqual({ schema: 1, mode: 'always', version: lock.version })
   expect(custom.win.extraResources).toContainEqual({ from: '.build/git-bash', to: 'git-bash' })
   expect(custom.extraResources).toEqual(build.extraResources)
   expect(custom.nsis.artifactName).not.toBe(build.nsis.artifactName)
@@ -74,4 +74,25 @@ it('switches both executor and model-facing tool while retaining the sandbox pro
   expect(entries.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['bash-sandbox', 'tool-bash', 'sandbox', 'terminal-controller'])
   expect(entries.find(row => row.id === 'terminal-controller').config.shell.name).toBe('Git Bash')
   expect(readFileSync(new URL('../build/dsh-desktop-git-bash.patch.yml', import.meta.url), 'utf8')).not.toContain('danger-full-access')
+})
+
+it.each(['standard', 'ptc', 'cordis', 'minimal'])('adapts the installed %s preset including its session shell guidance', async preset => {
+  const { gitBashPresetRows } = await import('@deepseek-ai/dsh-agent-preset-registry')
+  const filename = join(require.resolve('@deepseek-ai/dsh-web-app/package.json'), '..', 'presets', preset + '.patch.yml')
+  const [entry] = composeEntries([loadOverlayPatches('fixture', filename)])
+  const exe = 'C:/BISHENG Dev/resources/git-bash/usr/bin/bash.exe'
+  const rows = gitBashPresetRows(entry.config.plugins, exe)
+  const flat = rows.flatMap(row => row.group ? row.config : [row])
+  const { interpolate } = await import('@deepseek-ai/cordis-plugin-loader')
+  const shells = flat.filter(row => ['@deepseek-ai/dsh-tool-bash', '@deepseek-ai/dsh-tool-bash-persistent'].includes(row.name))
+    .filter(row => !interpolate({ process: { platform: 'win32' } }, row.disabled))
+  expect(shells).toHaveLength(1)
+  const [windowsShell] = shells
+  expect(windowsShell.name).toBe('@deepseek-ai/dsh-tool-' + (preset === 'minimal' ? 'bash-persistent' : 'bash'))
+  expect(flat.some(row => row.name?.includes('tool-pwsh'))).toBe(false)
+  expect(flat.find(row => row.id === 'persona').config.suffix).toContain('Write Bash syntax')
+  if (preset === 'minimal') {
+    expect(windowsShell.config.description).toBeUndefined()
+    expect(flat.find(row => row.id === 'terminal-pwsh').config).toMatchObject({ shellPath: exe, shellDialect: 'bash' })
+  }
 })

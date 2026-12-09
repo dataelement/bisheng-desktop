@@ -1,0 +1,17 @@
+diff --git a/node_modules/@deepseek-ai/dsh-bash-local/lib/index.js b/node_modules/@deepseek-ai/dsh-bash-local/lib/index.js
+--- a/node_modules/@deepseek-ai/dsh-bash-local/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-bash-local/lib/index.js
+@@ -137,9 +137,12 @@
+ 			stderr
+ 		};
+ 	}
++	get bashExecutable() {
++		return process.platform === "win32" && process.env.DSH_DESKTOP_GIT_BASH_ACTIVE === "1" && process.env.DSH_DESKTOP_GIT_BASH_EXE || "bash";
++	}
+ 	async execute(spec) {
+ 		return this.executeArgv(spec, [
+-			"bash",
++			this.bashExecutable,
+ 			"-c",
+ 			spec.command
+ 		]);

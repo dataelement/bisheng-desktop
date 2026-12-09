@@ -59,8 +59,8 @@ jobs:
       - run: npm run package:dev:win:git-bash
       - uses: actions/upload-artifact@v4
         with:
-          name: bisheng-dev-windows-x64-git-bash
-          path: dist-dev/*-git-bash.exe
+          name: bisheng-dev-windows-x64-git-bash-only
+          path: dist-dev/*-git-bash-only.exe
           if-no-files-found: error
           compression-level: 0
   native-checks:

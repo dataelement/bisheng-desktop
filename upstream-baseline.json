@@ -118,7 +118,7 @@
         "启动后订阅插件操作事件，经 IPC 交给壳",
         "响应壳的 file-drag-resource，用会话文件系统授权本地文件",
         "DSH_DESKTOP_PATCH_FILE 指向的补丁会附加到 runProfile",
-        "显式启用内置 Git Bash 的 Windows 安装包在 PowerShell 缺失时，由 src/host/git-bash.ts 设置 Host 专用命令环境并附加 Bash 工具与终端覆盖层；普通包不启用",
+        "显式启用内置 Git Bash 的 Windows 安装包始终，由 src/host/git-bash.ts 设置 Host 专用命令环境并附加 Bash 工具与终端覆盖层；普通包不启用",
         "不注册旧壳的 @deepseek-ai host fallback；缺少宿主 peer 保留原始模块错误",
         "P1 从 alpha.3 841f76d3 选择性接入认证 provider、退出检查与 fatal diagnostic；原 profile、Office 和插件边界继续保留"
       ],

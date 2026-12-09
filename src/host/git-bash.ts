@@ -16,12 +16,11 @@ export interface GitBashOptions {
   platform?: NodeJS.Platform
   arch?: string
   environment?: NodeJS.ProcessEnv
-  powerShellCandidates: readonly string[]
   probe?: (executable: string, environment: NodeJS.ProcessEnv) => void
 }
 
 /** Choose before Profile evaluation; metadata belongs to this installation, never a Profile or env toggle. */
-export function configureGitBash(runtimeDir: string, options: GitBashOptions): string | undefined {
+export function configureGitBash(runtimeDir: string, options: GitBashOptions = {}): string | undefined {
   const platform = options.platform ?? process.platform
   const environment = options.environment ?? process.env
   // Seal the internal decision against later dotenv defaulting. Only installation metadata may enable it.
@@ -31,8 +30,7 @@ export function configureGitBash(runtimeDir: string, options: GitBashOptions): s
   const manifest: unknown = JSON.parse(readFileSync(join(runtimeDir, 'package.json'), 'utf8'))
   if (!record(manifest) || manifest.dshDesktopGitBash === undefined) return undefined
   const feature = manifest.dshDesktopGitBash
-  if (!record(feature) || feature.schema !== 1 || feature.mode !== 'fallback' || typeof feature.version !== 'string') throw new Error('Invalid installation Git Bash configuration')
-  if (options.powerShellCandidates.some(exists)) return undefined
+  if (!record(feature) || feature.schema !== 1 || feature.mode !== 'always' || typeof feature.version !== 'string') throw new Error('Invalid installation Git Bash configuration')
   if ((options.arch ?? process.arch) !== 'x64') throw new Error('Bundled Git Bash requires Windows x64')
   const resources = join(runtimeDir, '..')
   const root = join(resources, 'git-bash')
@@ -56,9 +54,10 @@ export function configureGitBash(runtimeDir: string, options: GitBashOptions): s
   })
   probe(executable, next)
   for (const key of Object.keys(environment)) if (key.toLowerCase() === 'path') delete environment[key]
+  environment.SHELL = executable
   environment.PATH = next.PATH
   environment.DSH_DESKTOP_GIT_BASH_ACTIVE = '1'
   environment.DSH_DESKTOP_GIT_BASH_EXE = executable
-  console.info('[desktop] PowerShell is absent; using bundled Git Bash for commands and terminals')
+  console.info('[desktop] using bundled Git Bash for commands and terminals')
   return patch
 }

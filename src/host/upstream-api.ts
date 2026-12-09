@@ -9,21 +9,9 @@ export { StartupError } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { SAFE_MODE_PROFILE } from '../shared/safe-mode-profile'
 import { readInstallationPlugins } from './installation-plugins'
-import { candidatePwshPaths } from '@deepseek-ai/dsh-pwsh-local'
-import { join } from 'node:path'
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
 import { parseFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import { SessionId, type SessionId as SessionIdentity } from '@deepseek-ai/dsh-session/types'
-
-/** Keep the pinned Harness PowerShell search at the version-sensitive boundary. */
-export function desktopPowerShellCandidates(environment: NodeJS.ProcessEnv): string[] {
-  const pathKey = Object.keys(environment).find(key => key.toLowerCase() === 'path')
-  const path = pathKey === undefined ? '' : environment[pathKey] ?? ''
-  const normalized = { ...environment, PATH: path }
-  // Custom Windows PowerShell installations can live on PATH rather than SystemRoot.
-  return [...candidatePwshPaths(normalized), ...path.split(';').map(entry => entry.trim().replace(/^"|"$/gu, ''))
-    .filter(Boolean).map(entry => join(entry, 'powershell.exe'))]
-}
 
 /** Keep the patched 0.2.3-alpha.3 resolved-profile extension at the upstream boundary. */
 export function runHostProfile(

@@ -5,7 +5,7 @@ import { withHostProfileUse } from './profile-use'
 import type { PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
 import { localDragResource } from './file-drag'
 import { installOperationDiagnostics } from './operation-diagnostics'
-import { authenticateDesktopHost, desktopPowerShellCandidates, enabledPluginIds, pluginOperationHost, quitInspectionHost, runHostProfile } from './upstream-api'
+import { authenticateDesktopHost, enabledPluginIds, pluginOperationHost, quitInspectionHost, runHostProfile } from './upstream-api'
 import { delimiter, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { registerOfficeEngineResolution } from '../../build/office-engine-resolution.mjs'
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   // app.asar.unpacked. This path only supplies the archive depth; bin.js is
   // not executed. Outside a package the registration does nothing.
   registerOfficeEngineResolution(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
-  const gitBashPatch = configureGitBash(runtimeDir, { powerShellCandidates: desktopPowerShellCandidates(process.env) })
+  const gitBashPatch = configureGitBash(runtimeDir)
   const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)
   reportSkippedBundles('dsh', profile)

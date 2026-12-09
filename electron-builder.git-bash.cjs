@@ -7,9 +7,9 @@ const { verifyPayload } = require('./scripts/git-bash/payload.cjs')
 
 module.exports = {
   ...build,
-  artifactName: build.artifactName.replace('.${ext}', '-git-bash.${ext}'),
-  nsis: { ...build.nsis, artifactName: build.nsis.artifactName.replace('.${ext}', '-git-bash.${ext}') },
-  extraMetadata: { ...build.extraMetadata, dshDesktopGitBash: { schema: 1, mode: 'fallback', version: lock.version } },
+  artifactName: build.artifactName.replace('.${ext}', '-git-bash-only.${ext}'),
+  nsis: { ...build.nsis, artifactName: build.nsis.artifactName.replace('.${ext}', '-git-bash-only.${ext}') },
+  extraMetadata: { ...build.extraMetadata, dshDesktopGitBash: { schema: 1, mode: 'always', version: lock.version } },
   win: { ...build.win, extraResources: [
     ...(build.win.extraResources ?? []),
     { from: '.build/git-bash', to: 'git-bash' },
@@ -26,7 +26,7 @@ module.exports = {
     const resources = path.join(context.appOutDir, 'resources')
     verifyPayload(path.join(resources, 'git-bash'), lock)
     const manifest = JSON.parse(require('@electron/asar').extractFile(path.join(resources, 'app.asar'), 'package.json').toString('utf8'))
-    if (manifest.name !== 'bisheng-dev' || manifest.dshDesktopGitBash?.mode !== 'fallback' || manifest.dshDesktopGitBash.version !== lock.version) {
+    if (manifest.name !== 'bisheng-dev' || manifest.dshDesktopGitBash?.mode !== 'always' || manifest.dshDesktopGitBash.version !== lock.version) {
       throw new Error('Packaged development application is missing its Git Bash fallback metadata')
     }
     const fs = require('node:fs')

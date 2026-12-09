@@ -12,7 +12,7 @@ function fixture(enabled = true) {
   temporary.push(root)
   const runtime = join(root, 'app.asar')
   mkdirSync(runtime)
-  const feature = { schema: 1, mode: 'fallback', version: '2.56.1.2' }
+  const feature = { schema: 1, mode: 'always', version: '2.56.1.2' }
   writeFileSync(join(runtime, 'package.json'), JSON.stringify(enabled ? { dshDesktopGitBash: feature } : {}))
   const payload = join(root, 'git-bash')
   for (const name of ['usr/bin/bash.exe', 'usr/bin/msys-2.0.dll', 'usr/bin/ls.exe', 'ucrt64/bin/git.exe', 'runtime.json']) {
@@ -24,7 +24,7 @@ function fixture(enabled = true) {
   writeFileSync(patch, '[]')
   const environment: NodeJS.ProcessEnv = { Path: 'C:\\Windows\\System32;C:\\node', DSH_DESKTOP_GIT_BASH_ACTIVE: '1', DSH_DESKTOP_GIT_BASH_EXE: 'untrusted' }
   const probe = vi.fn()
-  return { root, runtime, payload, patch, environment, options: { platform: 'win32' as const, arch: 'x64', environment, powerShellCandidates: [] as string[], probe }, probe }
+  return { root, runtime, payload, patch, environment, options: { platform: 'win32' as const, arch: 'x64', environment, probe }, probe }
 }
 
 it('leaves standard Windows packages unchanged even when environment hints request Bash', () => {
@@ -42,13 +42,14 @@ it.each(['darwin', 'linux'] as const)('does not select Windows Git Bash on %s', 
   expect(f.probe).not.toHaveBeenCalled()
 })
 
-it.each(['pwsh.exe', 'powershell.exe'])('retains %s instead of falling back', name => {
+it.each(['pwsh.exe', 'powershell.exe'])('uses bundled Bash even with %s on PATH', name => {
   const f = fixture()
   const powershell = join(f.root, name)
   writeFileSync(powershell, 'fixture')
-  expect(configureGitBash(f.runtime, { ...f.options, powerShellCandidates: [powershell] })).toBeUndefined()
-  expect(f.environment.Path).toBe('C:\\Windows\\System32;C:\\node')
-  expect(f.probe).not.toHaveBeenCalled()
+  f.environment.Path = f.root
+  expect(configureGitBash(f.runtime, f.options)).toBe(f.patch)
+  expect(f.environment.SHELL).toBe(join(f.payload, 'usr/bin/bash.exe'))
+  expect(f.probe).toHaveBeenCalledOnce()
 })
 
 it('chooses this installation, probes before publishing state, and preserves the previous PATH', () => {

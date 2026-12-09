@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
+import { SandboxBashExecutor } from '@deepseek-ai/dsh-bash-sandbox'
 import { LocalBashExecutor } from '@deepseek-ai/dsh-bash-local'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { configureGitBash } from '../../src/host/git-bash'
 
 const payload = resolve('.build/git-bash')
@@ -18,18 +19,27 @@ it.skipIf(process.platform !== 'win32' || !existsSync(join(payload, 'runtime.jso
       const metadata = JSON.parse(readFileSync(join(payload, 'runtime.json'), 'utf8'))
       const runtime = join(root, 'app.asar')
       mkdirSync(runtime)
-      writeFileSync(join(runtime, 'package.json'), JSON.stringify({ dshDesktopGitBash: { schema: 1, mode: 'fallback', version: metadata.version } }))
+      writeFileSync(join(runtime, 'package.json'), JSON.stringify({ dshDesktopGitBash: { schema: 1, mode: 'always', version: metadata.version } }))
       cpSync(payload, join(root, 'git-bash'), { recursive: true })
       cpSync(resolve('build/dsh-desktop-git-bash.patch.yml'), join(root, 'dsh-desktop-git-bash.patch.yml'))
       const environment = { ...process.env }
-      // Simulate absent PowerShell without altering this machine's installation.
-      expect(configureGitBash(runtime, { environment, powerShellCandidates: [] })).toBeDefined()
+      // The Windows runner has PowerShell installed alongside the packaged Bash.
+      expect(configureGitBash(runtime, { environment })).toBeDefined()
+      const exe = environment.DSH_DESKTOP_GIT_BASH_EXE
+      if (!exe) throw new Error('Host did not select packaged Bash')
+      vi.stubEnv('DSH_DESKTOP_GIT_BASH_ACTIVE', '1')
+      vi.stubEnv('DSH_DESKTOP_GIT_BASH_EXE', exe)
       const subprocess = ctx.plugin(LocalSubprocessRuntime)
       disposers.push(() => subprocess.dispose())
       await subprocess
       const shell = ctx.plugin(LocalBashExecutor)
       disposers.push(() => shell.dispose())
       await shell
+      // Both confined and local calls must address this executable, even when Windows has other shells.
+      const confine = vi.fn()
+      const prototype = SandboxBashExecutor.prototype
+      Reflect.apply(Reflect.get(prototype, 'confine'), { ctx: { sandbox: { confine } }, bashExecutable: exe }, ['pwd', { mode: 'workspace-write' }, undefined])
+      expect(confine).toHaveBeenCalledWith([exe, '-c', 'pwd'], { mode: 'workspace-write' }, undefined)
       const requestEnvironment = Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => entry[1] !== undefined))
       const run = async (command: string, options = {}) => {
         const execution = await ctx.shell.execute(ctx.shell.resolve({ command, workdir: root, env: requestEnvironment, ...options }))
@@ -51,6 +61,7 @@ it.skipIf(process.platform !== 'win32' || !existsSync(join(payload, 'runtime.jso
       const timer = setTimeout(() => controller.abort(), 200)
       try { expect(await pending).toMatchObject({ aborted: true }) } finally { clearTimeout(timer) }
     } finally {
+      vi.unstubAllEnvs()
       for (const dispose of disposers.reverse()) await dispose()
       rmSync(root, { recursive: true, force: true })
     }
