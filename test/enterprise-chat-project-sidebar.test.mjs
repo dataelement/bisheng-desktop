@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -11,9 +13,24 @@ let cleanup
 afterEach(async () => {
   await cleanup?.()
   cleanup = undefined
+  vi.unstubAllGlobals()
 })
 
-async function mount(assignments, list) {
+function loadMenuPrimitives() {
+  const require = createRequire(import.meta.url)
+  const chunks = new Map()
+  let primitives
+  const loader = { load({ chunk, factory }) {
+    const exports = factory(name => chunks.get(name) ?? (name === '@deepseek-ai/dsh-client-store' ? {} : require(name)))
+    if (chunk) chunks.set(`./${chunk}`, exports)
+    else primitives = exports
+  } }
+  const bundle = require.resolve('@deepseek-ai/dsh-client-ui-primitives/client')
+  new Function('__ModuleLoader__', readFileSync(bundle, 'utf8').replaceAll('window.__ModuleLoader__.load(', '__ModuleLoader__.load('))(loader)
+  return primitives
+}
+
+async function mount(assignments, list, primitives = {}) {
   const disposers = [], dictionaries = new Map()
   const snapshot = { connected: true, phase: 'ready', epoch: 1, conversationId: 'new', projectScope: 'account', navigation: { entries: [] } }
   const projectState = { epoch: 1, phase: 'ready', connection: 'live', revision: '1', projects: [project], assignments }
@@ -32,6 +49,7 @@ async function mount(assignments, list) {
 
   const icon = () => null
   createWorkUi(React, {
+
     Menu: function TestMenu({ anchor, open, items, onSelect }) {
       const [active, setActive] = React.useState(null)
       return React.createElement(React.Fragment, null, anchor, open && items.map(item =>
@@ -41,7 +59,7 @@ async function mount(assignments, list) {
             key: child.id, onClick: () => { setActive(null); onSelect(child.id) }
           }, child.icon, child.label)))))
     },
-    HoverCard: ({ anchor }) => anchor,
+
     StateDot: ({ state }) => React.createElement('svg', { 'data-state': state }),
     MenuItemButton: ({ children }) => React.createElement('button', null, children),
     IconChevronRightOutlineRegular: icon,
@@ -51,8 +69,11 @@ async function mount(assignments, list) {
     IconFolderOpenRegular: icon,
     IconNewChatOutlineRegular: icon,
     IconPlusOutlineRegular: icon,
-    IconTrashOutlineRegular: icon,
-    IconTriangleRightFillRegular: icon
+IconTrashOutlineRegular: icon,
+IconTriangleRightFillRegular: icon,
+...primitives,
+HoverCard: ({ anchor }) => anchor
+
   }).apply({
     uiWorkspace: { registerNavigationHandler: () => () => {} },
     sessions: { list: { getSnapshot: () => ({ phase: 'ready', byId: {} }), subscribe: () => () => {} } },
@@ -96,6 +117,25 @@ async function mount(assignments, list) {
     }
   }
 }
+
+it('renders one submenu chevron and opens the project actions from a sidebar conversation', async () => {
+  // jsdom has no layout observer for the real submenu.
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const chat = { id: 'project-chat', title: 'Project conversation', updatedAt: '' }
+  const { projectRow } = await mount({ [chat.id]: project.id }, async () => [chat], loadMenuPrimitives())
+  await act(async () => projectRow().querySelector('.dshChatProjectToggle').click())
+  await act(async () => projectRow().querySelector('.dshCloudHistoryActions').click())
+
+  const move = document.querySelector('.dshCloudHistoryMenu [role=menuitem][aria-haspopup=menu]')
+  expect(move?.textContent).toBe('Move to project')
+  // The folder is in the leading icon slot. The only top-level SVG is the menu's chevron.
+  expect(move.querySelectorAll('svg')).toHaveLength(2)
+  expect(move.querySelectorAll(':scope > svg[aria-hidden=true]')).toHaveLength(1)
+  await act(async () => move.click())
+  expect(move.getAttribute('aria-expanded')).toBe('true')
+  expect([...document.querySelectorAll('[role=menu] [role=menuitem]')].map(item => item.textContent))
+    .toEqual(expect.arrayContaining(['New project', 'Move out of project']))
+})
 
 it.each([
   ['empty', []],

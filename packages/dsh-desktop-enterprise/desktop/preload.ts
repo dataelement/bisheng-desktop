@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { isEnterpriseAppUrl } from './ipc-policy'
+import type { ChatProjectsState } from './shared/chat-projects'
 import { ENTERPRISE_SETTINGS_SECTIONS, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import { parseDesktopSettingsAction, type DesktopSettingsAction } from './shared/desktop-settings'
 
@@ -44,6 +45,12 @@ if (isEnterpriseAppUrl(location.href) && !process.argv.includes('--dsh-desktop-s
     remove: (id: string, epoch: number): Promise<{ epoch: number }> => ipcRenderer.invoke('enterprise-chat:remove', id, epoch),
     rename: (id: string, name: string, epoch: number): Promise<void> => ipcRenderer.invoke('enterprise-chat:rename', id, name, epoch),
     projectsState: () => ipcRenderer.invoke('enterprise-chat:projects-state'),
+    onProjectsChanged: (listener: (state: ChatProjectsState) => void): (() => void) => {
+      if (typeof listener !== 'function') throw new TypeError('Project listener must be a function.')
+      const receive = (_event: Electron.IpcRendererEvent, state: ChatProjectsState): void => listener(state)
+      ipcRenderer.on('enterprise-chat:projects-changed', receive)
+      return () => ipcRenderer.removeListener('enterprise-chat:projects-changed', receive)
+    },
     projectAction: (action: unknown, epoch: unknown) => ipcRenderer.invoke('enterprise-chat:project-action', action, epoch),
     projectConversations: (page: unknown, epoch: unknown) => ipcRenderer.invoke('enterprise-chat:project-conversations', page, epoch),
     subscribe: (listener: (state: EnterpriseChatViewState) => void): (() => void) => {
