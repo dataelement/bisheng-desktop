@@ -269,6 +269,20 @@ describe('enterprise Chat host boundary', () => {
     } finally { f.host.dispose() }
   })
 
+  it('disposes after the updater has destroyed the host window and its chat view', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const view = fake.views[0]
+      f.owner.isDestroyed = () => true
+      Object.defineProperty(view, 'webContents', { configurable: true, get() { throw new TypeError('Object has been destroyed') } })
+      expect(() => f.host.dispose()).not.toThrow()
+      expect(f.owner.contentView.removeChildView).not.toHaveBeenCalled()
+      expect(fake.sessions[0].clearStorageData).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
   it('does not exchange or replace the cookie on unchanged connected publishes', async () => {
     vi.useFakeTimers()
     const f = fixture()

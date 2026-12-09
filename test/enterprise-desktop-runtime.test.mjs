@@ -238,6 +238,24 @@ describe('enterprise desktop product runtime', () => {
     expect(mocks.views).toHaveLength(2)
   })
 
+  it('ignores closed after the updater has destroyed the window', async () => {
+    const runtime = await startRuntime()
+    const { window } = attach(runtime)
+    window.isDestroyed.mockReturnValue(true)
+    Object.defineProperty(window, 'webContents', { configurable: true, get() { throw new TypeError('Object has been destroyed') } })
+    expect(() => window.emit('closed')).not.toThrow()
+    expect(mocks.views[0].dispose).toHaveBeenCalledOnce()
+  })
+
+  it('detaches a window the updater already destroyed', async () => {
+    const runtime = await startRuntime()
+    const { window } = attach(runtime)
+    window.isDestroyed.mockReturnValue(true)
+    Object.defineProperty(window, 'webContents', { configurable: true, get() { throw new TypeError('Object has been destroyed') } })
+    await expect(runtime.dispose()).resolves.toBeUndefined()
+    expect(mocks.views[0].dispose).toHaveBeenCalledOnce()
+  })
+
   it('disposes views on window close and rejects calls until another window is attached', async () => {
     const runtime = await startRuntime()
     const { window, event } = attach(runtime)
