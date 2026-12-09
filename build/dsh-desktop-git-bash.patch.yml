@@ -1,0 +1,16 @@
+# Loaded only by the opt-in package's Host after both PowerShells are absent.
+# Reuse the existing sandbox provider and Bash tool; never translate PowerShell.
+- id: bash-sandbox
+  disabled: false
+- id: pwsh-sandbox
+  disabled: true
+- id: tool-bash
+  disabled: false
+- id: tool-pwsh
+  disabled: true
+- id: terminal-controller
+  config:
+    shell:
+      path: !!js process.env.DSH_DESKTOP_GIT_BASH_EXE
+      name: Git Bash
+      args: ['--noprofile', '--norc', '-i']

@@ -5,6 +5,10 @@ on:
     branches: [main, V1.3.1, V1.3.2, codex/bisheng-unified]
   workflow_dispatch:
     inputs:
+      git_bash_dev:
+        description: 构建并验证实验性 Windows Git Bash 开发包
+        type: boolean
+        default: false
       extended:
         description: 运行全部原生平台测试与未签名安装包验证
         type: boolean
@@ -18,7 +22,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  git-bash-dev:
+    if: github.event_name == 'workflow_dispatch' && inputs.git_bash_dev
+    runs-on: windows-2022
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+          cache: npm
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.404
+      - run: node ops/ci/npm-ci.mjs --prefer-offline --no-audit --no-fund
+      - run: node scripts/cua-windows/prepare.mjs
+      - run: npm run git-bash:prepare
+      - run: npm run typecheck
+      - run: npx --no-install vitest run test/host/git-bash.test.ts test/host/git-bash-windows.test.ts test/git-bash-package.test.mjs test/repair-preset.test.mjs test/enterprise-windows-workspace-realpath.test.mjs test/enterprise-windows-workspace-turn.test.mjs
+      - run: npm run package:dev:win:git-bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bisheng-dev-windows-x64-git-bash
+          path: dist-dev/*-git-bash.exe
+          if-no-files-found: error
+          compression-level: 0
   native-checks:
+    if: ${{ !inputs.git_bash_dev }}
     name: Native checks (${{ matrix.platform }}/${{ matrix.arch }})
     strategy:
       fail-fast: false

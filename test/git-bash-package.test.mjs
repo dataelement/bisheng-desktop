@@ -1,0 +1,77 @@
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it } from 'vitest'
+import { payloadFiles, verifyPayload, REQUIRED_FILES } from '../scripts/git-bash/payload.cjs'
+import { loadOverlayPatches, composeEntries } from '@deepseek-ai/dsh-app-boot'
+
+const require = createRequire(import.meta.url)
+const lock = require('../scripts/git-bash/lock.json')
+const temporary = []
+afterEach(() => { for (const directory of temporary.splice(0)) rmSync(directory, { recursive: true, force: true }) })
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'git-bash-payload-'))
+  temporary.push(root)
+  for (const name of [...REQUIRED_FILES, 'usr/bin/extra-runtime.dll']) {
+    const file = join(root, name)
+    mkdirSync(join(file, '..'), { recursive: true })
+    writeFileSync(file, 'fixture ' + name)
+  }
+  const metadata = { schema: 1, version: lock.version, platform: lock.platform, arch: lock.arch, archiveSha256: lock.sha256, files: payloadFiles(root) }
+  writeFileSync(join(root, 'runtime.json'), JSON.stringify(metadata))
+  return root
+}
+
+it('only includes the complete payload in the explicit Windows custom configuration', () => {
+  const { build } = require('../package.json')
+  const custom = require('../electron-builder.git-bash.cjs')
+  expect(build.extraMetadata?.dshDesktopGitBash).toBeUndefined()
+  expect(JSON.stringify(build.extraResources)).not.toContain('git-bash')
+  expect(custom.extraMetadata.dshDesktopGitBash).toEqual({ schema: 1, mode: 'fallback', version: lock.version })
+  expect(custom.win.extraResources).toContainEqual({ from: '.build/git-bash', to: 'git-bash' })
+  expect(custom.extraResources).toEqual(build.extraResources)
+  expect(custom.nsis.artifactName).not.toBe(build.nsis.artifactName)
+  expect(custom.nsis.artifactName).toContain('git-bash')
+})
+
+it('inventories supporting DLLs and license notices and rejects tampering or extra files', () => {
+  const root = fixture()
+  expect(verifyPayload(root, lock).files['usr/bin/extra-runtime.dll']).toBeDefined()
+  expect(verifyPayload(root, lock).files['LICENSE.txt']).toBeDefined()
+  writeFileSync(join(root, 'usr/bin/extra-runtime.dll'), 'tampered')
+  expect(() => verifyPayload(root, lock)).toThrow('integrity')
+  const second = fixture()
+  writeFileSync(join(second, 'unexpected.exe'), 'extra')
+  expect(() => verifyPayload(second, lock)).toThrow('integrity')
+})
+
+it('rejects missing files, links and mismatched release identities', () => {
+  const root = fixture()
+  rmSync(join(root, 'usr/bin/msys-2.0.dll'))
+  expect(() => verifyPayload(root, lock)).toThrow('missing')
+  const second = fixture()
+  symlinkSync(join(second, 'usr'), join(second, 'link'), 'junction')
+  expect(() => verifyPayload(second, lock)).toThrow('links')
+  expect(() => verifyPayload(fixture(), { ...lock, sha256: '0'.repeat(64) })).toThrow('lock')
+  const third = fixture()
+  writeFileSync(join(third, 'runtime.json'), 'null')
+  expect(() => verifyPayload(third, lock)).toThrow('lock')
+})
+
+it('switches both executor and model-facing tool while retaining the sandbox provider', () => {
+  const patches = loadOverlayPatches('fixture', fileURLToPath(new URL('../build/dsh-desktop-git-bash.patch.yml', import.meta.url)))
+  const entries = composeEntries([[{ insert: [
+    { id: 'bash-sandbox', name: '@deepseek-ai/dsh-bash-sandbox', disabled: true },
+    { id: 'pwsh-sandbox', name: '@deepseek-ai/dsh-pwsh-sandbox' },
+    { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', disabled: true },
+    { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh' },
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local' },
+    { id: 'terminal-controller', name: '@deepseek-ai/dsh-api-terminal-controller' }
+  ] }], patches])
+  expect(entries.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['bash-sandbox', 'tool-bash', 'sandbox', 'terminal-controller'])
+  expect(entries.find(row => row.id === 'terminal-controller').config.shell.name).toBe('Git Bash')
+  expect(readFileSync(new URL('../build/dsh-desktop-git-bash.patch.yml', import.meta.url), 'utf8')).not.toContain('danger-full-access')
+})

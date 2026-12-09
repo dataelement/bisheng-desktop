@@ -25,6 +25,11 @@ describe('bundled desktop repair mode', () => {
     expect(preset.plugins.some(row => row.name === '@deepseek-ai/dsh-agent-instructions')).toBe(false)
   })
 
+  it('uses the Bash tool in repair mode when the Host selected bundled Git Bash', () => {
+    const preset = repairPresetDefinition('win32', { DSH_DESKTOP_GIT_BASH_ACTIVE: '1' })
+    expect(preset.plugins.find(row => row.id === 'tool-shell').name).toBe('@deepseek-ai/dsh-tool-bash')
+  })
+
   it('owns registration through the host plugin lifecycle and releases it on unload', async () => {
     const dispose = vi.fn()
     const register = vi.fn(async () => dispose)
