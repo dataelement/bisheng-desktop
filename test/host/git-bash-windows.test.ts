@@ -1,4 +1,4 @@
-import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { realpathSync, existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -37,7 +37,7 @@ it.skipIf(process.platform !== 'win32' || !existsSync(join(payload, 'runtime.jso
       }
       const origin = await run('cygpath -aw /')
       expect(origin.exitCode).toBe(0)
-      expect(resolve(origin.stdout.text.trim()).toLowerCase()).toBe(resolve(root, 'git-bash').toLowerCase())
+      expect(realpathSync.native(origin.stdout.text.trim())).toBe(realpathSync.native(join(root, 'git-bash')))
       const result = await run('printf "中文输出\\n"; pwd; git --version; printf data > "带 空格.txt"; cat "带 空格.txt"')
       expect(result.exitCode).toBe(0)
       expect(result.stdout.text).toContain('中文输出')

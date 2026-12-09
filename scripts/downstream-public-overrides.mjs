@@ -12,7 +12,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'src/host/index.ts', oid: 'b9836145273bb59fcfd963007e01bb8a00b110bc', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'src/host/upstream-api.ts', oid: '0f8d2ca797269ae9db12042dd2eab9e1a19a8ab2', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'test/git-bash-package.test.mjs', oid: 'd75ccab6d8f43b40eb283abd2c71eb279f53eaf8', reason: 'PR 237 experimental Windows Git Bash fallback' },
-  { file: 'test/host/git-bash-windows.test.ts', oid: '42a2c2f84c34426d33cbb620b5bc200f211fed75', reason: 'PR 237 experimental Windows Git Bash fallback' },
+  { file: 'test/host/git-bash-windows.test.ts', oid: 'da9238bee8198383401d491ac68a7d3635f06dea', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'test/host/git-bash.test.ts', oid: '1165a9a440e7677386efe4938970a653c574015b', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'test/repair-preset.test.mjs', oid: '025a7378233e22d3b45a9beae34189d0e5042daf', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'upstream-baseline.json', oid: 'ad5fcd4a0f6cd3f888bd38f28e8c4e84e158a0f8', reason: 'PR 237 experimental Windows Git Bash fallback' },
