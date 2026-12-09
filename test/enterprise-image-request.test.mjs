@@ -103,3 +103,14 @@ for (const responses of [false, true]) {
     })
   }
 }
+
+it('supplies a positive byte limit when the attachment records zero bytes', async () => {
+  const f = await fixture(false)
+  const target = f.adapter.imageRequestTarget('bisheng-enterprise', f.model.id, { ...f.ref, bytes: 0 })
+  expect(target).toEqual({
+    width: 2048, height: 2048, maxImageBytes: 5 * 1024 * 1024, imageTargetBytes: 5 * 1024 * 1024
+  })
+  expect(Number.isSafeInteger(target.maxImageBytes) && target.maxImageBytes > 0).toBe(true)
+  expect(Number.isSafeInteger(target.imageTargetBytes) && target.imageTargetBytes > 0).toBe(true)
+  expect(target.imageTargetBytes).toBeLessThanOrEqual(target.maxImageBytes)
+})

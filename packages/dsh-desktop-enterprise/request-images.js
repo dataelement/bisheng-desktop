@@ -1,3 +1,4 @@
+import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
 import {
   IMAGE_OFFLOAD_REQUIRED_CODE,
   LlmError,
@@ -7,10 +8,20 @@ import {
 } from '@deepseek-ai/dsh-llm'
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const ENTERPRISE_REQUEST_IMAGE_PIXEL_BUDGET = 4_194_304
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024
 const MAX_IMAGE_URL_LENGTH = 7_000_000
 const MAX_TOTAL_URL_LENGTH = 28_000_000
 export const MAX_BROKER_CHAT_BYTES = 32 * 1024 * 1024
+
+/** Harness rejects a request target unless both byte fields are positive integers. Attachment byte length is not that limit. */
+export function enterpriseImageRequestTarget(ref) {
+  return {
+    ...requestImageDimensions(ref.width, ref.height, ENTERPRISE_REQUEST_IMAGE_PIXEL_BUDGET),
+    maxImageBytes: MAX_IMAGE_BYTES,
+    imageTargetBytes: MAX_IMAGE_BYTES
+  }
+}
 
 export function projectEnterpriseOffloadedImages(messages) {
   return projectOffloadedImages(messages, offloadedImageText).map((message) => {
