@@ -15,7 +15,7 @@ import { applyEnterpriseSkills } from './work-skills.js'
 import { applyWorkResources } from './work-resources.js'
 import { applyEnterpriseSearchPolicy } from './search-policy.js'
 import { applyWorkCapabilities } from './work-capabilities.js'
-import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
+import { enterpriseImageRequestTarget } from './request-images.js'
 import { applyEnterpriseMarket } from './market.js'
 import { applyEnterpriseWorkbenchMarket } from './workbench-market.js'
 import { applyWorkbenchFavorites } from './workbench-favorites.js'
@@ -1445,11 +1445,7 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
     connectionKey: () => latest.connectionKey,
     contentSafetyFormatterFor: options => safetyLocaleScope.formatterFor(options),
     onReplayDegrade: (reason) => ctx.logger?.info?.(`Enterprise Responses replay degraded: ${reason}`),
-    readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, {
-      ...requestImageDimensions(ref.width, ref.height, 4_194_304),
-      maxImageBytes: 5 * 1024 * 1024,
-      imageTargetBytes: 5 * 1024 * 1024
-    }, signal)
+    readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, enterpriseImageRequestTarget(ref), signal)
   })
 
   const ingest = (state) => {
