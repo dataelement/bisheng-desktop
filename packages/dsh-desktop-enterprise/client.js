@@ -2299,6 +2299,22 @@ window.__ModuleLoader__.load({
       .dshClaimedEchoBubble{box-sizing:border-box;max-width:min(calc(var(--dsh-chat-content-width, 748px) * .702), 82%);background:var(--dsw-specific-bubble);border-radius:var(--dsw-radius-xl);padding:10px 16px;font-size:var(--dsh-content-font-size, 14px);line-height:calc(22px + var(--dsh-content-font-delta, 0px));color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
     `
 
+    function installPhoneImagePreview(ctx) {
+      try {
+        const loaded = require('dsh-desktop-enterprise/phone-image-preview')
+        if (typeof loaded?.installPhoneImagePreview === 'function') return loaded.installPhoneImagePreview(ctx, window)
+      } catch {}
+      return undefined
+    }
+
+    function installPhonePromptEcho(sessions) {
+      try {
+        const loaded = require('dsh-desktop-enterprise/phone-prompt-echo')
+        if (typeof loaded?.installPhonePromptEcho === 'function') return loaded.installPhonePromptEcho(sessions, window)
+      } catch {}
+      return undefined
+    }
+
     function claimedEchoApi() {
       try {
         const loaded = require('dsh-desktop-enterprise/claimed-echo')
@@ -2339,6 +2355,24 @@ window.__ModuleLoader__.load({
         messages.splice(start, removed, ...inserted)
       }
       return messages
+    }
+
+    function phoneImagePreviewLookup() {
+      try {
+        const loaded = require('dsh-desktop-enterprise/phone-image-preview')
+        if (typeof loaded?.phoneImagePreviewUrl === 'function') return id => loaded.phoneImagePreviewUrl(id)
+      } catch {}
+      return () => undefined
+    }
+
+    function claimedNodeImageIds(content) {
+      if (!Array.isArray(content)) return []
+      const ids = []
+      for (const block of content) {
+        const id = block?.type === 'image' ? block.attachment?.attachmentId : undefined
+        if (typeof id === 'string' && id !== '') ids.push(id)
+      }
+      return ids
     }
 
     function claimedMessageText(content) {
@@ -2465,11 +2499,13 @@ window.__ModuleLoader__.load({
           if (data == null || typeof data !== 'object') continue
           const id = data.messageId ?? data.id
           const rpcId = data.source?.rpcId
-          if ((id == null || id === '') && (typeof rpcId !== 'string' || rpcId === '')) continue
-          matches.push({ id, rpcId })
+          const imageIds = claimedNodeImageIds(data.content)
+          if ((id == null || id === '') && (typeof rpcId !== 'string' || rpcId === '') && imageIds.length === 0) continue
+          matches.push({ id, rpcId, imageIds })
         }
         return matches
       }
+      const previewUrl = phoneImagePreviewLookup()
       const ClaimedEchoView = function ClaimedEchoView({ node, claimedSessionId, renderFactorySlot }) {
         const binding = typeof claimedSessionId === 'string' && typeof ctx.sessions?.binding === 'function'
           ? ctx.sessions.binding(claimedSessionId)
@@ -2498,12 +2534,17 @@ window.__ModuleLoader__.load({
         })
         if (!Array.isArray(visible) || visible.length === 0) return null
         return h('div', { className: 'dshClaimedEcho' }, visible.map((message, index) => {
-          const prepared = { text: message.text, attachments: [], extraBlocks: [] }
+          const prepared = typeof echo.claimedEchoContent === 'function'
+            ? echo.claimedEchoContent(message, previewUrl)
+            : { text: message.text, attachments: [], extraBlocks: [] }
           const slotted = typeof renderFactorySlot === 'function'
             ? renderFactorySlot('conversation.chat.user.content', { content: prepared, interactive: false })
             : null
-          return h('div', { className: 'dshClaimedEchoStack', key: message.id || String(index) },
-            slotted || h('div', { className: 'dshClaimedEchoBubble' }, message.text))
+          // The content slot already draws the one text bubble. An image-only
+          // send has none, so the fallback must not add an empty second bubble.
+          const body = slotted || (prepared.text !== '' ? h('div', { className: 'dshClaimedEchoBubble' }, prepared.text) : null)
+          if (body == null) return null
+          return h('div', { className: 'dshClaimedEchoStack', key: message.id || String(index) }, body)
         }))
       }
       const registerTarget = (target) => ctx.uiConversation.events.register({
@@ -2576,6 +2617,14 @@ window.__ModuleLoader__.load({
         if (typeof ctx.inject !== 'function') return undefined
         return ctx.inject(['uiConversation', 'sessions', 'slots'], installClaimedEcho)
       }, 'enterprise: claimed inbox echo')
+      ctx.effect(() => {
+        if (typeof ctx.inject !== 'function') return undefined
+        return ctx.inject(['uiConversation'], installPhoneImagePreview)
+      }, 'enterprise: phone image preview')
+      ctx.effect(() => {
+        if (typeof ctx.inject !== 'function') return undefined
+        return ctx.inject(['sessions'], installPhonePromptEcho)
+      }, 'enterprise: phone prompt echo')
       ctx.effect(bindWorkToolChanges, 'enterprise: refresh saved tool availability')
       ctx.effect(bindDesktopSettingsEvents, 'enterprise: desktop settings events')
       ctx.effect(bindWorkbenchDesktopEvents, 'enterprise: local trial install and enterprise replacement')

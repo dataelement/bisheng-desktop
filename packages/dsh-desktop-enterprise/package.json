@@ -29,6 +29,8 @@
     },
     "./client": "./client.js",
     "./claimed-echo": "./claimed-echo.js",
+    "./phone-image-preview": "./phone-image-preview.js",
+    "./phone-prompt-echo": "./phone-prompt-echo.js",
     "./legacy-cloud-state": "./legacy-cloud-state.js",
     "./contract": "./contract.js",
     "./deep-link": {

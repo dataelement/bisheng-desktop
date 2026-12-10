@@ -1,17 +1,37 @@
 import { randomUUID } from 'node:crypto'
 import type { MobileProductTransport, MobileRpcResult } from '../../../../src/main/mobile/product-extension'
 import { isWorkRpcMethod, MobileWorkUploads, parseWorkDispatch, readUploadResult, readWorkEnvelope, readWorkJson } from './mobile-work-rpc'
-import { readWorkspaceImage, workspaceDirectoryForSession } from './mobile-session-image'
-import { projectChangesSummary, projectMobileOfficeCatalog, projectMobilePpt, projectSessionList, projectSessionRow, projectLiveAssistantFrame, projectTranscriptFrame, projectTranscriptHistory } from './mobile-phone-view'
+import { readWorkspaceImage, shrinkSessionImage, workspaceDirectoryForSession } from './mobile-session-image'
+import { projectChangesSummary, projectImageAttachment, projectMobileOfficeCatalog, projectMobilePpt, projectSessionList, projectSessionRow, projectLiveAssistantFrame, projectTranscriptFrame, projectTranscriptHistory } from './mobile-phone-view'
 import { projectMobileTemplatePage, projectMobileTemplatePreview, cachedMobileTemplatePreview } from './mobile-template-page'
+import { phonePromptEchoFromPayload, type PhonePromptEcho, type PhonePromptImage } from '../../phone-prompt-echo.js'
+
+/** Local preview the desktop conversation can paint before the model stream starts. */
+export interface PhoneImagePreview {
+  sessionId: string
+  attachment: Record<string, unknown>
+  url: string
+}
+
+/** Desktop session echo for one phone image prompt. Text prompts leave this unused. */
+export interface PhonePromptEchoHost {
+  begin(echo: PhonePromptEcho): Promise<string | undefined>
+  abandon(requestId: string): Promise<void>
+}
+
 const PERMISSION_PRESET_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /** Enterprise gateway protocol adapter. Host auth, mux and native pairing remain upstream-owned. */
 export class EnterpriseMobileRpc {
   private readonly workUploads = new MobileWorkUploads()
+  private readonly promptImages = new Map<string, PhonePromptImage>()
   private readonly now = Date.now
   private stopped = false
-  constructor(private readonly transport: MobileProductTransport) {}
+  constructor(
+    private readonly transport: MobileProductTransport,
+    private readonly rememberPhoneImage?: (preview: PhoneImagePreview) => Promise<void>,
+    private readonly phonePromptEcho?: PhonePromptEchoHost
+  ) {}
   dispose(): void { this.stopped = true }
   async dispatch(input: { method?: unknown; payload?: unknown }): Promise<MobileRpcResult | undefined> {
     if (this.stopped) return { ok: false, error: 'Mobile connection closed.' }
@@ -19,6 +39,11 @@ export class EnterpriseMobileRpc {
     if (isWorkRpcMethod(input.method)) return this.forwardWork(input.method, input.payload ?? {})
     if (input.method === 'session.changes') return this.forwardChanges(input.payload ?? {})
     if (input.method === 'session.image') return this.forwardSessionImage(input.payload ?? {})
+    if (input.method === 'session.attachment') return this.forwardSessionAttachment(input.payload ?? {})
+    if (input.method === 'session.prompt') {
+      const echoed = await this.forwardPhonePrompt(input.payload)
+      if (echoed !== undefined) return echoed
+    }
     if (['workspace.list','session.listPage','session.history','permission.current','permission.select','permission.catalog','session.list'].includes(input.method)) return this.forwardRpc(input.method, input.payload ?? {}, true)
     return undefined
   }
@@ -350,6 +375,7 @@ private async forwardWork(
 private async postWorkUpload(upload: {
     sessionId: string
     name: string
+    mediaType?: string
     body: Buffer
   }): Promise<{ ok: boolean; value?: unknown; error?: string }> {
     // Only a URL parser anchor; actual origin and cookie come from the Host transport.
@@ -358,6 +384,7 @@ private async postWorkUpload(upload: {
     const url = new URL('/api/session/uploadFileBinary', base)
     url.searchParams.set('sessionId', upload.sessionId)
     url.searchParams.set('name', upload.name)
+    if (upload.mediaType !== undefined) url.searchParams.set('mediaType', upload.mediaType)
     const response = await this.requestHost(
       url,
       {
@@ -368,7 +395,89 @@ private async postWorkUpload(upload: {
       },
       base
     )
-    return readUploadResult(response.status, await response.text())
+    const uploaded = readUploadResult(response.status, await response.text())
+    if (!uploaded.ok || uploaded.value === undefined) return uploaded
+    const receipt = { ok: true, value: { receiptId: uploaded.value.receiptId } }
+    const attachment = projectImageAttachment(uploaded.value.image)
+    if (attachment === undefined) return receipt
+    let preview: string
+    try {
+      preview = await shrinkSessionImage(upload.body)
+    } catch {
+      // The stored attachment still loads. A missing preview only delays the first paint.
+      return receipt
+    }
+    this.rememberPromptImage(upload.sessionId, uploaded.value.receiptId, attachment, preview, upload.name)
+    if (this.rememberPhoneImage === undefined) return receipt
+    try {
+      // The phone already sent these bytes. Seed them before session.prompt so
+      // the desktop row does not wait on a later attachment read.
+      await this.rememberPhoneImage({ sessionId: upload.sessionId, attachment, url: preview })
+    } catch {
+      // The prompt echo still has this preview. The cache seed is only the durable row.
+    }
+    return receipt
+  }
+
+  private rememberPromptImage(
+    sessionId: string,
+    receiptId: string,
+    attachment: Record<string, unknown>,
+    url: string,
+    uploadName: string
+  ): void {
+    const named = typeof attachment.name === 'string' && attachment.name.trim() !== ''
+      ? attachment.name
+      : uploadName.trim()
+    const image: PhonePromptImage = {
+      sessionId,
+      url,
+      ...(named === '' ? {} : { name: named }),
+      ...(typeof attachment.width === 'number' ? { width: attachment.width } : {}),
+      ...(typeof attachment.height === 'number' ? { height: attachment.height } : {})
+    }
+    this.promptImages.set(receiptId, image)
+    if (this.promptImages.size <= 32) return
+    const oldest = this.promptImages.keys().next().value
+    if (oldest !== undefined) this.promptImages.delete(oldest)
+  }
+
+  /**
+   * Image prompts paint through the desktop's own submission echo.
+   * Text prompts return undefined and keep the existing host forward.
+   */
+  private async forwardPhonePrompt(payload: unknown): Promise<MobileRpcResult | undefined> {
+    const echo = phonePromptEchoFromPayload(payload, (receiptId) => this.promptImages.get(receiptId))
+    if (echo === undefined) return undefined
+    let requestId: string | undefined
+    if (this.phonePromptEcho !== undefined) {
+      try {
+        const id = await this.phonePromptEcho.begin(echo)
+        if (typeof id === 'string' && /^[A-Za-z0-9-]{1,80}$/.test(id)) requestId = id
+      } catch {
+        // The prompt still reaches the host. The row appears with the durable message.
+      }
+    }
+    const fields = isRecord(payload) ? { ...payload } : {}
+    if (requestId !== undefined) fields.requestId = requestId
+    let result: MobileRpcResult
+    try {
+      result = await this.transport.forward('session.prompt', fields)
+    } catch (error) {
+      await this.abandonPhonePrompt(requestId)
+      throw error
+    }
+    if (result == null || result.ok !== true) await this.abandonPhonePrompt(requestId)
+    return result ?? { ok: false, error: 'Prompt was not accepted.' }
+  }
+
+  private async abandonPhonePrompt(requestId: string | undefined): Promise<void> {
+    if (requestId === undefined || this.phonePromptEcho === undefined) return
+    try {
+      await this.phonePromptEcho.abandon(requestId)
+    } catch {
+      // A failed prompt already has no durable row. The echo stays unpublished until acceptance.
+    }
   }
 
 private async forwardPermissionCurrent(
@@ -447,6 +556,30 @@ private async forwardPermissionSelect(
     if (root === undefined) return { ok: false, error: 'Image preview was not available.' }
     try {
       const image = await readWorkspaceImage(root, filePath)
+      return { ok: true, value: { image } }
+    } catch {
+      return { ok: false, error: 'Image preview was not available.' }
+    }
+  }
+
+  // The host reads any stored image for a gateway session. The phone only asks
+  // for an attachment the transcript projection already showed.
+  private async forwardSessionAttachment(payload: unknown): Promise<MobileRpcResult> {
+    const fields = isRecord(payload) ? payload : {}
+    const sessionId = typeof fields.sessionId === 'string' ? fields.sessionId.trim() : ''
+    const attachment = projectImageAttachment(fields.attachment)
+    if (sessionId.length === 0 || attachment === undefined) {
+      return { ok: false, error: 'Image preview was not available.' }
+    }
+    const read = await this.invokeHarness('session/attachment', {
+      request: { sessionId, attachment }
+    })
+    if (!read.ok) return { ok: false, error: 'Image preview was not available.' }
+    const value = isRecord(read.value) ? read.value : undefined
+    const data = typeof value?.data === 'string' ? value.data : ''
+    if (data.length === 0) return { ok: false, error: 'Image preview was not available.' }
+    try {
+      const image = await shrinkSessionImage(Buffer.from(data, 'base64'))
       return { ok: true, value: { image } }
     } catch {
       return { ok: false, error: 'Image preview was not available.' }

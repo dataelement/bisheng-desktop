@@ -363,6 +363,8 @@ function projectToolResult(event: Record<string, unknown>): Record<string, unkno
   const next: Record<string, unknown> = { phase: 'done', callId }
   const asks = projectQuestionAnswers(message)
   if (asks.length > 0) next.asks = asks
+  const images = imageBlocks(message?.content ?? data?.content)
+  if (images.length > 0) next.content = images
   copyOwn(next, data, ['turn', 'step'])
   projected.data = next
   return projected
@@ -760,10 +762,60 @@ function blocksOf(content: unknown, types: readonly string[]): Record<string, un
   if (!Array.isArray(content)) return {}
   const blocks = content.flatMap((item) => {
     const block = record(item)
-    if (block === undefined || !types.includes(String(block.type)) || typeof block.text !== 'string') return []
+    if (block === undefined) return []
+    if (block.type === 'image') {
+      const image = imageBlock(block)
+      return image === undefined ? [] : [image]
+    }
+    if (!types.includes(String(block.type)) || typeof block.text !== 'string') return []
     return [{ type: block.type, text: block.text }]
   })
   return blocks.length === 0 ? {} : { content: blocks }
+}
+
+const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const ATTACHMENT_ID = /^sha256:[a-f0-9]{64}$/
+
+/** Attachment fields the phone can ask to preview. Invalid references are omitted. */
+export function projectImageAttachment(value: unknown): Record<string, unknown> | undefined {
+  const attachment = record(value)
+  if (attachment === undefined) return undefined
+  const attachmentId = typeof attachment.attachmentId === 'string' && ATTACHMENT_ID.test(attachment.attachmentId)
+    ? attachment.attachmentId
+    : undefined
+  const mediaType = typeof attachment.mediaType === 'string' && IMAGE_MEDIA_TYPES.has(attachment.mediaType)
+    ? attachment.mediaType
+    : undefined
+  const bytes = positiveImageInt(attachment.bytes)
+  const width = positiveImageInt(attachment.width)
+  const height = positiveImageInt(attachment.height)
+  if (attachmentId === undefined || mediaType === undefined || bytes === undefined || width === undefined || height === undefined) {
+    return undefined
+  }
+  const next: Record<string, unknown> = { attachmentId, mediaType, bytes, width, height }
+  if (typeof attachment.name === 'string' && attachment.name.trim().length > 0) {
+    next.name = attachment.name.trim()
+  }
+  return next
+}
+
+function imageBlocks(content: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(content)) return []
+  return content.flatMap((item) => {
+    const block = record(item)
+    if (block === undefined) return []
+    const image = imageBlock(block)
+    return image === undefined ? [] : [image]
+  })
+}
+
+function imageBlock(block: Record<string, unknown>): Record<string, unknown> | undefined {
+  const attachment = projectImageAttachment(block.attachment)
+  return attachment === undefined ? undefined : { type: 'image', attachment }
+}
+
+function positiveImageInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
 }
 
 /**

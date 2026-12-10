@@ -73,7 +73,8 @@ export async function readWorkspaceImage(root: string, requested: string): Promi
   return shrinkSessionImage(await readFile(resolved))
 }
 
-async function shrinkSessionImage(bytes: Buffer): Promise<string> {
+/** One jpeg data URL small enough for a phone frame. Animated input keeps its first frame. */
+export async function shrinkSessionImage(bytes: Buffer): Promise<string> {
   const sharp = (await import('sharp')).default
   for (const step of SHRINK_STEPS) {
     const jpeg = await sharp(bytes, {

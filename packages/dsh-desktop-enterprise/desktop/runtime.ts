@@ -1,4 +1,8 @@
 import { createEnterpriseMobileExtension } from './mobile/mobile-extension'
+import type { PhoneImagePreview, PhonePromptEchoHost } from './mobile/mobile-rpc'
+import { phoneImagePreviewScript } from '../phone-image-preview.js'
+import type { PhonePromptEcho } from '../phone-prompt-echo.js'
+import { phonePromptAbandonScript, phonePromptEchoScript } from '../phone-prompt-echo.js'
 import { join } from 'node:path'
 import { adoptLegacyCloudState } from '../legacy-cloud-state.js'
 import { app, ipcMain, net, Notification, safeStorage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
@@ -273,7 +277,13 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   loginListeners.add(onLogin)
   return {
     hostEnvironment: () => disposed ? {} : { ...enterpriseDesktop.harnessEnvironment(), DSH_ENTERPRISE_LEGACY_CLOUD_PROJECTS: join(context.userDataPath, 'cloud-development') },
-    mobileExtension: () => createEnterpriseMobileExtension(enterpriseDesktop, context.userDataPath, app.getName()),
+    mobileExtension: () => createEnterpriseMobileExtension(
+      enterpriseDesktop,
+      context.userDataPath,
+      app.getName(),
+      preview => deliverPhoneImagePreview(mainWindow, preview),
+      phonePromptEchoHost(() => mainWindow)
+    ),
     attachWindow(window: BrowserWindow, services: EnterpriseHostActions): void {
       if (disposed) throw new Error('Enterprise desktop is stopping.')
       actions = services
@@ -305,6 +315,60 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       unsubscribePublish(); tracker.stop()
       await enterpriseDesktop.stop()
     }
+  }
+}
+
+const PHONE_IMAGE_PREVIEW_MS = 1_500
+
+/** Push a phone upload's local preview into the open conversation before the model stream paints. */
+async function deliverPhoneImagePreview(window: BrowserWindow | undefined, preview: PhoneImagePreview): Promise<void> {
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return
+  if (!isEnterpriseAppUrl(window.webContents.getURL())) return
+  const script = phoneImagePreviewScript(preview)
+  if (script === undefined) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      window.webContents.executeJavaScript(script, false).then(() => undefined),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, PHONE_IMAGE_PREVIEW_MS) })
+    ])
+  } catch {
+    // The page seeds again when the user message is folded.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+function phonePromptEchoHost(currentWindow: () => BrowserWindow | undefined): PhonePromptEchoHost {
+  return {
+    begin: echo => beginPhonePromptEcho(currentWindow(), echo),
+    abandon: requestId => abandonPhonePromptEcho(currentWindow(), requestId)
+  }
+}
+
+/** Register the desktop's own send echo before the host prompt, using the upload's local jpeg. */
+async function beginPhonePromptEcho(window: BrowserWindow | undefined, echo: PhonePromptEcho): Promise<string | undefined> {
+  const value = await runPhonePromptScript(window, phonePromptEchoScript(echo))
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+async function abandonPhonePromptEcho(window: BrowserWindow | undefined, requestId: string): Promise<void> {
+  await runPhonePromptScript(window, phonePromptAbandonScript(requestId))
+}
+
+async function runPhonePromptScript(window: BrowserWindow | undefined, script: string | undefined): Promise<unknown> {
+  if (script === undefined || !window || window.isDestroyed() || window.webContents.isDestroyed()) return undefined
+  if (!isEnterpriseAppUrl(window.webContents.getURL())) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      window.webContents.executeJavaScript(script, false),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), PHONE_IMAGE_PREVIEW_MS) })
+    ])
+  } catch {
+    return undefined
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 

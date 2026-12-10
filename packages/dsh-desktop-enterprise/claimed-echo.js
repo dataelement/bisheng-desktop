@@ -37,8 +37,11 @@ export function claimedUserMessages(priorPending, splice) {
     if (message == null || typeof message !== 'object') continue
     if (message.source?.kind !== 'user') continue
     const text = messageText(message.content)
-    if (text === '') continue
-    messages.push(claimedEchoRow(message.id, message.source?.rpcId, text))
+    const images = messageImages(message.content)
+    // An image-only phone send has no text bubble. Keep the image so the early
+    // row can show it, and drop the row once the durable message draws that image.
+    if (text === '' && images.length === 0) continue
+    messages.push(claimedEchoRow(message.id, message.source?.rpcId, text, images))
   }
   return messages
 }
@@ -55,9 +58,11 @@ export function visibleClaimedMessages(messages, entries, options) {
   if (!Array.isArray(messages)) return []
   const loggedIds = new Set()
   const loggedRpcIds = new Set()
+  const loggedImageIds = new Set()
   for (const logged of loggedUserMessages(entries)) {
     if (logged.id !== undefined) loggedIds.add(logged.id)
     if (logged.rpcId !== undefined) loggedRpcIds.add(logged.rpcId)
+    for (const imageId of logged.imageIds) loggedImageIds.add(imageId)
   }
   const extra = options?.matches
   if (Array.isArray(extra)) {
@@ -67,28 +72,58 @@ export function visibleClaimedMessages(messages, entries, options) {
       const rpcId = presentId(match.rpcId)
       if (id !== undefined) loggedIds.add(id)
       if (rpcId !== undefined) loggedRpcIds.add(rpcId)
+      collectImageIds(loggedImageIds, match.imageIds)
     }
   }
+  collectImageIds(loggedImageIds, options?.imageIds)
   const localRequestIds = new Set()
   collectRequestIds(localRequestIds, options?.localRequestIds)
   return messages.filter((message) => {
-    if (message == null || typeof message.text !== 'string' || message.text === '') return false
+    if (message == null || typeof message !== 'object') return false
+    const text = typeof message.text === 'string' ? message.text : ''
+    const images = Array.isArray(message.images) ? message.images : []
+    if (text === '' && images.length === 0) return false
     const id = presentId(message.id)
     const rpcId = presentId(message.rpcId)
-    if (id === undefined && rpcId === undefined) return false
+    if (id === undefined && rpcId === undefined && images.length === 0) return false
     if (rpcId !== undefined && localRequestIds.has(rpcId)) return false
     if (id !== undefined && loggedIds.has(id)) return false
     if (rpcId !== undefined && loggedRpcIds.has(rpcId)) return false
+    if (images.some(image => loggedImageIds.has(image?.attachmentId))) return false
     return true
   })
 }
 
-function claimedEchoRow(id, rpcId, text) {
+/** One content payload for the early row. Image-only sends leave the text bubble out. */
+export function claimedEchoContent(message, previewUrl) {
+  const text = typeof message?.text === 'string' ? message.text : ''
+  const images = Array.isArray(message?.images) ? message.images : []
+  const resolve = typeof previewUrl === 'function' ? previewUrl : () => undefined
+  return {
+    text,
+    extraBlocks: [],
+    attachments: images.map(image => {
+      const url = resolve(image?.attachmentId)
+      const named = typeof image?.name === 'string' && image.name !== '' ? { name: image.name } : {}
+      const sized = {
+        ...(Number.isInteger(image?.width) && image.width > 0 ? { width: image.width } : {}),
+        ...(Number.isInteger(image?.height) && image.height > 0 ? { height: image.height } : {})
+      }
+      if (typeof url === 'string' && url.startsWith('data:image/')) {
+        return { type: 'image', image: { preview: { url, ...named, ...sized } } }
+      }
+      return { type: 'image', image: { attachment: { attachmentId: image?.attachmentId, ...named, ...sized } } }
+    })
+  }
+}
+
+function claimedEchoRow(id, rpcId, text, images) {
   const row = { text }
   const present = presentId(id)
   const requestId = presentId(rpcId)
   if (present !== undefined) row.id = present
   if (requestId !== undefined) row.rpcId = requestId
+  if (images.length > 0) row.images = images
   return row
 }
 
@@ -103,7 +138,12 @@ function loggedUserMessages(entries) {
     const message = data.message != null && typeof data.message === 'object' ? data.message : data
     const source = message.source ?? data.source
     if (source?.kind !== 'user') continue
-    logged.push({ id: presentId(message.id ?? data.id), rpcId: presentId(source.rpcId) })
+    const content = Array.isArray(message.content) ? message.content : Array.isArray(data.content) ? data.content : []
+    logged.push({
+      id: presentId(message.id ?? data.id),
+      rpcId: presentId(source.rpcId),
+      imageIds: messageImages(content).map(image => image.attachmentId)
+    })
   }
   return logged
 }
@@ -120,6 +160,31 @@ function presentId(value) {
   if (value == null || value === '') return undefined
   const id = String(value)
   return id === '' ? undefined : id
+}
+
+function messageImages(content) {
+  if (!Array.isArray(content)) return []
+  const images = []
+  for (const block of content) {
+    if (block == null || block.type !== 'image') continue
+    const attachment = block.attachment
+    const attachmentId = typeof attachment?.attachmentId === 'string' ? attachment.attachmentId : ''
+    if (attachmentId === '') continue
+    const image = { attachmentId }
+    if (typeof attachment.mediaType === 'string' && attachment.mediaType !== '') image.mediaType = attachment.mediaType
+    if (typeof attachment.name === 'string' && attachment.name.trim() !== '') image.name = attachment.name.trim()
+    if (Number.isInteger(attachment.width) && attachment.width > 0) image.width = attachment.width
+    if (Number.isInteger(attachment.height) && attachment.height > 0) image.height = attachment.height
+    images.push(image)
+  }
+  return images
+}
+
+function collectImageIds(target, values) {
+  if (!Array.isArray(values)) return
+  for (const id of values) {
+    if (typeof id === 'string' && id !== '') target.add(id)
+  }
 }
 
 function messageText(content) {

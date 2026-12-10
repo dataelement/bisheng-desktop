@@ -232,3 +232,178 @@ it('returns one workspace image and refuses a document or a path that leaves the
     await rm(outside, { recursive: true, force: true })
   }
 })
+
+it('posts an image upload with its media type and leaves an ordinary file unchanged', async () => {
+  const request = vi.fn(async (_url: string | URL | Request) => Response.json({ ok: true, value: { receiptId: 'r1' } }))
+  const adapter = new EnterpriseMobileRpc({
+    port: () => 0,
+    channelToken: () => '',
+    request,
+    forward: vi.fn(),
+    invoke: vi.fn()
+  })
+  const started = await adapter.dispatch({
+    method: 'session.uploadStart',
+    payload: { sessionId: 's1', name: 'a.png', totalBytes: 4, mediaType: 'image/png' }
+  })
+  const uploadId = (started?.value as { uploadId?: string } | undefined)?.uploadId
+  expect(uploadId).toBeTypeOf('string')
+  expect((await adapter.dispatch({
+    method: 'session.uploadChunk',
+    payload: { uploadId, index: 0, data: Buffer.from('png!').toString('base64') }
+  }))?.ok).toBe(true)
+  expect((await adapter.dispatch({
+    method: 'session.uploadFinish',
+    payload: { uploadId }
+  }))?.ok).toBe(true)
+  expect(String(request.mock.calls[0]?.[0])).toContain('mediaType=image%2Fpng')
+  const plain = await adapter.dispatch({
+    method: 'session.uploadStart',
+    payload: { sessionId: 's1', name: 'note.txt', totalBytes: 2, mediaType: 'text/plain' }
+  })
+  const plainId = (plain?.value as { uploadId?: string } | undefined)?.uploadId
+  await adapter.dispatch({
+    method: 'session.uploadChunk',
+    payload: { uploadId: plainId, index: 0, data: Buffer.from('hi').toString('base64') }
+  })
+  await adapter.dispatch({ method: 'session.uploadFinish', payload: { uploadId: plainId } })
+  expect(String(request.mock.calls[1]?.[0])).not.toContain('mediaType')
+  adapter.dispose()
+})
+
+it('seeds a phone image from the upload bytes before the receipt returns', async () => {
+  const jpeg = Buffer.from(
+    '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCfAFEB/9k=',
+    'base64'
+  )
+  const attachment = {
+    attachmentId: `sha256:${'ab'.repeat(32)}`,
+    mediaType: 'image/jpeg',
+    bytes: jpeg.length,
+    width: 1,
+    height: 1
+  }
+  let release: (() => void) | undefined
+  const remembered: Array<{ sessionId?: string; url?: string; attachment?: { attachmentId?: string } }> = []
+  const rememberPhoneImage = vi.fn(async (preview: { sessionId?: string; url?: string; attachment?: { attachmentId?: string } }) => {
+    remembered.push(preview)
+    await new Promise<void>(resolve => { release = resolve })
+  })
+  const request = vi.fn(async () => Response.json({ ok: true, value: { receiptId: 'r1', image: attachment } }))
+  const adapter = new EnterpriseMobileRpc({
+    port: () => 0,
+    channelToken: () => '',
+    request,
+    forward: vi.fn(),
+    invoke: vi.fn()
+  }, rememberPhoneImage)
+  const started = await adapter.dispatch({
+    method: 'session.uploadStart',
+    payload: { sessionId: 's1', name: 'a.jpg', totalBytes: jpeg.length, mediaType: 'image/jpeg' }
+  })
+  const uploadId = (started?.value as { uploadId?: string } | undefined)?.uploadId
+  expect((await adapter.dispatch({
+    method: 'session.uploadChunk',
+    payload: { uploadId, index: 0, data: jpeg.toString('base64') }
+  }))?.ok).toBe(true)
+  let settled = false
+  const finished = adapter.dispatch({ method: 'session.uploadFinish', payload: { uploadId } })
+  void finished.then(() => { settled = true })
+  await vi.waitFor(() => expect(rememberPhoneImage).toHaveBeenCalledTimes(1))
+  expect(settled).toBe(false)
+  expect(remembered[0]?.sessionId).toBe('s1')
+  expect(remembered[0]?.attachment?.attachmentId).toBe(attachment.attachmentId)
+  expect(remembered[0]?.url?.startsWith('data:image/jpeg;base64,')).toBe(true)
+  release?.()
+  expect(await finished).toEqual({ ok: true, value: { receiptId: 'r1' } })
+  const plain = new EnterpriseMobileRpc({
+    port: () => 0,
+    channelToken: () => '',
+    request: vi.fn(async () => Response.json({ ok: true, value: { receiptId: 'r2' } })),
+    forward: vi.fn(),
+    invoke: vi.fn()
+  }, rememberPhoneImage)
+  const text = await plain.dispatch({
+    method: 'session.uploadStart',
+    payload: { sessionId: 's1', name: 'note.txt', totalBytes: 2 }
+  })
+  const textId = (text?.value as { uploadId?: string } | undefined)?.uploadId
+  await plain.dispatch({
+    method: 'session.uploadChunk',
+    payload: { uploadId: textId, index: 0, data: Buffer.from('hi').toString('base64') }
+  })
+  expect(await plain.dispatch({ method: 'session.uploadFinish', payload: { uploadId: textId } })).toEqual({
+    ok: true,
+    value: { receiptId: 'r2' }
+  })
+  expect(rememberPhoneImage).toHaveBeenCalledTimes(1)
+  adapter.dispose()
+  plain.dispose()
+})
+
+it('registers an image echo before forwarding the phone prompt and abandons it on failure', async () => {
+  const jpeg = Buffer.from(
+    '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCfAFEB/9k=',
+    'base64'
+  )
+  const order: string[] = []
+  const begin = vi.fn(async () => { order.push('echo'); return 'request-1' })
+  const abandon = vi.fn(async () => { order.push('abandon') })
+  const forward = vi.fn(async () => { order.push('forward'); return { ok: false, error: 'rejected' } })
+  const adapter = new EnterpriseMobileRpc({
+    port: () => 0, channelToken: () => '',
+    request: vi.fn(async () => Response.json({ ok: true, value: { receiptId: 'r1', image: {
+      attachmentId: `sha256:${'ab'.repeat(32)}`, mediaType: 'image/jpeg', bytes: jpeg.length, width: 1, height: 1
+    } } })),
+    forward, invoke: vi.fn()
+  }, undefined, { begin, abandon })
+  const started = await adapter.dispatch({ method: 'session.uploadStart', payload: {
+    sessionId: 's1', name: 'a.jpg', totalBytes: jpeg.length, mediaType: 'image/jpeg'
+  } })
+  const uploadId = (started?.value as { uploadId: string }).uploadId
+  await adapter.dispatch({ method: 'session.uploadChunk', payload: { uploadId, index: 0, data: jpeg.toString('base64') } })
+  await adapter.dispatch({ method: 'session.uploadFinish', payload: { uploadId } })
+  const payload = { sessionId: 's1', mode: 'steer', content: [{ type: 'text', text: '看看' }, { type: 'file', receiptId: 'r1' }] }
+  expect(await adapter.dispatch({ method: 'session.prompt', payload })).toEqual({ ok: false, error: 'rejected' })
+  expect(order).toEqual(['echo', 'forward', 'abandon'])
+  expect(begin).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', mode: 'steer', text: '看看', attachments: [expect.objectContaining({ type: 'image' })] }))
+  expect(forward).toHaveBeenCalledWith('session.prompt', { ...payload, requestId: 'request-1' })
+  expect(abandon).toHaveBeenCalledWith('request-1')
+  adapter.dispose()
+})
+
+it('shrinks one session attachment and refuses an id that is not an image reference', async () => {
+  const jpeg = Buffer.from(
+    '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCfAFEB/9k=',
+    'base64'
+  )
+  const attachment = {
+    attachmentId: `sha256:${'ab'.repeat(32)}`,
+    mediaType: 'image/jpeg',
+    bytes: jpeg.length,
+    width: 1,
+    height: 1
+  }
+  const invoke = vi.fn(async () => ({ ok: true, value: { attachment, data: jpeg.toString('base64') } }))
+  const adapter = new EnterpriseMobileRpc({
+    port: () => 0,
+    channelToken: () => '',
+    request: vi.fn(),
+    forward: vi.fn(),
+    invoke
+  })
+  const opened = await adapter.dispatch({
+    method: 'session.attachment',
+    payload: { sessionId: 's1', attachment }
+  })
+  const image = (opened?.value as { image?: string } | undefined)?.image
+  expect(opened?.ok).toBe(true)
+  expect(image?.startsWith('data:image/jpeg;base64,')).toBe(true)
+  expect(invoke).toHaveBeenCalledWith('session/attachment', { request: { sessionId: 's1', attachment } })
+  expect((await adapter.dispatch({
+    method: 'session.attachment',
+    payload: { sessionId: 's1', attachment: { ...attachment, attachmentId: 'sha256:nope' } }
+  }))?.ok).toBe(false)
+  expect(invoke).toHaveBeenCalledTimes(1)
+  adapter.dispose()
+})

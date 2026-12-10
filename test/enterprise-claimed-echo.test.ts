@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { claimedUserMessages, visibleClaimedMessages } from '../packages/dsh-desktop-enterprise/claimed-echo.js'
+import { claimedEchoContent, claimedUserMessages, visibleClaimedMessages } from '../packages/dsh-desktop-enterprise/claimed-echo.js'
 
 const user = {
   id: 'm-user',
@@ -80,4 +80,40 @@ it('hides a desktop submission by rpc id and still shows a different message wit
   })).toEqual([
     { id: 'echo-2', rpcId: 'req-phone', text: '继续' }
   ])
+})
+
+const imageId = `sha256:${'ab'.repeat(32)}`
+
+it('shows a phone image before the durable row and drops that row once the same image is drawn', () => {
+  const pending = {
+    kind: 'snapshot',
+    ids: [{
+      id: 'm-image',
+      source: { kind: 'user', rpcId: 'req-phone' },
+      content: [{ type: 'image', attachment: { attachmentId: imageId, mediaType: 'image/jpeg', width: 8, height: 4, name: 'a.jpg' } }]
+    }]
+  }
+  const echoed = claimedUserMessages(pending, { start: 0, removedCount: 1, inserted: [] })
+  expect(echoed).toEqual([{
+    id: 'm-image',
+    rpcId: 'req-phone',
+    text: '',
+    images: [{ attachmentId: imageId, mediaType: 'image/jpeg', width: 8, height: 4, name: 'a.jpg' }]
+  }])
+  expect(visibleClaimedMessages(echoed, [])).toEqual(echoed)
+  const drawn = visibleClaimedMessages(echoed, [
+    { type: 'user/message', data: { id: 'other', source: { kind: 'user' }, content: [{ type: 'image', attachment: { attachmentId: imageId } }] } }
+  ])
+  expect(drawn).toEqual([])
+  expect(visibleClaimedMessages(echoed, [], { matches: [{ imageIds: [imageId] }] })).toEqual([])
+  const content = claimedEchoContent(echoed[0], () => 'data:image/jpeg;base64,YQ==')
+  expect(content.text).toBe('')
+  expect(content.attachments).toEqual([{
+    type: 'image',
+    image: { preview: { url: 'data:image/jpeg;base64,YQ==', name: 'a.jpg', width: 8, height: 4 } }
+  }])
+  expect(claimedEchoContent({ text: '看这张', images: echoed[0]?.images }, () => undefined).attachments).toEqual([{
+    type: 'image',
+    image: { attachment: { attachmentId: imageId, name: 'a.jpg', width: 8, height: 4 } }
+  }])
 })

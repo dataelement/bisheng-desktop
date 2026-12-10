@@ -454,6 +454,99 @@ describe('phone transcript projection', () => {
     })
     expect(JSON.stringify(history)).not.toContain('secret-request')
   })
+
+  it('keeps image references on user, assistant, and tool rows and drops a bad id', () => {
+    const id = `sha256:${'ab'.repeat(32)}`
+    const attachment = {
+      attachmentId: id,
+      mediaType: 'image/png',
+      bytes: 12,
+      width: 8,
+      height: 4,
+      name: 'a.png'
+    }
+    const history = projectTranscriptHistory({
+      events: [
+        {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [
+              { type: 'image', attachment },
+              { type: 'file', attachment: { attachmentId: id, name: 'a.pdf', bytes: 3 } },
+              { type: 'image', attachment: { ...attachment, attachmentId: 'sha256:nope' } }
+            ]
+          }
+        },
+        {
+          type: 'assistant/message',
+          data: {
+            message: {
+              content: [
+                { type: 'text', text: '看' },
+                { type: 'image', attachment: { ...attachment, name: '  ' } }
+              ]
+            }
+          }
+        },
+        {
+          type: 'tool/result',
+          data: {
+            message: {
+              toolCallId: 'call-1',
+              content: [
+                { type: 'text', text: 'secret output' },
+                { type: 'image', attachment }
+              ]
+            }
+          }
+        }
+      ]
+    }) as { events: Array<Record<string, unknown>> }
+    expect(history.events[0]).toEqual({
+      type: 'user/message',
+      data: {
+        source: { kind: 'user' },
+        content: [{ type: 'image', attachment }]
+      }
+    })
+    expect(history.events[1]).toEqual({
+      type: 'assistant/message',
+      data: {
+        message: {
+          content: [
+            { type: 'text', text: '看' },
+            { type: 'image', attachment: { attachmentId: id, mediaType: 'image/png', bytes: 12, width: 8, height: 4 } }
+          ]
+        }
+      }
+    })
+    expect(history.events[2]).toEqual({
+      type: 'tool/status',
+      data: {
+        phase: 'done',
+        callId: 'call-1',
+        content: [{ type: 'image', attachment }]
+      }
+    })
+    expect(JSON.stringify(history)).not.toContain('secret output')
+    expect(projectTranscriptFrame({
+      type: 'event',
+      event: {
+        type: 'user/message',
+        data: { source: { kind: 'user' }, content: [{ type: 'image', attachment }] }
+      }
+    })).toEqual({
+      type: 'event',
+      event: {
+        type: 'user/message',
+        data: {
+          source: { kind: 'user' },
+          content: [{ type: 'image', attachment }]
+        }
+      }
+    })
+  })
 })
 
 describe('mobile response frame cap', () => {

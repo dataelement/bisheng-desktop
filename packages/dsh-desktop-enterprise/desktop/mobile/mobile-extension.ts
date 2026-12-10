@@ -5,9 +5,15 @@ import { startMobileAccessClient } from './mobile-access-client'
 import { accountsMatch, REMOTE_TENANT_HEADER, REMOTE_USER_HEADER } from './mobile-access-protocol'
 import { createFileMobileAccessStore, mobileAccessStorePath } from './mobile-access-store'
 import { renderMobilePage } from './mobile-pages'
-import { EnterpriseMobileRpc, transcriptFollowValue } from './mobile-rpc'
+import { EnterpriseMobileRpc, transcriptFollowValue, type PhoneImagePreview, type PhonePromptEchoHost } from './mobile-rpc'
 
-export function createEnterpriseMobileExtension(account: Pick<EnterpriseDesktopRuntime, 'readMobileAccessAccount' | 'subscribeMobileAccessAccount'>, userDataPath: string, productName = 'BISHENG'): MobileProductExtension {
+export function createEnterpriseMobileExtension(
+  account: Pick<EnterpriseDesktopRuntime, 'readMobileAccessAccount' | 'subscribeMobileAccessAccount'>,
+  userDataPath: string,
+  productName = 'BISHENG',
+  rememberPhoneImage?: (preview: PhoneImagePreview) => Promise<void>,
+  phonePromptEcho?: PhonePromptEchoHost
+): MobileProductExtension {
   let rpc: EnterpriseMobileRpc | undefined
   return {
     authorizeRemote(headers) {
@@ -18,7 +24,7 @@ export function createEnterpriseMobileExtension(account: Pick<EnterpriseDesktopR
       })
     },
     attach(transport) {
-      const current = new EnterpriseMobileRpc(transport)
+      const current = new EnterpriseMobileRpc(transport, rememberPhoneImage, phonePromptEcho)
       rpc = current
       const client = startMobileAccessClient({
         account: () => account.readMobileAccessAccount(),

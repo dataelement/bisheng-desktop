@@ -227,7 +227,7 @@ export function readWorkJson(status: number, text: string): {
 export function readUploadResult(
   status: number,
   text: string
-): { ok: boolean; value?: { receiptId: string }; error?: string } {
+): { ok: boolean; value?: { receiptId: string; image?: unknown }; error?: string } {
   const parsed = readWorkJson(status, text)
   if (!parsed.ok) return { ok: false, error: parsed.error }
   const body = record(parsed.value)
@@ -238,8 +238,10 @@ export function readUploadResult(
   }
   const value = record(body?.ok === true ? body.value : body)
   const receiptId = value === undefined ? undefined : boundedString(value.receiptId, 80)
-  if (receiptId === undefined) return { ok: false, error: 'Harness returned an invalid upload receipt.' }
-  return { ok: true, value: { receiptId } }
+  if (value === undefined || receiptId === undefined) {
+    return { ok: false, error: 'Harness returned an invalid upload receipt.' }
+  }
+  return { ok: true, value: value.image === undefined ? { receiptId } : { receiptId, image: value.image } }
 }
 
 export function readWorkEnvelope(
@@ -272,9 +274,19 @@ export function readWorkEnvelope(
   return { ok: true, value: result.value }
 }
 
+const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+/** Image type the host will stage, or undefined when the upload stays a file. */
+export function imageUploadMediaType(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const mediaType = value.trim().toLowerCase()
+  return IMAGE_MEDIA_TYPES.has(mediaType) ? mediaType : undefined
+}
+
 interface UploadSlot {
   sessionId: string
   name: string
+  mediaType?: string
   totalBytes: number
   received: number
   nextIndex: number
@@ -303,9 +315,11 @@ export class MobileWorkUploads {
       return { ok: false, error: 'The attachment is too large.' }
     }
     const uploadId = randomUUID()
+    const mediaType = imageUploadMediaType(body.mediaType)
     this.slots.set(uploadId, {
       sessionId,
       name,
+      ...(mediaType === undefined ? {} : { mediaType }),
       totalBytes: body.totalBytes,
       received: 0,
       nextIndex: 0,
@@ -343,7 +357,7 @@ export class MobileWorkUploads {
     payload: unknown,
     now: number
   ):
-    | { ok: true; value: { sessionId: string; name: string; body: Buffer } }
+    | { ok: true; value: { sessionId: string; name: string; mediaType?: string; body: Buffer } }
     | { ok: false; error: string } {
     this.sweep(now)
     const body = record(payload)
@@ -356,7 +370,12 @@ export class MobileWorkUploads {
     this.slots.delete(uploadId)
     return {
       ok: true,
-      value: { sessionId: slot.sessionId, name: slot.name, body: Buffer.concat(slot.chunks) }
+      value: {
+        sessionId: slot.sessionId,
+        name: slot.name,
+        ...(slot.mediaType === undefined ? {} : { mediaType: slot.mediaType }),
+        body: Buffer.concat(slot.chunks)
+      }
     }
   }
 
