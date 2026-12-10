@@ -1204,9 +1204,25 @@ export class EnterpriseService {
         const answer = await webJson('/api/v1/approval/menu-access/apply', {
           menu_key: CLOUD_MENU_KEY, menu_name: CLOUD_MENU_NAME, reason: typeof request.reason === 'string' && request.reason.trim() ? request.reason.trim() : '制作带云端能力的工作台需要'
         })
-        if (answer.body.status_code === 18111) result = { state: 'not_allowed' }
-        // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
-        else if (answer.body.status_code === 18106) result = { state: 'scenario_off' }
+        // The Agent only sees this object: say what refused the application and who can fix it, in plain words.
+        if (answer.body.status_code === 18111) {
+          result = {
+            state: 'not_allowed', code: 18111,
+            reason: '管理员没有在角色里开放在线申请：角色设置「显示未授权菜单（支持申请）」的管理后台一档是关的。',
+            fix: '请管理员在 系统 → 角色 里打开该开关后再申请，或直接在角色里勾上「插件和工作台 → 使用云端服务」。',
+            reasonEn: 'Online applications are off for this role (the role setting "show unauthorized menus (allow applications)" for the admin console is disabled).',
+            fixEn: 'Ask an administrator to enable it under System → Roles, or to grant "Plugins & workbenches → Use cloud service" to the role directly.'
+          }
+        } else if (answer.body.status_code === 18106) {
+          // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
+          result = {
+            state: 'scenario_off', code: 18106,
+            reason: '企业还没有配置「菜单权限申请」的审批场景（平台出厂不开启，要管理员建一次）。',
+            fix: '请管理员在 审批 → 审批场景 新建编码为 menu_access_request 的场景，配一条默认流程并启用。',
+            reasonEn: 'The enterprise has not set up the menu-access approval scenario (menu_access_request); it ships disabled.',
+            fixEn: 'Ask an administrator to create and enable it under Approvals → Scenarios.'
+          }
+        }
         else {
           const data = envelopeData(answer, 'Menu access application')
           const instanceId = data.instance_id ?? data.id ?? null

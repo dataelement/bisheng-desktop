@@ -315,9 +315,9 @@ describe('cloud workbench publishing through the enterprise service', () => {
     platform.pending = true
     expect(await call({ action: 'apply' })).toMatchObject({ state: 'already_pending', instanceId: 51 })
     platform.pending = false; platform.applyStatusCode = 18111
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'not_allowed' })
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'not_allowed', code: 18111, reason: expect.stringContaining('显示未授权菜单'), fix: expect.stringContaining('系统 → 角色') })
     platform.applyStatusCode = 18106
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'scenario_off' })
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'scenario_off', code: 18106, reason: expect.stringContaining('审批场景'), fix: expect.stringContaining('menu_access_request') })
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {
