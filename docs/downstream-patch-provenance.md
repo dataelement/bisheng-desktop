@@ -6,9 +6,13 @@
 | --- | --- | --- |
 | `@deepseek-ai+cordis-plugin-loader+1.2.0-alpha.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+dsh-agent-instructions+0.2.3-alpha.3.patch` | BISHENG 兼容改动 | Windows 问答准备阶段通过公共文件系统检查项目根标记，按精确哈希校验 |
+| `@deepseek-ai+dsh-agent-preset-registry+0.2.3-alpha.3.patch` | #237 Git Bash 定制包 | 在预设挂载前适配 Windows shell 工具、PTY 与模型提示。Harness 提供统一 shell 选择后移除 |
+| `@deepseek-ai+dsh-bash-local+0.2.3-alpha.3.patch` | #237 Git Bash 定制包 | 透传安装包选定的 Bash 绝对路径并保留调用的沙箱策略。上游支持配置执行文件后移除 |
+| `@deepseek-ai+dsh-bash-sandbox+0.2.3-alpha.3.patch` | #237 Git Bash 定制包 | 透传安装包选定的 Bash 绝对路径并保留调用的沙箱策略。上游支持配置执行文件后移除 |
 | `@deepseek-ai+dsh-agent-loop+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-api-remotes+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
-| `@deepseek-ai+dsh-api-session-controller+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+dsh-api-session-controller+0.2.3-alpha.3.patch` | `upstream/V0.14.1` + BISHENG 兼容改动 | 已登记工作区的会话 cwd 回退，按精确哈希校验 |
 | `@deepseek-ai+dsh-app-boot+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-client-file-upload+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-client-modules+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
@@ -43,7 +47,8 @@
 | `@deepseek-ai+dsh-subprocess-local+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-system-prompt+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-web-frontend+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
-| `@deepseek-ai+dsh-workspace+0.2.3-alpha.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+dsh-working-directory+0.2.3-alpha.3.patch` | BISHENG 兼容改动 | 消息准备与恢复时检查已登记工作目录，按精确哈希校验 |
+| `@deepseek-ai+dsh-workspace+0.2.3-alpha.3.patch` | `upstream/V0.14.1` + BISHENG 兼容改动 | 精确哈希登记，见 [Windows 映射盘工作区兼容](bisheng-windows-workspace-realpath.md) |
 | `@deepseek-ai+libreoffice-kit+0.2.3.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+node-addon-system+0.1.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@earendil-works+pi-ai+1.3.0.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |

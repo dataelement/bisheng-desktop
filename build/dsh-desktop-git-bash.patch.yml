@@ -1,0 +1,17 @@
+# Loaded only by the opt-in package's Host.
+# Reuse the existing sandbox provider and Bash tool; never translate PowerShell.
+- id: bash-sandbox
+  disabled: false
+- id: pwsh-sandbox
+  disabled: true
+# Model tools belong to the session preset. A host-level tool would leak into other presets.
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: terminal-controller
+  config:
+    shell:
+      path: !!js process.env.DSH_DESKTOP_GIT_BASH_EXE
+      name: Git Bash
+      args: ['--noprofile', '--norc', '-i']

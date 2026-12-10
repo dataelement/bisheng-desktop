@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { installDesktopMappedRealpath } from '../../build/bisheng-windows-realpath.mjs'
+import { configureGitBash } from './git-bash'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication'
 import { withHostProfileUse } from './profile-use'
 import type { PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
@@ -61,6 +63,8 @@ async function main(): Promise<void> {
   // app.asar.unpacked. This path only supplies the archive depth; bin.js is
   // not executed. Outside a package the registration does nothing.
   registerOfficeEngineResolution(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
+  const gitBashPatch = configureGitBash(runtimeDir)
+  if (gitBashPatch !== undefined) installDesktopMappedRealpath(runtimeDir)
   const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)
   reportSkippedBundles('dsh', profile)
@@ -72,7 +76,7 @@ async function main(): Promise<void> {
   const application = runHostProfile(runtimeDir, {
     environment: loadLayeredEnv('dsh'),
     profile: profileName(),
-    patchFiles: productPatchFiles(),
+    patchFiles: [...productPatchFiles(), ...(gitBashPatch === undefined ? [] : [gitBashPatch])],
     args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
     ...(packageManager === undefined ? {} : { packageManager })
   }, { profile, installAnchor })

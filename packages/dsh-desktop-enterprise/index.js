@@ -1,3 +1,4 @@
+import { windowsWorkspaceFiles } from './windows-workspace-files.js'
 import { parseDisplayProfile } from './display-profile.js'
 import { enterpriseProductName } from './product-name.js'
 import { createAuditFeedbackSync } from './audit-feedback.js'
@@ -328,6 +329,9 @@ function loadSessionFromDisk() {
 }
 
 export function apply(ctx, config) {
+  if (process.platform === 'win32' && process.arch === 'x64' && process.env.DSH_DESKTOP_GIT_BASH_ACTIVE === '1') {
+    ctx.inject(['sandboxPolicy'], scoped => scoped.provide('windowsWorkspaceFiles', windowsWorkspaceFiles(scoped.sandboxPolicy)))
+  }
   if (typeof ctx.inject === 'function') ctx.inject(['loader'], applyEnterpriseSearchPolicy)
   const broker = brokerConfig(ctx, config)
   const brokerJson = (path, body, signal) => requestBrokerJson(broker, path, body, signal)

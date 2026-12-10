@@ -18,7 +18,7 @@ Report evidence, smallest reversible next action, and a concrete restart/retry v
 Detailed bilingual incident references (answer in the user’s language):
 ${repairPlaybookManual()}`
 
-export function repairPresetDefinition(platform = process.platform) {
+export function repairPresetDefinition(platform = process.platform, environment = process.env) {
   return {
     id: REPAIR_PRESET_ID,
     name: '修复模式 / Repair',
@@ -27,7 +27,7 @@ export function repairPresetDefinition(platform = process.platform) {
     plugins: [
       { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: REPAIR_MANUAL } },
       { id: 'time-context', name: '@deepseek-ai/dsh-time-context' },
-      { id: 'tool-shell', name: platform === 'win32' ? '@deepseek-ai/dsh-tool-pwsh' : '@deepseek-ai/dsh-tool-bash' },
+      { id: 'tool-shell', name: platform === 'win32' && environment.DSH_DESKTOP_GIT_BASH_ACTIVE !== '1' ? '@deepseek-ai/dsh-tool-pwsh' : '@deepseek-ai/dsh-tool-bash' },
       { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs' },
       { id: 'tool-fs-search', name: '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } }
     ]

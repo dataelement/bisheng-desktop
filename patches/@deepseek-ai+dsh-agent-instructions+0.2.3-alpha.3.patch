@@ -1,0 +1,16 @@
+diff --git a/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js b/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js
+--- a/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js
+@@ -619,6 +619,12 @@
+ }
+ async function existsAsMarker(path, fileSystem, signal) {
+ 	if (fileSystem !== void 0) try {
++		// A project marker only needs entry metadata. Follow links through normal target resolution.
++		if (process.platform === "win32" && /^[a-z]:[/\\]/i.test(path)) {
++			const entry = await fileSystem.lstat(path, void 0, signal);
++			signal?.throwIfAborted();
++			if (entry?.type !== "symlink") return entry !== void 0;
++		}
+ 		const target = await fileSystem.resolve(path, signalOptions(signal));
+ 		return await fileSystem.stat(target, signal) !== void 0;
+ 	} catch (error) {
