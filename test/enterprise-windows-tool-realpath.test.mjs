@@ -72,3 +72,42 @@ test.skipIf(process.platform !== 'win32')('PPT uses the Host fallback and still 
     }
   `])
 })
+
+test('new ESM and CommonJS plugins inherit realpath without a plugin adapter', () => {
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs'
+    import os from 'node:os'
+    import path from 'node:path'
+    import assert from 'node:assert/strict'
+    import { pathToFileURL } from 'node:url'
+    import { createRequire, syncBuiltinESMExports } from 'node:module'
+    import { installWindowsRealpath } from './build/bisheng-windows-realpath.mjs'
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'new-plugin-realpath-'))
+    const input = 'X:/fixture'
+    const denied = Object.assign(new Error('realpath'), { code: 'EPERM' })
+    const sync = fs.realpathSync
+    const cb = fs.realpath
+    const denySync = fn => (p, ...args) => { if (p === input) throw denied; return fn(p, ...args) }
+    const denyCb = fn => (p, ...args) => p === input ? queueMicrotask(() => args.at(-1)(denied)) : fn(p, ...args)
+    fs.realpathSync = Object.assign(denySync(sync), { native: denySync(sync.native) })
+    fs.realpath = Object.assign(denyCb(cb), { native: denyCb(cb.native) })
+    const promise = fs.promises.realpath
+    fs.promises.realpath = async (p, ...args) => { if (p === input) throw denied; return promise(p, ...args) }
+    try {
+      let retries = 0
+      installWindowsRealpath(fs, p => { assert.equal(p, input); retries++; return dir })
+      syncBuiltinESMExports()
+      const read = 'async p => [realpathSync(p), realpathSync.native(p), await promisify(realpath)(p), await promisify(realpath.native)(p), await resolve(p)]'
+      const esm = path.join(dir, 'plugin.mjs')
+      const cjs = path.join(dir, 'plugin.cjs')
+      fs.writeFileSync(esm, "import { realpathSync, realpath } from 'node:fs'; import { realpath as resolve } from 'fs/promises'; import { promisify } from 'node:util'; export default " + read)
+      fs.writeFileSync(cjs, "const { realpathSync, realpath, promises: { realpath: resolve } } = require('fs'); const { promisify } = require('util'); module.exports = " + read)
+      for (const plugin of [(await import(pathToFileURL(esm))).default, createRequire(import.meta.url)(cjs)]) {
+        assert.deepEqual(await plugin(input), Array(5).fill(dir))
+      }
+      assert.equal(retries, 10)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  `])
+})
