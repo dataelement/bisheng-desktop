@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { promisify } from 'node:util'
+import { windowsWorkspaceFiles } from '../packages/dsh-desktop-enterprise/windows-workspace-files.js'
 import { expect, test, vi } from 'vitest'
 import { installWindowsRealpath, windowsFinalPath } from '../build/bisheng-windows-realpath.mjs'
 
@@ -141,7 +142,6 @@ test('legacy SMB opened names cannot stand in for a final path, and plugins see 
   expect(closed).toHaveBeenCalledTimes(5)
 })
 
-import { windowsWorkspaceFiles } from '../packages/dsh-desktop-enterprise/windows-workspace-files.js'
 
 test('workspace file operations validate session access, cancellation and relative components before opening anything', () => {
   const policy = { workspaceRoot: 'R:\\workspace', mode: 'workspace-write' }
@@ -173,6 +173,9 @@ test.skipIf(process.platform !== 'win32')('handle-relative writes, reads and pub
     fs.symlinkSync(outside, path.join(root, 'junction'), 'junction')
     expect(() => files.writeNewFile(exec, 'junction/escape', Buffer.from('outside'))).toThrow()
     expect(fs.readdirSync(outside)).toEqual([])
+    files.ensureDirectory(exec, 'nested/child')
+    files.ensureDirectory(exec, 'nested/child')
+    expect(fs.statSync(path.join(root,'nested','child')).isDirectory()).toBe(true)
     files.createDirectory(exec, 'stage')
     files.writeNewFile(exec, 'stage/slide', Buffer.from('v1'))
     expect(() => files.writeNewFile(exec, 'stage/slide', Buffer.from('bad'))).toThrow()

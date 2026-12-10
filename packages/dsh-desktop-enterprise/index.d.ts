@@ -1,3 +1,4 @@
+import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import type { EnterpriseAuth } from './enterprise-auth.js'
 import type { AuditContextField } from './contract.js'
@@ -22,6 +23,15 @@ export interface EnterpriseBrokerInput {
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
+    /** Optional Windows x64 file operations, relative to the active session policy root. */
+    windowsWorkspaceFiles?: {
+      ensureDirectory(execution: ToolExecution, relative: string): void
+      createDirectory(execution: ToolExecution, relative: string): void
+      writeNewFile(execution: ToolExecution, relative: string, bytes: Buffer): void
+      replaceFile(execution: ToolExecution, relative: string, bytes: Buffer): void
+      readFile(execution: ToolExecution, relative: string, limit: number): Buffer
+      publishDirectory(execution: ToolExecution, relative: string, siblingName: string): void
+    }
     enterpriseAuth: EnterpriseAuth
     enterpriseBroker?: EnterpriseBrokerEndpoint
   }

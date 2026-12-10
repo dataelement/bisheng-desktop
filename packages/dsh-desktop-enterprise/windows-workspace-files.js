@@ -61,8 +61,10 @@ function bindings() {
     // is in use. FILE_CREATE on the leaf can never overwrite an existing link.
     const isFile = ['write', 'replace', 'read'].includes(operation)
     const discovery = ['open', 'read', 'publish'].includes(operation)
-    const status = create(result, operation === 'read' ? 0x100081 : (isFile || operation === 'publish') ? 0x110082 : 0x100080, attrs, Buffer.alloc(16), null,
-      isFile ? 0x80 : 0, 1, discovery ? 1 : 2, 0x200020 | (isFile ? 0x40 : 1), null, 0)
+    const access = { read: 0x100081, write: 0x110082, replace: 0x110082, publish: 0x110080 }
+    const disposition = operation === 'ensure' ? 3 : discovery ? 1 : 2
+    const status = create(result, access[operation] ?? 0x100080, attrs, Buffer.alloc(16), null,
+      isFile ? 0x80 : 0, 1, disposition, 0x200020 | (isFile ? 0x40 : 1), null, 0)
     if (status !== 0) throw new Error('Workspace relative open failed: 0x' + (status >>> 0).toString(16))
     return result.readBigUInt64LE()
   }
@@ -73,11 +75,12 @@ function bindings() {
       const handles = [parent]
       try {
         directory(parent)
-        for (const name of parts.slice(0, -1)) {
-          const next = child(handles.at(-1), name, 'open')
+        for (const name of operation === 'ensure' ? parts : parts.slice(0, -1)) {
+          const next = child(handles.at(-1), name, operation === 'ensure' ? 'ensure' : 'open')
           handles.push(next)
           directory(next)
         }
+        if (operation === 'ensure') return
         if (operation === 'mkdir') {
           handles.push(child(handles.at(-1), parts.at(-1), 'mkdir'))
           return
@@ -143,6 +146,7 @@ export function windowsWorkspaceFiles(policyService, load = bindings) {
     return native.accessAt(policy.workspaceRoot, parts, operation, bytes, limit)
   }
   return {
+    ensureDirectory(execution, relative) { accessAt(execution, relative, 'ensure') },
     createDirectory(execution, relative) { accessAt(execution, relative, 'mkdir') },
     publishDirectory(execution, relative, name) {
       if (components(name).length !== 1) throw new Error('Expected a sibling directory name')
