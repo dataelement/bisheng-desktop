@@ -29,7 +29,8 @@ export function windowsFinalPath(koffi) {
     const opened = finalDos(handle, 8)
     if (!opened?.startsWith('\\\\')) return
     const share = win32.parse(opened).root.replace(/\\$/, '')
-    const buffer = Buffer.alloc(65540)
+    // SMB2 QUERY_INFO permits at most 65536 output bytes, including the header.
+    const buffer = Buffer.alloc(65536)
     const io = Buffer.alloc(16)
     // FileNormalizedNameInformation asks the filesystem for the name of the
     // final object. Older redirectors/servers can reject this request.

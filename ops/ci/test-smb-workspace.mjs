@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRequire } from 'node:module'
-import { installDesktopMappedRealpath } from '../../build/bisheng-windows-realpath.mjs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { installDesktopMappedRealpath, installWindowsRealpath, windowsFinalPath } from '../../build/bisheng-windows-realpath.mjs'
 import { workspaceDirectory } from '../../packages/ppt-runtime/core/lib/workspace-directory.js'
 import { fillNativePptx, inspectNativePptx } from '../../packages/ppt-runtime/core/lib/native-pptx.js'
 
@@ -47,7 +47,6 @@ console.log('PPT policy rejected both the accessible sibling and the outward jun
 // Exercise the new backend even when a recent redirector already supports the first query.
 // Only suppress the legacy normalized-name API. All opens, SMB queries and file IDs are real.
 const koffi = createRequire(import.meta.url)('koffi')
-const { windowsFinalPath } = await import('../../build/bisheng-windows-realpath.mjs')
 const forced = windowsFinalPath({ load: library => {
   const dll = koffi.load(library)
   return { func(name, ...signature) {
@@ -71,3 +70,29 @@ for (const leaf of ['workspace', 'workspace\\acceptance.pptx']) {
   assert.equal(actual?.toLowerCase(), expected.toLowerCase())
 }
 console.log('SMB server-normalized path recovered for the mapped directory and generated file')
+
+// Reproduce the reported first-stage EPERM for network paths, retaining all real
+// SMB permissions, final-handle queries, plugin policy checks, reads and writes.
+const original = fs.promises.realpath.bind(fs.promises)
+fs.promises.realpath = async (input, options) => {
+  if (typeof input === 'string' && (input.toLowerCase().startsWith(parent.toLowerCase()) ||
+      input.toLowerCase().startsWith(share.toLowerCase()))) {
+    throw Object.assign(new Error('fixture: native realpath denied'), { code: 'EPERM' })
+  }
+  return original(input, options)
+}
+let recovered = 0
+installWindowsRealpath(fs, input => {
+  const canonical = forced(input)
+  if (canonical) recovered++
+  return canonical
+})
+syncBuiltinESMExports()
+cwd = root
+const { preparePptProject } = await import('./test-smb-ppt-master.mjs')
+await preparePptProject(ctx, execution, result.bytes)
+assert.ok(recovered >= 2)
+for (cwd of [outside, path.join(root, 'outside-link')]) {
+  await assert.rejects(workspaceDirectory(ctx, execution))
+}
+console.log('Global fallback used by PPT Master; outside sibling and junction rejected under fallback')
