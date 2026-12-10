@@ -7,14 +7,26 @@ import { parseWorkSkillRequest, readSkillBytes } from './work-skills'
 import { parseWorkResourceRequest, readResourceJson } from './work-resources'
 import { parseWorkMcpRequest, sendWorkMcp } from './work-mcp'
 import { parseWebSession, type EnterpriseWebSession } from './web-session'
-import { CloudWorkbenchService, type CloudAuthorize } from './cloud-workbench'
 import { parseMarketRequest } from './enterprise-market'
 import { parseEnterpriseResponsesPayload } from './enterprise-responses'
 import { discardWorkbenchArtifact, rememberWorkbenchArtifact, releaseWorkbenchArtifact as releaseRetainedWorkbenchArtifact, verifyWorkbenchArtifactResponse, WORKBENCH_ARTIFACT_LIMIT } from './workbench-artifact'
 import { randomUUID } from 'node:crypto'
 import { EnterpriseAuthError, EnterpriseAuthTransport, type EnterpriseAuthState } from './enterprise-auth'
+import {
+  parseWorkbenchCloudContext, parseWorkbenchCloudEnvelope, workbenchServicePath, WorkbenchSlugCache,
+  WORKBENCH_CLOUD_IDLE_TIMEOUT_MS, WORKBENCH_CLOUD_MAX_RESPONSE_BYTES, WORKBENCH_CLOUD_SESSION_MARGIN_MS, WORKBENCH_CLOUD_TOTAL_TIMEOUT_MS,
+  resolveCloudAppBySlug, type OwnCloudApp
+} from './workbench-cloud'
 import { createEnterpriseFetch } from './platform-fetch'
 import { resolveEnterpriseEndpoint } from './enterprise-request'
+import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
+import {
+  CLOUD_MENU_KEY, CLOUD_MENU_NAME, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
+  readPublishProgress, temporaryArchivePath, validDeploymentIdentity, writePublishProgress, type PublishProgress
+} from './cloud-publish'
+import { LocalCloudServices, packWorkbenchPackage, resolveStartupCommand } from './cloud-dev'
+import { join, resolve as resolvePath } from 'node:path'
 import type { ServerResponse } from 'node:http'
 import type { AuditContextField } from 'dsh-desktop-enterprise/contract'
 import {
@@ -156,8 +168,6 @@ export interface EnterpriseServiceNote {
 
 export interface EnterpriseServiceOptions {
   productName?: string
-  cloudRoot?: string
-  confirmCloudEffect?: CloudAuthorize
   desktopVersion?: string
   activateDesktop?: () => Promise<void> | void
   vault: SecureEnterpriseCredentialVault
@@ -181,7 +191,6 @@ interface PendingLogin {
 }
 
 export class EnterpriseService {
-  private cloudService: CloudWorkbenchService | undefined
   private mutation: Promise<unknown> = Promise.resolve()
   private readonly profile = new EnterpriseProfileState()
   private profileInFlight: Promise<EnterprisePublicState> | undefined
@@ -209,6 +218,14 @@ export class EnterpriseService {
   private allowPrivateHttpForSession = false
   private readonly authTransport = new EnterpriseAuthTransport()
   private readonly appTokenCache = createEnterpriseAppTokenCache()
+  // F009: the cloud workbench channel has its own in-flight set so a logout cuts hosted-service streams too.
+  private readonly workbenchCloudTransport = new EnterpriseAuthTransport()
+  private readonly workbenchSlugs = new WorkbenchSlugCache(() => this.now())
+  // F009 E1: cloud services started for a local trial, keyed by the development package they serve.
+  private readonly cloudDev = new LocalCloudServices()
+  private workbenchWebSession: { connectionKey: string; epoch: number; session?: EnterpriseWebSession; inFlight?: Promise<EnterpriseWebSession> } | undefined
+  // F009 F1: every progress record this service writes is announced so the tracker and notifications can follow.
+  private readonly cloudPublishListeners = new Set<(event: { path: string; progress: PublishProgress }) => void>()
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
   private authEnabled = false
@@ -630,6 +647,7 @@ export class EnterpriseService {
   }
 
   async stop(): Promise<void> {
+    await this.cloudDev.stopAll().catch(() => undefined)
     this.invalidateAuthSession()
     this.revokeAuditCapability()
     await this.cancelPendingLogin()
@@ -1012,11 +1030,490 @@ export class EnterpriseService {
     this.authEnabled = false
     this.appTokenCache.clear()
     this.authTransport.invalidate()
+    this.workbenchCloudTransport.invalidate()
+    this.workbenchSlugs.clear()
+    this.workbenchWebSession = undefined
     this.publishMobileAccessAccount()
   }
 
   revokeAuthPlugin(plugin: { pluginId: string; instanceId: string }): void {
     this.appTokenCache.clearPlugin(plugin)
+  }
+
+  /**
+   * F009 A1: a workbench package calls the hosted service of its own cloud workbench
+   * as the signed-in employee. The main process resolves the slug from the package
+   * name, attaches the employee's web session and streams the answer back.
+   */
+  async workbenchCloud(input: unknown, signal: AbortSignal): Promise<Response> {
+    const envelope = parseWorkbenchCloudEnvelope(input)
+    const epoch = this.epoch
+    const assertAccount = () => {
+      if (!this.authState().connected || !this.snapshot().connected) throw new EnterpriseAuthError('not_connected', 401)
+      if (this.epoch !== epoch || this.connectionKey() !== envelope.connectionKey) throw new EnterpriseAuthError('session_changed', 409)
+    }
+    assertAccount()
+    const sessionVersion = this.authState().sessionVersion
+    const assertSession = (version: string) => {
+      if (version !== sessionVersion) throw new EnterpriseAuthError('session_changed', 409)
+      assertAccount()
+    }
+    const plugin = { pluginId: `workbench:${envelope.packageName}`, instanceId: envelope.packageName }
+    let freshSession = false
+    return this.workbenchCloudTransport.request(plugin, { ...envelope.request, sessionVersion }, signal, {
+      assertSession,
+      access: async request => {
+        // E1: a package installed by a local trial talks to the service this Desktop started, with the identity headers the entrance would inject.
+        const trial = this.cloudDev.lookup(envelope.packageName)
+        if (trial) {
+          const path = workbenchServicePath(trial.slug, request.path).slice(`/apps/${trial.slug}`.length)
+          const user = this.session?.user
+          const name = user?.display_name || user?.name || user?.username || ''
+          const headers: Record<string, string> = {
+            'x-bisheng-user-id': String(user?.id ?? ''), 'x-bisheng-user-name': encodeURIComponent(name),
+            'x-bisheng-subject-kind': 'human', 'x-bisheng-access-level': 'owner', 'x-bisheng-app-id': `dev:${trial.slug}`, 'x-bisheng-request-id': randomUUID()
+          }
+          if (this.session?.tenant?.id) headers['x-bisheng-tenant-id'] = String(this.session.tenant.id)
+          if (trial.accessToken) headers['x-bisheng-access-token'] = trial.accessToken
+          return { endpoint: new URL(path, `${trial.url}/`).toString(), accessToken: '', headers }
+        }
+        const slug = await this.workbenchSlugs.resolve(envelope.connectionKey, envelope.packageName, {
+          page: (page, size) => this.listEnterpriseWorkbenches(epoch, envelope.connectionKey, page, size, signal)
+        })
+        assertAccount()
+        const path = workbenchServicePath(slug, request.path)
+        const session = await this.workbenchSession(epoch, envelope.connectionKey, freshSession)
+        assertAccount()
+        const { endpoint } = await resolveEnterpriseEndpoint(session.base, path,
+          this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
+        if (endpoint.origin !== new URL(session.base).origin) throw new EnterpriseAuthError('invalid_request', 400)
+        // The entrance proxy reads the session cookie; the bearer form carries the same credential for gateways that prefer it.
+        return { endpoint: endpoint.toString(), accessToken: session.cookie, headers: { cookie: `${session.cookieName}=${session.cookie}` } }
+      },
+      // "Sign in again" from the entrance: the web session expired early or was revoked. The transport retries once; exchange afresh for it.
+      refresh: async () => { freshSession = true },
+      fetch: this.options.fetchImpl,
+      audit: entry => this.note('workbench_cloud_request', entry),
+      limits: {
+        totalTimeoutMs: WORKBENCH_CLOUD_TOTAL_TIMEOUT_MS,
+        idleTimeoutMs: WORKBENCH_CLOUD_IDLE_TIMEOUT_MS,
+        maxResponseBytes: WORKBENCH_CLOUD_MAX_RESPONSE_BYTES
+      }
+    })
+  }
+
+  onCloudPublish(listener: (event: { path: string; progress: PublishProgress }) => void): () => void {
+    this.cloudPublishListeners.add(listener)
+    return () => { this.cloudPublishListeners.delete(listener) }
+  }
+
+  private async recordPublishProgress(path: string, progress: PublishProgress): Promise<void> {
+    await writePublishProgress(path, progress)
+    for (const listener of this.cloudPublishListeners) {
+      try { listener({ path, progress }) } catch { /* a listener must not break the publish */ }
+    }
+  }
+
+  /**
+   * F009 C1: the publish tool's actions. The confirmation already happened in the
+   * conversation (owner plugin); this side reads the project, packs it, submits as
+   * the employee and keeps `.bisheng/desktop-publish.json` current.
+   */
+  async cloudPublish(input: unknown, signal?: AbortSignal): Promise<unknown> {
+    const invalid = (message: string) => new CloudPublishError(message, 'invalid_request', 400)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Invalid cloud publish request.')
+    const request = input as Record<string, unknown>
+    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application']
+    if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
+    const action = request.action
+    if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
+    if (request.notes !== undefined && (typeof request.notes !== 'string' || request.notes.length > 2000)) throw invalid('The release note must be a short text.')
+    if (request.reason !== undefined && (typeof request.reason !== 'string' || request.reason.length > 500)) throw invalid('The application reason must be a short text.')
+    const connectionKey = request.connectionKey
+    const epoch = this.epoch
+    const assertCurrent = () => {
+      if (!this.snapshot().connected || this.connectionKey() !== connectionKey || this.epoch !== epoch) {
+        throw new CloudPublishError('Enterprise account changed.', 'session_changed', 409)
+      }
+      signal?.throwIfAborted()
+    }
+    assertCurrent()
+    const base = this.session?.base
+    if (!base) throw new CloudPublishError('Enterprise login required.', 'not_connected', 401)
+    const options = this.platformRequestOptions()
+    const fetchEnterprise = createEnterpriseFetch(this.options.fetchImpl)
+    const endpointOf = async (path: string) => {
+      const { endpoint } = await resolveEnterpriseEndpoint(base, path, this.options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
+      return endpoint.toString()
+    }
+    const bearerJson = async (path: string, init: RequestInit = {}) => {
+      const accessToken = await this.ensureAccess(epoch)
+      assertCurrent()
+      const response = await fetchEnterprise(await endpointOf(path), {
+        ...init, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
+        headers: { accept: 'application/json', 'x-request-id': randomUUID(), ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${accessToken}` }
+      })
+      assertCurrent()
+      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+    }
+    // Approval-center routes take the employee's web login, the same session the cloud channel uses.
+    const webJson = async (path: string, body?: unknown) => {
+      const session = await this.workbenchSession(epoch, connectionKey, false)
+      assertCurrent()
+      const response = await fetchEnterprise(await endpointOf(path), {
+        method: body === undefined ? 'GET' : 'POST', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
+        headers: { accept: 'application/json', cookie: `${session.cookieName}=${session.cookie}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+      })
+      assertCurrent()
+      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+    }
+    const envelopeData = (answer: { status: number; body: Record<string, unknown> }, what: string) => {
+      const body = answer.body
+      if (answer.status === 200 && body.status_code === 200 && body.data && typeof body.data === 'object') return body.data as Record<string, unknown>
+      const error = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : undefined
+      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? String(body.status_code) : typeof error?.code === 'string' ? error.code : `http_${answer.status}`
+      const message = typeof body.status_message === 'string' ? body.status_message : typeof error?.message === 'string' ? error.message : `${what} failed (${answer.status}).`
+      throw new CloudPublishError(message, code, answer.status >= 400 ? answer.status : 400)
+    }
+    const now = () => new Date(this.now()).toISOString()
+    const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+    const platformError = (error: unknown): CloudPublishError => error instanceof CloudPublishError ? error
+      : error instanceof EnterpriseAuthError ? new CloudPublishError(error.message, error.code, error.status)
+      : new CloudPublishError(error instanceof Error ? error.message : 'Cloud publish failed.', 'request_failed', 502)
+
+    if (action === 'guide') {
+      const response = await fetchEnterprise(await endpointOf('/api/v1/dev-toolkit/cloud-workbench-guide.md'), {
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000), headers: { accept: 'text/markdown, text/plain' }
+      })
+      assertCurrent()
+      const markdown = await response.text()
+      if (!response.ok || !/^(?:text\/markdown|text\/plain)(?:;|$)/iu.test(response.headers.get('content-type') || '') || !markdown.trim()) {
+        throw new CloudPublishError(`The cloud workbench guide is not available on this server (HTTP ${response.status}).`, 'guide_unavailable', 502)
+      }
+      if (Buffer.byteLength(markdown) > 2 * 1024 * 1024) throw new CloudPublishError('The cloud workbench guide is too large.', 'guide_unavailable', 502)
+      const version = /^版本：\s*(.+?)\s*$/mu.exec(markdown)?.[1] ?? /^Version:\s*(.+?)\s*$/mu.exec(markdown)?.[1] ?? null
+      this.note('cloud_guide_read', { status: response.status })
+      return { url: await endpointOf('/api/v1/dev-toolkit/cloud-workbench-guide.md'), version, markdown, sha256: createHash('sha256').update(markdown).digest('hex') }
+    }
+    if (action === 'apply') {
+      let result: Record<string, unknown>
+      // The platform answers 18111 both when applications are off and when the role already grants the
+      // menu, so read the cloud context first: an employee who already holds the permission must hear
+      // "publish directly", not "ask the administrator". A server without the route falls through.
+      const context = await bearerJson('/api/v1/dsh/workbench-cloud/context').then(answer => {
+        try { return answer.status === 200 ? parseWorkbenchCloudContext(answer.body) : null } catch { return null }
+      }, () => null)
+      const pending = context?.cloudAllowed ? null : envelopeData(await webJson(`/api/v1/approval/menu-access/pending-check?menu_key=${CLOUD_MENU_KEY}`), 'Pending check')
+      if (context?.cloudAllowed) {
+        result = {
+          state: 'already_granted', administrator: context.administrator,
+          reason: context.administrator ? '这个账号是管理员，本来就有「使用云端服务」权限，不用申请，直接发布即可。' : '这个账号已经有「插件和工作台 → 使用云端服务」权限（角色直接包含或此前已审批通过），不用申请，直接发布即可。',
+          reasonEn: context.administrator ? 'This account is an administrator and already holds "Use cloud service"; publish directly.' : 'This account already holds "Plugins & workbenches → Use cloud service" (granted by its role or an earlier approval); publish directly.'
+        }
+      } else if (pending?.has_pending === true) result = { state: 'already_pending', instanceId: pending.instance_id ?? null, status: pending.status ?? null }
+      else {
+        const answer = await webJson('/api/v1/approval/menu-access/apply', {
+          menu_key: CLOUD_MENU_KEY, menu_name: CLOUD_MENU_NAME, reason: typeof request.reason === 'string' && request.reason.trim() ? request.reason.trim() : '制作带云端能力的工作台需要'
+        })
+        // The Agent only sees this object: say what refused the application and who can fix it, in plain words.
+        if (answer.body.status_code === 18111) {
+          result = {
+            state: 'not_allowed', code: 18111,
+            reason: '平台不接受在线申请（18111）：角色设置「显示未授权菜单（支持申请）」的管理后台一档是关的；如果管理员刚刚把「使用云端服务」直接勾给了角色，那就是已经有权限了，重新发布即可。',
+            fix: '请管理员在 系统 → 角色 里打开该开关后再申请，或直接在角色里勾上「插件和工作台 → 使用云端服务」。',
+            reasonEn: 'The platform refused the application (18111): the role setting "show unauthorized menus (allow applications)" for the admin console is off; if an administrator just granted "Use cloud service" to the role directly, the permission is already there and publishing will work.',
+            fixEn: 'Ask an administrator to enable it under System → Roles, or to grant "Plugins & workbenches → Use cloud service" to the role directly.'
+          }
+        } else if (answer.body.status_code === 18106) {
+          // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
+          result = {
+            state: 'scenario_off', code: 18106,
+            reason: '企业还没有配置「菜单权限申请」的审批场景（平台出厂不开启，要管理员建一次）。',
+            fix: '请管理员在 审批 → 审批场景 新建编码为 menu_access_request 的场景，配一条默认流程并启用。',
+            reasonEn: 'The enterprise has not set up the menu-access approval scenario (menu_access_request); it ships disabled.',
+            fixEn: 'Ask an administrator to create and enable it under Approvals → Scenarios.'
+          }
+        }
+        else {
+          const data = envelopeData(answer, 'Menu access application')
+          const instanceId = data.instance_id ?? data.id ?? null
+          result = { state: 'pending', instanceId, approvers: Array.isArray(data.approver_names) ? data.approver_names : [] }
+        }
+      }
+      this.note('cloud_menu_apply', { code: String(result.state) })
+      if (typeof request.path === 'string') {
+        const previous = await readPublishProgress(request.path).catch(() => null)
+        await this.recordPublishProgress(request.path, {
+          action: 'apply', state: String(result.state), stage: null, approvers: Array.isArray(result.approvers) ? result.approvers as string[] : [], server: base,
+          slug: previous?.slug ?? null, packageVersion: previous?.packageVersion ?? null, packageName: previous?.packageName ?? null,
+          instanceId: Number.isSafeInteger(result.instanceId) ? result.instanceId as number : null, application: null, rejectReason: null, failure: null, updatedAt: now()
+        }).catch(() => undefined)
+      }
+      return { ...result, menuKey: CLOUD_MENU_KEY }
+    }
+    if (action === 'claimTry') {
+      const payload = this.cloudDev.claim(request.ticket)
+      if (!payload) throw new CloudPublishError('The local trial ticket is unknown or expired.', 'invalid_ticket', 404)
+      return payload
+    }
+    if (action === 'trials') {
+      // The Harness forgets which packages came from a local trial when it restarts (a replaced
+      // package needs exactly that restart); the services this Desktop still runs are the truth.
+      return { trials: this.cloudDev.list().map(item => ({ packageName: item.packageName, slug: item.slug, projectPath: item.projectPath, localUrl: item.url })) }
+    }
+    const project = await inspectCloudProject(request.path)
+    assertCurrent()
+    const previousRecord = await readPublishProgress(project.path).catch(() => null)
+    // F009: a project without a local publish record may still be the employee's own, already
+    // published cloud workbench (a fresh checkout, a copy made by the Agent); the platform refuses a
+    // second application under the same slug, so publishing must address the existing one.
+    // Also consulted when the record names the application but not the deployment the online
+    // version came from (a failed attempt leaves it that way): the base version then comes from the catalog.
+    const existing = (action === 'inspect' || action === 'publish') && typeof project.manifest.slug === 'string'
+      && (!previousRecord?.appId || !validDeploymentIdentity(previousRecord.deploymentId))
+      ? await this.findCloudAppBySlug(epoch, connectionKey, project.manifest.slug, signal ?? new AbortController().signal)
+      : undefined
+    if (action === 'inspect') {
+      // The confirmation box shows exactly what a trial would execute; resolve it here, before anything runs.
+      const cwd = resolvePath(project.path, project.manifest.service)
+      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env })
+        .then(found => ({ ...found, cwd }))
+        .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), cwd }))
+      return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, startup }
+    }
+    if (action === 'stopTry') {
+      const running = this.cloudDev.forProject(project.path)
+      if (running) await this.cloudDev.stop(running.packageName)
+      return { state: 'stopped', wasRunning: Boolean(running) }
+    }
+    if (action === 'try' || action === 'tryInstalled') {
+      if (!project.packageName || !project.packageVersion) throw new CloudPublishError('The workbench package.json needs a name and a version.', 'invalid_project')
+      const trialProgress = (state: string, extra: Record<string, unknown> = {}): PublishProgress => ({
+        action: 'try', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, packageName: project.packageName,
+        application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
+      })
+      if (action === 'tryInstalled') {
+        const running = this.cloudDev.forProject(project.path)
+        const application = typeof request.application === 'string' ? request.application : null
+        const saved = trialProgress('installed', { application, ...(running ? { localUrl: running.url, logs: running.logPath } : {}) })
+        await this.recordPublishProgress(project.path, saved)
+        this.note('cloud_trial_installed', { code: application ?? undefined })
+        return saved
+      }
+      // try: a development credential when the manifest declares platform capabilities (F006), then the service, then the package.
+      let credentialEnv: Record<string, string> = {}
+      let accessToken: string | undefined
+      const declared = project.capabilities && Object.values(project.capabilities).some(value => Array.isArray(value) && value.length > 0)
+      if (declared) {
+        const answer = await bearerJson('/api/v1/dsh/apps/dev-credential', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: project.manifest.slug ?? 'dev', capabilities: project.capabilities })
+        })
+        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code : undefined
+        if (code === 16234) {
+          await writePublishProgress(project.path, trialProgress('need_permission'))
+          return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+        }
+        const data = envelopeData(answer, 'Development credential')
+        credentialEnv = Object.fromEntries(Object.entries(record(data.env)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+        if (typeof data.access_token === 'string') accessToken = data.access_token
+        this.note('cloud_dev_credential_issued', { status: answer.status })
+      }
+      let service
+      try {
+        service = await this.cloudDev.start(project, { packageName: project.packageName, credentialEnv, ...(accessToken ? { accessToken } : {}) })
+      } catch (error) {
+        const failure = platformError(error)
+        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message } }))
+        return { state: 'failed', reason: failure.code, message: failure.message, logs: join(project.path, '.local', 'logs', 'service.log') }
+      }
+      assertCurrent()
+      const packed = await packWorkbenchPackage(project)
+      const payload = { packageName: packed.name, version: packed.version, spec: packed.spec, projectPath: project.path, localUrl: service.url, logs: service.logPath }
+      this.note('cloud_trial_started', { code: service.command.source })
+      return { state: 'started', ...payload, ticket: this.cloudDev.mint(payload), port: service.port }
+    }
+    const previous = await readPublishProgress(project.path)
+    const progress = (state: string, extra: Partial<PublishProgress> = {}): PublishProgress => ({
+      action: 'publish', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, packageName: project.packageName,
+      ...(previous?.appId ? { appId: previous.appId } : {}), application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
+    })
+    const readStatus = async (appId: string, deploymentId: string) => {
+      const data = envelopeData(await bearerJson(`/api/v1/dsh/apps/${appId}/deployments/${deploymentId}`), 'Deployment status')
+      return { data, mapped: publishStateOf(data) }
+    }
+    if (action === 'status') {
+      if (!previous) return { state: 'none', server: base, slug: project.manifest.slug, packageVersion: project.packageVersion }
+      if (previous.action === 'apply' && Number.isSafeInteger(previous.instanceId)) {
+        try {
+          const detail = envelopeData(await webJson(`/api/v1/approval/instances/${previous.instanceId}`), 'Approval status')
+          const status = typeof detail.status === 'string' ? detail.status : 'pending'
+          const state = status === 'pending' ? 'pending' : ['approved', 'executing', 'executed'].includes(status) ? 'approved' : status === 'rejected' ? 'rejected' : ['withdrawn', 'cancelled'].includes(status) ? 'cancelled' : 'failed'
+          const names = typeof detail.current_approver_names === 'string' ? detail.current_approver_names.split('、').filter(Boolean) : previous.approvers
+          const reason = Array.isArray(detail.tasks) ? (detail.tasks as Array<Record<string, unknown>>).map(task => typeof task.comment === 'string' && task.status === 'rejected' ? task.comment : '').find(Boolean) ?? null : null
+          const next = { ...previous, state, approvers: names, rejectReason: reason, updatedAt: now() }
+          if (next.state !== previous.state || next.rejectReason !== previous.rejectReason) await this.recordPublishProgress(project.path, next)
+          return next
+        } catch (error) {
+          const failure = platformError(error)
+          if (failure.code === 'session_changed') throw failure
+          return { ...previous, serverError: failure.message, serverErrorCode: failure.code }
+        }
+      }
+      if (previous.action === 'publish' && validDeploymentIdentity(previous.appId) && validDeploymentIdentity(previous.deploymentId)) {
+        try {
+          const { data, mapped } = await readStatus(previous.appId, previous.deploymentId)
+          const next = { ...previous, ...mapped, versionId: typeof data.version_id === 'string' ? data.version_id : previous.versionId, updatedAt: now() }
+          if (next.state !== previous.state || next.stage !== previous.stage) await this.recordPublishProgress(project.path, next)
+          else await writePublishProgress(project.path, next)
+          return { ...next, entryUrl: typeof data.entry_url === 'string' ? data.entry_url : null }
+        } catch (error) {
+          const failure = platformError(error)
+          if (failure.code === 'session_changed') throw failure
+          return { ...previous, serverError: failure.message, serverErrorCode: failure.code }
+        }
+      }
+      return previous
+    }
+    // publish
+    const archive = temporaryArchivePath(tmpdir())
+    try {
+      const packed = await packCloudProject(project, archive)
+      assertCurrent()
+      const form = new FormData()
+      form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
+      if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
+      if (previous?.appId && validDeploymentIdentity(previous.appId)) {
+        form.set('app_id', previous.appId)
+        // The server requires the version the employee saw as the base: the last known
+        // deployment tells it; failing that (a failed attempt recorded no deployment), the
+        // catalog's current version of the same application does.
+        let baseVersion: string | undefined
+        if (validDeploymentIdentity(previous.deploymentId)) {
+          try {
+            const { data } = await readStatus(previous.appId, previous.deploymentId)
+            if (typeof data.version_id === 'string') baseVersion = data.version_id
+          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        }
+        if (!baseVersion && existing?.appId === previous.appId && existing.currentVersionId) baseVersion = existing.currentVersionId
+        if (!baseVersion) {
+          // Not in the catalog either (never registered, or registration failed): ask the platform directly.
+          try {
+            const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${previous.appId}`, { method: 'GET' }), 'Application')
+            if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
+          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        }
+        if (baseVersion) form.set('base_version_id', baseVersion)
+      } else if (existing?.mine && validDeploymentIdentity(existing.appId)) {
+        // The employee's own application: a new version of it. A draft whose first attempt
+        // failed has no online version yet, and the platform expects no base in that case.
+        form.set('app_id', existing.appId)
+        if (existing.currentVersionId) form.set('base_version_id', existing.currentVersionId)
+      }
+      const accessToken = await this.ensureAccess(epoch)
+      assertCurrent()
+      const response = await fetchEnterprise(await endpointOf('/api/v1/dsh/apps/deploy'), {
+        method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
+      })
+      assertCurrent()
+      const body = await response.json().catch(() => ({})) as Record<string, unknown>
+      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
+        : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
+      if (code === 16234 || code === 'cloud_workbench_permission') {
+        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
+        this.note('cloud_publish_refused', { code: 'need_permission' })
+        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+      }
+      let accepted: Record<string, unknown>
+      try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
+        const failure = platformError(error)
+        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message } }))
+        this.note('cloud_publish_refused', { code: failure.code })
+        return { state: 'failed', reason: failure.code, message: failure.message, server: base }
+      }
+      if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
+      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received' })
+      await this.recordPublishProgress(project.path, next)
+      this.note('cloud_publish_submitted', { status: response.status })
+      try {
+        const { mapped } = await readStatus(accepted.app_id, accepted.deployment_id)
+        next = { ...next, ...mapped, updatedAt: now() }
+        await this.recordPublishProgress(project.path, next)
+      } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+      return { ...next, digest: packed.digest, entries: packed.entries }
+    } finally { await rm(archive, { force: true }) }
+  }
+
+  /** F009: whether this employee may build cloud workbenches here, for the development instruction. */
+  async workbenchCloudContext(input: unknown): Promise<unknown> {
+    const invalid = () => Object.assign(new Error('Invalid workbench cloud context request.'), { status: 400 })
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid()
+    const request = input as Record<string, unknown>
+    if (Object.keys(request).some(key => key !== 'connectionKey') || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid()
+    const connectionKey = request.connectionKey
+    const epoch = this.epoch
+    const assertCurrent = () => {
+      if (!this.snapshot().connected || this.connectionKey() !== connectionKey || this.epoch !== epoch) {
+        throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+      }
+    }
+    assertCurrent()
+    const accessToken = await this.ensureAccess(epoch)
+    assertCurrent()
+    const base = this.session?.base
+    if (!base) throw Object.assign(new Error('Enterprise login required.'), { status: 401 })
+    const result = await requestEnterpriseJson(this.options.fetchImpl, base, '/api/v1/dsh/workbench-cloud/context', {
+      ...this.platformRequestOptions(), accessToken, timeoutMs: 15_000
+    })
+    assertCurrent()
+    return { ...parseWorkbenchCloudContext(result.body), base, connectionKey }
+  }
+
+  private async workbenchSession(epoch: number, connectionKey: string, fresh: boolean): Promise<EnterpriseWebSession> {
+    const cached = this.workbenchWebSession
+    if (cached && cached.connectionKey === connectionKey && cached.epoch === epoch) {
+      if (!fresh && cached.session && cached.session.expiresAt - this.now() > WORKBENCH_CLOUD_SESSION_MARGIN_MS) return cached.session
+      if (cached.inFlight) return cached.inFlight
+    }
+    const entry: NonNullable<typeof this.workbenchWebSession> = { connectionKey, epoch }
+    entry.inFlight = this.webSession(connectionKey).then(session => {
+      entry.session = session
+      entry.inFlight = undefined
+      return session
+    }, (error: unknown) => {
+      if (this.workbenchWebSession === entry) this.workbenchWebSession = undefined
+      if (error instanceof EnterpriseAuthError) throw error
+      if (error instanceof Error && error.message === 'Enterprise account changed.') throw new EnterpriseAuthError('session_changed', 409)
+      if (error instanceof EnterprisePlatformError && error.status === 401) throw new EnterpriseAuthError('not_connected', 401)
+      throw new EnterpriseAuthError('request_failed', 502)
+    })
+    this.workbenchWebSession = entry
+    return entry.inFlight
+  }
+
+  /** The cloud workbench already published under `slug`, tagged with whether the signed-in employee published it. Best effort. */
+  private async findCloudAppBySlug(epoch: number, connectionKey: string, slug: string, signal: AbortSignal): Promise<(OwnCloudApp & { mine: boolean }) | undefined> {
+    try {
+      const found = await resolveCloudAppBySlug(slug, { page: (page, size) => this.listEnterpriseWorkbenches(epoch, connectionKey, page, size, signal) })
+      if (!found) return undefined
+      const me = this.session?.user?.id
+      return { ...found, mine: found.publisherUserId !== null && me !== undefined && me !== null && String(found.publisherUserId) === String(me) }
+    } catch (error) {
+      if (error instanceof EnterpriseAuthError && error.code === 'session_changed') throw error
+      this.note('cloud_publish_lookup_failed', { code: error instanceof Error ? error.message : String(error) })
+      return undefined
+    }
+  }
+
+  private async listEnterpriseWorkbenches(epoch: number, connectionKey: string, page: number, size: number, signal: AbortSignal): Promise<unknown> {
+    const accessToken = await this.ensureAccess(epoch)
+    const base = this.session?.base
+    if (!base || this.epoch !== epoch || this.connectionKey() !== connectionKey) throw new EnterpriseAuthError('session_changed', 409)
+    const result = await requestEnterpriseJson(this.options.fetchImpl, base, `/api/v1/dsh/market/workbenches?page=${page}&size=${size}`, {
+      ...this.platformRequestOptions(), accessToken, signal, timeoutMs: 15_000
+    })
+    return result.body
   }
 
   async authRequest(plugin: { pluginId: string; instanceId: string }, input: unknown, signal: AbortSignal): Promise<Response> {
@@ -1456,63 +1953,6 @@ export class EnterpriseService {
     assertCurrent()
     this.options.note?.({ event: 'web_session_created', status: result.status })
     return parseWebSession(result.body, base, connectionKey, this.now())
-  }
-
-  async cloudRequest(input: unknown): Promise<unknown> {
-    if (!this.options.cloudRoot) throw new Error('Cloud workbench storage is unavailable.')
-    this.cloudService ??= new CloudWorkbenchService(async (path, init = {}, expectedConnectionKey) => {
-      const epoch = this.epoch
-      const connectionKey = this.connectionKey()
-      if (expectedConnectionKey !== undefined && expectedConnectionKey !== connectionKey) throw new Error('Enterprise account changed.')
-      const accessToken = await this.ensureAccess(epoch)
-      const base = this.session?.base
-      if (!base || !this.snapshot().connected || this.epoch !== epoch) throw new Error('Enterprise login required.')
-      const { endpoint } = await resolveEnterpriseEndpoint(base, path, this.options.allowInsecureLoopback,
-        this.platformRequestOptions().allowInsecurePrivateHttp)
-      if (endpoint.origin !== new URL(base).origin) throw new Error('Invalid enterprise cloud endpoint.')
-      if (this.epoch !== epoch || this.connectionKey() !== connectionKey) throw new Error('Enterprise account changed.')
-      const controller = new AbortController()
-      this.chatControllers.add(controller)
-      try {
-        const response = await createEnterpriseFetch(this.options.fetchImpl)(endpoint.toString(), {
-          ...init, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]),
-          headers: { authorization: `Bearer ${accessToken}` }
-        })
-        if (this.epoch !== epoch || this.connectionKey() !== connectionKey) {
-          await response.body?.cancel()
-          throw new Error('Enterprise account changed.')
-        }
-        // Pull one chunk at a time; bounded consumers can cancel before a
-        // large source response is buffered in the privileged process.
-        const reader = response.body?.getReader()
-        const owner = this
-        if (!reader) this.chatControllers.delete(controller)
-        const stream = reader ? new ReadableStream<Uint8Array>({
-          async pull(sink) {
-            try {
-              const chunk = await reader.read()
-              if (owner.epoch !== epoch) throw new Error('Enterprise account changed.')
-              if (chunk.done) { sink.close(); owner.chatControllers.delete(controller); reader.releaseLock() }
-              else sink.enqueue(chunk.value)
-            } catch (error) {
-              sink.error(error)
-              owner.chatControllers.delete(controller)
-              await reader.cancel().catch(() => undefined)
-            }
-          },
-          async cancel() {
-            controller.abort()
-            owner.chatControllers.delete(controller)
-            await reader.cancel().catch(() => undefined)
-          }
-        }) : null
-        return { response: new Response(stream, { status: response.status, headers: response.headers }), base, connectionKey }
-      } catch (error) {
-        this.chatControllers.delete(controller)
-        throw error
-      }
-    }, this.options.cloudRoot, this.options.confirmCloudEffect)
-    return this.cloudService.request(input)
   }
 
   async verifyWorkbenchArtifact(input: unknown): Promise<{ ok: boolean, stage?: string, error?: string }> {

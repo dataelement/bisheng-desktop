@@ -30,6 +30,9 @@ export function parseWorkbenchListItem(value) {
     if (typeof source.workbench_key !== 'string' || !REPOSITORY_KEY.test(source.workbench_key) || source.legacy_id !== null) return null
   } else if (source.identity_kind === 'legacy') {
     if (source.workbench_key !== null || typeof source.legacy_id !== 'string' || !source.legacy_id.trim()) return null
+  } else if (source.identity_kind === 'package') {
+    // F009: a cloud workbench made in the Desktop has no repository; its npm package name is its identity (as it is locally).
+    if (source.workbench_key !== null || source.legacy_id !== null) return null
   } else return null
   return {
     id: source.id,
@@ -42,7 +45,13 @@ export function parseWorkbenchListItem(value) {
     verificationLevel: text(source.verification_level),
     updatedAt: text(source.updated_at),
     screenshots: parseWorkbenchScreenshots(source.screenshots, source.id, version.id),
-    currentVersion: { id: version.id, version: version.version }
+    currentVersion: { id: version.id, version: version.version },
+    // F009: a workbench published from the Desktop carries its hosted service; the card shows a cloud tag.
+    source: source.source === 'cloud' ? 'cloud' : 'enterprise',
+    disabled: source.disabled === true,
+    ...(source.source === 'cloud' && source.cloud && typeof source.cloud === 'object' && !Array.isArray(source.cloud)
+      ? { cloud: { slug: text(source.cloud.slug), state: text(source.cloud.state), appId: text(source.cloud.app_id), currentVersionId: text(source.cloud.current_version_id) } } : {}),
+    ...(Number.isSafeInteger(source.publisher_user_id) ? { publisherUserId: source.publisher_user_id } : {})
   }
 }
 

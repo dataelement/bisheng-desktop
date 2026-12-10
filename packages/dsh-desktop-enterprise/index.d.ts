@@ -1,9 +1,9 @@
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
-import type { EnterpriseAuth } from './enterprise-auth.js'
+import type { EnterpriseAuth, WorkbenchCloud } from './enterprise-auth.js'
 import type { AuditContextField } from './contract.js'
 export { EnterpriseAuthError } from './enterprise-auth.js'
-export type { EnterpriseAuth, EnterpriseAppClient, EnterpriseAuthState, EnterpriseAuthRequestInit, EnterpriseAuthErrorCode } from './enterprise-auth.js'
+export type { EnterpriseAuth, EnterpriseAppClient, EnterpriseAuthState, EnterpriseAuthRequestInit, EnterpriseAuthErrorCode, WorkbenchCloud, WorkbenchCloudState } from './enterprise-auth.js'
 export type { UsageEvent, UsageEventBatch, UsageAccepted } from './usage-telemetry.js'
 
 export interface EnterpriseAuditCapability {
@@ -33,6 +33,8 @@ declare module '@deepseek-ai/cordis' {
       publishDirectory(execution: ToolExecution, relative: string, siblingName: string): void
     }
     enterpriseAuth: EnterpriseAuth
+    /** F009: available to installed enterprise workbench packages whose workbench has a cloud service. */
+    workbenchCloud: WorkbenchCloud
     enterpriseBroker?: EnterpriseBrokerEndpoint
   }
 }

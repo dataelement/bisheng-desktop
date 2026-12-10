@@ -111,3 +111,49 @@ export function enterpriseLoginDeepLinkFromArgv(argv, options = {}) {
   }
   return undefined
 }
+
+export const WORKBENCH_LINK_ACTIONS = ['try', 'publish', 'status', 'apply']
+
+/**
+ * F009 D1 (plan v1.4 §4.8 item 6): `bisheng://workbench/{try,publish,status,apply}?path=<absolute project path>`.
+ * The link can only *ask*; the Desktop checks the directory, shows a native confirmation and writes
+ * the outcome to the project's `.bisheng/desktop-publish.json`.
+ */
+export function parseWorkbenchDeepLink(value, options = {}) {
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('The workbench link is not a valid URL.')
+  }
+  if (!isEnterpriseLoginProtocol(url.protocol, options) || url.hostname !== 'workbench' || url.username || url.password || url.hash) {
+    throw new Error('The workbench link has an unsupported destination.')
+  }
+  const action = url.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!WORKBENCH_LINK_ACTIONS.includes(action)) throw new Error('The workbench link names an unknown action.')
+  const entries = [...url.searchParams.entries()]
+  if (entries.length !== 1 || entries[0][0] !== 'path') throw new Error('The workbench link must contain only one path parameter.')
+  const path = entries[0][1]
+  // Absolute, platform-native paths only: no URLs, no relative segments, no control characters.
+  if (typeof path !== 'string' || path.length === 0 || path.length > 4096 || /[\0-\x1f\x7f]/.test(path) ||
+      !(path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)) || /(^|[\\/])\.\.([\\/]|$)/.test(path)) {
+    throw new Error('The workbench link must carry an absolute project path.')
+  }
+  const canonical = new URL(`${url.protocol}//workbench/${action}`)
+  canonical.searchParams.set('path', path)
+  return { url: canonical.toString(), action, path }
+}
+
+export function workbenchDeepLinkFromArgv(argv, options = {}) {
+  const protocols = acceptedProtocols(options)
+  for (const argument of argv) {
+    const lower = argument.toLowerCase()
+    if (!protocols.some(protocol => lower.startsWith(`${protocol}://workbench/`))) continue
+    try {
+      return parseWorkbenchDeepLink(argument, options)
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}

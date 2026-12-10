@@ -1,0 +1,163 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import { t as listTar } from 'tar'
+import { afterEach, describe, expect, it } from 'vitest'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, packWorkbenchPackage, resolveStartupCommand, serviceEnvironment } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
+
+const roots: string[] = []
+const services: LocalCloudServices[] = []
+afterEach(async () => {
+  for (const service of services.splice(0)) await service.stopAll()
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+
+/** A node20 "cloud service" that echoes the identity headers it receives; the trial contract in miniature. */
+const SERVICE_JS = `
+const http = require('node:http')
+const port = Number(process.env.PORT)
+const server = http.createServer((request, response) => {
+  if (request.url === '/') { response.writeHead(200, { 'content-type': 'text/plain' }); response.end('local trial service'); return }
+  let body = ''
+  request.on('data', chunk => { body += chunk })
+  request.on('end', () => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ url: request.url, method: request.method, body, headers: request.headers, env: { PORT: process.env.PORT, BASE: process.env.BISHENG_APP_BASE_PATH, DB: process.env.BISHENG_APP_DB_PATH, KEY: process.env.OPENAI_API_KEY || null, TRIAL: process.env.BISHENG_APP_LOCAL_TRIAL } }))
+  })
+})
+server.listen(port, '127.0.0.1')
+`
+
+export async function trialProject(options: { runtime?: string; procfile?: string; packageJsonStart?: boolean; broken?: boolean } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'cloud-dev-'))
+  roots.push(root)
+  await writeFile(join(root, 'bisheng-app.yaml'), `kind: workbench\nname: 回访台账\nslug: visits\nruntime: ${options.runtime ?? 'node20'}\nworkbench:\n  package: workbench\n  service: service\ncapabilities:\n  models:\n    - name: Qwen\n`)
+  await mkdir(join(root, 'workbench'))
+  await writeFile(join(root, 'workbench', 'package.json'), JSON.stringify({ name: '@acme/visits', version: '0.2.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  await writeFile(join(root, 'workbench', 'server.js'), 'export function apply() {}\n')
+  await mkdir(join(root, 'workbench', 'node_modules')); await writeFile(join(root, 'workbench', 'node_modules', 'x.js'), '')
+  await mkdir(join(root, 'service'))
+  await writeFile(join(root, 'service', options.broken ? 'crash.js' : 'server.js'), options.broken ? 'process.exit(3)\n' : SERVICE_JS)
+  if (options.broken) await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js\n')
+  if (options.procfile) await writeFile(join(root, 'service', 'Procfile'), options.procfile)
+  if (options.packageJsonStart) await writeFile(join(root, 'service', 'package.json'), JSON.stringify({ name: 'svc', scripts: { start: 'node server.js --flag' } }))
+  return root
+}
+
+describe('local trial of a cloud workbench', () => {
+  it('resolves the startup command in the hosted runtime order', async () => {
+    const root = await trialProject({ procfile: 'release: x\nweb:  node server.js --procfile\n' })
+    const service = join(root, 'service')
+    expect(await resolveStartupCommand('node20', service, { manifestCommand: ['node', 'custom.js'] })).toEqual({ command: ['node', 'custom.js'], source: 'manifest' })
+    expect(await resolveStartupCommand('node20', service, { env: { BISHENG_APP_START: 'node env.js' } })).toEqual({ command: ['node', 'env.js'], source: 'env' })
+    expect(await resolveStartupCommand('node20', service, { env: {} })).toEqual({ command: ['node', 'server.js', '--procfile'], source: 'procfile' })
+    await rm(join(service, 'Procfile'))
+    expect(await resolveStartupCommand('node20', service, { env: {} })).toEqual({ command: ['node', 'server.js'], source: 'entry' })
+    await writeFile(join(service, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js --start' } }))
+    expect(await resolveStartupCommand('node20', service, { env: {} })).toEqual({ command: ['node', 'server.js', '--start'], source: 'package.json' })
+    await writeFile(join(service, 'main.py'), 'print(1)')
+    expect(await resolveStartupCommand('python3.11', service, { env: {} })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
+    await expect(resolveStartupCommand('static', service, { env: {} })).rejects.toMatchObject({ code: 'unsupported_runtime' })
+    await rm(join(service, 'main.py'))
+    await expect(resolveStartupCommand('python3.11', service, { env: {} })).rejects.toMatchObject({ code: 'no_startup' })
+  })
+
+  it('builds the platform environment around .local and drops stale model keys', async () => {
+    const root = await trialProject()
+    const project = await inspectCloudProject(root)
+    const env = serviceEnvironment(project, 8123, { OPENAI_API_KEY: 'bs-dev-x', BISHENG_PLATFORM_API_BASE: 'https://e' }, { PATH: '/bin', OPENAI_BASE_URL: 'stale', OPENAI_API_KEY: 'stale' })
+    expect(env).toMatchObject({ PATH: '/bin', PORT: '8123', BISHENG_APP_PORT: '8123', BISHENG_APP_BASE_PATH: '/apps/visits', UVICORN_ROOT_PATH: '/apps/visits', BISHENG_APP_DB_PATH: join(project.path, '.local', 'app.db'), BISHENG_APP_SLUG: 'visits', BISHENG_APP_VERSION: '0.2.0', OPENAI_API_KEY: 'bs-dev-x', BISHENG_PLATFORM_API_BASE: 'https://e', BISHENG_APP_LOCAL_TRIAL: '1' })
+    expect(env.OPENAI_BASE_URL).toBeUndefined()
+    const bare = serviceEnvironment(project, 1, {}, { OPENAI_API_KEY: 'stale' })
+    expect(bare.OPENAI_API_KEY).toBeUndefined()
+    // Only an allowlist of the Desktop's variables reaches the project; a launch-time secret never does.
+    const inherited = serviceEnvironment(project, 1, {}, { PATH: '/bin', HOME: '/home/me', LC_ALL: 'C', GITHUB_TOKEN: 'ghp_secret', NODE_OPTIONS: '--require evil', LD_PRELOAD: '/x.so' })
+    expect(inherited).toMatchObject({ PATH: '/bin', HOME: '/home/me', LC_ALL: 'C' })
+    expect(inherited.GITHUB_TOKEN).toBeUndefined(); expect(inherited.NODE_OPTIONS).toBeUndefined(); expect(inherited.LD_PRELOAD).toBeUndefined()
+    // The server's credential is model keys only; it cannot change what runs or where the trial listens.
+    expect(credentialEnvironment({ OPENAI_API_KEY: 'bs-dev-k', BISHENG_PLATFORM_API_BASE: 'https://e', PATH: '/evil', NODE_OPTIONS: '--require evil', LD_PRELOAD: '/x.so', PORT: '1', BISHENG_APP_BASE_PATH: '/apps/other', openai_api_key: 'lower', BISHENG_X: 'a\nb' }))
+      .toEqual({ OPENAI_API_KEY: 'bs-dev-k', BISHENG_PLATFORM_API_BASE: 'https://e' })
+    expect(serviceEnvironment(project, 7, { PATH: '/evil', PORT: '1' }, { PATH: '/bin' })).toMatchObject({ PATH: '/bin', PORT: '7' })
+    expect(project.capabilities).toEqual({ models: [{ name: 'Qwen' }] })
+  })
+
+  it('packs the workbench directory under package/ without dependencies', async () => {
+    const root = await trialProject()
+    const packed = await packWorkbenchPackage(await inspectCloudProject(root))
+    try {
+      expect(packed).toMatchObject({ name: '@acme/visits', version: '0.2.0' })
+      const names: string[] = []
+      const bytes = gunzipSync(await readFile(packed.spec))
+      await new Promise<void>((resolve, reject) => {
+        const parser = listTar({ onReadEntry: entry => { names.push(entry.path) } })
+        parser.once('error', reject); parser.once('end', resolve)
+        parser.end(bytes)
+      })
+      expect(names).toEqual(expect.arrayContaining(['package/package.json', 'package/server.js']))
+      expect(names.some(name => name.includes('node_modules'))).toBe(false)
+    } finally { await packed.cleanup() }
+  })
+
+  it('starts the service with the platform variables, serves identity-free health and stops it again', async () => {
+    const root = await trialProject()
+    const project = await inspectCloudProject(root)
+    const local = new LocalCloudServices()
+    services.push(local)
+    const record = await local.start(project, { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-k' }, accessToken: 'obo', env: { PATH: process.env.PATH ?? '' } })
+    expect(record).toMatchObject({ packageName: '@acme/visits', slug: 'visits', projectPath: project.path, logPath: join(project.path, '.local', 'logs', 'service.log'), accessToken: 'obo', command: { source: 'entry' } })
+    expect(local.lookup('@acme/visits')).toBe(record)
+    expect(local.forProject(project.path)).toBe(record)
+    const echo = await (await fetch(`${record.url}/api/visits?x=1`, { method: 'POST', body: 'hello' })).json() as Record<string, unknown>
+    expect(echo).toMatchObject({ url: '/api/visits?x=1', method: 'POST', body: 'hello', env: { PORT: String(record.port), BASE: '/apps/visits', DB: join(project.path, '.local', 'app.db'), KEY: 'bs-dev-k', TRIAL: '1' } })
+    // Starting again replaces the previous process for the same project.
+    const second = await local.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' } })
+    expect(second.pid).not.toBe(record.pid)
+    expect(local.list()).toHaveLength(1)
+    expect(await local.stop('@acme/visits')).toBe(true)
+    expect(local.lookup('@acme/visits')).toBeUndefined()
+    await expect(fetch(`${record.url}/`, { signal: AbortSignal.timeout(1000) })).rejects.toThrow()
+    const ticket = local.mint({ packageName: '@acme/visits', version: '0.2.0', spec: '/tmp/x.tgz', projectPath: project.path, localUrl: record.url, logs: record.logPath })
+    expect(local.claim(ticket)).toMatchObject({ packageName: '@acme/visits' })
+    expect(local.claim(ticket)).toBeUndefined()
+    expect(local.claim('nope')).toBeUndefined()
+  })
+
+  it('refuses a manifest port that is already taken and a port served by a stranger after the health check', async () => {
+    const { createServer } = await import('node:http')
+    const occupied = createServer((_request, response) => { response.writeHead(200); response.end('stranger') })
+    await new Promise<void>(ready => occupied.listen(0, '127.0.0.1', ready))
+    const port = (occupied.address() as { port: number }).port
+    try {
+      await expect(assertPortFree(port)).rejects.toMatchObject({ code: 'port_in_use' })
+      const root = await trialProject()
+      await writeFile(join(root, 'bisheng-app.yaml'), `kind: workbench\nname: 回访台账\nslug: visits\nruntime: node20\nport: ${port}\nworkbench:\n  package: workbench\n  service: service\n`)
+      const pinned = await inspectCloudProject(root)
+      const local = new LocalCloudServices()
+      services.push(local)
+      await expect(local.start(pinned, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' } })).rejects.toMatchObject({ code: 'port_in_use' })
+      expect(local.list()).toHaveLength(0)
+    } finally { await new Promise(done => occupied.close(done)) }
+    // A listener that is neither the child nor one of its descendants is a hijacked port.
+    const root = await trialProject()
+    const project = await inspectCloudProject(root)
+    const stranger = new LocalCloudServices(fetch, Date.now, { listeners: async () => [999_999], family: async pid => new Set([pid]) })
+    services.push(stranger)
+    await expect(stranger.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' } })).rejects.toMatchObject({ code: 'port_hijacked' })
+    expect(stranger.list()).toHaveLength(0)
+    const wrapper = new LocalCloudServices(fetch, Date.now, { listeners: async () => [4242], family: async pid => new Set([pid, 4242]) })
+    services.push(wrapper)
+    await expect(wrapper.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' } })).resolves.toMatchObject({ packageName: '@acme/visits' })
+    await wrapper.stop('@acme/visits')
+  })
+
+  it('reports a service that exits before answering, with the log tail, and leaves nothing running', async () => {
+    const root = await trialProject({ broken: true })
+    const project = await inspectCloudProject(root)
+    const local = new LocalCloudServices()
+    services.push(local)
+    await expect(local.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })).rejects.toMatchObject({ code: 'service_exited' })
+    expect(local.list()).toHaveLength(0)
+  })
+})
