@@ -149,6 +149,7 @@ interface Platform {
   credentialRequests: Array<{ authorization: string | null; body: unknown }>
   market: unknown[]
   pending: boolean
+  cloudAllowed: boolean
   applyStatusCode: number
   instanceStatus: string
 }
@@ -159,7 +160,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, applyStatusCode: 200, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, applyStatusCode: 200, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -173,6 +174,10 @@ async function connectedService() {
       return Response.json({ status_code: 200, data: { credential_id: 'c1', token: 'bs-dev-secret', expires_at: 'later', access_token: 'obo-token', capability_ref: 'dev:visits', env: { OPENAI_API_KEY: 'bs-dev-secret', BISHENG_PLATFORM_API_BASE: origin }, declaration: { models: ['Qwen'], knowledge: [] } } })
     }
     if (url.pathname === `/api/v1/dsh/apps/${'f'.repeat(32)}` && init?.method === 'GET') return Response.json({ status_code: 200, data: { app_id: 'f'.repeat(32), slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: 'g'.repeat(32), pending_version_id: null } })
+    if (url.pathname === '/api/v1/dsh/workbench-cloud/context') {
+      platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
+      return Response.json({ runtime_enabled: true, administrator: false, cloud_allowed: platform.cloudAllowed, can_apply: !platform.cloudAllowed, pending_application: null })
+    }
     if (url.pathname === '/api/v1/dsh/market/workbenches') return Response.json({ status_code: 200, status_message: 'SUCCESS', data: { data: platform.market, total: platform.market.length } })
     if (url.pathname === '/api/v1/dsh/apps/deploy') {
       const form = init?.body as FormData
@@ -297,9 +302,10 @@ describe('cloud workbench publishing through the enterprise service', () => {
     const { platform, call, service } = await connectedService()
     const root = await project()
     expect(await call({ action: 'apply', path: root, reason: '做共享台账' })).toMatchObject({ state: 'pending', instanceId: 52, approvers: ['王五'], menuKey: 'plugin_workbench_cloud' })
-    expect(platform.applyCalls.map(entry => entry.path)).toEqual(['/api/v1/approval/menu-access/pending-check?menu_key=plugin_workbench_cloud', '/api/v1/approval/menu-access/apply'])
-    expect(platform.applyCalls[1]!.cookie).toBe('bs_session=web-session-cookie-' + 'x'.repeat(24))
-    expect(platform.applyCalls[1]!.body).toEqual({ menu_key: 'plugin_workbench_cloud', menu_name: '插件和工作台 → 使用云端服务', reason: '做共享台账' })
+    expect(platform.applyCalls.map(entry => entry.path)).toEqual(['/api/v1/dsh/workbench-cloud/context', '/api/v1/approval/menu-access/pending-check?menu_key=plugin_workbench_cloud', '/api/v1/approval/menu-access/apply'])
+    expect(platform.applyCalls[0]!.cookie).toBeNull()
+    expect(platform.applyCalls[2]!.cookie).toBe('bs_session=web-session-cookie-' + 'x'.repeat(24))
+    expect(platform.applyCalls[2]!.body).toEqual({ menu_key: 'plugin_workbench_cloud', menu_name: '插件和工作台 → 使用云端服务', reason: '做共享台账' })
     expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'pending', approvers: ['王五'], instanceId: 52 })
     // Status for an application reads the approval instance with the web session and records the outcome.
     const events: Array<{ path: string; state: string }> = []
@@ -318,6 +324,12 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'apply' })).toMatchObject({ state: 'not_allowed', code: 18111, reason: expect.stringContaining('显示未授权菜单'), fix: expect.stringContaining('系统 → 角色') })
     platform.applyStatusCode = 18106
     expect(await call({ action: 'apply' })).toMatchObject({ state: 'scenario_off', code: 18106, reason: expect.stringContaining('审批场景'), fix: expect.stringContaining('menu_access_request') })
+    // A role that already grants the menu: no application is sent at all, and the Agent hears "publish directly".
+    platform.cloudAllowed = true
+    const before = platform.applyCalls.length
+    expect(await call({ action: 'apply', path: root })).toMatchObject({ state: 'already_granted', administrator: false, reason: expect.stringContaining('直接发布'), menuKey: 'plugin_workbench_cloud' })
+    expect(platform.applyCalls.slice(before).map(entry => entry.path)).toEqual(['/api/v1/dsh/workbench-cloud/context'])
+    expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'already_granted' })
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {

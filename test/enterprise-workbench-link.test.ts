@@ -134,6 +134,8 @@ describe('bisheng://workbench links', () => {
     expect(describeResult({ action: 'apply', state: 'failed', message: '此功能未开放申请' }, true)).toBe('申请失败：此功能未开放申请。')
     expect(describeResult({ action: 'try', state: 'failed', message: 'port busy' }, false)).toBe('The trial failed: port busy.')
     expect(describeResult({ state: 'scenario_off' }, true)).toContain('审批流程')
+    expect(describeResult({ state: 'already_granted' }, true)).toContain('直接发布')
+    expect(describeResult({ state: 'already_granted' }, false)).toContain('already granted')
     expect(describeResult({ state: 'online' }, false)).toBe('Online.')
     expect(describeResult({ state: 'weird' }, true)).toBe('当前状态：weird。')
   })
