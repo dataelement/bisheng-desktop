@@ -2,6 +2,7 @@
 // The blob ids make this an exact allowlist. Any local edit requires a new
 // review entry instead of silently weakening the upstream boundary gate.
 export const PUBLIC_OVERRIDES = [
+  { file: 'packages/ppt-runtime/core/lib/index.js', oid: '793a6f052e494bc4c14f65dc34a256214d877da4', reason: 'PPT workspace root containment on Windows drive and share roots' },
   { file: 'patches/@deepseek-ai+dsh-bash-sandbox+0.2.3-alpha.3.patch', oid: '0018c22e2c4f9c56bdd7144ccba615f3c0c6bf7f', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'patches/@deepseek-ai+dsh-bash-local+0.2.3-alpha.3.patch', oid: 'd1a0c7afdee88686fa8dc314cc48a9cdd3e91cad', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'patches/@deepseek-ai+dsh-agent-preset-registry+0.2.3-alpha.3.patch', oid: '50127a47d128d34ae735af77025f460aa70b66b9', reason: 'PR 237 experimental Windows Git Bash fallback' },
@@ -12,7 +13,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'scripts/git-bash/payload.cjs', oid: '4ab64a0d69d617cc32ba67cd597fac813a19e93a', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'scripts/git-bash/prepare.mjs', oid: 'c40095e34a7a43343770dcf9270e2dfaef9d85cf', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'src/host/git-bash.ts', oid: '31cc51f5dc0c923f42b8d870ccfd57e3f424c3f7', reason: 'PR 237 experimental Windows Git Bash fallback' },
-  { file: 'src/host/index.ts', oid: 'ccd5c8270b3ca9801e4d0dfff926f7aa3f092373', reason: 'PR 237 experimental Windows Git Bash fallback' },
+  { file: 'src/host/index.ts', oid: '4f522479109061cb2eca48b1d2f8139b19e8e9ee', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'test/git-bash-package.test.mjs', oid: '56b7df2988cc06560f6fa6c84172c70b723877be', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'test/host/git-bash-windows.test.ts', oid: '4b798cd0f5de26c84244e35f51e7a651f6b2d55d', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'test/host/git-bash.test.ts', oid: 'c8ee8a33eb1dc27f6e5450358ff00bfa16db5985', reason: 'PR 237 experimental Windows Git Bash fallback' },

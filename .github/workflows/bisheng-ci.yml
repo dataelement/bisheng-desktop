@@ -55,7 +55,7 @@ jobs:
       - run: node scripts/cua-windows/prepare.mjs
       - run: npm run git-bash:prepare
       - run: npm run typecheck
-      - run: npx --no-install vitest run test/host/git-bash.test.ts test/host/git-bash-windows.test.ts test/git-bash-package.test.mjs test/repair-preset.test.mjs test/enterprise-windows-workspace-realpath.test.mjs test/enterprise-windows-workspace-turn.test.mjs
+      - run: npx --no-install vitest run test/host/git-bash.test.ts test/host/git-bash-windows.test.ts test/git-bash-package.test.mjs test/repair-preset.test.mjs test/enterprise-windows-workspace-realpath.test.mjs test/enterprise-windows-workspace-turn.test.mjs test/enterprise-windows-tool-realpath.test.mjs
       - run: npm run package:dev:win:git-bash
       - uses: actions/upload-artifact@v4
         with:
@@ -142,7 +142,7 @@ jobs:
           test/enterprise-community-package.test.ts
           test/enterprise-market.test.ts
           test/enterprise-windows-workspace-realpath.test.mjs
-          test/enterprise-windows-workspace-turn.test.mjs
+          test/enterprise-windows-workspace-turn.test.mjs test/enterprise-windows-tool-realpath.test.mjs
           test/enterprise-proxy.test.mjs
           test/enterprise-content-safety-runtime.test.ts
           test/enterprise-cloud-workbench-tools.test.mjs
@@ -211,4 +211,4 @@ jobs:
       - if: steps.changes.outputs.test == 'true'
         run: node ops/ci/npm-ci.mjs --prefer-offline --no-audit --no-fund
       - if: steps.changes.outputs.test == 'true'
-        run: node node_modules/vitest/vitest.mjs run test/enterprise-windows-workspace-realpath.test.mjs test/enterprise-windows-workspace-turn.test.mjs
+        run: node node_modules/vitest/vitest.mjs run test/enterprise-windows-workspace-realpath.test.mjs test/enterprise-windows-workspace-turn.test.mjs test/enterprise-windows-tool-realpath.test.mjs

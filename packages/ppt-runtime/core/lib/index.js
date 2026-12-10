@@ -1693,7 +1693,7 @@ function safeWorkspaceRelative(value, kind) {
 	return normalized;
 }
 function isInside(root, target) {
-	return target === root || target.startsWith(`${root}${path.sep}`);
+	return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 async function existingWorkspacePath(root, relative, kind) {
 	const safe = safeWorkspaceRelative(relative, kind);

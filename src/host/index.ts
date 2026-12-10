@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { installDesktopMappedRealpath } from '../../build/bisheng-windows-realpath.mjs'
 import { configureGitBash } from './git-bash'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication'
 import { withHostProfileUse } from './profile-use'
@@ -63,6 +64,7 @@ async function main(): Promise<void> {
   // not executed. Outside a package the registration does nothing.
   registerOfficeEngineResolution(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
   const gitBashPatch = configureGitBash(runtimeDir)
+  if (gitBashPatch !== undefined) installDesktopMappedRealpath(runtimeDir)
   const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)
   reportSkippedBundles('dsh', profile)
