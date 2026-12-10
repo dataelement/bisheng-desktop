@@ -52,7 +52,17 @@ const forced = windowsFinalPath({ load: library => {
   const dll = koffi.load(library)
   return { func(name, ...signature) {
     const fn = dll.func(name, ...signature)
-    return name === 'GetFinalPathNameByHandleW' ? (...args) => args[3] === 0 ? 0 : fn(...args) : fn
+    return (...args) => {
+      if (name === 'GetFinalPathNameByHandleW' && args[3] === 0) return 0
+      const rc = fn(...args)
+      if (name === 'NtQueryInformationFile') {
+        const size = args[2].readUInt32LE()
+        console.log('SMB normalized name:', rc, String(args[1].readBigUInt64LE(8)), args[2].toString('utf16le', 4, 4 + size))
+      }
+      if (name === 'GetFinalPathNameByHandleW') console.log('SMB authority:', rc, args[1].toString('utf16le', 0, 2 * rc))
+      if (name === 'GetFileInformationByHandleEx') console.log('SMB identity:', rc, args[2].toString('hex'))
+      return rc
+    }
   } }
 } })
 for (const leaf of ['workspace', 'workspace\\acceptance.pptx']) {
