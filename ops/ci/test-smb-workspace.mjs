@@ -1,0 +1,63 @@
+// Real SMB identity with traverse-only parent and writable child, provisioned on an ephemeral Windows runner.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { installDesktopMappedRealpath } from '../../build/bisheng-windows-realpath.mjs'
+import { workspaceDirectory } from '../../packages/ppt-runtime/core/lib/workspace-directory.js'
+import { fillNativePptx, inspectNativePptx } from '../../packages/ppt-runtime/core/lib/native-pptx.js'
+
+const [parent, share] = process.argv.slice(2)
+const root = path.join(parent, 'workspace')
+const outside = path.join(parent, 'sibling')
+assert.throws(() => fs.readdirSync(parent), e => ['EPERM', 'EACCES'].includes(e.code))
+fs.writeFileSync(path.join(root, 'permission-probe'), 'allowed', { flag: 'wx' })
+fs.unlinkSync(path.join(root, 'permission-probe'))
+console.log('SMB: traverse-only parent refuses enumeration; workspace allows create/delete')
+try {
+  console.log('Native realpath before Host startup:', fs.realpathSync.native(root))
+} catch (e) {
+  console.log('Native realpath before Host startup:', e.code)
+  assert.ok(['EACCES', 'EPERM', 'UNKNOWN', 'EBUSY'].includes(e.code))
+}
+
+installDesktopMappedRealpath(process.cwd())
+const execution = { agent: { session: { header: { cwd: root } } }, signal: new AbortController().signal }
+let cwd = root
+const ctx = { sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) },
+  workingDirectory: { ensure: async () => cwd } }
+const directory = await workspaceDirectory(ctx, execution)
+assert.equal(fs.statSync(directory, { bigint: true }).ino, fs.statSync(root, { bigint: true }).ino)
+const template = fs.readFileSync(new URL('../../packages/ppt-runtime/core/native-templates/nordic-operating-report.pptx', import.meta.url))
+const slots = inspectNativePptx(template).pages[0].slots.filter(slot => slot.action === 'replace-content')
+const replacements = slots.map(slot => ({ element_id: slot.elementId, text: 'OK' }))
+const result = fillNativePptx(template, { title: 'SMB', pages: [{ source_slide: 1, replacements }] })
+const output = path.join(directory, 'acceptance.pptx')
+fs.writeFileSync(output, result.bytes, { flag: 'wx' })
+const pages = inspectNativePptx(fs.readFileSync(output)).pages
+assert.equal(pages.length, 1)
+assert.ok(pages[0].slots.some(slot => slot.text === 'OK'))
+console.log('PPT native engine generated and reopened a one-slide PPTX in the SMB workspace')
+for (cwd of [outside, path.join(root, 'outside-link')]) {
+  await assert.rejects(workspaceDirectory(ctx, execution))
+}
+assert.ok(!fs.existsSync(path.join(outside, 'acceptance.pptx')))
+console.log('PPT policy rejected both the accessible sibling and the outward junction')
+
+// Exercise the new backend even when a recent redirector already supports the first query.
+// Only suppress the legacy normalized-name API. All opens, SMB queries and file IDs are real.
+const koffi = createRequire(import.meta.url)('koffi')
+const { windowsFinalPath } = await import('../../build/bisheng-windows-realpath.mjs')
+const forced = windowsFinalPath({ load: library => {
+  const dll = koffi.load(library)
+  return { func(name, ...signature) {
+    const fn = dll.func(name, ...signature)
+    return name === 'GetFinalPathNameByHandleW' ? (...args) => args[3] === 0 ? 0 : fn(...args) : fn
+  } }
+} })
+for (const leaf of ['workspace', 'workspace\\acceptance.pptx']) {
+  const expected = path.join(share, 'private', leaf)
+  const actual = forced(path.join(parent, leaf))
+  assert.equal(actual?.toLowerCase(), expected.toLowerCase())
+}
+console.log('SMB server-normalized path recovered for the mapped directory and generated file')
