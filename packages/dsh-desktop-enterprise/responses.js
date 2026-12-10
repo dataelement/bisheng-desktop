@@ -133,7 +133,7 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
       failure = error
       throw error
     }
-    frames = parseSseEvents(response.body, signal, LIMITS)
+    frames = parseSseEvents(response.body, signal, LIMITS, response.headers.get('x-request-id') ?? undefined)
     return new Response(new ReadableStream({
       async pull(out) {
         try {

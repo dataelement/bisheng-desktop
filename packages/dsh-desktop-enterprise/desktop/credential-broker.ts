@@ -136,8 +136,10 @@ export async function startEnterpriseCredentialBroker(
         request.on('aborted', abortIfClientGone)
         response.on('close', abortIfClientGone)
         try {
-          if (path === '/v1/chat') await service.proxyChat(body, response, controller.signal)
-          else await service.proxyResponses(body, response, controller.signal)
+          const rawId = request.headers['x-request-id']
+          const requestId = typeof rawId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId) ? rawId : undefined
+          if (path === '/v1/chat') await service.proxyChat(body, response, controller.signal, requestId)
+          else await service.proxyResponses(body, response, controller.signal, requestId)
         } finally {
           request.off('aborted', abortIfClientGone)
           response.off('close', abortIfClientGone)
@@ -286,7 +288,8 @@ export async function startEnterpriseCredentialBroker(
       const code = (error as { code?: unknown }).code
       sendJson(response, Number.isInteger(status) && status >= 400 && status < 600 ? status : 400, {
         error: error instanceof Error ? error.message : 'Enterprise request failed.',
-        ...(typeof code === 'string' && code.length > 0 ? { errorCode: code } : {})
+        ...(typeof code === 'string' && code.length > 0 ? { errorCode: code } : {}),
+        ...(typeof (error as { requestId?: unknown }).requestId === 'string' ? { request_id: (error as { requestId: string }).requestId } : {})
       })
     }
   }

@@ -1,3 +1,4 @@
+import { brokerChat } from './model-transport.js'
 import { parseDisplayProfile } from './display-profile.js'
 import { enterpriseProductName } from './product-name.js'
 import { createAuditFeedbackSync } from './audit-feedback.js'
@@ -196,27 +197,6 @@ function unavailable() {
   throw Object.assign(new Error('Enterprise login is not available yet.'), { status: 503 })
 }
 
-async function brokerChat(broker, body, signal, attribution, connectionKey) {
-  if (!broker) unavailable()
-  let response
-  try {
-    response = await fetch(new URL(connectionKey === undefined ? '/v1/chat' : '/v1/responses', `${broker.origin}/`), {
-      method: 'POST',
-      redirect: 'error',
-      signal,
-      headers: {
-        authorization: `Bearer ${broker.capability}`,
-        'content-type': 'application/json'
-      },
-      body: JSON.stringify({ request: body, attribution, ...(connectionKey === undefined ? {} : { connectionKey }) })
-    })
-  } catch (error) {
-    if (signal?.aborted) throw error
-    console.warn('[enterprise] broker model request failed', error)
-    unavailable()
-  }
-  return response
-}
 
 async function requestBrokerJson(broker, path, body, signal) {
   if (!broker) unavailable()

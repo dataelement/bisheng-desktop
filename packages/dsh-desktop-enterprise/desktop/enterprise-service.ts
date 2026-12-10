@@ -611,12 +611,12 @@ export class EnterpriseService {
     })
   }
 
-  async proxyChat(payload: unknown, response: ServerResponse, signal: AbortSignal): Promise<void> {
+  async proxyChat(payload: unknown, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
     const parsed = parseEnterpriseChatPayload(payload, this.auditFields)
-    await this.proxyModel(parsed, response, signal)
+    await this.proxyModel(parsed, response, signal, requestId)
   }
 
-  async proxyResponses(payload: unknown, response: ServerResponse, signal: AbortSignal): Promise<void> {
+  async proxyResponses(payload: unknown, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
     const parsed = parseEnterpriseResponsesPayload(payload, this.auditFields)
     if (parsed.connectionKey !== this.connectionKey()) {
       throw Object.assign(new Error('Enterprise session changed.'), { status: 409 })
@@ -624,10 +624,10 @@ export class EnterpriseService {
     if (!this.models.some((model) => model.id === parsed.model && model.capabilities.responses === true)) {
       throw Object.assign(new Error('Native Responses is unavailable for this model.'), { status: 403 })
     }
-    await this.proxyModel(parsed, response, signal)
+    await this.proxyModel(parsed, response, signal, requestId)
   }
 
-  private async proxyModel(parsed: ReturnType<typeof parseEnterpriseChatPayload> | ReturnType<typeof parseEnterpriseResponsesPayload>, response: ServerResponse, signal: AbortSignal): Promise<void> {
+  private async proxyModel(parsed: ReturnType<typeof parseEnterpriseChatPayload> | ReturnType<typeof parseEnterpriseResponsesPayload>, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
     if (!this.session?.base || !this.session.access_token || !this.modelsAvailable) {
       throw Object.assign(new Error('Enterprise models are unavailable.'), { status: 409 })
     }
@@ -639,7 +639,7 @@ export class EnterpriseService {
     this.chatControllers.add(sessionController)
     this.chatInFlight += 1
     try {
-      await this.runChat(parsed, response, signal, sessionController.signal, epoch, false)
+      await this.runChat(parsed, response, signal, sessionController.signal, epoch, false, requestId)
     } finally {
       this.chatControllers.delete(sessionController)
       this.chatInFlight -= 1
@@ -938,7 +938,8 @@ export class EnterpriseService {
     callerSignal: AbortSignal,
     sessionSignal: AbortSignal,
     epoch: number,
-    retried: boolean
+    retried: boolean,
+    clientRequestId: string = randomUUID()
   ): Promise<void> {
     if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
     const accessToken = await this.ensureAccess(epoch)
@@ -948,12 +949,12 @@ export class EnterpriseService {
     const startedAt = Date.now()
     const protocol = 'protocol' in parsed ? 'responses' : 'chat_completions'
     const model = /^[A-Za-z0-9._:-]{1,128}$/.test(parsed.model) ? parsed.model : undefined
-    const clientRequestId = randomUUID()
     const conversationId = parsed.attribution['x-dsh-conversation-id']
     const purpose = parsed.attribution['x-dsh-request-purpose']
     const report = (event: string, details: Omit<EnterpriseServiceNote, 'event'> = {}) => {
       this.note(event, { protocol, model, clientRequestId, conversationId, purpose, duration: Date.now() - startedAt, ...details })
     }
+    report('chat_request_started', { code: 'response_headers' })
     const headerTimer = setTimeout(() => {
       report('chat_timeout', { code: 'response_headers', timeoutMs: CHAT_HEADER_TIMEOUT_MS })
       headerController.abort(enterpriseHeaderTimeoutAbortReason())
@@ -979,7 +980,9 @@ export class EnterpriseService {
       )
     } catch (error) {
       const classified = desktopChatAbortError(upstreamSignal.reason)
-      if (classified !== undefined) throw classified
+      report('chat_request_failed', { code: (classified as (Error & { code?: string }) | undefined)?.code ?? 'network_error' })
+      if (classified !== undefined) throw Object.assign(classified, { requestId: clientRequestId })
+      if (error instanceof Error) Object.assign(error, { requestId: clientRequestId })
       throw error
     } finally {
       clearTimeout(headerTimer)
@@ -989,9 +992,10 @@ export class EnterpriseService {
       await upstream.body?.cancel().catch(() => undefined)
       await this.refresh()
       if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
-      await this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true)
+      await this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true, clientRequestId)
       return
     }
+    report('chat_response_headers', { requestId: sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined), status: upstream.status })
     const contentType = upstream.headers.get('content-type')
     if (!upstream.ok || !isSseContentType(contentType)) {
       const text = await this.boundedResponseText(upstream)
@@ -2146,15 +2150,30 @@ export class EnterpriseService {
       'cache-control': 'no-store',
       ...(requestId ? { 'x-request-id': requestId } : {})
     })
+    response.flushHeaders?.()
     if (!upstream.body) {
       response.end()
       return
     }
     const reader = upstream.body.getReader()
     let totalBytes = 0
+    let frameTail = Buffer.alloc(0)
+    let failed = false
+    const failStream = (code: string, message: string) => {
+      failed = true
+      if (response.writableEnded) return
+      // A partial upstream frame cannot be followed by a valid SSE error frame.
+      if (totalBytes && !frameTail.toString('ascii').endsWith('\n\n') && !frameTail.toString('ascii').endsWith('\r\n\r\n')) {
+        response.destroy()
+        void reader.cancel().catch(() => undefined)
+        return
+      }
+      response.end(`event: error\ndata: ${JSON.stringify({ ...(native ? { type: 'error' } : {}), error: { code, message }, request_id: requestId })}\n\n`)
+      void reader.cancel().catch(() => undefined)
+    }
     const timeout = (code: string, timeoutMs: number) => {
       report('chat_timeout', { code, timeoutMs, requestId, status: upstream.status, bytes: totalBytes })
-      response.destroy()
+      failStream('upstream_timeout', 'Enterprise model response timed out.')
     }
     let idle = setTimeout(() => timeout('first_chunk', CHAT_FIRST_CHUNK_TIMEOUT_MS), CHAT_FIRST_CHUNK_TIMEOUT_MS)
     const resetIdle = () => {
@@ -2171,17 +2190,29 @@ export class EnterpriseService {
     try {
       while (true) {
         if (signal.aborted) break
-        const { value, done } = await reader.read()
+        let next: ReadableStreamReadResult<Uint8Array>
+        try {
+          next = await reader.read()
+        } catch (error) {
+          if (signal.aborted) throw error
+          report('chat_stream_failed', { code: 'network_error', requestId, status: upstream.status, bytes: totalBytes })
+          failStream('network_error', 'Could not reach the BiSheng platform.')
+          return
+        }
+        const { value, done } = next
         if (done) break
         resetIdle()
         const chunk = Buffer.from(value)
+        if (totalBytes === 0) report('chat_first_chunk', { requestId, status: upstream.status })
         totalBytes += chunk.byteLength
+        frameTail = Buffer.concat([frameTail, chunk]).subarray(-4)
         if (native && totalBytes > 32 * 1024 * 1024) throw new Error('Enterprise response is too large.')
         if (!response.write(chunk)) {
           await waitForDrain(response, signal)
         }
       }
       if (!response.writableEnded) response.end()
+      if (!failed && !signal.aborted) report('chat_stream_completed', { requestId, status: upstream.status, bytes: totalBytes })
     } finally {
       clearTimeout(idle)
       callerSignal.removeEventListener('abort', onCallerAbort)
