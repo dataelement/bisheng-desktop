@@ -218,7 +218,14 @@ jobs:
         run: npm run typecheck
       - name: Run shared tests on macOS
         if: matrix.arch == 'arm64'
-        run: npx --no-install vitest run --exclude '**/test/docx-template-fidelity*' --exclude '**/test/ppt-personal-templates*' --exclude '**/test/ppt-import-memory*' --exclude '**/test/ppt-personal-template-ui*' --exclude '**/test/ppt-windows-font-layout*'
+        # Match core CI's worker budget: real Electron fixtures share the runner
+        # with CPU/disk-heavy archive and runtime suites.
+        run: npx --no-install vitest run --maxWorkers=2 --exclude '**/test/docx-template-fidelity*' --exclude '**/test/ppt-personal-templates*' --exclude '**/test/ppt-import-memory*' --exclude '**/test/ppt-personal-template-ui*' --exclude '**/test/ppt-windows-font-layout*' --exclude 'test/enterprise-native-overlay-runtime.test.mjs'
+      - name: Run isolated native overlay tests on macOS
+        if: matrix.arch == 'arm64'
+        # Native hover dwell must not compete with other Electron windows on
+        # the same desktop. Keep this required regression outside the shared pool.
+        run: npx --no-install vitest run test/enterprise-native-overlay-runtime.test.mjs --no-file-parallelism
       - name: Verify PPT generation leaves tracked sources clean
         run: git diff --exit-code -- packages/ppt-runtime scripts/ppt
       - name: Validate Apple release secrets
