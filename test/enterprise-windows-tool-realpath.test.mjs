@@ -111,3 +111,32 @@ test('new ESM and CommonJS plugins inherit realpath without a plugin adapter', (
     }
   `])
 })
+
+test('legacy SMB opened names cannot stand in for a final path, and plugins see the failure stage', async () => {
+  const closed = vi.fn()
+  const dll = {
+    CreateFileW: () => 1n,
+    GetFinalPathNameByHandleW: (_handle, buffer, _capacity, flags) => {
+      if (flags === 0) return 0
+      const opened = '\\\\?\\UNC\\server\\share\\workspace'
+      return buffer.write(opened, 'utf16le') / 2
+    },
+    NtQueryInformationFile: () => 0xc00000bb | 0,
+    GetFileInformationByHandleEx: () => 0,
+    CloseHandle: closed
+  }
+  const resolve = windowsFinalPath({ load: () => ({ func: name => dll[name] }) })
+  const path = 'P:\\workspace'
+  const denied = Object.assign(new Error('native realpath denied'), { code: 'EPERM', path, syscall: 'realpath' })
+  const sync = () => { throw denied }
+  const cb = (_p, _options, done) => done(denied)
+  const api = { realpathSync: Object.assign(sync, { native: sync }), realpath: Object.assign(cb, { native: cb }),
+    promises: { realpath: async () => { throw denied } } }
+  installWindowsRealpath(api, resolve)
+  for (const fn of [api.realpathSync, api.realpathSync.native, promisify(api.realpath), promisify(api.realpath.native), api.promises.realpath]) {
+    await expect(Promise.resolve().then(() => fn(path))).rejects.toMatchObject({
+      code: 'EPERM', path, syscall: 'realpath', cause: denied, message: expect.stringContaining('0xC00000BB')
+    })
+  }
+  expect(closed).toHaveBeenCalledTimes(5)
+})

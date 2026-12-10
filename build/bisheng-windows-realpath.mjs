@@ -3,6 +3,9 @@ import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// The opened name alone cannot establish a sandbox boundary.
+class UnsupportedSmbNormalizedName extends Error {}
+
 // Use the same normalized DOS name as native realpath. Permit other handles to
 // remain open while querying metadata (FILE_SHARE_READ | WRITE | DELETE).
 export function windowsFinalPath(koffi) {
@@ -34,7 +37,11 @@ export function windowsFinalPath(koffi) {
     const io = Buffer.alloc(16)
     // FileNormalizedNameInformation asks the filesystem for the name of the
     // final object. Older redirectors/servers can reject this request.
-    if (query(handle, io, buffer, buffer.length, 48) !== 0) return
+    const status = query(handle, io, buffer, buffer.length, 48)
+    if ((status >>> 0) === 0xc00000bb) {
+      throw new UnsupportedSmbNormalizedName('SMB 不支持规范路径查询 (0xC00000BB)，无法确认工作区边界')
+    }
+    if (status !== 0) return
     const size = buffer.readUInt32LE()
     if (!size || size % 2 || size + 4 > buffer.length || BigInt(size + 4) > io.readBigUInt64LE(8)) return
     const name = buffer.toString('utf16le', 4, 4 + size)
@@ -83,7 +90,14 @@ export function installWindowsRealpath(api, resolveFinal) {
           return encoding === 'buffer' ? bytes : bytes.toString(encoding)
         }
       }
-    } catch { /* Preserve the original syscall, path and error code. */ }
+    } catch (failure) {
+      if (failure instanceof UnsupportedSmbNormalizedName) {
+        throw Object.assign(new Error(error.message + ' — ' + failure.message, { cause: error }), {
+          code: error.code, path: error.path, errno: error.errno, syscall: error.syscall
+        })
+      }
+      // Preserve the original syscall, path and error code for unclassified failures.
+    }
     throw error
   }
   const wrapSync = fn => function(input, options) {
