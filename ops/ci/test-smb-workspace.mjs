@@ -108,3 +108,14 @@ for (cwd of [outside, path.join(root, 'outside-link')]) {
   await assert.rejects(workspaceDirectory(ctx, execution))
 }
 console.log('Global fallback used by PPT Master; outside sibling and junction rejected under fallback')
+
+// Reproduce the legacy share rejecting both normalized name queries. Only
+// the root realpath failure is injected; all project and output IO uses SMB.
+cwd = root
+const workingRealpath = fs.promises.realpath.bind(fs.promises)
+fs.promises.realpath = async (input, options) => {
+  if (input === root) throw Object.assign(new Error('legacy SMB normalized name unavailable'), { code: 'EPERM', syscall: 'realpath', path: root })
+  return workingRealpath(input, options)
+}
+syncBuiltinESMExports()
+await preparePptProject({ ...ctx, get: name => name === 'windowsWorkspaceFiles' ? files : undefined }, execution, result.bytes, true)

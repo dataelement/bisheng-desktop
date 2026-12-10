@@ -2,6 +2,9 @@
 // The blob ids make this an exact allowlist. Any local edit requires a new
 // review entry instead of silently weakening the upstream boundary gate.
 export const PUBLIC_OVERRIDES = [
+  { file: 'packages/ppt-runtime/core/lib/ppt-master-tools.js', oid: 'a88618f6b05b9b8842783b63043f110bbdf1d77f', reason: 'PR 237 experimental handle-relative PPT workspace access' },
+  { file: 'packages/ppt-runtime/core/lib/ppt-workspace-files.js', oid: '1e65540365f541f49da984b861fb3eac3ef2ba9e', reason: 'PR 237 experimental handle-relative PPT workspace access' },
+  { file: 'test/ppt-workspace-files.test.mjs', oid: '06ac1d11da17c043198ff40c04c694104f7311aa', reason: 'PR 237 experimental handle-relative PPT workspace access' },
   { file: 'packages/ppt-runtime/core/lib/index.js', oid: '793a6f052e494bc4c14f65dc34a256214d877da4', reason: 'PPT workspace root containment on Windows drive and share roots' },
   { file: 'patches/@deepseek-ai+dsh-bash-sandbox+0.2.3-alpha.3.patch', oid: '0018c22e2c4f9c56bdd7144ccba615f3c0c6bf7f', reason: 'PR 237 experimental Windows Git Bash fallback' },
   { file: 'patches/@deepseek-ai+dsh-bash-local+0.2.3-alpha.3.patch', oid: 'd1a0c7afdee88686fa8dc314cc48a9cdd3e91cad', reason: 'PR 237 experimental Windows Git Bash fallback' },
