@@ -4,7 +4,9 @@ import {
   isInsecurePrivateHttpOrigin,
   normalizeEnterpriseServerUrl,
   parseEnterpriseLoginDeepLink,
-  resolveEnterpriseUrl
+  parseWorkbenchDeepLink,
+  resolveEnterpriseUrl,
+  workbenchDeepLinkFromArgv
 } from '../packages/dsh-desktop-enterprise/deep-link.js'
 
 describe('BiSheng enterprise deep link', () => {
@@ -104,5 +106,30 @@ describe('BiSheng enterprise deep link', () => {
       'bisheng://login?server=https%3A%2F%2Fbisheng.example.com&code=legacy',
       'bisheng://login?server=https%3A%2F%2Fbisheng.example.com'
     ])?.serverUrl).toBe('https://bisheng.example.com')
+  })
+})
+
+describe('BiSheng workbench deep link (F009)', () => {
+  it('accepts the four actions with one absolute project path and canonicalizes the link', () => {
+    const parsed = parseWorkbenchDeepLink('bisheng://workbench/publish?path=' + encodeURIComponent('/Users/me/visits'))
+    expect(parsed).toEqual({ action: 'publish', path: '/Users/me/visits', url: 'bisheng://workbench/publish?path=%2FUsers%2Fme%2Fvisits' })
+    expect(parseWorkbenchDeepLink('bisheng-dev://workbench/try/?path=' + encodeURIComponent('C:\\Users\\me\\visits')).path).toBe('C:\\Users\\me\\visits')
+    for (const action of ['try', 'publish', 'status', 'apply']) expect(parseWorkbenchDeepLink(`bisheng://workbench/${action}?path=%2Fp`).action).toBe(action)
+    expect(parseWorkbenchDeepLink('dsh-desktop://workbench/status?path=%2Fp', { protocols: ['dsh-desktop'] }).action).toBe('status')
+  })
+
+  it('rejects other hosts, unknown actions, relative or traversing paths and extra parameters', () => {
+    for (const link of [
+      'bisheng://login?server=https%3A%2F%2Fe', 'bisheng://workbench/delete?path=%2Fp', 'bisheng://workbench/publish',
+      'bisheng://workbench/publish?path=relative%2Fdir', 'bisheng://workbench/publish?path=%2Fa%2F..%2Fb', 'bisheng://workbench/publish?path=%2Fp&extra=1',
+      'bisheng://workbench/publish?path=%2Fp#frag', 'bisheng://user@workbench/publish?path=%2Fp', 'https://workbench/publish?path=%2Fp',
+      'bisheng://workbench/publish?path=' + encodeURIComponent('/p\u0000x')
+    ]) expect(() => parseWorkbenchDeepLink(link), link).toThrow()
+    expect(() => parseWorkbenchDeepLink('bisheng://workbench/publish?path=%2Fp', { protocols: ['dsh-desktop'] })).toThrow()
+  })
+
+  it('finds a workbench link in argv and ignores login links and malformed ones', () => {
+    expect(workbenchDeepLinkFromArgv(['app', 'bisheng://login?server=https%3A%2F%2Fe', 'bisheng://workbench/bogus?path=%2Fp', 'BISHENG://workbench/apply?path=%2Fp'])).toMatchObject({ action: 'apply', path: '/p' })
+    expect(workbenchDeepLinkFromArgv(['app', 'bisheng://login?server=https%3A%2F%2Fe'])).toBeUndefined()
   })
 })

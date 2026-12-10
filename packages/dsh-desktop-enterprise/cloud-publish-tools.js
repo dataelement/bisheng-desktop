@@ -1,0 +1,214 @@
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, relative } from 'node:path'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { forgetDevPackage, isDevPackage, registerDevPackage } from './workbench-cloud.js'
+
+/**
+ * F009 C1 — `bisheng_cloud_workbench` (plan v1.4 §4.9.4): the Agent's handle on a cloud
+ * workbench project. try / publish / apply ask the employee first through the host's
+ * question card (`ctx.userQuestions.ask`): the question belongs to this tool call, the
+ * answer can only come from the UI, and the model only sees the outcome.
+ */
+
+export const TOOL_NAME = 'bisheng_cloud_workbench'
+const ACTIONS = ['guide', 'try', 'publish', 'status', 'apply']
+const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
+
+const TRY_OPTION = '试用（推荐）'
+const PUBLISH_OPTION = '发布（推荐）'
+const APPLY_OPTION = '申请（推荐）'
+const CANCEL_OPTION = '取消'
+
+function sizeText(bytes) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** The card body (plan §4.8 item 10): only facts the main process read from the project. */
+export function publishConfirmation(summary, server, notes) {
+  const { project } = summary
+  const lines = [
+    '- 类型：云端工作台（工作台包 + 云端服务）',
+    `- 工作台包：${project.packageName || '（未命名）'}${project.packageVersion ? ` v${project.packageVersion}` : ''}`,
+    `- 云端服务：${project.serviceFiles} 个文件，${sizeText(project.serviceBytes)}`,
+    project.tables.length ? `- 数据表：${project.tables.join('、')}（删表、删列由平台预检判定，有则会再确认）` : '- 数据表：清单未声明',
+    ...(summary.existing && typeof summary.existing === 'object'
+      ? [summary.existing.mine === true
+        ? `- 更新：企业里已有这个工作台${summary.existing.packageVersion ? `（线上 v${summary.existing.packageVersion}）` : ''}，这次作为新版本提交`
+        : `- 注意：标识 ${project.manifest.slug || ''} 已被同事的工作台占用，平台会拒绝`]
+      : []),
+    `- 发布到：${server}`,
+    `- 发布说明：${notes && notes.trim() ? notes.trim() : '（无）'}`,
+    '- 审批人：由企业的审批流程指定，提交后可查',
+    '- 谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事',
+    '- 以谁的身份：当前登录的企业账号'
+  ]
+  return {
+    id: 'publish', header: 'BISHENG 客户端确认 · 发布到企业', question: `把「${project.manifest.name}」发布到企业？`, detail: lines.join('\n'),
+    options: [{ label: PUBLISH_OPTION, description: '打包工作台包和云端服务，以你的身份提交，进入平台检查和审批' }, { label: CANCEL_OPTION, description: '不发布，回到对话' }]
+  }
+}
+
+/** Local trial card (plan §4.10): what gets installed, what gets started, where its data lives. */
+export function tryConfirmation(summary) {
+  const { project } = summary
+  const lines = [
+    `- 工作台包：${project.packageName || '（未命名）'}${project.packageVersion ? ` v${project.packageVersion}` : ''}（装到这台 BISHENG，标「开发版」）`,
+    `- 云端服务：${project.serviceFiles} 个文件，${sizeText(project.serviceBytes)}；运行时 ${project.manifest.runtime}，在本机 127.0.0.1 启动`,
+    `- 数据与日志：项目目录下的 .local/（不会上传）`,
+    `- 以谁的身份访问：当前登录的企业账号（等级 owner）`,
+    summary.localTrial ? '- 已有一个本机服务在跑，会先停掉再重启' : '- 这次是首次试用'
+  ]
+  return {
+    id: 'try', header: 'BISHENG 客户端确认 · 本机试用', question: `把「${project.manifest.name}」装到这台 BISHENG 试用？`, detail: lines.join('\n'),
+    options: [{ label: TRY_OPTION, description: '启动本机云端服务并安装开发版工作台包' }, { label: CANCEL_OPTION, description: '先不装' }]
+  }
+}
+
+export function applyConfirmation(reason) {
+  return {
+    id: 'apply', header: 'BISHENG 客户端确认 · 申请权限', question: '申请「插件和工作台 → 使用云端服务」权限？',
+    detail: `- 申请理由：${reason && reason.trim() ? reason.trim() : '制作带云端能力的工作台需要'}\n- 审批人：由企业的审批流程指定\n- 通过后：你可以发布带云端能力的工作台`,
+    options: [{ label: APPLY_OPTION, description: '向审批人提交一张菜单权限申请单' }, { label: CANCEL_OPTION, description: '不申请，先做本地版' }]
+  }
+}
+
+/** The outcome of one card: the chosen option, or the employee's own words standing in for a cancel. */
+export function readDecision(answer, questionId, approveLabel) {
+  const item = (answer?.answers || []).find(entry => entry.id === questionId)
+  if (!item) return { approved: false }
+  const custom = typeof item.custom === 'string' && item.custom.trim() ? item.custom.trim() : undefined
+  const approved = !custom && Array.isArray(item.selected) && item.selected.includes(approveLabel)
+  return approved ? { approved: true } : { approved: false, ...(custom ? { userNote: custom } : {}) }
+}
+
+/** Install the development package the main process packed, then let it reach the local service. */
+export async function installDevelopmentPackage(manager, started, call, path, exec) {
+  if (!manager?.installBundle) return { state: 'failed', reason: 'plugin_manager_unavailable', message: 'Plugin Manager is unavailable in this session.' }
+  const requestId = `cloud-trial-${exec?.callId ?? Date.now()}`
+  const cancel = () => { void manager.cancelInstall?.(requestId)?.catch?.(() => undefined) }
+  exec?.signal?.addEventListener('abort', cancel, { once: true })
+  let result
+  try {
+    result = await manager.installBundle(started.spec, { expectedName: started.packageName, expectedVersion: started.version, replace: true, requestId })
+  } catch (error) {
+    await call({ action: 'stopTry', path }).catch(() => undefined)
+    return { state: 'failed', reason: 'install_failed', message: error?.message || String(error), localUrl: started.localUrl, logs: started.logs }
+  } finally { exec?.signal?.removeEventListener('abort', cancel) }
+  const application = result?.application
+  if (!['applied', 'restart-required'].includes(application)) {
+    await call({ action: 'stopTry', path }).catch(() => undefined)
+    return { state: 'failed', reason: 'install_failed', application: application ?? null, message: result?.error?.diagnostic || result?.error?.message || 'Plugin Manager did not install the development package.', localUrl: started.localUrl, logs: started.logs }
+  }
+  registerDevPackage(started.packageName)
+  let saved = {}
+  try { saved = await call({ action: 'tryInstalled', path, application }) } catch { /* the trial is running even if the record could not be written */ }
+  return { state: 'installed', application, packageName: started.packageName, version: started.version, localUrl: started.localUrl, logs: started.logs, restartRequired: application === 'restart-required', ...(saved.updatedAt ? { recordedAt: saved.updatedAt } : {}) }
+}
+
+/**
+ * AC-07: once the publish is online, the local development version gives way to the enterprise
+ * version of the same package (same replacement path as the market); the local service stops.
+ */
+export async function replaceDevelopmentWithEnterprise({ manager, packages, market, packageName, call, path, install }) {
+  if (!packageName || !isDevPackage(packageName)) return undefined
+  let catalog
+  try { catalog = await market().catalog() } catch (error) { return { state: 'pending', reason: 'catalog_unavailable', message: error?.message } }
+  const item = (catalog?.data || []).find(entry => entry.packageName === packageName)
+  if (!item) return { state: 'pending', reason: 'enterprise_not_visible', message: 'The enterprise catalog does not list this workbench for the account yet.' }
+  try {
+    const installed = await install(manager, packages, item.id)
+    if (installed.status !== 200) return { state: 'failed', reason: 'install_failed', message: installed.body?.error, catalogId: item.id }
+    forgetDevPackage(packageName)
+    await call({ action: 'stopTry', path }).catch(() => undefined)
+    return { state: 'replaced', catalogId: item.id, application: installed.body.application, restartRequired: installed.body.restartRequired === true }
+  } catch (error) { return { state: 'failed', reason: 'install_failed', message: error?.message || String(error), catalogId: item.id } }
+}
+
+export function registerCloudPublishTool(ctx, { request, account, market, installEnterprise }) {
+  const installEnterpriseWorkbench = installEnterprise ?? (async () => ({ status: 503, body: { error: 'Enterprise install is unavailable.' } }))
+  // One confirmation at a time (plan §4.9.4): the conversation card and the link's native box share this lock.
+  let confirming = false
+  const describe = error => ({ state: 'failed', reason: error?.code || error?.errorCode || 'request_failed', message: error?.message || String(error) })
+  ctx.inject(['tools', 'sandboxPolicy', 'userQuestions', 'pluginManager', 'enterpriseWorkbenchPackages'], scoped => {
+    scoped.tools.register(defineTool({
+      name: TOOL_NAME,
+      description: DESCRIPTION,
+      parameters: {
+        action: { type: 'string', enum: ACTIONS, required: true },
+        path: { type: 'string', description: '项目绝对路径（try、publish、status 必填）：含 bisheng-app.yaml 且 kind: workbench 的目录。' },
+        notes: { type: 'string', description: 'publish 用：一句发布说明，原样显示在确认卡片里。' },
+        reason: { type: 'string', description: 'apply 用：申请理由；不填时用「制作带云端能力的工作台需要」。' }
+      },
+      output: { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
+      timeoutMs: 30 * 60 * 1000,
+      isConcurrencySafe: () => false,
+      presentCall: args => ({ card: 'generic', kind: 'execute', title: `BISHENG 云端工作台 · ${args?.action ?? ''}`, rawInput: args }),
+      async execute(input, exec) {
+        exec.signal?.throwIfAborted()
+        const action = input?.action
+        if (!ACTIONS.includes(action)) throw new Error(`Unsupported action; use one of ${ACTIONS.join(', ')}.`)
+        const state = account.state()
+        if (!state?.connected || !state.connectionKey) return { state: 'failed', reason: 'not_connected', message: '客户端还没登录企业账号，请先在客户端登录。' }
+        const call = body => request({ ...body, connectionKey: state.connectionKey })
+        let path
+        if (['try', 'publish', 'status'].includes(action)) {
+          if (typeof input.path !== 'string' || !isAbsolute(input.path)) throw new Error('path must be the absolute path of the project directory.')
+          const policy = scoped.sandboxPolicy.resolve(exec.agent ? { session: exec.agent.session } : {})
+          if (action !== 'status' && !['workspace-write', 'danger-full-access'].includes(policy.mode)) throw new Error('A writable session is required to try or publish a workbench.')
+          path = await realpath(input.path)
+          if (policy.mode === 'workspace-write' && policy.workspaceRoot) {
+            const inside = relative(await realpath(policy.workspaceRoot), path)
+            if (inside.startsWith('..') || isAbsolute(inside)) throw new Error('The project must be inside this conversation’s workspace.')
+          }
+        }
+        exec.signal?.throwIfAborted()
+        if (action === 'guide') {
+          try { return await call({ action: 'guide' }) } catch (error) { return describe(error) }
+        }
+        if (action === 'status') {
+          let progress
+          try { progress = await call({ action: 'status', path }) } catch (error) { return describe(error) }
+          if (progress?.state === 'online' && market) {
+            const replaced = await replaceDevelopmentWithEnterprise({ manager: scoped.pluginManager, packages: scoped.enterpriseWorkbenchPackages, market, packageName: progress.packageName, call, path, install: installEnterpriseWorkbench })
+            if (replaced) return { ...progress, enterpriseVersion: replaced }
+          }
+          return progress
+        }
+        if (confirming) throw new Error('Another BISHENG confirmation is still open; wait for the employee to answer it first.')
+        confirming = true
+        try {
+          if (action === 'try') {
+            let summary
+            try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
+            const answer = await scoped.userQuestions.ask({ questions: [tryConfirmation(summary)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+            const decision = readDecision(answer, 'try', TRY_OPTION)
+            if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
+            exec.signal?.throwIfAborted()
+            let started
+            try { started = await call({ action: 'try', path }) } catch (error) { return describe(error) }
+            if (started.state !== 'started') return started
+            return installDevelopmentPackage(scoped.pluginManager, started, body => call(body), path, exec)
+          }
+          if (action === 'apply') {
+            const answer = await scoped.userQuestions.ask({ questions: [applyConfirmation(input.reason)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+            const decision = readDecision(answer, 'apply', APPLY_OPTION)
+            if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
+            try { return await call({ action: 'apply', ...(typeof input.path === 'string' && isAbsolute(input.path) ? { path: input.path } : {}), ...(typeof input.reason === 'string' ? { reason: input.reason } : {}) }) }
+            catch (error) { return describe(error) }
+          }
+          // publish: the card shows what the main process read from the project, never the model's words.
+          let summary
+          try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
+          const notes = typeof input.notes === 'string' ? input.notes : ''
+          const answer = await scoped.userQuestions.ask({ questions: [publishConfirmation(summary, summary.server, notes)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+          const decision = readDecision(answer, 'publish', PUBLISH_OPTION)
+          if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
+          exec.signal?.throwIfAborted()
+          try { return await call({ action: 'publish', path, ...(notes ? { notes } : {}) }) } catch (error) { return describe(error) }
+        } finally { confirming = false }
+      }
+    }))
+  })
+}
