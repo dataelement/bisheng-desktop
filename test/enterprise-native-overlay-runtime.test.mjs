@@ -28,10 +28,8 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
     let output = ''
     child.stdout.on('data', value => { output += value })
     child.stderr.on('data', value => { output += value })
-    // Cold Electron startup competes with archive/build suites on the macOS runner.
-    // Keep the renderer's per-transition deadline, but give startup its own headroom.
     let timedOut = false
-    const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 60000)
+    const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 25000)
     const { code, signal } = await new Promise((resolve, reject) => {
       child.once('error', reject)
       child.once('close', (code, signal) => resolve({ code, signal }))
@@ -41,7 +39,7 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
     expect(code, output).toBe(0)
     expect(output, output).toContain('NATIVE_OVERLAY_SUCCESS')
   } finally { await rm(directory, { recursive: true, force: true }) }
-}, 70000)
+}, 30000)
 
 function main() {
   const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron')
@@ -120,12 +118,8 @@ function renderer() {
   root.render(React.createElement(DesktopModes, { work: null, navigation, t: key => key, locale }))
   const workspace = createRoot(document.getElementById('workspace-sidebar'))
   let trustedPointer = false
-  const pointerEvents = []
   workspace.render(React.createElement(HoverCardGroup, null, React.createElement(HoverCard, {
-    anchor: React.createElement('button', { id: 'workspace-row',
-      onPointerEnter: event => { trustedPointer = event.isTrusted; pointerEvents.push(`enter:${event.pointerType}`) },
-      onPointerLeave: event => { pointerEvents.push(`leave:${event.pointerType}`) }
-    }, 'Workspace session'),
+    anchor: React.createElement('button', { id: 'workspace-row', onPointerEnter: event => { trustedPointer = event.isTrusted } }, 'Workspace session'),
     content: React.createElement('div', { id: 'workspace-preview-content' }, 'Workspace session preview'),
     openDelayMs: 800, grouped: true
   })))
@@ -140,7 +134,7 @@ function renderer() {
         new Promise((_resolve, reject) => {
           timeout = setTimeout(() => {
             expired = true
-            reject(new Error(`Native visibility did not converge: ${stage}; document.visibilityState=${document.visibilityState}; any-hover=${matchMedia('(any-hover: hover)').matches}; pointerEvents=${pointerEvents.join(',')}`))
+            reject(new Error(`Native visibility did not converge: ${stage}; document.visibilityState=${document.visibilityState}`))
           }, 5000)
         })
       ])

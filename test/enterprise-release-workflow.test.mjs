@@ -46,16 +46,6 @@ function interpolate(value, ctx) {
 }
 
 describe('private desktop release YAML contracts', () => {
-  it('runs native overlay coverage outside the bounded macOS shared test pool', () => {
-    const shared = named('macos', 'Run shared tests on macOS')
-    const native = named('macos', 'Run isolated native overlay tests on macOS')
-    expect(shared.run).toContain('vitest run --maxWorkers=2')
-    expect(shared.run).toContain("--exclude 'test/enterprise-native-overlay-runtime.test.mjs'")
-    expect(native.run).toBe('npx --no-install vitest run test/enterprise-native-overlay-runtime.test.mjs --no-file-parallelism')
-    expect(native.if).toBe(shared.if)
-    expect(native['continue-on-error']).toBeUndefined()
-    expect(jobs.macos.steps.indexOf(native)).toBeGreaterThan(jobs.macos.steps.indexOf(shared))
-  })
   it('retains failed Office inputs only as scoped diagnostic artifacts', () => {
     expect(jobs.macos.env?.DSH_OFFICE_SMOKE_DIAGNOSTICS_DIR).toBeUndefined()
     for (const name of ['Build signed ${{ matrix.label }} package', 'Build isolated ${{ matrix.label }} development package']) {
