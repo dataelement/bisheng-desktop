@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { installDesktopMappedRealpath, installWindowsRealpath, windowsFinalPath } from '../../build/bisheng-windows-realpath.mjs'
+import { windowsWorkspaceFiles } from '../../packages/dsh-desktop-enterprise/windows-workspace-files.js'
 import { workspaceDirectory } from '../../packages/ppt-runtime/core/lib/workspace-directory.js'
 import { fillNativePptx, inspectNativePptx } from '../../packages/ppt-runtime/core/lib/native-pptx.js'
 
@@ -32,6 +33,17 @@ const template = fs.readFileSync(new URL('../../packages/ppt-runtime/core/native
 const slots = inspectNativePptx(template).pages[0].slots.filter(slot => slot.action === 'replace-content')
 const replacements = slots.map(slot => ({ element_id: slot.elementId, text: 'OK' }))
 const result = fillNativePptx(template, { title: 'SMB', pages: [{ source_slide: 1, replacements }] })
+const files = windowsWorkspaceFiles(ctx.sandboxPolicy)
+files.createDirectory(execution, 'handle-project')
+files.writeNewFile(execution, 'handle-project/slides.pptx', result.bytes)
+files.replaceFile(execution, 'handle-project/slides.pptx', result.bytes)
+files.publishDirectory(execution, 'handle-project', 'handle-output')
+const reopened = files.readFile(execution, 'handle-output/slides.pptx', result.bytes.length)
+assert.deepEqual(reopened, result.bytes)
+assert.equal(inspectNativePptx(reopened).pages.length, 1)
+assert.throws(() => files.writeNewFile(execution, 'outside-link/escape', Buffer.from('rejected')))
+assert.ok(!fs.existsSync(path.join(outside, 'escape')))
+console.log('SMB directory handles published and reopened PPT bytes and rejected the outward junction')
 const output = path.join(directory, 'acceptance.pptx')
 fs.writeFileSync(output, result.bytes, { flag: 'wx' })
 const pages = inspectNativePptx(fs.readFileSync(output)).pages

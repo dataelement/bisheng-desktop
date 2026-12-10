@@ -140,3 +140,47 @@ test('legacy SMB opened names cannot stand in for a final path, and plugins see 
   }
   expect(closed).toHaveBeenCalledTimes(5)
 })
+
+import { windowsWorkspaceFiles } from '../packages/dsh-desktop-enterprise/windows-workspace-files.js'
+
+test('workspace file operations validate session access, cancellation and relative components before opening anything', () => {
+  const policy = { workspaceRoot: 'R:\\workspace', mode: 'workspace-write' }
+  const accessAt = vi.fn()
+  const files = windowsWorkspaceFiles({ resolve: () => policy }, () => ({ accessAt }))
+  const controller = new AbortController()
+  const exec = { agent: { session: {} }, signal: controller.signal }
+  for (const name of ['../out', 'a/../out', '/root', 'C:/out', 'a\\b', 'a:stream', 'x/NUL.txt', 'a.']) {
+    expect(() => files.writeNewFile(exec, name, Buffer.from('test'))).toThrow()
+  }
+  policy.mode = 'read-only'
+  expect(() => files.createDirectory(exec, 'slides')).toThrow()
+  expect(accessAt).not.toHaveBeenCalled()
+  files.readFile(exec, 'slide.pptx', 100)
+  expect(accessAt).toHaveBeenCalledWith(policy.workspaceRoot, ['slide.pptx'], 'read', undefined, 100)
+  controller.abort()
+  expect(() => files.readFile(exec, 'slide.pptx', 100)).toThrow()
+})
+
+test.skipIf(process.platform !== 'win32')('handle-relative writes, reads and publication reject an outward directory junction', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-handles-'))
+  const root = path.join(tmp, 'root')
+  const outside = path.join(tmp, 'outside')
+  const exec = { agent: { session: {} }, signal: new AbortController().signal }
+  const files = windowsWorkspaceFiles({ resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) })
+  try {
+    fs.mkdirSync(root)
+    fs.mkdirSync(outside)
+    fs.symlinkSync(outside, path.join(root, 'junction'), 'junction')
+    expect(() => files.writeNewFile(exec, 'junction/escape', Buffer.from('outside'))).toThrow()
+    expect(fs.readdirSync(outside)).toEqual([])
+    files.createDirectory(exec, 'stage')
+    files.writeNewFile(exec, 'stage/slide', Buffer.from('v1'))
+    expect(() => files.writeNewFile(exec, 'stage/slide', Buffer.from('bad'))).toThrow()
+    files.replaceFile(exec, 'stage/slide', Buffer.from('v2'))
+    files.publishDirectory(exec, 'stage', 'deck')
+    expect(files.readFile(exec, 'deck/slide', 8).toString()).toBe('v2')
+    expect(() => files.readFile(exec, 'deck/slide', 1)).toThrow()
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
