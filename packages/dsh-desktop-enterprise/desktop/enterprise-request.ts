@@ -101,15 +101,15 @@ export async function resolveEnterpriseEndpoint(
   allowInsecureLoopback = false,
   allowInsecurePrivateHttp = false
 ): Promise<{ base: string, endpoint: URL }> {
-  const { normalizeEnterpriseServerUrl } = await deepLinkImport
+  const { normalizeEnterpriseServerUrl, resolveEnterpriseUrl } = await deepLinkImport
   const base = normalizeEnterpriseServerUrl(baseValue, { allowInsecureLoopback, allowInsecurePrivateHttp })
-  const endpoint = new URL(path, `${base}/`)
-  if (endpoint.origin !== base) {
-    throw new EnterprisePlatformError('Enterprise request left the confirmed platform origin.', {
+  try {
+    return { base, endpoint: resolveEnterpriseUrl(path, base) }
+  } catch {
+    throw new EnterprisePlatformError('Enterprise request left the confirmed platform base URL.', {
       code: 'invalid_request'
     })
   }
-  return { base, endpoint }
 }
 
 export async function requestEnterpriseStream(

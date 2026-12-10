@@ -1,5 +1,7 @@
 export { validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-contract.js'
 
+export const ENTERPRISE_APP_REQUEST_MAX_BYTES: number
+
 export interface EnterpriseAppContext {
   base: string
   userId: string
@@ -19,7 +21,18 @@ export interface EnterpriseAppAccessOptions {
   context: EnterpriseAppContext
   fetchImpl?: typeof fetch
   signal?: AbortSignal
+  tokenCache?: EnterpriseAppTokenCache
   assertCurrent: () => void
 }
-/** Host-only result. BiSheng authorizes the audience before any business request. */
-export declare function resolveEnterpriseAppAccess(options: EnterpriseAppAccessOptions): Promise<{ endpoint: string; accessToken: string }>
+/** Host-only result. Reuses only a current, previously authorized audience grant. */
+export declare function resolveEnterpriseAppAccess(options: EnterpriseAppAccessOptions): Promise<{ endpoint: string; accessToken: string; invalidate?: () => void }>
+
+interface CachedAppToken { accessToken: string; expiresAt: number }
+/** Host-only cache; callers must validate identity and routing before resolving a key. */
+export interface EnterpriseAppTokenCache {
+  clear(): void
+  clearPlugin(plugin: { pluginId: string; instanceId: string }): void
+  resolve(key: string, plugin: { pluginId: string; instanceId: string },
+    load: (signal: AbortSignal) => Promise<CachedAppToken>, signal?: AbortSignal, exchangeVersion?: string): Promise<CachedAppToken & { invalidate: () => void }>
+}
+export declare function createEnterpriseAppTokenCache(): EnterpriseAppTokenCache

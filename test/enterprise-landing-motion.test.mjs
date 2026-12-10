@@ -46,6 +46,24 @@ it('does not animate when reduced motion is requested or the workspace row is ab
   expect(missing.run()).toBeUndefined()
   expect(missing.card.animate).not.toHaveBeenCalled()
 })
+
+it('uses the stationary Work center during a morph and notices position-only changes', () => {
+  const { card } = fixture()
+  const context = vm.createContext({})
+  vm.runInContext(source.slice(source.indexOf('function workLandingHorizontalGeometry('), source.indexOf('function afterWorkFirstFrame(')), context)
+  const placeholder = document.createElement('div')
+  placeholder.setAttribute('data-dsh-landing-morph-placeholder', '')
+  placeholder.getBoundingClientRect = () => ({ x: 248.25, width: 600 })
+  card.before(placeholder)
+  card.getBoundingClientRect = () => ({ x: 250.25, width: 600 })
+  const stationary = context.workLandingHorizontalGeometry(card)
+  expect(stationary).toEqual({ landingComposerWidth: 600, landingComposerCenter: 548.25 })
+  placeholder.remove()
+  const moved = context.workLandingHorizontalGeometry(card)
+  expect(moved).toEqual({ landingComposerWidth: 600, landingComposerCenter: 550.25 })
+  expect(context.sameLandingHorizontalGeometry(stationary, moved)).toBe(false)
+})
+
 it('hides only the default badge beside the enterprise title', () => {
   fixture()
   const selector = source.match(/(\.dshWorkContent \[data-content-phase="hero"\] span:has\(> \[data-slot="conversation.hero.brand.title"\]\) \+ span) \{display:none\}/)[1]

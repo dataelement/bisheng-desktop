@@ -3,18 +3,26 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 
-it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron native Chat visibility to host modals, menus and hidden pages', async () => {
+it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron native Chat visibility to host modals, menus, workspace previews and hidden pages', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-overlay-'))
   try {
     const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
     const helpers = source.slice(source.indexOf('function observeHostOverlays('), source.indexOf('const NAV_ICON_PATHS ='))
-    await writeFile(join(directory, 'client.cjs'), helpers + '\n(' + renderer.toString() + ')()')
+    await writeFile(join(directory, 'client.cjs'), helpers + '\ntry { (' + renderer.toString() + ')() } catch (error) { require("electron").ipcRenderer.send("overlay:result", error.stack) }')
     await writeFile(join(directory, 'main.cjs'), '(' + main.toString() + ')()')
-    await writeFile(join(directory, 'page.html'), '<div id="root"></div><style>html,body,#root{margin:0;width:100%;height:100%}.dshModes,.dshModeStage,.dshModeBody{width:100%;height:100%}[hidden]{display:none!important}</style>')
+    await writeFile(join(directory, 'page.html'), `<aside id="workspace-sidebar"></aside><div id="root"></div><style>
+      html,body{margin:0;width:100%;height:100%}
+      #root{margin-left:268px;height:100%}
+      #workspace-sidebar{position:fixed;left:8px;top:100px;width:260px}
+      #workspace-row{display:block;width:100%;height:32px}
+      .dshModes,.dshModeStage,.dshModeBody{width:100%;height:100%}
+      [hidden]{display:none!important}
+    </style>`)
     const executable = createRequire(import.meta.url)('electron')
-    const environment = { ...process.env, OVERLAY_REACT: createRequire(import.meta.url).resolve('react'), OVERLAY_REACT_DOM: createRequire(import.meta.url).resolve('react-dom/client') }
+    const environment = { ...process.env, OVERLAY_WORKSPACE_PACKAGE: fileURLToPath(new URL('../package.json', import.meta.url)) }
     delete environment.ELECTRON_RUN_AS_NODE
     const child = spawn(executable, [join(directory, 'main.cjs')], { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
@@ -22,7 +30,7 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
     child.stderr.on('data', value => { output += value })
     const timeout = setTimeout(() => child.kill('SIGKILL'), 25000)
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) }).finally(() => clearTimeout(timeout))
-    expect(output).toContain('NATIVE_OVERLAY_SUCCESS')
+    expect(output, output).toContain('NATIVE_OVERLAY_SUCCESS')
     expect(code, output).toBe(0)
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 30000)
@@ -43,6 +51,12 @@ function main() {
     ipcMain.handle('overlay:present', (_event, value) => { native.setBounds(value.bounds); native.setVisible(value.visible); return {} })
     ipcMain.handle('overlay:capture', async () => ({ dataURL: (await native.webContents.capturePage()).toDataURL(), bounds: native.getBounds() }))
     ipcMain.handle('overlay:visible', () => native.getVisible())
+    ipcMain.handle('overlay:bounds', () => native.getBounds())
+    ipcMain.handle('overlay:move-pointer', async (_event, { x, y }) => {
+      host.webContents.debugger.attach('1.3')
+      try { await host.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }) }
+      finally { host.webContents.debugger.detach() }
+    })
     ipcMain.on('overlay:result', (_event, error) => { console.log(error ? 'NATIVE_OVERLAY_FAILURE ' + error : 'NATIVE_OVERLAY_SUCCESS'); host.destroy(); app.exit(error ? 1 : 0) })
     await host.loadFile(join(__dirname, 'page.html'))
     host.showInactive()
@@ -51,10 +65,27 @@ function main() {
 }
 function renderer() {
   const { ipcRenderer } = require('electron')
-  window.React = require(process.env.OVERLAY_REACT)
+  const { readFileSync } = require('node:fs')
+  const workspaceRequire = require('node:module').createRequire(process.env.OVERLAY_WORKSPACE_PACKAGE)
+  window.React = workspaceRequire('react')
   window.hostPalette = () => undefined
   window.dshEnterpriseChat = { present: value => ipcRenderer.invoke('overlay:present', value), capture: () => ipcRenderer.invoke('overlay:capture') }
-  const { createRoot } = require(process.env.OVERLAY_REACT_DOM)
+  const { createRoot } = workspaceRequire('react-dom/client')
+  // Other exports in the bundle require the client store, which HoverCard never uses.
+  const modules = new Map([['@deepseek-ai/dsh-client-store', {}]])
+  let primitives
+  // Load the production primitive and its CSS, including Chromium's anchor positioning.
+  window.__ModuleLoader__ = { load({ chunk, factory, meta }) {
+    const exports = factory(name => modules.get(name) ?? workspaceRequire(name))
+    if (chunk) { modules.set(`./${chunk}`, exports); return }
+    primitives = exports
+    const styles = document.createElement('style')
+    styles.textContent = meta().stylesheets['src/client/HoverCard.module.css'].text({})
+    document.head.append(styles)
+  } }
+  const bundle = workspaceRequire.resolve('@deepseek-ai/dsh-client-ui-primitives/client')
+  window.eval(readFileSync(bundle, 'utf8'))
+  const { HoverCard, HoverCardGroup } = primitives
   const empty = { subscribe: () => () => {}, getSnapshot: () => null }
   const state = { mode: 'chat', phase: 'ready', connected: true, epoch: 1, conversationId: 'existing' }
   const project = { editor: null }
@@ -62,6 +93,13 @@ function renderer() {
   const locale = { getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} }
   const root = createRoot(document.getElementById('root'))
   root.render(React.createElement(DesktopModes, { work: null, navigation, t: key => key, locale }))
+  const workspace = createRoot(document.getElementById('workspace-sidebar'))
+  let trustedPointer = false
+  workspace.render(React.createElement(HoverCardGroup, null, React.createElement(HoverCard, {
+    anchor: React.createElement('button', { id: 'workspace-row', onPointerEnter: event => { trustedPointer = event.isTrusted } }, 'Workspace session'),
+    content: React.createElement('div', { id: 'workspace-preview-content' }, 'Workspace session preview'),
+    openDelayMs: 800, grouped: true
+  })))
   const waitFor = async (stage, predicate) => {
     const deadline = Date.now() + 5000
     while (!await predicate()) {
@@ -75,13 +113,32 @@ function renderer() {
     const modal = document.createElement('div'); modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.textContent = 'Confirmation'
     document.body.append(modal); await waitFor('modal opens', visible(false))
     modal.remove(); await waitFor('modal closes', visible(true))
-    const menu = document.createElement('div'); menu.setAttribute('role', 'menu'); menu.style.cssText = 'position:fixed;inset:100px auto auto 100px;width:200px;height:100px;background:white'; menu.textContent = 'Menu'
+    const menu = document.createElement('div'); menu.setAttribute('role', 'menu'); menu.style.cssText = 'position:fixed;inset:100px auto auto 320px;width:200px;height:100px;background:white'; menu.textContent = 'Menu'
     document.body.append(menu); await waitFor('menu opens', visible(false))
     await waitFor('menu paint gate releases', () => !menu.hasAttribute('data-dsh-native-overlay-pending'))
     if (!document.querySelector('[data-dsh-native-frame]')) throw new Error('Native screenshot backing missing')
     menu.remove(); await waitFor('menu closes', visible(true))
+    await waitFor('workspace row mounts', () => document.getElementById('workspace-row'))
+    await ipcRenderer.invoke('overlay:move-pointer', { x: 100, y: 116 })
+    await waitFor('trusted workspace hover', () => trustedPointer)
+    const preview = () => document.getElementById('workspace-preview-content')?.parentElement
+    await waitFor('workspace preview opens', preview)
+    const card = preview()
+    const chatBounds = await ipcRenderer.invoke('overlay:bounds')
+    const cardBounds = card.getBoundingClientRect()
+    if (cardBounds.right <= chatBounds.x || cardBounds.left >= chatBounds.x + chatBounds.width ||
+      cardBounds.bottom <= chatBounds.y || cardBounds.top >= chatBounds.y + chatBounds.height) {
+      throw new Error('Workspace preview does not overlap the Chat view')
+    }
+    await waitFor('workspace preview yields native Chat', visible(false))
+    await waitFor('workspace preview paint gate releases', () => card.checkVisibility({ opacityProperty: true }))
+    if (!document.querySelector('[data-dsh-native-frame]')) throw new Error('Native screenshot backing missing for workspace preview')
+    await ipcRenderer.invoke('overlay:move-pointer', { x: 80, y: 52 })
+    await waitFor('workspace preview closes', () => !preview())
+    await waitFor('workspace preview restores native Chat', visible(true))
     document.querySelector('.dshModes').hidden = true; await waitFor('host seat hides', visible(false))
     document.querySelector('.dshModes').hidden = false; await waitFor('host seat restores', visible(true))
+    workspace.unmount()
     root.unmount(); await waitFor('unmount', visible(false))
     ipcRenderer.send('overlay:result')
   })().catch(error => ipcRenderer.send('overlay:result', error.stack))

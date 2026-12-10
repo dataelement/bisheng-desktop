@@ -1,5 +1,5 @@
 import type { EnterpriseFetch } from './platform-fetch'
-import { assertEnterprisePublicRequestPath, validateEnterpriseAppId } from 'dsh-desktop-enterprise/auth-apps-host'
+import { ENTERPRISE_APP_REQUEST_MAX_BYTES, assertEnterprisePublicRequestPath, validateEnterpriseAppId } from 'dsh-desktop-enterprise/auth-apps-host'
 import { EnterpriseAuthError as PublicAuthError } from 'dsh-desktop-enterprise/auth'
 
 export const AUTH_MAX_REQUEST_BYTES = 1024 * 1024
@@ -93,11 +93,12 @@ export function parseEnterpriseAuthRequest(input: unknown): EnterpriseAuthReques
   let body: Uint8Array | undefined
   if (value.body !== undefined) {
     if (typeof value.body !== 'string' || method === 'GET' || method === 'HEAD') invalid()
-    if (value.body.length > AUTH_MAX_REQUEST_BYTES * 2) throw new EnterpriseAuthError('request_too_large', 413)
+    const limit = application ? ENTERPRISE_APP_REQUEST_MAX_BYTES : AUTH_MAX_REQUEST_BYTES
+    if (value.body.length > limit * 2) throw new EnterpriseAuthError('request_too_large', 413)
     const decoded = Buffer.from(value.body, value.bodyEncoding === 'base64' ? 'base64' : 'utf8')
     if (value.bodyEncoding === 'base64' && decoded.toString('base64') !== value.body) invalid()
     body = decoded
-    if (body.byteLength > AUTH_MAX_REQUEST_BYTES) throw new EnterpriseAuthError('request_too_large', 413)
+    if (body.byteLength > limit) throw new EnterpriseAuthError('request_too_large', 413)
   } else if (value.bodyEncoding !== undefined) invalid()
   return { ...application, path, method, headers, ...(body === undefined ? {} : { body }), sessionVersion }
 }
@@ -126,7 +127,7 @@ export class EnterpriseAuthTransport {
 
   async request(plugin: { pluginId: string; instanceId: string }, input: unknown, signal: AbortSignal, options: {
     assertSession: (version: string) => void
-    access: (request: EnterpriseAuthRequest, signal: AbortSignal) => Promise<{ endpoint: string; accessToken: string }>
+    access: (request: EnterpriseAuthRequest, signal: AbortSignal) => Promise<{ endpoint: string; accessToken: string; invalidate?: () => void }>
     refresh: (request: EnterpriseAuthRequest, accessToken: string, signal: AbortSignal) => Promise<void>
     fetch: EnterpriseFetch
     audit: (entry: { pluginId: string; path: string; status: number; duration: number }) => void
@@ -172,8 +173,12 @@ export class EnterpriseAuthTransport {
     }
     const cancelReader = () => {
       // Cancellation failures are cleanup-only; never expose backend diagnostics.
-      if (reader) void reader.cancel().then(() => reader?.releaseLock()).catch(() => undefined)
-      else void upstream?.body?.cancel().catch(() => undefined)
+      if (reader) {
+        const currentReader = reader
+        void currentReader.cancel().finally(() => currentReader.releaseLock()).catch(() => undefined)
+      } else {
+        void upstream?.body?.cancel().catch(() => undefined)
+      }
     }
     const onAbort = () => {
       const error = safeError(controller.signal.reason)
@@ -207,6 +212,7 @@ export class EnterpriseAuthTransport {
         void upstreamPromise.then(response => { if (controller.signal.aborted) void response.body?.cancel().catch(() => undefined) }, () => undefined)
         upstream = await abortable(upstreamPromise, controller.signal)
         guard()
+        if (upstream.status === 401 && request.appId !== undefined) access.invalidate?.()
         if (upstream.status !== 401 || attempt !== 0 || request.appId !== undefined) break
         void upstream.body?.cancel().catch(() => undefined)
         upstream = undefined

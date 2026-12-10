@@ -1,4 +1,5 @@
 import { URL } from 'node:url'
+import { resolveEnterpriseUrl } from './deep-link.js'
 
 export class EnterpriseHttpError extends Error {
   constructor(message, { status = 500, code = 'ENTERPRISE_HTTP_ERROR', cause = null } = {}) {
@@ -108,8 +109,10 @@ export class EnterpriseClient {
     } = options
 
     const execute = async (sessionAuth, isRetry = false, failedCredential = null) => {
-      const base = sessionAuth.base.replace(/\/+$/, '')
-      const targetUrl = new URL(path, base)
+      let targetUrl
+      try { targetUrl = resolveEnterpriseUrl(path, sessionAuth.base) } catch (cause) {
+        throw new EnterpriseHttpError('Enterprise request origin is invalid.', { status: 400, cause })
+      }
 
       // Get web session cookie (double guarantee)
       const webCookie = await this.getWebSessionCookie(isRetry, sessionAuth)

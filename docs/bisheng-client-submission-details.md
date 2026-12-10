@@ -19,7 +19,7 @@
 | `usage-telemetry.js/.d.ts` | 两字段为严格必带契约；按事件数及实际 JSON 字节组批，保持原队列预算、TTL、ID、重试及连接代际隔离 |
 | 既有 Desktop broker / Headless 传输 | 原 bearer 和协议不变，客户端不能指定租户或用户；不增加正文能力协商、旧端降级或落盘 |
 
-文本块按原顺序直接连接，不 trim 或插入分隔符；保留中文、空格和换行。file/image 任一存在即 has_attachment=true；纯附件 query_text=""，文本无法完整取得则为 null。只检测附件类型，不采字节、文件名、模型输出、工具参数或凭证。正文 64 KiB UTF-8、采集端单事件 128 KiB JSON，超限保留元数据和附件布尔值、正文置 null；原批次仍为 32 条/256 KiB。
+文本块按原顺序连接，并在采集字段提取中移除 Desktop 的规范 `@path` / `@"path with spaces"` 文件引用；file/image 内容块或文件引用任一存在即 has_attachment=true。保留引用之外的中文、空格、换行及标点，不 trim 混合正文；只有文件引用及空白时 query_text=""。邮件、未使用 @文件语法的普通路径以及规范会话引用保留。业务消息不改写、不读取文件；文本无法完整取得则为 null。正文 64 KiB UTF-8、采集端单事件 128 KiB JSON，超限保留元数据和附件布尔值、正文置 null；原批次仍为 32 条/256 KiB。
 
 事件尚未发布，两仓直接采用新版严格契约；缺少两个字段不是需兼容的旧端请求。BiSheng 使用原始埋点及原 T+1 活动表，新增明细按可信租户查询；既有缺/null tenant 仅归租户 1 的规则保留，无历史回填。
 
@@ -54,3 +54,17 @@ Web 产物：`dist/bisheng-web-runtime-darwin-arm64-1796284286274.tar.gz`，SHA2
 当前没有 npm run lint/format:check，不记录不存在的命令通过。Desktop 编译及 Web 打包也不等于真实安装/工作区/Windows 验收。真实服务、登录/FGA、Redis/ES/Celery、双租户实际客户端与 QA 人工验证按 BiSheng 的 e2e-checklist 执行；QA 参考 24 条均待执行。原始消息发送与采集仍为原尽力而为机制，无持久化保证或新增补偿生产链路。
 
 源码本地提交 `35d32366f721864d5d817e359752d73cd17f4bc1`，配套后端源码 `bb43f906db6de0e4979cd59500ca06a567d77cac`。功能复核没有未修复的高优先级代码缺陷；全仓原生 UI/边界既有阻断保留，不据此自动合并或推送。
+
+## 2026-12-03：109 TXT 附件问题修复
+
+原 U07/U09 是客户端采集代码缺陷：Desktop 非图片文件已由输入组件序列化为 @文件引用，原测试只覆盖结构化 file/image，接受点提取器因此漏判 TXT 并采入路径。现按当前文件引用语法仅调整采集字段提取；保留引用外空白，规范会话引用、邮件与普通文本路径不误删，不改业务消息、submission_id 或身份/连接世代。
+
+基线 V1.4.0 `4e2444db8cf1c60d41afdb5c05ee6ace5fa12bb1`；修复分支 `codex/fix-client-usage-attachments-20261203`。新增行为先红测：原代码有 8 项文件引用相关失败，含真实公开 Agent 的纯 TXT 和混合输入；修复后专项 **82/82 通过**。完整 `npm test -- --maxWorkers=4` 复跑 **5286 通过、11 跳过、0 失败**；typecheck 与正式 Desktop 构建通过。
+
+真实构建通过独立测试 Profile 连接 109：纯 TXT 提交 `e3a0a64d-1cbf-4c41-b029-5497f9ec0f1e` 的 query_text=""；文本加 TXT 提交 `2fc164b5-2b7f-4be8-b742-9eebe152b226` 仅含本次正文及一个保留的尾空格。两条服务端原始事件均 has_attachment=true、tenant/user=1，均无文件名和路径；业务分别完成文件读取与 FINAL-MIXED-OK 回复。今日这批数据没有冒称已自然 T+1。
+
+默认并发运行出现过既有登录套件的 1/3 项五秒准备等待超时，失败用例变化；当前单项、原 V1.4.0 整文件 43 项及固定 4 worker 的完整最终复跑均通过，未修改该服务、断言或等待上限。全仓 boundary 仍被基线已有 `.tmp-work/create_holiday_notice.py` 阻断，本次三条路径经官方 checkPaths 全部通过；不修改门禁或无关文件。Web 分发打包遇到本地 ENOSPC，失败暂存已清理，本轮不记录 Web 打包通过。
+
+配套 BiSheng 分支 `codex/enable-client-usage-default-20261203` 将原独立采集开关默认改为 true，保留显式 false；与审计开关独立。109 临时开启只用于本次复测，结束恢复原配置；不等于部署了默认值修复。完整失败分类、原始事件及恢复记录在配套仓 `docs/reviews/dsh109-client-usage-txt-fix-20261203.md`。
+
+复核还将会话引用识别改为顺序扫描，避免重复未闭合标记反复扫描尾部；64 KiB 本机同步诊断由约 947ms 降为约 2.75ms（不是 SLA）。新增括号/引号与长输入 3 项边界后，最终源码重新构建并在 109 完成上述两种实际提交复测。

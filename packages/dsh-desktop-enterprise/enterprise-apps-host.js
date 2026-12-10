@@ -1,8 +1,12 @@
 import { isIP } from 'node:net'
+import { createHash } from 'node:crypto'
 import { EnterpriseAuthError } from './enterprise-auth-client.js'
 import { validateEnterpriseAppId } from './enterprise-apps-contract.js'
 
+export { createEnterpriseAppTokenCache } from './enterprise-app-token-cache.js'
 export { validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-contract.js'
+
+export const ENTERPRISE_APP_REQUEST_MAX_BYTES = 3 * 1024 * 1024
 
 const MAX_RESPONSE_BYTES = 64 * 1024
 const TIMEOUT_MS = 15_000
@@ -130,7 +134,7 @@ async function readEnvelope(response, signal, check) {
 }
 
 /** Host-only exchange. The result must never be returned to a business plugin or renderer. */
-async function resolveAppAccess({ appId, path, plugin, base, accessToken, context, appBaseUrl, appScopes, fetchImpl = fetch, signal, assertCurrent }, diagnostic) {
+async function resolveAppAccess({ appId, path, plugin, base, accessToken, context, appBaseUrl, appScopes, fetchImpl = fetch, signal, assertCurrent, tokenCache }, diagnostic) {
   validateEnterpriseAppId(appId)
   relativePath(path)
   if (!plugin || typeof plugin.pluginId !== 'string' || !/^[a-f0-9]{32}$/u.test(plugin.pluginId) ||
@@ -141,51 +145,63 @@ async function resolveAppAccess({ appId, path, plugin, base, accessToken, contex
   if (!context || context.base !== base || ['userId', 'tenantId', 'sessionVersion'].some(key => typeof context[key] !== 'string' || !context[key])) {
     throw failure('invalid_request', 400)
   }
-  const timeout = AbortSignal.timeout(TIMEOUT_MS)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
-  const check = () => { combined.throwIfAborted(); assertCurrent() }
-  let response
-  try {
-    check()
-    // The plugin supplies its configured service URL. Only BiSheng decides target-client authorization.
-    diagnostic.stage = 'target_validation'
-    const grant = requestGrant(appId, appBaseUrl, appScopes, accessToken)
-    check()
-    diagnostic.stage = 'token_exchange'
-    const startedAt = Date.now()
-    response = await abortable(Promise.resolve(fetchImpl(enterpriseBase + '/api/v1/oauth2/token', {
-      method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store', signal: combined,
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: grant.body
-    })).then(value => {
-      if (combined.aborted) void value.body?.cancel().catch(() => undefined)
-      return value
-    }), combined)
-    check()
-    if (!response.ok) {
-      let code = response.status >= 400 && response.status < 500 ? 'authorization_denied' : 'request_failed'
-      if (response.status >= 400 && response.status < 500) {
-        try {
-          const error = await readEnvelope(response, combined, check)
-          if (OAUTH_ERRORS.has(error?.error)) code = error.error
-        } catch (error) {
-          // An HTML/plain-text denial still preserves its HTTP status; bounded-read and session failures must propagate.
-          if (!(error instanceof SyntaxError) && !(error instanceof TypeError)) throw error
+  diagnostic.stage = 'target_validation'
+  const grant = requestGrant(appId, appBaseUrl, appScopes, accessToken)
+  signal?.throwIfAborted()
+  assertCurrent()
+  const exchange = async signal => {
+    const timeout = AbortSignal.timeout(TIMEOUT_MS)
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    const check = () => { combined.throwIfAborted(); assertCurrent() }
+    let response
+    try {
+      check()
+      diagnostic.stage = 'token_exchange'
+      const startedAt = Date.now()
+      response = await abortable(Promise.resolve(fetchImpl(enterpriseBase + '/api/v1/oauth2/token', {
+        method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store', signal: combined,
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: grant.body
+      })).then(value => {
+        if (combined.aborted) void value.body?.cancel().catch(() => undefined)
+        return value
+      }), combined)
+      check()
+      if (!response.ok) {
+        let code = response.status >= 400 && response.status < 500 ? 'authorization_denied' : 'request_failed'
+        if (response.status >= 400 && response.status < 500) {
+          try {
+            const error = await readEnvelope(response, combined, check)
+            if (OAUTH_ERRORS.has(error?.error)) code = error.error
+          } catch (error) {
+            // An HTML/plain-text denial still preserves its HTTP status; bounded-read and session failures must propagate.
+            if (!(error instanceof SyntaxError) && !(error instanceof TypeError)) throw error
+          }
         }
+        throw failure(code, response.status >= 400 && response.status < 500 ? response.status : 502)
       }
-      throw failure(code, response.status >= 400 && response.status < 500 ? response.status : 502)
+      diagnostic.stage = 'token_response'
+      const value = await readEnvelope(response, combined, check)
+      const token = validateExchange(value, grant.subjectToken, accessToken, grant.scopes, startedAt)
+      check()
+      return { accessToken: token, expiresAt: startedAt + value.expires_in * 1000 }
+    } catch (error) {
+      if (combined.aborted) throw failure(signal?.aborted ? 'request_aborted' : 'request_timeout', signal?.aborted ? 499 : 504)
+      if (error instanceof EnterpriseAuthError) throw failure(error.errorCode, error.status)
+      throw failure()
+    } finally {
+      if (response?.body && !response.bodyUsed && !response.body.locked) void response.body.cancel().catch(() => undefined)
     }
-    diagnostic.stage = 'token_response'
-    const value = await readEnvelope(response, combined, check)
-    const token = validateExchange(value, grant.subjectToken, accessToken, grant.scopes, startedAt)
-    check()
-    return { endpoint: grant.targetBase + path, accessToken: token }
-  } catch (error) {
-    if (combined.aborted) throw failure(signal?.aborted ? 'request_aborted' : 'request_timeout', signal?.aborted ? 499 : 504)
-    if (error instanceof EnterpriseAuthError) throw failure(error.errorCode, error.status)
-    throw failure()
-  } finally {
-    if (response?.body && !response.bodyUsed && !response.body.locked) void response.body.cancel().catch(() => undefined)
   }
+  // No credentials in the key. Session generation owns identity, even across host-token refresh.
+  const key = JSON.stringify([base, context.userId, context.tenantId, context.sessionVersion,
+    plugin.pluginId, plugin.instanceId, appId, grant.targetBase, [...grant.scopes].sort()])
+  const exchangeVersion = createHash('sha256').update(accessToken).digest('hex')
+  const access = tokenCache ? await tokenCache.resolve(key, plugin, exchange, signal, exchangeVersion) : await exchange(signal)
+  signal?.throwIfAborted()
+  assertCurrent()
+  if (access.expiresAt <= Date.now()) throw failure()
+  return { endpoint: grant.targetBase + path, accessToken: access.accessToken,
+    ...(tokenCache ? { invalidate: access.invalidate } : {}) }
 }
 
 /** Keep failure diagnostics at the Host even when a business plugin collapses the public error. */
@@ -194,6 +210,7 @@ export async function resolveEnterpriseAppAccess(options) {
   try {
     return await resolveAppAccess(options, diagnostic)
   } catch (error) {
+    if (options?.signal?.aborted) error = failure('request_aborted', 499)
     const appId = typeof options?.appId === 'string' && options.appId.length <= 64 &&
       /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u.test(options.appId) ? options.appId : undefined
     const code = error instanceof EnterpriseAuthError && /^[a-z_]{1,64}$/u.test(error.errorCode)

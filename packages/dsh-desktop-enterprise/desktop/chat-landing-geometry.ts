@@ -7,7 +7,7 @@ type LandingElements = Omit<EnterpriseChatLandingGeometry, 'seat'>
 /** Read the painted landing elements only after Chromium has applied the native seat resize. */
 export function chatLandingGeometryScript(url: string, width: number, height: number): string {
   return `(() => {
-    if (location.href !== ${JSON.stringify(url)} || location.pathname !== '/workspace/c/new') return;
+    if (location.href !== ${JSON.stringify(url)} || location.pathname !== ${JSON.stringify(new URL(url).pathname)}) return;
     if (Math.abs(innerWidth - ${width}) > 1 || Math.abs(innerHeight - ${height}) > 1) return null;
     const landing = document.querySelector('.dsh-chat-surface .dsh-chat-landing');
     const title = landing?.querySelector('.dsh-chat-headline');

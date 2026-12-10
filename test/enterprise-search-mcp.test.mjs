@@ -12,10 +12,26 @@ import { applyWorkCapabilities } from '../packages/dsh-desktop-enterprise/work-c
 const contexts = []
 afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.dispose() })
 
+function offeredTool(ctx, name, scope) {
+  return ctx.tools.registered(name, scope)
+}
+
+// Preset plugins run in an isolated tools service. Names list every included
+// entry; route readiness no longer hides a configured tool from that catalog.
+function presetWebTools(ctx, id) {
+  const generation = ctx.agentPresets.definitions.get(id)?.generation
+  const entry = [...generation.mount.tree.entries()].find(item => item.options.name === '@deepseek-ai/dsh-tool-web')
+  if (entry?.fiber?.context?.tools === undefined) throw new Error('Preset did not mount tool-web')
+  return entry.fiber.context.tools
+}
+
 async function fixture() {
   const ctx = new Context()
   contexts.push(ctx)
-  for (const plugin of [Loader, SystemPrompt, ToolRuntime, WebRuntime]) await ctx.plugin(plugin)
+  // tool-web asks every current agent whether its route can search. An empty
+  // catalog is enough; the service itself now waits on session projections.
+  ctx.provide('agents', { list: () => [], get: () => undefined })
+  for (const plugin of [SessionProjectionRegistry, Loader, SystemPrompt, ToolRuntime, WebRuntime]) await ctx.plugin(plugin)
   const add = async (id, config = {}) => {
     const entryId = await ctx.loader.create({ id, name: '@deepseek-ai/dsh-tool-web', config })
     const entry = ctx.loader.resolve(entryId)
@@ -29,29 +45,29 @@ it('removes existing native search, preserves fetch and restores on enterprise u
   const { ctx, add } = await fixture()
   const config = { search: true, fetch: true, searchTimeoutMs: 4321 }
   const entry = await add('existing', config)
-  expect(ctx.tools.get('web_search')).toBeTruthy()
+  expect(offeredTool(ctx, 'web_search')).toBeTruthy()
   const policy = ctx.plugin({ inject: ['loader'], apply: applyEnterpriseSearchPolicy })
   await policy
   await entry.fiber.await()
-  expect(ctx.tools.get('web_search')).toBeUndefined()
-  expect(ctx.tools.get('web_fetch')).toBeTruthy()
+  expect(offeredTool(ctx, 'web_search')).toBeUndefined()
+  expect(offeredTool(ctx, 'web_fetch')).toBeTruthy()
   expect(entry.options.config).toEqual({ ...config, search: false })
   await policy.dispose()
   await entry.fiber.await()
   expect(entry.options.config).toBe(config)
-  expect(ctx.tools.get('web_search')).toBeTruthy()
+  expect(offeredTool(ctx, 'web_search')).toBeTruthy()
 })
 
 it('enforces search policy on later preset entries and configuration updates', async () => {
   const { ctx, add } = await fixture()
   await ctx.plugin({ inject: ['loader'], apply: applyEnterpriseSearchPolicy })
   const entry = await add('later', { fetch: true })
-  expect(ctx.tools.get('web_search')).toBeUndefined()
-  expect(ctx.tools.get('web_fetch')).toBeTruthy()
+  expect(offeredTool(ctx, 'web_search')).toBeUndefined()
+  expect(offeredTool(ctx, 'web_fetch')).toBeTruthy()
   await entry.update({ config: { search: true, fetch: false, searchMaxResults: 3 } })
   await entry.fiber.await()
-  expect(ctx.tools.get('web_search')).toBeUndefined()
-  expect(ctx.tools.get('web_fetch')).toBeUndefined()
+  expect(offeredTool(ctx, 'web_search')).toBeUndefined()
+  expect(offeredTool(ctx, 'web_fetch')).toBeUndefined()
   expect(entry.options.config.searchMaxResults).toBe(3)
 })
 
@@ -84,10 +100,10 @@ it('provides web search only from the account MCP catalog, calls it and clears o
     })
   } })
   await api.sync()
-  expect(ctx.tools.get('web_search')).toBeUndefined()
-  expect(ctx.tools.get('web_fetch')).toBeTruthy()
+  expect(offeredTool(ctx, 'web_search')).toBeUndefined()
+  expect(offeredTool(ctx, 'web_fetch')).toBeTruthy()
   const name = 'mcp__bisheng__web_search'
-  const tool = ctx.tools.get(name)
+  const tool = offeredTool(ctx, name)
   expect(tool).toBeTruthy()
   const exec = { name, agent: { session }, signal: new AbortController().signal }
   expect(JSON.stringify(await tool.execute({ query: '毕昇' }, exec))).toContain('https://example.com')
@@ -95,22 +111,20 @@ it('provides web search only from the account MCP catalog, calls it and clears o
   await expect(tool.execute({ query: '毕昇' }, exec)).rejects.toThrow('Search unavailable')
   enabled = false
   await api.refresh()
-  expect(ctx.tools.get(name)).toBeUndefined()
-  expect(ctx.tools.get('web_search')).toBeUndefined()
+  expect(offeredTool(ctx, name)).toBeUndefined()
+  expect(offeredTool(ctx, 'web_search')).toBeUndefined()
   enabled = true
   await api.refresh()
   account = { connected: false }
   api.clear()
-  expect(ctx.tools.get(name)).toBeUndefined()
+  expect(offeredTool(ctx, name)).toBeUndefined()
   await expect(tool.execute({ query: '毕昇' }, exec)).rejects.toThrow()
-  expect(ctx.tools.get('web_search')).toBeUndefined()
+  expect(offeredTool(ctx, 'web_search')).toBeUndefined()
 })
 
 
 it('disables search in real retained preset compositions and later revisions', async () => {
   const { ctx } = await fixture()
-  await ctx.plugin(SessionProjectionRegistry)
-  ctx.provide('agents', {})
   await ctx.plugin(AgentPresetRegistry, { default: 'enterprise' })
   const id = await ctx.loader.create({ name: '@deepseek-ai/dsh-agent-preset', config: {
     id: 'enterprise', plugins: [{ id: 'web', name: '@deepseek-ai/dsh-tool-web', config: { fetch: true } }]
@@ -121,12 +135,13 @@ it('disables search in real retained preset compositions and later revisions', a
   await ctx.loader.await()
   const lease = await ctx.agentPresets.acquireScope('enterprise')
   try {
-    expect(ctx.tools.get('web_search', lease.key)).toBeUndefined()
-    expect(ctx.tools.get('web_fetch', lease.key)).toBeTruthy()
+    const tools = presetWebTools(ctx, 'enterprise')
+    expect(tools.names(lease.key).known.has('web_search')).toBe(false)
+    expect(tools.names(lease.key).known.has('web_fetch')).toBe(true)
   } finally { await lease[Symbol.asyncDispose]() }
   await policy.dispose()
   await ctx.loader.await()
   const restored = await ctx.agentPresets.acquireScope('enterprise')
-  try { expect(ctx.tools.get('web_search', restored.key)).toBeTruthy() }
+  try { expect(presetWebTools(ctx, 'enterprise').names(restored.key).known.has('web_search')).toBe(true) }
   finally { await restored[Symbol.asyncDispose]() }
 })

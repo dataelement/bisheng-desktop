@@ -52,6 +52,16 @@ it('retains the same page across workbench switching and renews only its scoped 
   expect(view(0).webContents.close).not.toHaveBeenCalled()
 })
 
+it('closes after the host window has destroyed the cloud view', async () => {
+  const host = parent()
+  await controller.open(host, launch('a'), bounds, 'first', () => 'one')
+  const opened = view(0)
+  Object.defineProperty(opened, 'webContents', { configurable: true, get() { throw new TypeError('Object has been destroyed') } })
+  Object.assign(host, { isDestroyed: () => true })
+  expect(() => host.emit('closed')).not.toThrow()
+  expect(partition(0).clearStorageData).toHaveBeenCalledOnce()
+})
+
 it('clears all remote sessions when enterprise identity changes', async () => {
   const host = parent()
   await controller.open(host, launch('a'), bounds, 'first', () => 'one')

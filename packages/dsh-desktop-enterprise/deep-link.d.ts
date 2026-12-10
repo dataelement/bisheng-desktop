@@ -17,6 +17,7 @@ export declare function normalizeEnterpriseServerUrl(
   value: string,
   options?: EnterpriseUrlOptions
 ): string
+export declare function resolveEnterpriseUrl(path: string, base: string): URL
 export declare function parseEnterpriseLoginDeepLink(
   value: string,
   options?: EnterpriseUrlOptions

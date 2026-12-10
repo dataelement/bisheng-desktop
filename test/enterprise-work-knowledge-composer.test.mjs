@@ -43,21 +43,53 @@ function setup() {
   } }
   const request = vi.fn(async () => ({ spaces: [] }))
   const ensureSession = vi.fn(async () => {})
-  const composer = plugin.createWorkKnowledgeComposer({ inputFor: () => ({ input, scope }), request, ensureSession })
+  const notifyRevoked = vi.fn()
+  const composer = plugin.createWorkKnowledgeComposer({ inputFor: () => ({ input, scope }), request, ensureSession, notifyRevoked })
   const capture = () => ({ start: 0, end: 0, draftRev: rev })
   const update = spaces => composer.update('one', spaces, capture)
   const enter = command => composer.prepare({ sessionId: 'one', references: snapshot().occurrences, signal: new AbortController().signal, command })
-  return { composer, request, update, enter, input, capture, setNodes: value => { nodes = value; rev++ }, setPhase: value => { phase = value } }
+  return { composer, request, update, enter, input, capture, notifyRevoked, setNodes: value => { nodes = value; rev++ }, setPhase: value => { phase = value } }
 }
 const a = { id: 7, name: '研发知识库' }
 const b = { id: 9, name: '团队资料' }
 
 describe('Work inline knowledge references', () => {
-  it('checks current permissions when confirming a picker opened before revocation', async () => {
-    const { composer, request, capture } = setup()
-    request.mockResolvedValueOnce({ spaces: [b] })
-    await composer.choose('one', [7, 9], capture, new AbortController().signal)
+  it('inserts each click synchronously and later removes revoked choices without replacing the draft or another reference', async () => {
+    const { composer, request, input, capture, setNodes, notifyRevoked } = setup()
+    let resolveCatalog
+    request.mockImplementationOnce(() => new Promise(resolve => { resolveCatalog = resolve }))
+    const insert = vi.spyOn(input, 'insertReference')
+    const captureRange = () => ({ ...capture(), start: 0, end: 5 })
+    const file = { source: 'files', ref: 'file', clipboardText: '@file.pdf' }
+    setNodes(['edited question ', file, ' '])
+    composer.setSelected('one', a, true, captureRange)
+    expect(composer.read('one')).toEqual([a])
+    expect(request).not.toHaveBeenCalled()
+
+    const refreshing = composer.refresh('one', new AbortController().signal)
+    composer.setSelected('one', b, true, captureRange)
+    expect(composer.read('one')).toEqual([a, b])
+    expect(input.state.getSnapshot().draft).toBe('edited question @file.pdf @研发知识库 @团队资料 ')
+    expect(insert.mock.calls.map(([, span]) => [span.start, span.end])).toEqual([[5, 5], [5, 5]])
+    resolveCatalog({ spaces: [b] })
+    await refreshing
     expect(composer.read('one')).toEqual([b])
+    expect(input.state.getSnapshot().draft).toBe('edited question @file.pdf  @团队资料 ')
+    expect(notifyRevoked).toHaveBeenCalledExactlyOnceWith(input)
+
+    request.mockResolvedValueOnce({ spaces: [b] })
+    await composer.refresh('one')
+    expect(notifyRevoked).toHaveBeenCalledTimes(1)
+  })
+  it('removes the last selection locally and clears the retrieval scope on the next send', async () => {
+    const { composer, request, update, input, enter } = setup()
+    update([a])
+    composer.setSelected('one', a, false, () => { throw new Error('Removal must not capture an insertion span') })
+    expect(composer.read('one')).toEqual([])
+    expect(input.state.getSnapshot().draft).toBe('hello  ')
+    expect(request).not.toHaveBeenCalled()
+    await enter()
+    expect(request).toHaveBeenLastCalledWith('select', 'one', [], expect.any(AbortSignal))
   })
   it('removes revoked references from the draft while preserving text and other references', async () => {
     const { composer, request, update, input, setNodes } = setup()
@@ -81,20 +113,21 @@ describe('Work inline knowledge references', () => {
     await pending
     expect(composer.read('one')).toEqual([])
   })
-  it('discards a cancelled confirmation and keeps the draft on a failed permission request', async () => {
-    const { composer, request, update, capture } = setup()
+  it('discards a cancelled permission response and keeps the draft on a failed permission request', async () => {
+    const { composer, request, update, notifyRevoked } = setup()
     update([a])
     request.mockRejectedValueOnce(new Error('Service unavailable'))
     await expect(composer.refresh('one')).rejects.toThrow('Service unavailable')
     expect(composer.read('one')).toEqual([a])
     const abort = new AbortController()
     request.mockImplementationOnce(async () => { abort.abort(); return { spaces: [b] } })
-    await expect(composer.choose('one', [9], capture, abort.signal)).rejects.toThrow()
+    await expect(composer.refresh('one', abort.signal)).rejects.toThrow()
     expect(composer.read('one')).toEqual([a])
+    expect(notifyRevoked).not.toHaveBeenCalled()
   })
   it('inserts native blue-reference data with a stable ID and no preview action', async () => {
     const { composer, update, input } = setup()
-    update([a])
+    update([{ ...a, description: 'Only visible in the picker' }])
     const [ref] = input.state.getSnapshot().occurrences
     expect(ref).toMatchObject({ source: 'desktop-knowledge', label: a.name, clipboardText: `@${a.name}` })
     expect(ref.appearance).toBe('folder')

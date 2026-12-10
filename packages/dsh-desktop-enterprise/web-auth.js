@@ -1,5 +1,6 @@
 import { EnterpriseAuthError } from './enterprise-auth-client.js'
-import { resolveEnterpriseAppAccess, validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-host.js'
+import { resolveEnterpriseUrl } from './deep-link.js'
+import { ENTERPRISE_APP_REQUEST_MAX_BYTES, createEnterpriseAppTokenCache, resolveEnterpriseAppAccess, validateEnterpriseAppId, assertEnterprisePublicRequestPath } from './enterprise-apps-host.js'
 
 const MAX_REQUEST = 1024 * 1024
 const MAX_RESPONSE = 32 * 1024 * 1024
@@ -9,7 +10,7 @@ function failure(code, status = 403) {
   return new EnterpriseAuthError(code, `Enterprise authorization failed (${code}).`, status)
 }
 
-function validateRequest(path, init) {
+function validateRequest(path, init, bodyLimit) {
   if (typeof path !== 'string' || path.length > 8192 || !path.startsWith('/') || path.startsWith('//') || /[\\#\s\x00-\x1f\x7f]/u.test(path) || /%5c|%0[ad]/iu.test(path)) throw failure('invalid_request', 400)
   const origin = 'https://enterprise.invalid'
   const url = new URL(path, origin)
@@ -32,7 +33,7 @@ function validateRequest(path, init) {
     else if (body instanceof ArrayBuffer) body = Buffer.from(body)
     else if (ArrayBuffer.isView(body)) body = Buffer.from(body.buffer, body.byteOffset, body.byteLength)
     else throw failure('invalid_request', 400)
-    if (body.byteLength > MAX_REQUEST) throw failure('request_too_large', 413)
+    if (body.byteLength > bodyLimit) throw failure('request_too_large', 413)
   }
   return { path: url.pathname + url.search, method, headers, body }
 }
@@ -49,6 +50,7 @@ function abortable(promise, signal) {
 /** Instance-scoped authorization for the standalone Web host. */
 export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSession, fetchImpl = fetch }) {
   const grants = new Map()
+  const tokenCache = createEnterpriseAppTokenCache()
   const requests = new Map()
   const assertSession = (grant, version = grant.connectionKey) => {
     const account = getAccount()
@@ -81,7 +83,7 @@ export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSes
           if (init.appBaseUrl !== undefined || init.appScopes !== undefined) throw failure('invalid_request', 400)
           assertEnterprisePublicRequestPath(path)
         }
-        const parsed = validateRequest(path, init)
+        const parsed = validateRequest(path, init, appId === undefined ? MAX_REQUEST : ENTERPRISE_APP_REQUEST_MAX_BYTES)
         assertSession(grant, init.sessionVersion)
         if (requests.size >= 8 || grant.controllers.size >= 4) throw failure('too_many_requests', 429)
         const controller = new AbortController()
@@ -117,10 +119,11 @@ export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSes
             if (!session?.tokens?.access_token || session.tokens.access_token === failedToken || (grant.base && session.base !== grant.base) ||
                 session.user?.id !== grant.userId || session.tenant?.id !== grant.tenantId) throw failure('session_changed', 409)
           }
+          let invalidateAppToken
           let target, token = session.tokens.access_token
           if (appId !== undefined) {
             const resolveAccess = () => resolveEnterpriseAppAccess({
-              appId, path, plugin: { pluginId: grant.pluginId, instanceId: grant.instanceId },
+              tokenCache, appId, path, plugin: { pluginId: grant.pluginId, instanceId: grant.instanceId },
               base: session.base, accessToken: session.tokens.access_token, fetchImpl, signal: controller.signal,
               appBaseUrl: init.appBaseUrl, appScopes: init.appScopes,
               context: { base: session.base, userId: grant.userId, tenantId: grant.tenantId, sessionVersion: grant.connectionKey },
@@ -134,16 +137,26 @@ export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSes
             }
             target = new URL(access.endpoint)
             token = access.accessToken
+            invalidateAppToken = access.invalidate
           } else {
-            const base = new URL(session.base)
-            target = new URL(parsed.path, base)
-            if (target.origin !== base.origin || !['http:', 'https:'].includes(target.protocol)) throw failure('invalid_request', 400)
+            try { target = resolveEnterpriseUrl(parsed.path, session.base) } catch { throw failure('invalid_request', 400) }
           }
           parsed.headers.set('authorization', `Bearer ${token}`)
           parsed.headers.set('x-dsh-plugin-id', grant.pluginId)
           parsed.headers.set('x-dsh-plugin-instance-id', grant.instanceId)
-          const send = () => abortable(fetchImpl(target, { method: parsed.method, headers: parsed.headers, ...(parsed.body == null ? {} : { body: parsed.body }), redirect: 'error', credentials: 'omit', signal: controller.signal }), controller.signal)
+          const send = () => {
+            const pending = fetchImpl(target, {
+              method: parsed.method, headers: parsed.headers, ...(parsed.body == null ? {} : { body: parsed.body }),
+              redirect: 'error', credentials: 'omit', signal: controller.signal
+            })
+            // An adapter can return a response after the caller has stopped waiting.
+            return abortable(Promise.resolve(pending).then(response => {
+              if (controller.signal.aborted) void response.body?.cancel().catch(() => undefined)
+              return response
+            }), controller.signal)
+          }
           let upstream = await send()
+          if (upstream.status === 401) invalidateAppToken?.()
           controller.signal.throwIfAborted()
           assertSession(grant, init.sessionVersion)
           if (appId === undefined && upstream.status === 401 && refreshSession) {
@@ -216,10 +229,12 @@ export function createWebEnterpriseAuth({ getAccount, getSessionAuth, refreshSes
       const grant = grants.get(transport)
       if (!grant) return
       grant.active = false
+      tokenCache.clearPlugin(grant)
       for (const controller of grant.controllers) controller.abort(failure('authorization_denied'))
       grants.delete(transport)
     },
     invalidate() {
+      tokenCache.clear()
       for (const grant of grants.values()) {
         grant.active = false
         for (const controller of grant.controllers) controller.abort(failure('session_changed', 409))

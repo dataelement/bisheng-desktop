@@ -93,6 +93,8 @@ function nodes(tree) {
 const text = tree => !tree ? '' : typeof tree !== 'object' ? String(tree) : (tree.props?.children ?? []).flat(Infinity).map(text).join(' ')
 const render = (client, component, props = {}) => client.hooks.render(component, { t: key => key, ...props })
 const button = (tree, label) => nodes(tree).find(node => typeof node.props?.onClick === 'function' && text(node) === label)
+const accountMenu = tree => nodes(tree).find(node => node.props?.anchor)
+const accountMenuItem = (tree, label) => nodes(accountMenu(tree)).find(node => node.props?.onSelect && text(node) === label)
 
 function subscriptions() {
   const close = new Set(), focus = new Set()
@@ -198,23 +200,19 @@ describe('enterprise client desktop bridge behavior', () => {
     expect(text(render(late, LateAbout))).not.toContain('stale-version')
   })
 
-  it('shows and invokes the current mobile pairing capability', async () => {
-    const openMobilePairing = vi.fn(async () => {})
-    const client = loadClient({ dshDesktop: { openMobilePairing } })
-    const Launcher = client.component('desktop-account-menu')
-    const tree = render(client, Launcher, { wide: true, openSettings: vi.fn() })
-    const phone = nodes(tree).find(node => node.props?.onSelect && text(node) === 'phone')
-    expect(phone).toBeDefined()
-    phone.props.onSelect()
-    await tick()
-    expect(openMobilePairing).toHaveBeenCalledOnce()
-    client.hooks.dispose()
-  })
-
-  it('hides mobile pairing when the capability is absent, including Safe Mode', () => {
-    const client = loadClient({ dshDesktop: { protocolVersion: 1 } })
-    const tree = render(client, client.component('desktop-account-menu'), { wide: true, openSettings: vi.fn() })
-    expect(nodes(tree).find(node => node.props?.onSelect && text(node) === 'phone')).toBeUndefined()
+  it.each([false, true])('leaves repair and phone to the native launcher (desktop capabilities: %s)', capabilities => {
+    const client = loadClient({ dshDesktop: capabilities ? { openRepairAgent: vi.fn(), openMobilePairing: vi.fn() } : { protocolVersion: 1 } })
+    client.effects.get('enterprise: settings copy')()
+    const slot = client.slots.find(entry => entry.options.id === 'desktop-account-menu')
+    const props = { ...slot.options.inject(), wide: true, openSettings: vi.fn() }
+    const view = () => render(client, slot.component, props)
+    accountMenu(view()).props.anchor.props.onClick()
+    const tree = view()
+    expect(accountMenu(tree).props.open).toBe(true)
+    expect(accountMenuItem(tree, 'Settings')).toBeDefined()
+    expect(accountMenuItem(tree, 'Connect phone')).toBeUndefined()
+    expect(accountMenuItem(tree, 'Repair Agent')).toBeUndefined()
+    expect(client.slots.some(entry => entry.options.id === 'desktop-utilities')).toBe(false)
     client.hooks.dispose()
   })
 
