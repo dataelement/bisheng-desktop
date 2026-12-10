@@ -318,6 +318,9 @@ describe('BiSheng OpenAI adapter', () => {
       'x-request-id': 'inject',
       host: 'evil.example'
     })).toEqual({ 'user-agent': headers['user-agent'] })
+    const trace = '12345678-1234-4123-8123-123456789abc'
+    expect(pickAttributionHeaders({ 'x-trace-id': trace, authorization: 'private' })).toEqual({ 'x-trace-id': trace })
+    expect(pickAttributionHeaders({ 'x-trace-id': 'untrusted-id' })).toEqual({})
   })
 
   it('serializes tool history without putting provider credentials in the request body', () => {
@@ -782,8 +785,10 @@ describe('BiSheng OpenAI adapter', () => {
     expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'partial' })
     expect(chunks.at(-1)).toMatchObject({
       type: 'finish',
-      reason: { kind: 'error', failure: { code: 'monthly_token_limit_exceeded', status: 200, requestId: 'req-1' } }
+      reason: { kind: 'error', failure: { code: 'monthly_token_limit_exceeded', requestId: 'req-1' } }
     })
+    // The SSE envelope is HTTP 200; it is not an HTTP error status for the business failure.
+    expect(chunks.at(-1).reason.failure.status).toBeUndefined()
   })
 
   async function finishFrom(response) {

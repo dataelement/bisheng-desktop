@@ -213,8 +213,10 @@ async function brokerChat(broker, body, signal, attribution, connectionKey) {
     })
   } catch (error) {
     if (signal?.aborted) throw error
-    console.warn('[enterprise] broker model request failed', error)
-    unavailable()
+    // The adapter retains this local ID even when the broker returns no headers.
+    throw Object.assign(new Error('Could not reach the enterprise credential broker.', { cause: error }), {
+      code: 'network_error', requestId: attribution?.['x-trace-id']
+    })
   }
   return response
 }
@@ -1327,6 +1329,27 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
   let modelsAvailable = false
   let revision = -1
   let registration
+  const instanceId = randomUUID()
+  let registrationId
+  let lastTransition = ''
+  let routeAvailable = false
+  const emitDiagnostic = entry => {
+    try { console.info('[enterprise-llm]', JSON.stringify(entry)) }
+    catch { /* Diagnostic output must never change adapter routing. */ }
+  }
+  const diagnosticId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? value : undefined
+  const diagnosticState = state => ({
+    phase: ['disabled', 'idle', 'authorizing', 'refreshing', 'connected', 'degraded', 'reauthRequired', 'error'].includes(state?.phase) ? state.phase : undefined,
+    modelsAvailable: state?.modelsAvailable === true,
+    modelCount: Array.isArray(state?.models) ? state.models.length : 0,
+    revision: Number.isSafeInteger(state?.revision) ? state.revision : undefined,
+    requestId: diagnosticId(state?.requestId),
+    errorCode: diagnosticId(state?.errorCode)
+  })
+  const note = (event, state, error) => emitDiagnostic({
+    event, instanceId, registrationId, ...diagnosticState(state),
+    ...(error ? { requestId: diagnosticId(error.requestId) ?? diagnosticId(state?.requestId), errorCode: diagnosticId(error.code) ?? diagnosticId(error.errorCode) ?? diagnosticId(state?.errorCode) } : {})
+  })
   let timer
   let stopped = false
   const titles = createAuditTitleSync({
@@ -1385,13 +1408,17 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
       if (broker) return brokerChat(broker, body, signal, pickAttributionHeaders(headers))
       const session = await getSessionAuth?.()
       if (!session?.tokens?.access_token) unavailable()
+      const forwarded = pickAttributionHeaders(headers)
+      const traceId = forwarded['x-trace-id'] ?? randomUUID()
       return fetch(`${session.base}${API_PATHS.chat}`, {
         method: 'POST',
         signal,
         headers: {
           authorization: `Bearer ${session.tokens.access_token}`,
+          'x-trace-id': traceId,
+          'x-request-id': traceId,
           'content-type': 'application/json',
-          ...pickAttributionHeaders(headers)
+          ...forwarded
         },
         body: JSON.stringify(body)
       })
@@ -1400,13 +1427,17 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
       if (broker) return brokerChat(broker, body, signal, pickAttributionHeaders(headers), connectionKey)
       const session = await getSessionAuth?.()
       if (!session?.tokens?.access_token) unavailable()
+      const forwarded = pickAttributionHeaders(headers)
+      const traceId = forwarded['x-trace-id'] ?? randomUUID()
       return fetch(`${session.base}${API_PATHS.responses}`, {
         method: 'POST',
         signal,
         headers: {
           authorization: `Bearer ${session.tokens.access_token}`,
+          'x-trace-id': traceId,
+          'x-request-id': traceId,
           'content-type': 'application/json',
-          ...pickAttributionHeaders(headers)
+          ...forwarded
         },
         body: JSON.stringify({ ...body, connectionKey })
       })
@@ -1429,21 +1460,43 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
     const nextRevision = Number.isSafeInteger(state.revision) ? state.revision : revision
     models = Array.isArray(state.models) ? state.models : []
     modelsAvailable = state.modelsAvailable === true && models.length > 0
+    let action = modelsAvailable ? (routeAvailable ? 'refresh' : 'restore') : 'remove'
     if (modelsAvailable) {
-      if (!registration) registration = llm.registerAdapter([BISHENG_PROVIDER_ROUTE], adapter)
-      else registration.replace([BISHENG_PROVIDER_ROUTE])
+      if (!registration) {
+        registration = llm.registerAdapter([BISHENG_PROVIDER_ROUTE], adapter)
+        registrationId = randomUUID()
+        action = 'register'
+      } else registration.replace([BISHENG_PROVIDER_ROUTE])
     } else if (registration) {
       registration.replace([])
     }
     revision = nextRevision
+    routeAvailable = modelsAvailable
+    const transition = JSON.stringify([diagnosticState(state).phase, modelsAvailable, models.length])
+    if (transition !== lastTransition) {
+      lastTransition = transition
+      emitDiagnostic({
+        event: 'enterprise_adapter_transition', action, instanceId, registrationId,
+        provider: BISHENG_PROVIDER_ROUTE, reason: modelsAvailable ? 'models_available' : 'models_unavailable',
+        ...diagnosticState(state), modelsAvailable, routeAvailable
+      })
+    }
   }
 
   const poll = async () => {
     if (stopped || !broker) return
+    let state
+    let stateRead = false
     try {
-      ingest(await requestBrokerJson(broker, '/v1/state'))
-    } catch {
+      state = await requestBrokerJson(broker, '/v1/state')
+      stateRead = true
+    } catch (error) {
       // Keep the last published catalog until the next local snapshot.
+      note('broker_state_failed', latest, error)
+    }
+    if (stateRead) {
+      try { ingest(state) }
+      catch (error) { note('adapter_ingest_failed', state, error) }
     }
     const delay = ['authorizing', 'refreshing'].includes(latest.phase)
       ? 1_000
@@ -1459,8 +1512,9 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
       if (stopped) return
       try {
         ingest(state)
-      } catch {
+      } catch (error) {
         // Settings reads must not fail if adapter registration throws.
+        note('adapter_ingest_failed', state, error)
       }
     },
     dispose() {
@@ -1472,6 +1526,10 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
       feedback.dispose()
       if (timer) clearTimeout(timer)
       registration?.()
+      emitDiagnostic({
+        event: 'enterprise_adapter_disposed', action: 'remove', instanceId, registrationId,
+        provider: BISHENG_PROVIDER_ROUTE, ...diagnosticState(latest), routeAvailable: false, routeReleased: Boolean(registration)
+      })
     }
   }
 }

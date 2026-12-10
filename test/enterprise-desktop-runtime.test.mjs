@@ -18,7 +18,7 @@ let createRuntime, mocks, runtimes
 beforeEach(async () => {
   vi.resetModules()
   runtimes = []
-  const app = Object.assign(new EventEmitter(), { getAppPath: vi.fn(() => '/fixture/app'), getLocale: () => 'en', getName: () => 'Example Dev' })
+  const app = Object.assign(new EventEmitter(), { getAppPath: vi.fn(() => '/fixture/app'), getPath: vi.fn(() => '/fixture/logs'), getLocale: () => 'en', getName: () => 'Example Dev' })
   const handlers = new Map()
   const views = []
   const environment = { DSH_DESKTOP_ENTERPRISE_BROKER_URL: 'http://127.0.0.1:1', DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY: 'test-only-capability' }
@@ -57,10 +57,12 @@ beforeEach(async () => {
   vi.doMock(root + 'cloud-workbench-view', () => ({ CloudWorkbenchView: class { constructor() { return cloud } } }))
   vi.doMock(root + 'chat-view', () => ({ EnterpriseChatView: Chat }))
   vi.doMock(root + 'platform-fetch', () => ({ createElectronEnterpriseFetch: () => vi.fn() }))
+  const diagnosticLog = { note: vi.fn(), close: vi.fn(async () => {}) }
+  vi.doMock(root + 'enterprise-diagnostic-log', () => ({ createEnterpriseDiagnosticLog: () => diagnosticLog }))
   vi.doMock(root + 'login-link', () => ({ allowInsecureEnterpriseLoopback: () => false, enterpriseLoginFromArgv: argvLink, parseEnterpriseLoginLink: parseLink, registerEnterpriseLoginProtocol: protocol }))
   vi.doMock('../src/main/version-info', () => ({ bundledHarnessVersion: harnessVersion }))
   createRuntime = (await import('../packages/dsh-desktop-enterprise/desktop/runtime')).createEnterpriseProductRuntime
-  mocks = { cloud, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
+  mocks = { diagnosticLog, cloud, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
 })
 afterEach(async () => {
   for (const runtime of runtimes) await runtime.dispose()
@@ -85,6 +87,17 @@ function attach(runtime, window = fakeWindow()) {
 }
 
 describe('enterprise desktop product runtime', () => {
+  it('persists enterprise notes and drains pending diagnostics on disposal', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const runtime = await startRuntime()
+    expect(mocks.diagnosticLog.note).toHaveBeenCalledWith('[enterprise] diagnostics_ready schemaVersion=1 desktopVersion=1.2.3')
+    console.info.mockImplementation(() => { throw new Error('console unavailable') })
+    expect(() => mocks.start.mock.calls[0][0].note('[enterprise] catalog_unavailable requestId=fixture-trace')).not.toThrow()
+    expect(mocks.diagnosticLog.note).toHaveBeenCalledWith('[enterprise] catalog_unavailable requestId=fixture-trace')
+    await runtime.dispose()
+    expect(mocks.diagnosticLog.close).toHaveBeenCalledTimes(1)
+  })
+
   it('awaits broker initialization and returns Host environment without mutating process.env', async () => {
     const started = deferred()
     mocks.start.mockReturnValue(started.promise)

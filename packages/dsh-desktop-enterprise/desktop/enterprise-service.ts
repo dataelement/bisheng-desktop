@@ -13,7 +13,7 @@ import { parseEnterpriseResponsesPayload } from './enterprise-responses'
 import { discardWorkbenchArtifact, rememberWorkbenchArtifact, releaseWorkbenchArtifact as releaseRetainedWorkbenchArtifact, verifyWorkbenchArtifactResponse, WORKBENCH_ARTIFACT_LIMIT } from './workbench-artifact'
 import { randomUUID } from 'node:crypto'
 import { EnterpriseAuthError, EnterpriseAuthTransport, type EnterpriseAuthState } from './enterprise-auth'
-import { createEnterpriseFetch } from './platform-fetch'
+import { createEnterpriseFetch, enterpriseNetworkFailure, enterpriseResponseTrace, safeEnterpriseTraceId } from './platform-fetch'
 import { resolveEnterpriseEndpoint } from './enterprise-request'
 import type { ServerResponse } from 'node:http'
 import type { AuditContextField } from 'dsh-desktop-enterprise/contract'
@@ -140,6 +140,13 @@ export interface EnterpriseServiceNote {
   event: string
   status?: number
   requestId?: string
+  traceId?: string
+  upstreamTraceId?: string
+  outcome?: 'body_eof'
+  networkCode?: string
+  attempt?: number
+  phase?: 'response_headers' | 'first_chunk' | 'stream' | 'stream_idle' | 'total'
+  errorEventWritten?: boolean
   code?: string
   originHash?: string
   pluginId?: string
@@ -152,6 +159,14 @@ export interface EnterpriseServiceNote {
   conversationId?: string
   purpose?: string
   bytes?: number
+  revision?: number
+  errorCode?: string
+  oldPhase?: EnterprisePhase
+  newPhase?: EnterprisePhase
+  oldModelsAvailable?: boolean
+  newModelsAvailable?: boolean
+  oldModelCount?: number
+  newModelCount?: number
 }
 
 export interface EnterpriseServiceOptions {
@@ -203,6 +218,7 @@ export class EnterpriseService {
   private modelsRefresh: { epoch: number; promise: Promise<void> } | undefined
   private loginExpiryTimer: NodeJS.Timeout | undefined
   private lastPublicSignature = ''
+  private lastDiagnosticState: Pick<EnterprisePublicState, 'phase' | 'modelsAvailable'> & { modelCount: number } | undefined
   private chatInFlight = 0
   private readonly chatControllers = new Set<AbortController>()
   private readonly authenticatedControllers = new Set<AbortController>()
@@ -911,6 +927,7 @@ export class EnterpriseService {
       this.phase = this.session ? 'degraded' : this.phase
       this.rememberRequest(error)
       this.publish()
+      this.note('catalog_unavailable', noteFromError(error))
     }
   }
 
@@ -920,69 +937,86 @@ export class EnterpriseService {
     callerSignal: AbortSignal,
     sessionSignal: AbortSignal,
     epoch: number,
-    retried: boolean
+    retried: boolean,
+    logicalTraceId?: string
   ): Promise<void> {
     if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
     const accessToken = await this.ensureAccess(epoch)
     const contract = await loadEnterpriseContract()
-    const totalTimeout = AbortSignal.timeout(CHAT_TOTAL_TIMEOUT_MS)
+    const totalController = new AbortController()
+    const totalTimer = setTimeout(() => totalController.abort(Object.assign(new Error('Enterprise model response timed out.'), { code: 'upstream_timeout' })), CHAT_TOTAL_TIMEOUT_MS)
     const headerController = new AbortController()
     const startedAt = Date.now()
     const protocol = 'protocol' in parsed ? 'responses' : 'chat_completions'
     const model = /^[A-Za-z0-9._:-]{1,128}$/.test(parsed.model) ? parsed.model : undefined
     const clientRequestId = randomUUID()
+    const traceId = logicalTraceId ?? parsed.attribution['x-trace-id'] ?? clientRequestId
+    const attempt = retried ? 2 : 1
     const conversationId = parsed.attribution['x-dsh-conversation-id']
     const purpose = parsed.attribution['x-dsh-request-purpose']
     const report = (event: string, details: Omit<EnterpriseServiceNote, 'event'> = {}) => {
-      this.note(event, { protocol, model, clientRequestId, conversationId, purpose, duration: Date.now() - startedAt, ...details })
+      this.note(event, { protocol, model, clientRequestId, requestId: clientRequestId, traceId, attempt, conversationId, purpose, duration: Date.now() - startedAt, ...details })
     }
-    const headerTimer = setTimeout(() => {
-      report('chat_timeout', { code: 'response_headers', timeoutMs: CHAT_HEADER_TIMEOUT_MS })
-      headerController.abort(enterpriseHeaderTimeoutAbortReason())
-    }, CHAT_HEADER_TIMEOUT_MS)
-    const onCallerAbort = () => report('chat_caller_aborted', { code: 'response_headers' })
-    callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    report('chat_start', { phase: 'response_headers' })
+    const headerTimer = setTimeout(() => headerController.abort(enterpriseHeaderTimeoutAbortReason()), CHAT_HEADER_TIMEOUT_MS)
     const lifetime = AbortSignal.any([callerSignal, sessionSignal])
-    const upstreamSignal = AbortSignal.any([lifetime, headerController.signal, totalTimeout])
-    let upstream: Response
+    const upstreamSignal = AbortSignal.any([lifetime, headerController.signal, totalController.signal])
+    let currentRequestId: string = clientRequestId
+    let upstreamTraceId: string | undefined
+    let phase: EnterpriseServiceNote['phase'] = 'response_headers'
     try {
-      upstream = await requestEnterpriseStream(
-        this.options.fetchImpl,
-        this.session!.base!,
-        'protocol' in parsed ? contract.API_PATHS.responses : contract.API_PATHS.chat,
-        {
-          body: parsed.request,
-          accessToken,
-          requestId: clientRequestId,
-          signal: upstreamSignal,
-          ...this.platformRequestOptions(),
-          attribution: parsed.attribution
-        }
-      )
+      let upstream: Response
+      try {
+        upstream = await requestEnterpriseStream(
+          this.options.fetchImpl,
+          this.session!.base!,
+          'protocol' in parsed ? contract.API_PATHS.responses : contract.API_PATHS.chat,
+          { body: parsed.request, accessToken, requestId: clientRequestId, traceId,
+            signal: upstreamSignal, ...this.platformRequestOptions(), attribution: parsed.attribution }
+        )
+      } finally {
+        clearTimeout(headerTimer)
+      }
+      const requestId = sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined) ?? clientRequestId
+      currentRequestId = requestId
+      upstreamTraceId = safeEnterpriseTraceId(upstream.headers.get('x-trace-id'))
+      report('chat_headers', { phase, status: upstream.status, requestId, upstreamTraceId })
+      if (upstream.status === 401 && !retried && !response.headersSent) {
+        await upstream.body?.cancel().catch(() => undefined)
+        report('chat_retry', { phase, status: 401, requestId })
+        clearTimeout(totalTimer)
+        await this.refresh()
+        if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
+        // Return the next attempt directly so its error keeps its own request ID and attempt log.
+        return this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true, traceId)
+      }
+      const contentType = upstream.headers.get('content-type')
+      if (!upstream.ok || !isSseContentType(contentType)) {
+        phase = 'stream'
+        const text = await this.boundedResponseText(upstream)
+        this.handleChatStatus(upstream.status, text, parsed.model, epoch)
+        this.writeForwarded(response, upstream, text)
+        report(upstream.ok ? 'chat_finished' : 'chat_failed', { phase, status: upstream.status, requestId })
+        return
+      }
+      phase = 'first_chunk'
+      const completed = await this.pipeSse(upstream, response, upstreamSignal, 'protocol' in parsed, report, callerSignal, { requestId, traceId }, totalController.signal)
+      if (completed && this.epoch === epoch) void this.syncUsage(epoch, parsed.model)
     } catch (error) {
-      const classified = desktopChatAbortError(upstreamSignal.reason)
-      if (classified !== undefined) throw classified
-      throw error
+      if (lifetime.aborted) {
+        report(callerSignal.aborted ? 'chat_caller_aborted' : 'chat_cancelled', { phase, code: phase })
+        throw Object.assign(desktopChatAbortError(lifetime.reason) ?? new Error('Enterprise request cancelled.'), { requestId: clientRequestId, clientTrace: traceId })
+      }
+      const timedOut = headerController.signal.aborted || totalController.signal.aborted
+      const failedPhase = totalController.signal.aborted ? 'total' : phase
+      const failure = Object.assign(timedOut ? enterpriseHeaderTimeoutAbortReason() : new EnterprisePlatformError('Could not reach the BiSheng platform.', { code: 'network_error' }), { requestId: currentRequestId, clientTrace: traceId })
+      report('chat_failed', { requestId: currentRequestId, upstreamTraceId, phase: failedPhase, code: timedOut ? 'upstream_timeout' : 'network_error', ...enterpriseNetworkFailure(error), ...(error instanceof EnterprisePlatformError && error.networkCode ? { networkCode: error.networkCode } : {}) })
+      if (timedOut) report('chat_timeout', { phase: failedPhase, code: failedPhase, timeoutMs: totalController.signal.aborted ? CHAT_TOTAL_TIMEOUT_MS : CHAT_HEADER_TIMEOUT_MS })
+      throw failure
     } finally {
       clearTimeout(headerTimer)
-      callerSignal.removeEventListener('abort', onCallerAbort)
+      clearTimeout(totalTimer)
     }
-    if (upstream.status === 401 && !retried && !response.headersSent) {
-      await upstream.body?.cancel().catch(() => undefined)
-      await this.refresh()
-      if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
-      await this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true)
-      return
-    }
-    const contentType = upstream.headers.get('content-type')
-    if (!upstream.ok || !isSseContentType(contentType)) {
-      const text = await this.boundedResponseText(upstream)
-      this.handleChatStatus(upstream.status, text, parsed.model, epoch)
-      this.writeForwarded(response, upstream, text)
-      return
-    }
-    await this.pipeSse(upstream, response, lifetime, 'protocol' in parsed, report, callerSignal)
-    if (this.epoch === epoch) void this.syncUsage(epoch, parsed.model)
   }
 
   private connectionKey(): string {
@@ -1696,11 +1730,13 @@ export class EnterpriseService {
   private writeForwarded(response: ServerResponse, upstream: Response, text: string): void {
     if (response.headersSent) return
     const requestId = sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined)
+    const traceId = safeEnterpriseTraceId(upstream.headers.get('x-trace-id')) ?? enterpriseResponseTrace(upstream)?.traceId
     const contentType = upstream.headers.get('content-type') ?? 'application/json; charset=utf-8'
     response.writeHead(upstream.status, {
       'content-type': contentType,
       'cache-control': 'no-store',
-      ...(requestId ? { 'x-request-id': requestId } : {})
+      ...(requestId ? { 'x-request-id': requestId } : {}),
+      ...(traceId ? { 'x-trace-id': traceId } : {})
     })
     response.end(text)
   }
@@ -1725,58 +1761,104 @@ export class EnterpriseService {
     }
   }
 
-  private async pipeSse(upstream: Response, response: ServerResponse, signal: AbortSignal, native = false, report: (event: string, details: Omit<EnterpriseServiceNote, 'event'>) => void, callerSignal: AbortSignal): Promise<void> {
-    if (response.headersSent) return
-    const requestId = sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined)
-    const contentType = upstream.headers.get('content-type') ?? 'text/event-stream'
+  private async pipeSse(upstream: Response, response: ServerResponse, signal: AbortSignal, native = false, report: (event: string, details: Omit<EnterpriseServiceNote, 'event'>) => void, callerSignal: AbortSignal, ids?: { requestId: string, traceId: string }, totalSignal?: AbortSignal): Promise<boolean> {
+    if (response.headersSent) return false
+    const requestId = sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined) ?? ids?.requestId
+    const traceId = ids?.traceId ?? safeEnterpriseTraceId(upstream.headers.get('x-trace-id')) ?? enterpriseResponseTrace(upstream)?.traceId
+    const upstreamTraceId = safeEnterpriseTraceId(upstream.headers.get('x-trace-id'))
     response.writeHead(upstream.status, {
-      'content-type': contentType,
+      'content-type': upstream.headers.get('content-type') ?? 'text/event-stream',
       'cache-control': 'no-store',
-      ...(requestId ? { 'x-request-id': requestId } : {})
+      ...(requestId ? { 'x-request-id': requestId } : {}),
+      ...(traceId ? { 'x-trace-id': traceId } : {})
     })
     if (!upstream.body) {
       response.end()
-      return
+      report('chat_finished', { outcome: 'body_eof', phase: 'first_chunk', requestId, traceId, upstreamTraceId, bytes: 0, status: upstream.status })
+      return true
     }
     const reader = upstream.body.getReader()
+    const stopped = new AbortController()
+    const readSignal = AbortSignal.any([signal, stopped.signal])
     let totalBytes = 0
-    const timeout = (code: string, timeoutMs: number) => {
-      report('chat_timeout', { code, timeoutMs, requestId, status: upstream.status, bytes: totalBytes })
-      response.destroy()
+    let settled = false
+    let completed = false
+    let boundary = true
+    let lineBytes = 0
+    let previousCR = false
+    let stage: EnterpriseServiceNote['phase'] = 'first_chunk'
+    // Track only SSE line delimiters, without buffering or decoding sensitive payloads.
+    const trackBoundary = (chunk: Uint8Array) => {
+      for (const byte of chunk) {
+        if (byte === 10 && previousCR) { previousCR = false; continue }
+        previousCR = byte === 13
+        if (byte === 10 || byte === 13) { boundary = lineBytes === 0; lineBytes = 0 }
+        else { lineBytes += 1; boundary = false }
+      }
     }
-    let idle = setTimeout(() => timeout('first_chunk', CHAT_FIRST_CHUNK_TIMEOUT_MS), CHAT_FIRST_CHUNK_TIMEOUT_MS)
-    const resetIdle = () => {
+    const cancelReader = () => { void reader.cancel().catch(() => undefined) }
+    const fail = (code: string, phase: EnterpriseServiceNote['phase'], timeoutMs?: number, error?: unknown) => {
+      if (settled) return
+      settled = true
       clearTimeout(idle)
-      idle = setTimeout(() => timeout('stream_idle', CHAT_IDLE_TIMEOUT_MS), CHAT_IDLE_TIMEOUT_MS)
+      const errorEventWritten = boundary && !response.destroyed && !response.writableEnded && !callerSignal.aborted
+      // This records a write attempt, not proof the remote caller received the event.
+      // A partial event cannot safely be followed by a synthetic event: it would corrupt the frame.
+      if (errorEventWritten) {
+        response.end('event: error\ndata: ' + JSON.stringify({
+          error: { code, message: code === 'upstream_timeout' ? 'Enterprise model response timed out.' : 'Enterprise model stream interrupted.' },
+          ...(requestId ? { request_id: requestId } : {}), ...(traceId ? { trace_id: traceId } : {})
+        }) + '\n\n')
+      } else if (!response.writableEnded) response.destroy()
+      report('chat_failed', { phase, code, requestId, traceId, upstreamTraceId, bytes: totalBytes, status: upstream.status, errorEventWritten, ...enterpriseNetworkFailure(error) })
+      if (timeoutMs !== undefined) report('chat_timeout', { phase, code: phase, timeoutMs, requestId, traceId, bytes: totalBytes, status: upstream.status, errorEventWritten })
+      stopped.abort()
+      cancelReader()
     }
-    const onCallerAbort = () => report('chat_caller_aborted', { code: totalBytes ? 'stream' : 'first_chunk', requestId, status: upstream.status, bytes: totalBytes })
-    callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    let idle = setTimeout(() => fail('upstream_timeout', 'first_chunk', CHAT_FIRST_CHUNK_TIMEOUT_MS), CHAT_FIRST_CHUNK_TIMEOUT_MS)
     const onAbort = () => {
-      void reader.cancel().catch(() => undefined)
+      if (settled) return
+      if (!callerSignal.aborted && totalSignal?.aborted && signal.reason === totalSignal.reason) { fail('upstream_timeout', 'total', CHAT_TOTAL_TIMEOUT_MS); return }
+      settled = true
+      report(callerSignal.aborted ? 'chat_caller_aborted' : 'chat_cancelled', { phase: stage, requestId, traceId, bytes: totalBytes, status: upstream.status })
+      stopped.abort()
+      cancelReader()
       if (!response.writableEnded) response.destroy()
     }
     signal.addEventListener('abort', onAbort, { once: true })
     try {
-      while (true) {
-        if (signal.aborted) break
+      if (signal.aborted) onAbort()
+      while (!settled) {
         const { value, done } = await reader.read()
-        if (done) break
-        resetIdle()
-        const chunk = Buffer.from(value)
-        totalBytes += chunk.byteLength
-        if (native && totalBytes > 32 * 1024 * 1024) throw new Error('Enterprise response is too large.')
-        if (!response.write(chunk)) {
-          await waitForDrain(response, signal)
+        if (settled) break
+        if (done) {
+          if (!boundary) fail('network_error', stage)
+          else {
+            settled = true
+            completed = true
+            if (!response.writableEnded) response.end()
+            report('chat_finished', { outcome: 'body_eof', phase: stage, requestId, traceId, upstreamTraceId, bytes: totalBytes, status: upstream.status })
+          }
+          break
         }
+        clearTimeout(idle)
+        stage = 'stream'
+        totalBytes += value.byteLength
+        if (native && totalBytes > 32 * 1024 * 1024) { fail('invalid_response', stage); break }
+        trackBoundary(value)
+        idle = setTimeout(() => fail('upstream_timeout', 'stream_idle', CHAT_IDLE_TIMEOUT_MS), CHAT_IDLE_TIMEOUT_MS)
+        if (!response.write(Buffer.from(value))) await waitForDrain(response, readSignal)
       }
-      if (!response.writableEnded) response.end()
+    } catch (error) {
+      if (signal.aborted) onAbort()
+      else fail('network_error', stage, undefined, error)
     } finally {
       clearTimeout(idle)
-      callerSignal.removeEventListener('abort', onCallerAbort)
       signal.removeEventListener('abort', onAbort)
       await reader.cancel().catch(() => undefined)
       reader.releaseLock()
     }
+    return completed
   }
 
   private async endSessionKeepingError(phase: EnterprisePhase, error?: unknown): Promise<void> {
@@ -1934,6 +2016,17 @@ export class EnterpriseService {
     if (signature === this.lastPublicSignature) return
     this.revision += 1
     this.lastPublicSignature = publicStateSignature({ ...snapshot, revision: this.revision })
+    const previous = this.lastDiagnosticState
+    const current = { phase: snapshot.phase, modelsAvailable: snapshot.modelsAvailable, modelCount: snapshot.models.length }
+    if (!previous || previous.phase !== current.phase || previous.modelsAvailable !== current.modelsAvailable || previous.modelCount !== current.modelCount) {
+      this.lastDiagnosticState = current
+      this.note('enterprise_state_transition', {
+        oldPhase: previous?.phase, newPhase: current.phase,
+        oldModelsAvailable: previous?.modelsAvailable, newModelsAvailable: current.modelsAvailable,
+        oldModelCount: previous?.modelCount, newModelCount: current.modelCount,
+        revision: this.revision, requestId: snapshot.requestId, errorCode: snapshot.errorCode
+      })
+    }
     this.options.onStateChange?.(this.snapshot())
   }
 
@@ -1958,7 +2051,8 @@ export class EnterpriseService {
   }
 
   private note(event: string, details: Omit<EnterpriseServiceNote, 'event'> = {}): void {
-    this.options.note?.({
+    try {
+      this.options.note?.({
       event,
       ...(details.status ? { status: details.status } : {}),
       ...(typeof details.code === 'string' && details.code.length > 0 && details.code.length <= 64 ? { code: details.code } : {}),
@@ -1970,11 +2064,29 @@ export class EnterpriseService {
       ...(details.protocol ? { protocol: details.protocol } : {}),
       ...(details.model ? { model: details.model } : {}),
       ...(details.timeoutMs !== undefined ? { timeoutMs: details.timeoutMs } : {}),
+      ...(safeEnterpriseTraceId(details.upstreamTraceId) ? { upstreamTraceId: safeEnterpriseTraceId(details.upstreamTraceId) } : {}),
+      ...(details.outcome === 'body_eof' ? { outcome: details.outcome } : {}),
+      ...(safeEnterpriseTraceId(details.traceId) ? { traceId: safeEnterpriseTraceId(details.traceId) } : {}),
+      ...(details.networkCode && enterpriseNetworkFailure({ code: details.networkCode }).networkCode ? { networkCode: details.networkCode } : {}),
+      ...(Number.isSafeInteger(details.attempt) && (details.attempt ?? 0) > 0 ? { attempt: details.attempt } : {}),
+      ...(['response_headers', 'first_chunk', 'stream', 'stream_idle', 'total'].includes(details.phase ?? '') ? { phase: details.phase } : {}),
+      ...(typeof details.errorEventWritten === 'boolean' ? { errorEventWritten: details.errorEventWritten } : {}),
       ...(sanitizeRequestId(details.clientRequestId) ? { clientRequestId: sanitizeRequestId(details.clientRequestId) } : {}),
       ...(details.conversationId && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(details.conversationId) ? { conversationId: details.conversationId } : {}),
       ...(['chat', 'compaction', 'session-title'].includes(details.purpose ?? '') ? { purpose: details.purpose } : {}),
-      ...(details.bytes !== undefined ? { bytes: details.bytes } : {})
-    })
+      ...(details.bytes !== undefined ? { bytes: details.bytes } : {}),
+      ...(details.revision !== undefined ? { revision: details.revision } : {}),
+      ...(typeof details.errorCode === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(details.errorCode) ? { errorCode: details.errorCode } : {}),
+      ...(details.oldPhase !== undefined ? { oldPhase: details.oldPhase } : {}),
+      ...(details.newPhase !== undefined ? { newPhase: details.newPhase } : {}),
+      ...(details.oldModelsAvailable !== undefined ? { oldModelsAvailable: details.oldModelsAvailable } : {}),
+      ...(details.newModelsAvailable !== undefined ? { newModelsAvailable: details.newModelsAvailable } : {}),
+      ...(details.oldModelCount !== undefined ? { oldModelCount: details.oldModelCount } : {}),
+      ...(details.newModelCount !== undefined ? { newModelCount: details.newModelCount } : {})
+      })
+    } catch {
+      // Diagnostic sinks must not interrupt state publication or authenticated requests.
+    }
   }
 
   private now(): number {
