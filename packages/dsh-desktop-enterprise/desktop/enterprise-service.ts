@@ -1197,16 +1197,44 @@ export class EnterpriseService {
       return { url: await endpointOf('/api/v1/dev-toolkit/cloud-workbench-guide.md'), version, markdown, sha256: createHash('sha256').update(markdown).digest('hex') }
     }
     if (action === 'apply') {
-      const pending = envelopeData(await webJson(`/api/v1/approval/menu-access/pending-check?menu_key=${CLOUD_MENU_KEY}`), 'Pending check')
       let result: Record<string, unknown>
-      if (pending.has_pending === true) result = { state: 'already_pending', instanceId: pending.instance_id ?? null, status: pending.status ?? null }
+      // The platform answers 18111 both when applications are off and when the role already grants the
+      // menu, so read the cloud context first: an employee who already holds the permission must hear
+      // "publish directly", not "ask the administrator". A server without the route falls through.
+      const context = await bearerJson('/api/v1/dsh/workbench-cloud/context').then(answer => {
+        try { return answer.status === 200 ? parseWorkbenchCloudContext(answer.body) : null } catch { return null }
+      }, () => null)
+      const pending = context?.cloudAllowed ? null : envelopeData(await webJson(`/api/v1/approval/menu-access/pending-check?menu_key=${CLOUD_MENU_KEY}`), 'Pending check')
+      if (context?.cloudAllowed) {
+        result = {
+          state: 'already_granted', administrator: context.administrator,
+          reason: context.administrator ? '这个账号是管理员，本来就有「使用云端服务」权限，不用申请，直接发布即可。' : '这个账号已经有「插件和工作台 → 使用云端服务」权限（角色直接包含或此前已审批通过），不用申请，直接发布即可。',
+          reasonEn: context.administrator ? 'This account is an administrator and already holds "Use cloud service"; publish directly.' : 'This account already holds "Plugins & workbenches → Use cloud service" (granted by its role or an earlier approval); publish directly.'
+        }
+      } else if (pending?.has_pending === true) result = { state: 'already_pending', instanceId: pending.instance_id ?? null, status: pending.status ?? null }
       else {
         const answer = await webJson('/api/v1/approval/menu-access/apply', {
           menu_key: CLOUD_MENU_KEY, menu_name: CLOUD_MENU_NAME, reason: typeof request.reason === 'string' && request.reason.trim() ? request.reason.trim() : '制作带云端能力的工作台需要'
         })
-        if (answer.body.status_code === 18111) result = { state: 'not_allowed' }
-        // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
-        else if (answer.body.status_code === 18106) result = { state: 'scenario_off' }
+        // The Agent only sees this object: say what refused the application and who can fix it, in plain words.
+        if (answer.body.status_code === 18111) {
+          result = {
+            state: 'not_allowed', code: 18111,
+            reason: '平台不接受在线申请（18111）：角色设置「显示未授权菜单（支持申请）」的管理后台一档是关的；如果管理员刚刚把「使用云端服务」直接勾给了角色，那就是已经有权限了，重新发布即可。',
+            fix: '请管理员在 系统 → 角色 里打开该开关后再申请，或直接在角色里勾上「插件和工作台 → 使用云端服务」。',
+            reasonEn: 'The platform refused the application (18111): the role setting "show unauthorized menus (allow applications)" for the admin console is off; if an administrator just granted "Use cloud service" to the role directly, the permission is already there and publishing will work.',
+            fixEn: 'Ask an administrator to enable it under System → Roles, or to grant "Plugins & workbenches → Use cloud service" to the role directly.'
+          }
+        } else if (answer.body.status_code === 18106) {
+          // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
+          result = {
+            state: 'scenario_off', code: 18106,
+            reason: '企业还没有配置「菜单权限申请」的审批场景（平台出厂不开启，要管理员建一次）。',
+            fix: '请管理员在 审批 → 审批场景 新建编码为 menu_access_request 的场景，配一条默认流程并启用。',
+            reasonEn: 'The enterprise has not set up the menu-access approval scenario (menu_access_request); it ships disabled.',
+            fixEn: 'Ask an administrator to create and enable it under Approvals → Scenarios.'
+          }
+        }
         else {
           const data = envelopeData(answer, 'Menu access application')
           const instanceId = data.instance_id ?? data.id ?? null

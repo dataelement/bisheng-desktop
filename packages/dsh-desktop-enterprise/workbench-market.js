@@ -30,6 +30,9 @@ export function parseWorkbenchListItem(value) {
     if (typeof source.workbench_key !== 'string' || !REPOSITORY_KEY.test(source.workbench_key) || source.legacy_id !== null) return null
   } else if (source.identity_kind === 'legacy') {
     if (source.workbench_key !== null || typeof source.legacy_id !== 'string' || !source.legacy_id.trim()) return null
+  } else if (source.identity_kind === 'package') {
+    // F009: a cloud workbench made in the Desktop has no repository; its npm package name is its identity (as it is locally).
+    if (source.workbench_key !== null || source.legacy_id !== null) return null
   } else return null
   return {
     id: source.id,
