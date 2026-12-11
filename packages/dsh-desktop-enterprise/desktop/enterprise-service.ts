@@ -1387,7 +1387,9 @@ export class EnterpriseService {
       if (previous.action === 'publish' && validDeploymentIdentity(previous.appId) && validDeploymentIdentity(previous.deploymentId)) {
         try {
           const { data, mapped } = await readStatus(previous.appId, previous.deploymentId)
-          const next = { ...previous, ...mapped, versionId: typeof data.version_id === 'string' ? data.version_id : previous.versionId, updatedAt: now() }
+          const versionId = typeof data.version_id === 'string' ? data.version_id : previous.versionId
+          // Once our own release is online, the project's content is based on it.
+          const next = { ...previous, ...mapped, versionId, ...(mapped.state === 'online' && versionId ? { baseVersionId: versionId } : {}), updatedAt: now() }
           if (next.state !== previous.state || next.stage !== previous.stage) await this.recordPublishProgress(project.path, next)
           else await writePublishProgress(project.path, next)
           return { ...next, entryUrl: typeof data.entry_url === 'string' ? data.entry_url : null }
@@ -1409,29 +1411,41 @@ export class EnterpriseService {
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
       // The record's application may be gone (an administrator deleted it): then this is a new application again.
       let recordedApp = previous?.appId && validDeploymentIdentity(previous.appId) ? previous.appId : undefined
+      // Two different versions: the one this project's content is based on (the last of its own releases that
+      // went online, remembered in the record), and the one the platform has online now. The base sent to the
+      // server is the former — that is what lets the server notice a colleague's newer release. Only when the
+      // record does not know its base (a project never online from here) is the platform's current version used.
+      const localBase = typeof previous?.baseVersionId === 'string' && previous.baseVersionId ? previous.baseVersionId
+        : previous?.state === 'online' && typeof previous.versionId === 'string' ? previous.versionId : undefined
       let baseVersion: string | undefined
       if (recordedApp) {
-        // The server requires the version that is online as the base, and nothing when none is
-        // (a draft whose attempt failed): the application's own record says which. The version a
-        // recorded deployment carried is only a base if that deployment went online; a failed
-        // attempt's version never did, and sending it earns a "version changed" refusal.
         let known = false
+        let platformCurrent: string | null | undefined
         try {
           const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${recordedApp}`, { method: 'GET' }), 'Application')
           known = true
-          if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
+          platformCurrent = typeof detail.current_version_id === 'string' && detail.current_version_id ? detail.current_version_id : null
         } catch (error) {
           const failure = platformError(error)
           if (failure.code === 'session_changed') throw failure
-          if (failure.code === '16101' || failure.code === 'http_404') { recordedApp = undefined; this.note('cloud_publish_record_stale', { code: failure.code }) }
+          // 16101 is the platform saying the application does not exist; a plain 404 is a server without the route.
+          if (failure.code === '16101') { recordedApp = undefined; this.note('cloud_publish_record_stale', { code: failure.code }) }
         }
-        if (recordedApp && !known && existing?.appId === recordedApp) { known = true; if (existing.currentVersionId) baseVersion = existing.currentVersionId }
+        if (recordedApp && !known && existing?.appId === recordedApp) { known = true; platformCurrent = existing.currentVersionId ?? null }
         if (recordedApp && !known && validDeploymentIdentity(previous?.deploymentId)) {
           try {
             const { data } = await readStatus(recordedApp, previous!.deploymentId as string)
-            if (typeof data.version_id === 'string' && (data.status === 'succeeded' || data.stage === 'online')) baseVersion = data.version_id
+            if (typeof data.version_id === 'string' && (data.status === 'succeeded' || data.stage === 'online')) platformCurrent = data.version_id
           } catch (error) { if (platformError(error).code === 'session_changed') throw error }
         }
+        if (recordedApp && localBase) {
+          if (platformCurrent !== undefined && platformCurrent !== localBase) {
+            // Someone released a newer version meanwhile: say so, do not pretend this content is based on it.
+            this.note('cloud_publish_refused', { code: 'version_conflict' })
+            return { state: 'version_conflict', server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, localBase, platformCurrent }
+          }
+          baseVersion = localBase
+        } else if (recordedApp && platformCurrent) baseVersion = platformCurrent
       }
       if (recordedApp) {
         form.set('app_id', recordedApp)
@@ -1479,7 +1493,8 @@ export class EnterpriseService {
         return { state: 'failed', reason: failure.code, message: failure.message, server: base }
       }
       if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
-      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received' })
+      const sentBase = form.get('base_version_id')
+      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received', ...(typeof sentBase === 'string' ? { baseVersionId: sentBase } : {}) })
       await this.recordPublishProgress(project.path, next)
       this.note('cloud_publish_submitted', { status: response.status })
       try {

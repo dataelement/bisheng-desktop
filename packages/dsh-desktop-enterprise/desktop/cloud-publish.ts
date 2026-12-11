@@ -181,6 +181,8 @@ export interface PublishProgress {
   appId?: string
   deploymentId?: string
   versionId?: string
+  /** The online version this project's content is based on (sent as `base_version_id`); absent until one of its releases went online. */
+  baseVersionId?: string
   application: string | null
   rejectReason: string | null
   failure: unknown
