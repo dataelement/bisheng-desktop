@@ -1358,7 +1358,9 @@ export class EnterpriseService {
       this.note('cloud_trial_started', { code: service.command.source })
       return { state: 'started', ...payload, ticket: this.cloudDev.mint(payload), port: service.port }
     }
-    const previous = await readPublishProgress(project.path)
+    // A record made against another server says nothing about this one: no application, no base, no deployment to follow.
+    const stored = await readPublishProgress(project.path)
+    const previous = stored && stored.server === base ? stored : null
     const progress = (state: string, extra: Partial<PublishProgress> = {}): PublishProgress => ({
       action: 'publish', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, packageName: project.packageName,
       ...(previous?.appId ? { appId: previous.appId } : {}), application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
@@ -1467,7 +1469,7 @@ export class EnterpriseService {
           // Our own earlier release is still in flight: keep tracking it; only remember what was shown.
           await writePublishProgress(project.path, { ...previous, conflictVersionId, updatedAt: now() })
         } else {
-          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, conflictVersionId, ...(previous?.deploymentId ? { deploymentId: previous.deploymentId } : {}) }))
+          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, conflictVersionId }))
         }
         this.note('cloud_publish_refused', { code: 'version_conflict' })
         return { state: 'version_conflict', message, server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, ...found }

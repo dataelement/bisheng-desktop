@@ -387,6 +387,11 @@ describe('cloud workbench publishing through the enterprise service', () => {
     // The record of another server is not carried into this one.
     await writePublishProgress(root, { action: 'try', state: 'installed', stage: null, approvers: [], server: 'https://other.example', slug: 'customer-visits', packageVersion: '1.0.0', application: 'applied', rejectReason: null, failure: null, updatedAt: 'now' })
     expect(await readPublishProgress(root)).not.toHaveProperty('appId')
+    // A record from another server is not used to publish here either: this is a new application on this server.
+    await writePublishProgress(root, { action: 'publish', state: 'failed', stage: null, approvers: [], server: 'https://other.example', slug: 'customer-visits', packageVersion: '1.0.0', appId: 'e'.repeat(32), deploymentId: 'd'.repeat(32), baseVersionId: 'b'.repeat(32), application: null, rejectReason: null, failure: null, updatedAt: 'now' })
+    platform.appDetail = null
+    await call({ action: 'publish', path: root })
+    expect(platform.deploys.at(-1)!.fields).toEqual({})
   })
 
   it('submits a project without a local record as an update of the employee\'s own application, never of a colleague\'s', async () => {

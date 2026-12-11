@@ -202,7 +202,7 @@ export interface PublishProgress {
 export async function writePublishProgress(projectPath: string, progress: PublishProgress): Promise<void> {
   const carried = ['appId', 'baseVersionId', 'versionId'] as const
   const previous = carried.some(key => !(key in progress)) ? await readPublishProgress(projectPath) : null
-  // Only within the same server: another server (or account) knows nothing of this application.
+  // Only within the same server: another server knows nothing of this application.
   if (previous && previous.server === progress.server) {
     const kept: Partial<PublishProgress> = {}
     for (const key of carried) if (!(key in progress) && typeof previous[key] === 'string') kept[key] = previous[key] as string
