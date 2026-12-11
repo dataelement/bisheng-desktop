@@ -150,6 +150,7 @@ interface Platform {
   market: unknown[]
   pending: boolean
   cloudAllowed: boolean
+  contextAnswer: null | (() => Response)
   applyStatusCode: number
   instanceStatus: string
 }
@@ -160,7 +161,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, applyStatusCode: 200, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, applyStatusCode: 200, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -176,6 +177,7 @@ async function connectedService() {
     if (url.pathname === `/api/v1/dsh/apps/${'f'.repeat(32)}` && init?.method === 'GET') return Response.json({ status_code: 200, data: { app_id: 'f'.repeat(32), slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: 'g'.repeat(32), pending_version_id: null } })
     if (url.pathname === '/api/v1/dsh/workbench-cloud/context') {
       platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
+      if (platform.contextAnswer) return platform.contextAnswer()
       return Response.json({ runtime_enabled: true, administrator: false, cloud_allowed: platform.cloudAllowed, can_apply: !platform.cloudAllowed, pending_application: null })
     }
     if (url.pathname === '/api/v1/dsh/market/workbenches') return Response.json({ status_code: 200, status_message: 'SUCCESS', data: { data: platform.market, total: platform.market.length } })
@@ -330,6 +332,28 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'apply', path: root })).toMatchObject({ state: 'already_granted', administrator: false, reason: expect.stringContaining('直接发布'), menuKey: 'plugin_workbench_cloud' })
     expect(platform.applyCalls.slice(before).map(entry => entry.path)).toEqual(['/api/v1/dsh/workbench-cloud/context'])
     expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'already_granted' })
+  })
+
+  it('treats the permission pre-check as best effort with a noted reason, but never swallows a cancelled request', async () => {
+    const { platform, call, entries, service } = await connectedService()
+    const skipped = () => entries.filter(entry => entry.event === 'cloud_context_precheck_skipped')
+    // A server from before the route: the application itself decides, nothing to note.
+    platform.contextAnswer = () => new Response('not found', { status: 404 })
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending', instanceId: 52 })
+    expect(skipped()).toEqual([])
+    // Other failures fall through too, each with the sanitized reason recorded.
+    platform.contextAnswer = () => Response.json({ error: 'boom' }, { status: 500 })
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending' })
+    platform.contextAnswer = () => Response.json({ runtime_enabled: 'yes' })
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending' })
+    platform.contextAnswer = () => { throw new TypeError('fetch failed') }
+    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending' })
+    expect(skipped().map(entry => [entry.status, entry.code])).toEqual([[500, undefined], [200, 'invalid_context'], [undefined, 'request_failed']])
+    // A cancelled request is the caller's decision and surfaces as such.
+    const controller = new AbortController()
+    platform.contextAnswer = () => { controller.abort(); throw new DOMException('aborted', 'AbortError') }
+    await expect(service.cloudPublish({ connectionKey: service.snapshot().connectionKey!, action: 'apply' }, controller.signal)).rejects.toThrow(/aborted/u)
+    expect(platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/menu-access/apply')).length).toBe(4)
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {
