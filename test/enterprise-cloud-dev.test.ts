@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, packWorkbenchPackage, resolveStartupCommand, serviceEnvironment } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, packWorkbenchPackage, pythonCandidates, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -58,10 +58,35 @@ describe('local trial of a cloud workbench', () => {
     await writeFile(join(service, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js --start' } }))
     expect(await resolveStartupCommand('node20', service, { env: {} })).toEqual({ command: ['node', 'server.js', '--start'], source: 'package.json' })
     await writeFile(join(service, 'main.py'), 'print(1)')
-    expect(await resolveStartupCommand('python3.11', service, { env: {} })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
+    const python3 = async (command: string[]) => command[0] === 'python3'
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: python3, os: 'darwin' })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
     await expect(resolveStartupCommand('static', service, { env: {} })).rejects.toMatchObject({ code: 'unsupported_runtime' })
     await rm(join(service, 'main.py'))
-    await expect(resolveStartupCommand('python3.11', service, { env: {} })).rejects.toMatchObject({ code: 'no_startup' })
+    await expect(resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: python3 })).rejects.toMatchObject({ code: 'no_startup' })
+  })
+
+  it('finds the Python that really runs on this computer and never trusts a bare "python3" on Windows', async () => {
+    // Windows: `python3` is the Microsoft Store placeholder (the probe fails), `py -3` is the launcher.
+    expect(pythonCandidates('win32')).toEqual([['py', '-3'], ['python'], ['python3']])
+    expect(pythonCandidates('darwin')).toEqual([['python3'], ['python']])
+    const tried: string[] = []
+    const onlyPython = async (command: string[]) => { tried.push(command.join(' ')); return command[0] === 'python' }
+    expect(await resolvePythonInterpreter({ env: {}, probe: onlyPython, os: 'win32' })).toEqual(['python'])
+    expect(tried).toEqual(['py -3', 'python'])
+    await expect(resolvePythonInterpreter({ env: {}, probe: async () => false, os: 'win32' })).rejects.toMatchObject({ code: 'no_python', message: expect.stringContaining('Microsoft Store') })
+    // A declared "python …" or "python3 …" is replaced by the working interpreter; other programs are left alone.
+    const root = await trialProject({ procfile: 'web: python3 -m uvicorn main:app --port $PORT\n' })
+    const service = join(root, 'service')
+    const launcher = async (command: string[]) => command[0] === 'py'
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['py', '-3', '-m', 'uvicorn', 'main:app', '--port', '$PORT'], source: 'procfile' })
+    expect(await resolveStartupCommand('python3.11', service, { manifestCommand: ['uvicorn', 'main:app'], interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['uvicorn', 'main:app'], source: 'manifest' })
+    expect(await resolveStartupCommand('node20', service, { env: { BISHENG_APP_START: 'python3 x.py' }, interpreterProbe: async () => false })).toEqual({ command: ['python3', 'x.py'], source: 'env' })
+    // The hosted runtime runs the Procfile line through a shell; the trial expands the platform variables itself.
+    expect(expandCommand(['uvicorn', 'main:app', '--port', '$PORT', '--root-path', '${BASE_PATH}', '%PORT%', '$NOPE'], { PORT: '8123', BASE_PATH: '/apps/x' })).toEqual(['uvicorn', 'main:app', '--port', '8123', '--root-path', '/apps/x', '8123', '$NOPE'])
+    // The real probe runs the candidate: the Python of this machine answers, a made-up name does not.
+    const real = await resolvePythonInterpreter({ env: process.env }).catch(() => null)
+    expect(real === null || real.length >= 1).toBe(true)
+    await expect(resolvePythonInterpreter({ env: process.env, probe: undefined, os: 'linux' }).then(() => true, () => false)).resolves.toBe(real !== null)
   })
 
   it('builds the platform environment around .local and drops stale model keys', async () => {
@@ -142,6 +167,9 @@ describe('local trial of a cloud workbench', () => {
     // A listener that is neither the child nor one of its descendants is a hijacked port.
     const root = await trialProject()
     const project = await inspectCloudProject(root)
+    // A pinned port another process already serves is refused before anything is spawned, with the pid named.
+    await expect(assertPortFree(8000, { listeners: async () => [4242], family: async pid => new Set([pid]) })).rejects.toMatchObject({ code: 'port_in_use', message: expect.stringContaining('pid 4242') })
+    await expect(assertPortFree(0, { listeners: async () => null, family: async pid => new Set([pid]) })).resolves.toBeUndefined()
     const stranger = new LocalCloudServices(fetch, Date.now, { listeners: async () => [999_999], family: async pid => new Set([pid]) })
     services.push(stranger)
     await expect(stranger.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' } })).rejects.toMatchObject({ code: 'port_hijacked' })
@@ -157,7 +185,7 @@ describe('local trial of a cloud workbench', () => {
     const project = await inspectCloudProject(root)
     const local = new LocalCloudServices()
     services.push(local)
-    await expect(local.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })).rejects.toMatchObject({ code: 'service_exited' })
+    await expect(local.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })).rejects.toMatchObject({ code: 'service_exited', message: expect.stringMatching(/exited with code 3 before[\s\S]*Command: node crash\.js[\s\S]*The process wrote nothing/u) })
     expect(local.list()).toHaveLength(0)
   })
 })

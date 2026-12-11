@@ -47,12 +47,67 @@ function words(line: string): string[] {
   return line.trim().split(/\s+/u).filter(Boolean)
 }
 
+/** Whether `command` starts a Python 3 that can run the service (exit 0 from the probe snippet). */
+export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv) => Promise<boolean>
+
+const PYTHON_PROBE = 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)'
+
+/** Runs the candidate for real: a Microsoft Store placeholder, a broken shim or Python 2 all fail here. */
+export const systemInterpreterProbe: InterpreterProbe = (command, env) => new Promise(resolvePromise => {
+  try {
+    execFile(command[0] as string, [...command.slice(1), '-c', PYTHON_PROBE], { env, timeout: 15_000, windowsHide: true }, error => resolvePromise(!error))
+  } catch { resolvePromise(false) }
+})
+
+/** Candidates in the order Windows and Unix users actually have them; `py -3` is the Windows launcher. */
+export function pythonCandidates(os: string = platform()): string[][] {
+  return os === 'win32' ? [['py', '-3'], ['python'], ['python3']] : [['python3'], ['python']]
+}
+
+const PYTHON_NAME = /^python(?:3(?:\.\d+)?)?(?:\.exe)?$/iu
+
+/**
+ * The first candidate that really is a Python 3. On Windows `python3` is usually the Microsoft Store
+ * placeholder (exits at once, prints nothing) and `python3.exe` does not come with python.org builds,
+ * which is why a fixed `python3` cannot be used there.
+ */
+export async function resolvePythonInterpreter(options: { env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string } = {}): Promise<string[]> {
+  const env = options.env ?? process.env
+  const probe = options.probe ?? systemInterpreterProbe
+  const candidates = pythonCandidates(options.os)
+  for (const candidate of candidates) if (await probe(candidate, env)) return [...candidate]
+  const tried = candidates.map(candidate => candidate.join(' ')).join(', ')
+  throw new CloudPublishError(
+    `No working Python 3 was found on this computer (tried: ${tried}). Install Python 3 and make sure "python" is on PATH${(options.os ?? platform()) === 'win32' ? '; on Windows the "python3" entry from the Microsoft Store is only a placeholder' : ''}.`,
+    'no_python'
+  )
+}
+
+/** `$PORT`, `${PORT}` and `%PORT%` in a Procfile line, which the hosted runtime's shell would expand and a direct spawn would not. */
+export function expandCommand(command: string[], env: NodeJS.ProcessEnv): string[] {
+  return command.map(word => word.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%/gu, (match, a: string | undefined, b: string | undefined, c: string | undefined) => {
+    const value = env[(a ?? b ?? c) as string]
+    return typeof value === 'string' ? value : match
+  }))
+}
+
 /**
  * The same resolution order the hosted runtime and `bisheng dev` use: an explicit manifest
  * command, then `BISHENG_APP_START` (local only), the Procfile's `web:` line, then the
  * runtime's conventional entries.
  */
-export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<StartupCommand> {
+export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv; interpreterProbe?: InterpreterProbe; os?: string } = {}): Promise<StartupCommand> {
+  const declared = await declaredStartupCommand(runtime, serviceDir, options)
+  if (!runtime.startsWith('python')) return declared
+  // A declared "python …" / "python3 …" (Procfile, manifest, env) means "the Python 3 of this computer", not a literal name.
+  if (declared.command.length && PYTHON_NAME.test(declared.command[0] as string)) {
+    const interpreter = await resolvePythonInterpreter({ env: options.env, probe: options.interpreterProbe, os: options.os })
+    return { ...declared, command: [...interpreter, ...declared.command.slice(1)] }
+  }
+  return declared
+}
+
+async function declaredStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv }): Promise<StartupCommand> {
   if (options.manifestCommand?.length) return { command: [...options.manifestCommand], source: 'manifest' }
   const start = options.env?.BISHENG_APP_START
   if (typeof start === 'string' && start.trim()) return { command: words(start), source: 'env' }
@@ -103,11 +158,18 @@ export function serviceEnvironment(project: CloudProjectSummary, port: number, c
   return env
 }
 
-/** A manifest may pin the port; refuse to start when something else already listens there. */
-export async function assertPortFree(port: number): Promise<void> {
+/**
+ * A manifest may pin the port; refuse to start when something else already listens there.
+ * The bind test alone is not enough on macOS: with SO_REUSEADDR a loopback bind succeeds while
+ * another process holds the wildcard address, so the listener probe is asked too when available.
+ */
+export async function assertPortFree(port: number, probe: ListenerProbe = systemListenerProbe): Promise<void> {
+  const busy = (detail: string) => new CloudPublishError(`Port ${port} is already in use on this machine${detail}; the cloud service was not started. Stop that program or change "port" in bisheng-app.yaml.`, 'port_in_use')
+  const listeners = await probe.listeners(port).catch(() => null)
+  if (listeners?.length) throw busy(` (pid ${listeners.join(', ')})`)
   await new Promise<void>((resolveFree, reject) => {
     const server = createServer()
-    server.once('error', () => reject(new CloudPublishError(`Port ${port} is already in use on this machine; the cloud service was not started.`, 'port_in_use')))
+    server.once('error', () => reject(busy('')))
     server.listen(port, '127.0.0.1', () => server.close(() => resolveFree()))
   })
 }
@@ -131,7 +193,7 @@ export const systemListenerProbe: ListenerProbe = {
     if (platform() === 'win32') return null
     const output = await run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])
     if (!output.trim()) return null
-    return output.split(/\s+/u).map(Number).filter(Number.isInteger)
+    return output.split(/\s+/u).filter(Boolean).map(Number).filter(Number.isInteger)
   },
   async family(pid) {
     const family = new Set([pid])
@@ -159,10 +221,13 @@ export async function freePort(): Promise<number> {
 
 async function waitForHealth(url: string, child: ChildProcess, timeoutMs: number, fetchImpl: typeof fetch): Promise<void> {
   const deadline = Date.now() + timeoutMs
-  let exited = false
-  child.once('exit', () => { exited = true })
+  let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined
+  child.once('exit', (code, signal) => { exited = { code, signal } })
   while (Date.now() < deadline) {
-    if (exited) throw new CloudPublishError('The cloud service exited before it answered the health check.', 'service_exited')
+    if (exited) {
+      const how = exited.signal ? `was killed by ${exited.signal}` : `exited with code ${exited.code ?? 'unknown'}`
+      throw new CloudPublishError(`The cloud service ${how} before it answered the health check.`, 'service_exited')
+    }
     try {
       const response = await fetchImpl(url, { signal: AbortSignal.timeout(2_000), redirect: 'manual' })
       await response.body?.cancel().catch(() => undefined)
@@ -223,15 +288,16 @@ export class LocalCloudServices {
     const servicePath = resolve(project.path, project.manifest.service)
     const startup = await resolveStartupCommand(project.manifest.runtime, servicePath, { manifestCommand: project.startupCommand, env: options.env ?? process.env })
     const port = project.manifest.port ?? await freePort()
-    if (project.manifest.port) await assertPortFree(port)
+    if (project.manifest.port) await assertPortFree(port, this.probe)
     const localRoot = join(project.path, '.local')
     await mkdir(join(localRoot, 'logs'), { recursive: true })
     const logPath = join(localRoot, 'logs', 'service.log')
     const log = await open(logPath, 'a')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)
+    const command = expandCommand(startup.command, env)
     let child: ChildProcess
     try {
-      child = spawn(startup.command[0] as string, startup.command.slice(1), { cwd: servicePath, env, stdio: ['ignore', log.fd, log.fd], detached: false })
+      child = spawn(command[0] as string, command.slice(1), { cwd: servicePath, env, stdio: ['ignore', log.fd, log.fd], detached: false, windowsHide: true })
     } catch (error) {
       await log.close()
       throw new CloudPublishError(`Could not start the cloud service: ${error instanceof Error ? error.message : String(error)}`, 'spawn_failed')
@@ -241,7 +307,7 @@ export class LocalCloudServices {
     const url = `http://127.0.0.1:${port}`
     const record: DevServiceRecord = {
       packageName: options.packageName, slug: project.manifest.slug ?? 'dev', projectPath: project.path, servicePath, url, port, logPath,
-      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: startup, ...(options.accessToken ? { accessToken: options.accessToken } : {})
+      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: { ...startup, command }, ...(options.accessToken ? { accessToken: options.accessToken } : {})
     }
     this.records.set(options.packageName, { record, child })
     try {
@@ -255,9 +321,15 @@ export class LocalCloudServices {
       }
     } catch (error) {
       await this.stop(options.packageName)
-      const tail = await readFile(logPath, 'utf8').then(text => text.split('\n').slice(-40).join('\n')).catch(() => '')
+      const tail = await readFile(logPath, 'utf8').then(text => text.split('\n').slice(-40).join('\n').trim()).catch(() => '')
       const failure = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
-      throw new CloudPublishError(`${failure.message}${tail ? `\n\n--- ${logPath} (tail) ---\n${tail}` : ''}`, failure.code, 502)
+      // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an
+      // early exit is nearly always a main.py that defines the app without starting a server.
+      const ran = `Command: ${command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`
+      const hint = failure.code === 'service_exited' && !tail
+        ? '\nThe process wrote nothing. A Python entry that only defines `app` and never calls uvicorn.run()/app.run() (or a Node entry that never calls listen()) exits exactly like this: the service must start its own HTTP server on PORT when run directly.'
+        : ''
+      throw new CloudPublishError(`${failure.message}\n${ran}${hint}${tail ? `\n\n--- log tail ---\n${tail}` : ''}`, failure.code, 502)
     }
     return record
   }
