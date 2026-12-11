@@ -176,7 +176,9 @@ export function redactCommandWithSecrets(command: string[], secrets: Iterable<st
 /** Keep the most recent trial logs only (one file per start would otherwise pile up in `.local/logs`). */
 export async function pruneServiceLogs(directory: string, keep = 10): Promise<void> {
   const names = (await readdir(directory).catch(() => [] as string[])).filter(name => /^service-.+\.log$/u.test(name)).sort()
-  await Promise.all(names.slice(0, Math.max(0, names.length - (keep - 1))).map(name => rm(join(directory, name), { force: true })))
+  // Best effort: on Windows a log still held open by a leftover child process cannot be removed (EBUSY / EPERM);
+  // that must never stop the next trial from starting.
+  await Promise.all(names.slice(0, Math.max(0, names.length - (keep - 1))).map(name => rm(join(directory, name), { force: true }).catch(() => undefined)))
 }
 
 /** The last lines of a log, read from its last 16 KiB only (a chatty service must not be loaded whole). */
@@ -411,7 +413,7 @@ export class LocalCloudServices {
     // One log file per start, named by time and a random tag: a previous attempt's output and a concurrent
     // attempt's output (each scrubbed with its own credentials) never end up in this attempt's diagnostics.
     const logPath = join(localRoot, 'logs', `service-${new Date(this.now()).toISOString().replace(/[:.]/gu, '-')}-${randomBytes(3).toString('hex')}.log`)
-    await pruneServiceLogs(join(localRoot, 'logs'))
+    await pruneServiceLogs(join(localRoot, 'logs')).catch(() => undefined)
     const log = await open(logPath, 'w')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)
     const command = expandCommand(startup.command, env)
@@ -420,7 +422,9 @@ export class LocalCloudServices {
       child = spawn(command[0] as string, command.slice(1), { cwd: servicePath, env, stdio: ['ignore', log.fd, log.fd], detached: false, windowsHide: true })
     } catch (error) {
       await log.close()
-      throw new CloudPublishError(`Could not start the cloud service: ${error instanceof Error ? error.message : String(error)}`, 'spawn_failed')
+      const redactedStart = redactCommandWithSecrets(startup.command, credentialSecrets(options.credentialEnv))
+      const reason = scrubSecrets((error instanceof Error ? error.message : String(error)).split(command[0] as string).join(startup.command[0] as string), redactedStart.secrets)
+      throw Object.assign(new CloudPublishError(`Could not start the cloud service: ${reason}\nCommand: ${redactedStart.command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`, 'spawn_failed'), { logPath })
     }
     const spawnFailure = new Promise<never>((_resolve, reject) => child.once('error', error => reject(new CloudPublishError(`Could not start the cloud service: ${error.message}`, 'spawn_failed'))))
     child.once('exit', () => { void log.close().catch(() => undefined) })

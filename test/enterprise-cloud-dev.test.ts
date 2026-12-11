@@ -339,6 +339,12 @@ describe('local trial of a cloud workbench', () => {
     await pruneServiceLogs(pile, 10)
     const left = (await readdir(pile)).sort()
     expect(left.filter(name => name.startsWith('service-'))).toHaveLength(9)
+    // A log that cannot be removed (held open on Windows; a directory here) never stops the cleanup or the next start.
+    const stuck = join(root, 'stuck'); await mkdir(stuck)
+    await mkdir(join(stuck, 'service-0000-held.log'))
+    for (let i = 0; i < 12; i++) await writeFile(join(stuck, `service-2026-12-11T10-00-${String(i).padStart(2, '0')}-000Z-aaaaaa.log`), 'x')
+    await expect(pruneServiceLogs(stuck, 10)).resolves.toBeUndefined()
+    expect((await readdir(stuck)).filter(name => name.startsWith('service-2026'))).toHaveLength(9)
     expect(left).toContain('other.txt'); expect(left).toContain('service-2026-12-11T10-00-13-000Z-aaaaaa.log'); expect(left).not.toContain('service-2026-12-11T10-00-00-000Z-aaaaaa.log')
     // Each start has its own log file; the second attempt's diagnostics never read the first attempt's file.
     expect((await readdir(join(root, '.local', 'logs'))).filter(name => name.startsWith('service-')).length).toBeGreaterThanOrEqual(2)
