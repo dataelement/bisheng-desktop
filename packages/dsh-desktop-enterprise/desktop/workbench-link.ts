@@ -53,6 +53,7 @@ const COPY = {
       rejected: (reason: string) => `被驳回${reason ? `：${reason}` : ''}。`,
       failed: (reason: string, action: string) => `${action === 'apply' ? '申请失败' : action === 'try' ? '试用失败' : action === 'status' ? '查询失败' : '发布失败'}${reason ? `：${reason}` : ''}。`,
       need_permission: () => '需要「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存，开通后再发布。',
+      version_conflict: () => '企业里这个工作台已经有同事发布了更新的版本，本机的内容不是基于它改的。先把线上的改动合并进来再发布，这次没有提交。',
       pending: (approvers: string[]) => `申请已提交${approvers.length ? `，审批人：${approvers.join('、')}` : ''}。`,
       none: () => '这个项目还没有发布记录。',
       unknown: () => '发布结果未知：服务器没有给出可以判断的回应，这次没有记录。请先打开状态链接确认有没有提交成功，确认没有再重新发布。',
@@ -97,6 +98,7 @@ const COPY = {
       rejected: (reason: string) => `Rejected${reason ? `: ${reason}` : ''}.`,
       failed: (reason: string, action: string) => `${action === 'apply' ? 'The application failed' : action === 'try' ? 'The trial failed' : action === 'status' ? 'The status check failed' : 'Publishing failed'}${reason ? `: ${reason}` : ''}.`,
       need_permission: () => 'The “Use cloud service” permission is required; nothing was submitted. Ask an enterprise administrator to open System → Role management in the admin console, find your role, tick “Plugins and workbenches → Use cloud service” and save; publish again once it is enabled.',
+      version_conflict: () => 'A colleague has published a newer version of this workbench; this project is not based on it. Merge the online changes first; nothing was submitted.',
       pending: (approvers: string[]) => `Application submitted${approvers.length ? `; approvers: ${approvers.join(', ')}` : ''}.`,
       none: () => 'This project has no publish record yet.',
       unknown: () => 'The publish result is unknown: the server gave no answer that can be judged, and nothing was recorded. Open the status link first to check whether it was submitted, and publish again only if it was not.',
@@ -153,6 +155,7 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
       return copy.failed(message, String(result.action ?? ''))
     }
     case 'need_permission': return copy.need_permission()
+    case 'version_conflict': return copy.version_conflict()
     case 'pending': return copy.pending(approvers)
     case 'unknown': return copy.unknown()
     case 'approved': return copy.approved()
