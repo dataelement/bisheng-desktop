@@ -129,6 +129,11 @@ function secretAssignment(word: string): RegExpExecArray | null {
  * the value side of `--api-key=…` and `API_KEY=…`, and any argument that equals a credential value are
  * replaced by `***`. Variables stay as written (`$OPENAI_API_KEY`); the process itself gets the real line.
  */
+/** The credential values worth masking: those whose name says secret (`OPENAI_API_KEY`), not base URLs or model names. */
+export function credentialSecrets(credentialEnv: Record<string, unknown> | undefined): string[] {
+  return Object.entries(credentialEnvironment(credentialEnv ?? {})).filter(([name, value]) => SECRET_NAME.test(name) && !/^https?:\/\//iu.test(value)).map(([, value]) => value)
+}
+
 export function redactCommand(command: string[], secrets: Iterable<string> = []): string[] {
   return redactCommandWithSecrets(command, secrets).command
 }
@@ -398,7 +403,7 @@ export class LocalCloudServices {
     const url = `http://127.0.0.1:${port}`
     const record: DevServiceRecord = {
       packageName: options.packageName, slug: project.manifest.slug ?? 'dev', projectPath: project.path, servicePath, url, port, logPath,
-      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: { ...startup, command: redactCommand(startup.command, Object.values(credentialEnvironment(options.credentialEnv ?? {}))) }, ...(options.accessToken ? { accessToken: options.accessToken } : {})
+      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: { ...startup, command: redactCommand(startup.command, credentialSecrets(options.credentialEnv)) }, ...(options.accessToken ? { accessToken: options.accessToken } : {})
     }
     this.records.set(options.packageName, { record, child })
     try {
@@ -411,8 +416,11 @@ export class LocalCloudServices {
         if (!listeners.some(pid => family.has(pid))) throw new CloudPublishError(`Port ${port} is served by another process (pid ${listeners.join(', ')}), not by the cloud service that was started.`, 'port_hijacked')
       }
     } catch (error) {
-      await this.stop(options.packageName)
-      const redacted = redactCommandWithSecrets(startup.command, Object.values(credentialEnvironment(options.credentialEnv ?? {})))
+      // Only this start's own process: a newer start for the same package may already own the record.
+      if (this.records.get(options.packageName)?.child === child) await this.stop(options.packageName)
+      else await terminate(child)
+      await log.close().catch(() => undefined) // spawn ENOENT emits no 'exit', so the handle would otherwise stay open
+      const redacted = redactCommandWithSecrets(startup.command, credentialSecrets(options.credentialEnv))
       const tail = await logTail(logPath).then(text => scrubSecrets(text, redacted.secrets)).catch(() => '')
       const failure = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
       // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an

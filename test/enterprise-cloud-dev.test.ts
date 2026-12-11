@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -142,6 +142,9 @@ describe('local trial of a cloud workbench', () => {
     // Bare secret names, any case: TOKEN=, password=, Secret=, auth=; ordinary names stay.
     expect(redactCommand(['env', 'TOKEN=t0ken', 'password=hunter2', 'Secret=sss', 'auth=basic:xy', 'PORT=8000', 'MODE=fast'])).toEqual(['env', 'TOKEN=***', 'password=***', 'Secret=***', 'auth=***', 'PORT=8000', 'MODE=fast'])
     expect(redactCommand(['--Api-Key', 'ABC', '--PASSWORD=p'])).toEqual(['--Api-Key', '***', '--PASSWORD=***'])
+    // Only secret-named credential values are masked: the platform base URL in a log line stays readable.
+    expect(credentialSecrets({ OPENAI_API_KEY: 'bs-dev-secret', OPENAI_BASE_URL: 'http://e/v1', BISHENG_PLATFORM_API_BASE: 'http://e', BISHENG_MODEL: 'Qwen' })).toEqual(['bs-dev-secret'])
+    expect(scrubSecrets('connect to http://e/v1 refused, key bs-dev-secret', credentialSecrets({ OPENAI_API_KEY: 'bs-dev-secret', OPENAI_BASE_URL: 'http://e/v1' }))).toBe('connect to http://e/v1 refused, key ***')
   })
 
   it('builds the platform environment around .local and drops stale model keys', async () => {
@@ -269,6 +272,22 @@ describe('local trial of a cloud workbench', () => {
     await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'first-run-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch(() => undefined)
     const second = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'second-run-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
     expect(second).not.toContain('first-run-credential'); expect(second).not.toContain('second-run-credential')
+    // A program that is not on PATH: spawn reports ENOENT without an 'exit'; the failure is reported, nothing stays open or running.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: no-such-program-xyz serve\n')
+    const missing = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error & { code?: string }) => error.code)
+    expect(missing).toBe('spawn_failed'); expect(local.list()).toEqual([])
+    // Two starts racing for the same package: the older one's failure never stops the newer one's service.
+    await writeFile(join(root, 'service', 'slow.js'), 'setTimeout(() => process.exit(3), 1500)\n')
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node slow.js\n')
+    const older = local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error & { code?: string }) => error.code)
+    await new Promise(resolveWait => setTimeout(resolveWait, 300))
+    await writeFile(join(root, 'service', 'server.js'), SERVICE_JS)
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node server.js\n')
+    const newer = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })
+    expect(await older).toBe('service_exited')
+    expect(local.lookup('@acme/visits')?.pid).toBe(newer.pid)
+    expect((await fetch(`${newer.url}/`)).status).toBe(200)
+    await local.stopAll()
     expect(await readFile(join(root, 'service', '..', '.local', 'logs', 'service.log'), 'utf8')).not.toContain('first-run-credential')
     // The tail is read from the end of the file only, never the whole log.
     const big = join(root, 'big.log'); await writeFile(big, Array.from({ length: 5000 }, (_, i) => `line ${i} ${'x'.repeat(50)}`).join('\n'))

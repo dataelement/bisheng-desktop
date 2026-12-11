@@ -1324,7 +1324,9 @@ export class EnterpriseService {
         service = await this.cloudDev.start(project, { packageName: project.packageName, credentialEnv, ...(accessToken ? { accessToken } : {}) })
       } catch (error) {
         const failure = platformError(error)
-        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message } }))
+        // The record file (often committed with the project) keeps the first line only; the log tail — the service's own
+        // output, which may echo whatever the project put in its environment — goes back to the Agent and nowhere else.
+        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message.split('\n')[0] ?? failure.message } }))
         return { state: 'failed', reason: failure.code, message: failure.message, logs: join(project.path, '.local', 'logs', 'service.log') }
       }
       assertCurrent()
