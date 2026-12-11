@@ -58,10 +58,21 @@ export function pythonProbeSnippet(requirement: PythonRequirement): string {
   return `import sys; raise SystemExit(0 if ${ok} else 1)`
 }
 
-/** Runs the candidate for real: a Microsoft Store placeholder, a broken shim, Python 2 or the wrong version all fail here. */
+/** The Desktop's environment reduced to what a child may see: the allowlist the service itself gets, nothing else. */
+export function inheritedEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(base)) if (typeof value === 'string' && (INHERITED_ENV.has(key) || key.startsWith('LC_'))) env[key] = value
+  return env
+}
+
+/**
+ * Runs the candidate for real: a Microsoft Store placeholder, a broken shim, Python 2 or the wrong version
+ * all fail here. The probe is a child process like the service, so it gets the same reduced environment:
+ * a shim on PATH or Python's own startup code must not read the Desktop's secrets.
+ */
 export const systemInterpreterProbe: InterpreterProbe = (command, env, requirement) => new Promise(resolvePromise => {
   try {
-    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env, timeout: 15_000, windowsHide: true }, error => resolvePromise(!error))
+    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env: inheritedEnvironment(env), timeout: 15_000, windowsHide: true }, error => resolvePromise(!error))
   } catch { resolvePromise(false) }
 })
 
@@ -101,6 +112,44 @@ export async function resolvePythonInterpreter(options: { declared?: string; env
   )
 }
 
+const SECRET_FLAG = /^--?(?:[a-z0-9_-]*(?:key|token|secret|password|passwd|credential|auth)[a-z0-9_-]*)$/iu
+const SECRET_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_]*)=(.+)$/iu
+
+/**
+ * The declared command made safe for diagnostics and records: the argument after `--api-key`-style flags,
+ * the value side of `--api-key=…` and `API_KEY=…`, and any argument that equals a credential value are
+ * replaced by `***`. Variables stay as written (`$OPENAI_API_KEY`); the process itself gets the real line.
+ */
+export function redactCommand(command: string[], secrets: Iterable<string> = []): string[] {
+  return redactCommandWithSecrets(command, secrets).command
+}
+
+/** `redactCommand` plus every literal value it masked, so the same values can be scrubbed from a log tail. */
+export function redactCommandWithSecrets(command: string[], secrets: Iterable<string> = []): { command: string[]; secrets: Set<string> } {
+  const values = new Set([...secrets].filter(value => typeof value === 'string' && value.length >= 4))
+  const found = new Set<string>(values)
+  const out: string[] = []
+  let hide = false
+  for (const word of command) {
+    if (hide) { out.push('***'); hide = false; if (!word.startsWith('$') && !word.startsWith('%')) found.add(word); continue }
+    const assignment = SECRET_ASSIGNMENT.exec(word)
+    const flagged = /^--?[^=]+=(.+)$/u.exec(word)
+    if (values.has(word)) out.push('***')
+    else if (assignment) { out.push(`${assignment[1]}=***`); found.add(assignment[2] as string) }
+    else if (flagged && SECRET_FLAG.test(word.slice(0, word.indexOf('=')))) { out.push(`${word.slice(0, word.indexOf('='))}=***`); found.add(flagged[1] as string) }
+    else if (SECRET_FLAG.test(word)) { out.push(word); hide = true }
+    else out.push([...values].some(value => word.includes(value)) ? '***' : word)
+  }
+  return { command: out, secrets: new Set([...found].filter(value => value.length >= 4 && !value.startsWith('$') && !value.startsWith('%'))) }
+}
+
+/** Text with every known secret value replaced by `***` (the service may echo its own arguments). */
+export function scrubSecrets(text: string, secrets: Iterable<string>): string {
+  let out = text
+  for (const value of secrets) if (value.length >= 4) out = out.split(value).join('***')
+  return out
+}
+
 /** `$PORT`, `${PORT}` and `%PORT%` in a Procfile line, which the hosted runtime's shell would expand and a direct spawn would not. */
 export function expandCommand(command: string[], env: NodeJS.ProcessEnv): string[] {
   return command.map(word => word.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%/gu, (match, a: string | undefined, b: string | undefined, c: string | undefined) => {
@@ -117,10 +166,11 @@ export function expandCommand(command: string[], env: NodeJS.ProcessEnv): string
 export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv; interpreterProbe?: InterpreterProbe; os?: string } = {}): Promise<StartupCommand> {
   const declared = await declaredStartupCommand(runtime, serviceDir, options)
   if (!runtime.startsWith('python')) return declared
-  // A declared "python …" / "python3.11 …" is kept when it runs here; our own default (`python3` for
-  // main.py / app.py) is just "the Python 3 of this computer" and takes whatever works.
+  // Whatever names the interpreter — the project's own "python …" / "python3.11 …", or our default `python3`
+  // for main.py / app.py — is tried first as written, so a PATH that points at the project's virtual
+  // environment wins; the platform's fallbacks only come in when that name does not run here.
   if (declared.command.length && PYTHON_NAME.test(declared.command[0] as string)) {
-    const interpreter = await resolvePythonInterpreter({ ...(declared.source === 'entry' ? {} : { declared: declared.command[0] as string }), env: options.env, probe: options.interpreterProbe, os: options.os })
+    const interpreter = await resolvePythonInterpreter({ declared: declared.command[0] as string, env: options.env, probe: options.interpreterProbe, os: options.os })
     return { ...declared, command: [...interpreter, ...declared.command.slice(1)] }
   }
   return declared
@@ -165,8 +215,7 @@ export function serviceEnvironment(project: CloudProjectSummary, port: number, c
   const dbPath = join(project.path, '.local', 'app.db')
   // Start from an allowlist of the Desktop's variables, not from the whole process environment:
   // the project's code must not read secrets the Desktop was launched with.
-  const env: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(base)) if (typeof value === 'string' && (INHERITED_ENV.has(key) || key.startsWith('LC_'))) env[key] = value
+  const env = inheritedEnvironment(base)
   Object.assign(env, credentialEnvironment(credentialEnv), {
     PORT: String(port), BISHENG_APP_PORT: String(port),
     BISHENG_APP_BASE_PATH: `/apps/${slug}`, BASE_PATH: `/apps/${slug}`, UVICORN_ROOT_PATH: `/apps/${slug}`,
@@ -326,7 +375,7 @@ export class LocalCloudServices {
     const url = `http://127.0.0.1:${port}`
     const record: DevServiceRecord = {
       packageName: options.packageName, slug: project.manifest.slug ?? 'dev', projectPath: project.path, servicePath, url, port, logPath,
-      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: startup, ...(options.accessToken ? { accessToken: options.accessToken } : {})
+      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: { ...startup, command: redactCommand(startup.command, Object.values(credentialEnvironment(options.credentialEnv ?? {}))) }, ...(options.accessToken ? { accessToken: options.accessToken } : {})
     }
     this.records.set(options.packageName, { record, child })
     try {
@@ -340,12 +389,13 @@ export class LocalCloudServices {
       }
     } catch (error) {
       await this.stop(options.packageName)
-      const tail = await readFile(logPath, 'utf8').then(text => text.split('\n').slice(-40).join('\n').trim()).catch(() => '')
+      const redacted = redactCommandWithSecrets(startup.command, Object.values(credentialEnvironment(options.credentialEnv ?? {})))
+      const tail = await readFile(logPath, 'utf8').then(text => scrubSecrets(text.split('\n').slice(-40).join('\n').trim(), redacted.secrets)).catch(() => '')
       const failure = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
       // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an
       // early exit is nearly always a main.py that defines the app without starting a server.
-      // The command as declared, not as expanded: an expanded line could carry credential values ($OPENAI_API_KEY) into a record file.
-      const ran = `Command: ${startup.command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`
+      // The command as declared (not expanded) and with literal secrets masked: nothing a record file may keep.
+      const ran = `Command: ${redacted.command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`
       const hint = failure.code === 'service_exited' && !tail
         ? '\nThe process wrote nothing. A Python entry that only defines `app` and never calls uvicorn.run()/app.run() (or a Node entry that never calls listen()) exits exactly like this: the service must start its own HTTP server on PORT when run directly.'
         : ''

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, inheritedEnvironment, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -100,16 +100,42 @@ describe('local trial of a cloud workbench', () => {
     expect(await resolveStartupCommand('python3.11', service, { manifestCommand: ['uvicorn', 'main:app'], interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['uvicorn', 'main:app'], source: 'manifest' })
     expect(await resolveStartupCommand('node20', service, { env: { BISHENG_APP_START: 'python3 x.py' }, interpreterProbe: async () => false })).toEqual({ command: ['python3', 'x.py'], source: 'env' })
     await rm(join(service, 'Procfile')); await writeFile(join(service, 'main.py'), 'print(1)')
+    // The default entry too: `python3` as the project's PATH resolves it (a venv, say) is tried first, the launcher only after.
     const entryProbes: string[] = []
     const onlyPy = async (command: string[]) => { entryProbes.push(command.join(' ')); return command[0] === 'py' }
     expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: onlyPy, os: 'win32' })).toEqual({ command: ['py', '-3', 'main.py'], source: 'entry' })
-    expect(entryProbes).toEqual(['py -3'])
+    expect(entryProbes).toEqual(['python3', 'py -3'])
+    const venvProbes: string[] = []
+    const venvPython3 = async (command: string[]) => { venvProbes.push(command.join(' ')); return command[0] === 'python3' }
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: venvPython3, os: 'win32' })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
+    expect(venvProbes).toEqual(['python3'])
     // The hosted runtime runs the Procfile line through a shell; the trial expands the platform variables itself.
     expect(expandCommand(['uvicorn', 'main:app', '--port', '$PORT', '--root-path', '${BASE_PATH}', '%PORT%', '$NOPE'], { PORT: '8123', BASE_PATH: '/apps/x' })).toEqual(['uvicorn', 'main:app', '--port', '8123', '--root-path', '/apps/x', '8123', '$NOPE'])
     // The real probe runs the candidate: the Python of this machine answers, a made-up name does not.
     const real = await resolvePythonInterpreter({ env: process.env }).catch(() => null)
     expect(real === null || real.length >= 1).toBe(true)
     await expect(resolvePythonInterpreter({ env: process.env, probe: undefined, os: 'linux' }).then(() => true, () => false)).resolves.toBe(real !== null)
+  })
+
+  it('probes with the reduced environment only, and masks literal secrets in diagnostics', async () => {
+    expect(Object.keys(inheritedEnvironment({ PATH: '/bin', HOME: '/h', OPENAI_API_KEY: 'leak', BISHENG_PLATFORM_API_BASE: 'x', LC_ALL: 'C', NODE_OPTIONS: '--inspect' })).sort()).toEqual(['HOME', 'LC_ALL', 'PATH'])
+    if (process.platform !== 'win32') {
+      // A real child: a fake python3 on PATH dumps the environment it was started with.
+      const bin = await mkdtemp(join(tmpdir(), 'probe-bin-')); roots.push(bin)
+      const dump = join(bin, 'env.txt')
+      await writeFile(join(bin, 'python3'), `#!/bin/sh\nenv > "${dump}"\nexit 0\n`, { mode: 0o755 })
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, OPENAI_API_KEY: 'desktop-secret-value', BISHENG_TOKEN: 'another-secret' }
+      expect(await systemInterpreterProbe(['python3'], env, {})).toBe(true)
+      const seen = await readFile(dump, 'utf8')
+      expect(seen).toContain(`PATH=${bin}:`)
+      expect(seen).not.toContain('desktop-secret-value')
+      expect(seen).not.toContain('another-secret')
+      expect(seen).not.toMatch(/^OPENAI_API_KEY=/mu)
+    }
+    expect(redactCommand(['uvicorn', 'main:app', '--api-key', 'sk-123456', '--port', '$PORT'])).toEqual(['uvicorn', 'main:app', '--api-key', '***', '--port', '$PORT'])
+    expect(redactCommand(['node', 'server.js', '--token=abcdef', 'API_KEY=zzzz', '--name=svc'])).toEqual(['node', 'server.js', '--token=***', 'API_KEY=***', '--name=svc'])
+    expect(redactCommand(['python3', 'main.py', 'bs-dev-secret', 'prefix-bs-dev-secret-suffix'], ['bs-dev-secret'])).toEqual(['python3', 'main.py', '***', '***'])
+    expect(redactCommand(['python3', 'main.py', '--key'], [])).toEqual(['python3', 'main.py', '--key'])
   })
 
   it('builds the platform environment around .local and drops stale model keys', async () => {
@@ -213,8 +239,19 @@ describe('local trial of a cloud workbench', () => {
     await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js --key $OPENAI_API_KEY\n')
     const leaky = await inspectCloudProject(root)
     const failure = await local.start(leaky, { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-secret-value' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
-    expect(failure).toContain('Command: node crash.js --key $OPENAI_API_KEY')
+    expect(failure).toContain('Command: node crash.js --key ***')
     expect(failure).not.toContain('bs-dev-secret-value')
+    // A secret written literally into the command (BISHENG_APP_START, Procfile, manifest) is masked in diagnostics too.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js --api-key sk-literal-secret --token=tok-literal\n')
+    const literal = await inspectCloudProject(root)
+    const masked = await local.start(literal, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(masked).toContain('Command: node crash.js --api-key *** --token=***')
+    expect(masked).not.toContain('sk-literal-secret'); expect(masked).not.toContain('tok-literal')
+    // The service echoing its own arguments into the log does not bring them back: the tail is scrubbed too.
+    await writeFile(join(root, 'service', 'crash.js'), 'console.log("args", process.argv.slice(2).join(" ")); process.exit(3)\n')
+    const echoed = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-secret-value' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(echoed).toContain('args --api-key *** --token=***')
+    expect(echoed).not.toContain('sk-literal-secret'); expect(echoed).not.toContain('tok-literal'); expect(echoed).not.toContain('bs-dev-secret-value')
     expect(local.list()).toHaveLength(0)
   })
 })
