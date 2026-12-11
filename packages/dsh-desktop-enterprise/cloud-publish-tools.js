@@ -12,7 +12,7 @@ import { forgetDevPackage, isDevPackage, registerDevPackage } from './workbench-
 
 export const TOOL_NAME = 'bisheng_cloud_workbench'
 const ACTIONS = ['guide', 'try', 'publish', 'status']
-const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度。返回 need_permission 表示当前账号没有「使用云端服务」权限：不能在对话里申请，告诉用户请企业管理员在「系统 → 角色」里给他所在的角色勾上「插件和工作台 → 使用云端服务」，开通后再继续。try、publish 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
+const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度。返回 need_permission 表示当前账号没有「使用云端服务」权限：不能在对话里申请，告诉用户请企业管理员在管理后台「系统 → 角色管理」里给他所在的角色勾上「插件和工作台 → 使用云端服务」，开通后再继续。try、publish 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；publish 返回 unknown 表示服务器没给出能判断的回应、结果未知且没有记录：先用 status 查，确认没有提交成功再问用户要不要重新发布，不要说成发布失败。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
 
 const TRY_OPTION = '试用（推荐）'
 const PUBLISH_OPTION = '发布（推荐）'
@@ -121,7 +121,8 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
   const installEnterpriseWorkbench = installEnterprise ?? (async () => ({ status: 503, body: { error: 'Enterprise install is unavailable.' } }))
   // One confirmation at a time (plan §4.9.4): the conversation card and the link's native box share this lock.
   let confirming = false
-  const describe = error => ({ state: 'failed', reason: error?.code || error?.errorCode || 'request_failed', message: error?.message || String(error) })
+  // A publish answer without a usable receipt is not a failure: the server may have taken it, so it reads as unknown.
+  const describe = error => ({ state: error?.code === 'invalid_response' ? 'unknown' : 'failed', reason: error?.code || error?.errorCode || 'request_failed', message: error?.message || String(error) })
   ctx.inject(['tools', 'sandboxPolicy', 'userQuestions', 'pluginManager', 'enterpriseWorkbenchPackages'], scoped => {
     scoped.tools.register(defineTool({
       name: TOOL_NAME,

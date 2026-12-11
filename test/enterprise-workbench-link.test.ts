@@ -62,6 +62,16 @@ describe('bisheng://workbench links', () => {
     expect(String(boxes[0]!.detail)).toContain('发布到：https://bisheng.example.com')
     expect(boxes[1]).toMatchObject({ type: 'info', message: '已提交，等待审批：王五。进度写在项目的 .bisheng/desktop-publish.json。' })
     expect(dialog.showMessageBox).toHaveBeenCalledTimes(2)
+    // No usable receipt: "unknown, check the status first", never "publishing failed" (the server may have taken it).
+    const unreadable = fixture()
+    const answer = unreadable.desktop.cloudPublish.getMockImplementation()!
+    unreadable.desktop.cloudPublish.mockImplementation(async (input: unknown) => {
+      if ((input as Record<string, unknown>).action === 'publish') throw new CloudPublishError('The server returned no usable publish receipt (HTTP 502).', 'invalid_response', 502)
+      return answer(input)
+    })
+    expect(await handleWorkbenchLink({ url: '', action: 'publish', path: root }, { desktop: unreadable.desktop, parent, chinese: true, dialog: unreadable.dialog })).toMatchObject({ outcome: 'done', result: { state: 'unknown' } })
+    expect(unreadable.boxes[1]!.message).toContain('发布结果未知')
+    expect(unreadable.boxes[1]!.message).not.toContain('发布失败')
   })
 
   it('records a cancelled publish in the project and submits nothing', async () => {
@@ -111,6 +121,16 @@ describe('bisheng://workbench links', () => {
     expect(await handleWorkbenchLink({ url: '', action: 'apply', path: root }, { desktop: granted.desktop, parent, chinese: false, dialog: granted.dialog })).toEqual({ outcome: 'unsupported', action: 'apply' })
     expect(granted.boxes[0]!.message).toContain('publish directly')
     expect(granted.calls).toEqual([])
+    // The server's cloud_allowed ignores the runtime switch, so a server without the cloud runtime says exactly that.
+    const runtimeOff = fixture({ context: { runtimeEnabled: false, cloudAllowed: true, canApply: false } })
+    await handleWorkbenchLink({ url: '', action: 'apply', path: root }, { desktop: runtimeOff.desktop, parent, chinese: true, dialog: runtimeOff.dialog })
+    expect(runtimeOff.boxes[0]!.message).toContain('公司服务器还没开通云端服务')
+    // A context that could not be read claims neither "you have it" nor "you lack it".
+    const unknown = fixture()
+    unknown.desktop.workbenchCloudContext.mockRejectedValueOnce(new Error('offline'))
+    await handleWorkbenchLink({ url: '', action: 'apply', path: root }, { desktop: unknown.desktop, parent, chinese: true, dialog: unknown.dialog })
+    expect(unknown.boxes[0]!.message).toContain('暂时查不到你的权限状态')
+    expect(unknown.boxes[0]!.message).not.toMatch(/还没有开通|直接发布/u)
     await expect(readPublishProgress(root)).resolves.toBeNull()
     const noRelay = fixture()
     expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: noRelay.desktop, parent, chinese: true, dialog: noRelay.dialog })).toEqual({ outcome: 'unsupported', action: 'try' })
@@ -152,6 +172,13 @@ describe('bisheng://workbench links', () => {
     expect(describeResult({ action: 'try', state: 'failed', message: 'port busy' }, false)).toBe('The trial failed: port busy.')
     // An application submitted by an earlier version is still described while it is followed.
     expect(describeResult({ action: 'apply', state: 'pending', approvers: ['王五'] }, true)).toBe('申请已提交，审批人：王五。')
+    expect(describeResult({ action: 'apply', state: 'approved' }, true)).toBe('权限申请已通过。')
+    for (const state of ['already_granted', 'already_pending', 'not_allowed', 'scenario_off']) {
+      expect(describeResult({ action: 'apply', state }, true)).toContain('旧版本留下的权限申请记录')
+      expect(describeResult({ action: 'apply', state }, false)).toContain('earlier version')
+    }
+    expect(describeResult({ state: 'unknown' }, true)).toContain('发布结果未知')
+    expect(describeResult({ state: 'unknown' }, false)).toContain('result is unknown')
     expect(describeResult({ state: 'online' }, false)).toBe('Online.')
     expect(describeResult({ state: 'weird' }, true)).toBe('当前状态：weird。')
   })

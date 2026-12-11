@@ -104,8 +104,9 @@ describe('bisheng_cloud_workbench tool', () => {
     // The permission cannot be applied for from a conversation: the tool says who to ask instead (2026-12-11).
     expect(tool.description).not.toMatch(/apply：|申请「使用云端服务」权限/u)
     expect(tool.description).toContain('「插件和工作台 → 使用云端服务」')
+    expect(tool.description).toContain('管理后台「系统 → 角色管理」')
     expect(tool.parameters.reason).toBeUndefined()
-    await expect(tool.execute({ action: 'apply', path: root }, exec)).rejects.toThrow(/must be one of|Unsupported action/u)
+    await expect(tool.execute({ action: 'apply', path: root }, exec)).rejects.toThrow('"action" must be one of')
     expect(calls).toEqual([])
     expect(ask).not.toHaveBeenCalled()
     expect(await tool.execute({ action: 'guide' }, exec)).toEqual({ state: 'ok', action: 'guide' })
@@ -127,6 +128,10 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(await installDevelopmentPackage(undefined, { spec: '/x' }, async () => ({}), root, exec)).toMatchObject({ state: 'failed', reason: 'plugin_manager_unavailable' })
     const failing = fixture({ request: async () => { throw Object.assign(new Error('boom'), { code: 'request_failed' }) } })
     expect(await failing.tool.execute({ action: 'status', path: root }, exec)).toEqual({ state: 'failed', reason: 'request_failed', message: 'boom' })
+    // A publish answer without a usable receipt is "unknown", never "failed": the server may have taken it.
+    const unreadable = fixture({ request: async body => { if (body.action === 'inspect') return summary; throw Object.assign(new Error('no usable publish receipt'), { code: 'invalid_response' }) } })
+    expect(await unreadable.tool.execute({ action: 'publish', path: root }, exec)).toEqual({ state: 'unknown', reason: 'invalid_response', message: 'no usable publish receipt' })
+    expect(unreadable.tool.description).toContain('publish 返回 unknown')
   })
 
 

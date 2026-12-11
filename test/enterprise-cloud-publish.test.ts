@@ -225,6 +225,8 @@ async function connectedService() {
       platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
       return Response.json({ status_code: 200, data: { id: 52, status: platform.instanceStatus, current_approver_names: '王五', tasks: platform.instanceStatus === 'rejected' ? [{ status: 'rejected', comment: '先不开' }] : [] } })
     }
+    // The Desktop never applies for the menu any more: reaching the approval center's application routes is a bug.
+    if (url.pathname.startsWith('/api/v1/approval/menu-access/')) throw new Error(`unexpected menu-access call: ${url.pathname}`)
     return fetch(input, init)
   })
   const directory = await mkdtemp(join(tmpdir(), 'cloud-publish-service-')); roots.push(directory)
@@ -339,7 +341,9 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'pending' })
     platform.instanceStatus = 'approved'
     expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'approved' })
-    expect(platform.applyCalls.filter(entry => entry.path === '/api/v1/approval/instances/52').every(entry => entry.cookie?.startsWith('bs_session='))).toBe(true)
+    const instanceReads = platform.applyCalls.filter(entry => entry.path === '/api/v1/approval/instances/52')
+    expect(instanceReads.length).toBeGreaterThan(0)
+    expect(instanceReads.every(entry => entry.cookie?.startsWith('bs_session='))).toBe(true)
     platform.instanceStatus = 'rejected'
     expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'rejected', rejectReason: '先不开' })
     expect(events.map(event => event.state)).toEqual(['approved', 'rejected'])

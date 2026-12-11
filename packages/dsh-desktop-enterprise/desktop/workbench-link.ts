@@ -40,6 +40,7 @@ const COPY = {
     publishQuestion: (name: string) => `把「${name}」发布到企业？`,
     publishDetail: (facts: string[]) => facts.join('\n'),
     applyGranted: '你已经有「插件和工作台 → 使用云端服务」权限，不用申请，直接发布即可。',
+    permissionUnknown: '暂时查不到你的权限状态。「插件和工作台 → 使用云端服务」不能在客户端里申请，由企业管理员在管理后台「系统 → 角色管理」里给角色勾选；可以稍后再试，或直接请管理员确认。',
     facts: { path: (directory: string) => `项目目录：${directory}`, type: '类型：云端工作台（工作台包 + 云端服务）', pkg: (name: string, version: string) => `工作台包：${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `云端服务：${files} 个文件，${size}`, server: (base: string) => `发布到：${base}`, update: (version: string) => `更新：企业里已有这个工作台${version ? `（线上 v${version}）` : ''}，这次作为新版本提交`, conflict: (slug: string) => `注意：标识 ${slug} 已被同事的工作台占用，平台会拒绝`, approvers: '审批人：由企业的审批流程指定，提交后可查', visibility: '谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事', identity: '以谁的身份：当前登录的企业账号' },
     result: {
       started: () => '本机云端服务已启动。',
@@ -53,6 +54,9 @@ const COPY = {
       need_permission: () => '需要「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存，开通后再发布。',
       pending: (approvers: string[]) => `申请已提交${approvers.length ? `，审批人：${approvers.join('、')}` : ''}。`,
       none: () => '这个项目还没有发布记录。',
+      unknown: () => '发布结果未知：服务器没有给出可以判断的回应，这次没有记录。请先打开状态链接确认有没有提交成功，确认没有再重新发布。',
+      approved: () => '权限申请已通过。',
+      legacyApply: () => '这是旧版本留下的权限申请记录。「使用云端服务」现在由企业管理员在管理后台「系统 → 角色管理」里给角色勾选，请联系管理员确认。',
       other: (state: string) => `当前状态：${state}。`
     },
     statusLine: (progress: Record<string, unknown>) => {
@@ -80,6 +84,7 @@ const COPY = {
     publishQuestion: (name: string) => `Publish “${name}” to the enterprise?`,
     publishDetail: (facts: string[]) => facts.join('\n'),
     applyGranted: 'You already have “Plugins and workbenches → Use cloud service”; no application is needed, publish directly.',
+    permissionUnknown: 'Your permission could not be checked right now. “Plugins and workbenches → Use cloud service” cannot be applied for from the client; an enterprise administrator grants it to your role under System → Role management in the admin console. Try again later, or ask the administrator to confirm.',
     facts: { path: (directory: string) => `Project directory: ${directory}`, type: 'Type: cloud workbench (workbench package + cloud service)', pkg: (name: string, version: string) => `Workbench package: ${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `Cloud service: ${files} files, ${size}`, server: (base: string) => `Publish to: ${base}`, update: (version: string) => `Update: the enterprise already has this workbench${version ? ` (online v${version})` : ''}; this is submitted as a new version`, conflict: (slug: string) => `Note: the slug ${slug} belongs to a colleague's workbench; the platform will refuse`, approvers: 'Approvers: set by the enterprise approval flow, visible after submission', visibility: 'Who sees it: only you at first; as owner you can authorize colleagues in the admin console', identity: 'As: the signed-in enterprise account' },
     result: {
       started: () => 'The local cloud service is running.',
@@ -93,6 +98,9 @@ const COPY = {
       need_permission: () => 'The “Use cloud service” permission is required; nothing was submitted. Ask an enterprise administrator to open System → Role management in the admin console, find your role, tick “Plugins and workbenches → Use cloud service” and save; publish again once it is enabled.',
       pending: (approvers: string[]) => `Application submitted${approvers.length ? `; approvers: ${approvers.join(', ')}` : ''}.`,
       none: () => 'This project has no publish record yet.',
+      unknown: () => 'The publish result is unknown: the server gave no answer that can be judged, and nothing was recorded. Open the status link first to check whether it was submitted, and publish again only if it was not.',
+      approved: () => 'The permission application was approved.',
+      legacyApply: () => 'This is a permission application recorded by an earlier version. “Use cloud service” is now granted to roles by an enterprise administrator under System → Role management; ask the administrator to confirm.',
       other: (state: string) => `Current state: ${state}.`
     },
     statusLine: (progress: Record<string, unknown>) => {
@@ -145,6 +153,10 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
     }
     case 'need_permission': return copy.need_permission()
     case 'pending': return copy.pending(approvers)
+    case 'unknown': return copy.unknown()
+    case 'approved': return copy.approved()
+    // States only an earlier version's in-client application could record.
+    case 'already_granted': case 'already_pending': case 'not_allowed': case 'scenario_off': return copy.legacyApply()
     case 'none': return copy.none()
     default: return copy.other(state)
   }
@@ -179,7 +191,9 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
   // older prompt still gets an answer — who to ask and what to tick — and nothing is submitted or recorded.
   if (link.action === 'apply') {
     const context = record(await deps.desktop.workbenchCloudContext({ connectionKey }).catch(() => ({})))
-    await inform(context.cloudAllowed === true ? copy.applyGranted : copy.noPermission)
+    // The server's cloud_allowed ignores whether the cloud runtime is on, so the runtime comes first; a context that
+    // could not be read says nothing either way.
+    await inform(context.runtimeEnabled === false ? copy.runtimeOff : context.cloudAllowed === true ? copy.applyGranted : context.cloudAllowed === false ? copy.noPermission : copy.permissionUnknown)
     return { outcome: 'unsupported', action: link.action }
   }
   let summary: Record<string, unknown>
@@ -249,7 +263,10 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
     await writePublishProgress(link.path, { action: 'publish', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
     return { outcome: 'cancelled', action: link.action }
   }
-  const result = await call({ action: 'publish', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+  // No usable receipt is not a failure: the server may have taken the release, so the employee checks the status first.
+  const result = await call({ action: 'publish', path: link.path }).catch(error => error instanceof CloudPublishError && error.code === 'invalid_response'
+    ? { action: link.action, state: 'unknown', message: error.message }
+    : { action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) })
   await inform(describeResult(result, deps.chinese))
   return { outcome: 'done', action: link.action, result }
 }
