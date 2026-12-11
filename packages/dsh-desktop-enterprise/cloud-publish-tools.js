@@ -69,7 +69,7 @@ export function tryConfirmation(summary) {
 /** What the confirmation card is told the employee did not answer in time; the Agent must say so, not "cancelled". */
 export const UNANSWERED = Object.freeze({
   state: 'unanswered',
-  message: '确认卡片在等待时限内没有被回答，已经过期，什么都没有做（没有安装、发布或申请）。请告诉用户：卡片已过期，说一声就重新发起，到时请在对话里的「BISHENG 客户端确认」卡片上点选项。'
+  message: '确认卡片在等待时限内没有被回答，已经过期，什么都没有做（没有安装或发布）。请告诉用户：卡片已过期，说一声就重新发起，到时请在对话里的「BISHENG 客户端确认」卡片上点选项。'
 })
 
 /**

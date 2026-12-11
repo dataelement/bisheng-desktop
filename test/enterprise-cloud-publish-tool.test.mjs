@@ -89,20 +89,17 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(await expired.tool.execute({ action: 'publish', path: root }, expired.exec)).toMatchObject({ state: 'unanswered', message: expect.stringContaining('BISHENG 客户端确认') })
     expect(expired.calls.map(call => call.action)).toEqual(['inspect'])
     expect(await expired.tool.execute({ action: 'try', path: root }, expired.exec)).toMatchObject({ state: 'unanswered' })
-    expect(await expired.tool.execute({ action: 'apply' }, expired.exec)).toMatchObject({ state: 'unanswered' })
     // What the Harness really does when the card's countdown ends: ask() rejects with ASK_TIMED_OUT. Same answer, nothing submitted.
     const timedOut = fixture()
     timedOut.ask.mockRejectedValue(Object.assign(new Error('ask_user_question timed out before the user answered'), { code: 'ASK_TIMED_OUT' }))
     expect(await timedOut.tool.execute({ action: 'publish', path: root }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
     expect(await timedOut.tool.execute({ action: 'try', path: root }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
-    expect(await timedOut.tool.execute({ action: 'apply' }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
     expect(timedOut.calls.map(call => call.action)).toEqual(['inspect', 'inspect'])
     // The host's timed API (what a locked Harness really provides): the card gets a countdown, and its expiry settles as
     // { pending: true } — the unanswered case — while an answer inside the window is used as is. Nothing is submitted on pending.
     const timed = fixture({ askTimed: vi.fn(async () => ({ pending: true, callId: 'call-1' })) })
     expect(await timed.tool.execute({ action: 'publish', path: root }, timed.exec)).toMatchObject({ state: 'unanswered' })
     expect(await timed.tool.execute({ action: 'try', path: root }, timed.exec)).toMatchObject({ state: 'unanswered' })
-    expect(await timed.tool.execute({ action: 'apply' }, timed.exec)).toMatchObject({ state: 'unanswered' })
     expect(timed.ask).not.toHaveBeenCalled()
     expect(timed.calls.map(call => call.action)).toEqual(['inspect', 'inspect'])
     const [timedRequest, timedCallId, timedWindow] = timed.askTimed.mock.calls[0]
@@ -113,7 +110,7 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(confirmationWaitMs('0.5')).toBe(1_000); expect(confirmationWaitMs('1.5')).toBe(1_000); expect(confirmationWaitMs('120000.7')).toBe(120_000)
     expect(confirmationWaitMs('Infinity')).toBe(15 * 60 * 1000); expect(confirmationWaitMs('99999999999')).toBe(15 * 60 * 1000)
     // The card is gone once it expired: the message asks to have it raised again, not to click it.
-    expect((await timed.tool.execute({ action: 'apply' }, timed.exec)).message).toContain('卡片已过期')
+    expect((await timed.tool.execute({ action: 'publish', path: root }, timed.exec)).message).toContain('卡片已过期')
     const answered = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['发布（推荐）'] }] })) })
     expect(await answered.tool.execute({ action: 'publish', path: root }, answered.exec)).toEqual({ state: 'ok', action: 'publish' })
     const declinedTimed = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['取消'] }] })) })
