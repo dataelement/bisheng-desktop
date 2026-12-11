@@ -12,7 +12,7 @@ import { forgetDevPackage, isDevPackage, registerDevPackage } from './workbench-
 
 export const TOOL_NAME = 'bisheng_cloud_workbench'
 const ACTIONS = ['guide', 'try', 'publish', 'status', 'apply']
-const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；publish 返回 version_conflict 表示企业里有更新的线上版本、这次没提交：把 message 原样告诉用户，等用户说已合并后再以 rebase_online 重新 publish。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
+const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；返回 unanswered 表示确认卡片到期没人回答、什么都没做，告诉用户卡片已过期、说一声你再重新发起，不要说成超时或失败；publish 返回 version_conflict 表示企业里有更新的线上版本、这次没提交：把 message 原样告诉用户，等用户说已合并后再以 rebase_online 重新 publish。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
 
 const TRY_OPTION = '试用（推荐）'
 const PUBLISH_OPTION = '发布（推荐）'
@@ -76,9 +76,16 @@ export function applyConfirmation(reason) {
 }
 
 /** The outcome of one card: the chosen option, or the employee's own words standing in for a cancel. */
+/** What the confirmation card is told the employee did not answer in time; the Agent must say so, not "cancelled". */
+export const UNANSWERED = Object.freeze({
+  state: 'unanswered',
+  message: '确认卡片在等待时限内没有被回答，什么都没有做（没有安装、发布或申请）。请提醒用户：在对话里找到「BISHENG 客户端确认」卡片并点选项；卡片已经不在时，让用户说一声再重新发起。'
+})
+
 export function readDecision(answer, questionId, approveLabel) {
   const item = (answer?.answers || []).find(entry => entry.id === questionId)
-  if (!item) return { approved: false }
+  // No answer item at all: the card expired or was never answered. An explicit "取消" always carries an item.
+  if (!item) return { approved: false, unanswered: true }
   const custom = typeof item.custom === 'string' && item.custom.trim() ? item.custom.trim() : undefined
   const approved = !custom && Array.isArray(item.selected) && item.selected.includes(approveLabel)
   return approved ? { approved: true } : { approved: false, ...(custom ? { userNote: custom } : {}) }
@@ -186,6 +193,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
             try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
             const answer = await scoped.userQuestions.ask({ questions: [tryConfirmation(summary)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
             const decision = readDecision(answer, 'try', TRY_OPTION)
+            if (decision.unanswered) return { ...UNANSWERED }
             if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
             exec.signal?.throwIfAborted()
             let started
@@ -196,6 +204,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           if (action === 'apply') {
             const answer = await scoped.userQuestions.ask({ questions: [applyConfirmation(input.reason)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
             const decision = readDecision(answer, 'apply', APPLY_OPTION)
+            if (decision.unanswered) return { ...UNANSWERED }
             if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
             try { return await call({ action: 'apply', ...(typeof input.path === 'string' && isAbsolute(input.path) ? { path: input.path } : {}), ...(typeof input.reason === 'string' ? { reason: input.reason } : {}) }) }
             catch (error) { return describe(error) }
@@ -206,6 +215,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           const notes = typeof input.notes === 'string' ? input.notes : ''
           const answer = await scoped.userQuestions.ask({ questions: [publishConfirmation(summary, summary.server, notes, input.rebase_online === true)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
           const decision = readDecision(answer, 'publish', PUBLISH_OPTION)
+          if (decision.unanswered) return { ...UNANSWERED }
           if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
           exec.signal?.throwIfAborted()
           try { return await call({ action: 'publish', path, ...(notes ? { notes } : {}), ...(input.rebase_online === true ? { rebaseOnline: true } : {}) }) } catch (error) { return describe(error) }

@@ -52,7 +52,8 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(readDecision({ answers: [{ id: 'publish', selected: ['取消'] }] }, 'publish', '发布（推荐）')).toEqual({ approved: false })
     // The employee's own words never count as approval, even next to the approving option.
     expect(readDecision({ answers: [{ id: 'publish', selected: ['发布（推荐）'], custom: '先等等' }] }, 'publish', '发布（推荐）')).toEqual({ approved: false, userNote: '先等等' })
-    expect(readDecision({ answers: [] }, 'publish', '发布（推荐）')).toEqual({ approved: false })
+    expect(readDecision({ answers: [] }, 'publish', '发布（推荐）')).toEqual({ approved: false, unanswered: true })
+    expect(readDecision(undefined, 'publish', '发布（推荐）')).toEqual({ approved: false, unanswered: true })
   })
 
   it('publishes only after the card is approved, with facts from inspect and the model note as text', async () => {
@@ -84,6 +85,12 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(plain.calls.find(call => call.action === 'publish')).not.toHaveProperty('rebaseOnline')
     const { tool, calls, exec } = fixture({ answer: { answers: [{ id: 'publish', selected: [], custom: '下周再发' }] } })
     expect(await tool.execute({ action: 'publish', path: root }, exec)).toEqual({ state: 'cancelled', userNote: '下周再发' })
+    // The card expired without an answer (the employee never clicked): not a cancellation, and nothing was submitted.
+    const expired = fixture({ answer: { answers: [] } })
+    expect(await expired.tool.execute({ action: 'publish', path: root }, expired.exec)).toMatchObject({ state: 'unanswered', message: expect.stringContaining('BISHENG 客户端确认') })
+    expect(expired.calls.map(call => call.action)).toEqual(['inspect'])
+    expect(await expired.tool.execute({ action: 'try', path: root }, expired.exec)).toMatchObject({ state: 'unanswered' })
+    expect(await expired.tool.execute({ action: 'apply' }, expired.exec)).toMatchObject({ state: 'unanswered' })
     expect(calls.map(call => call.action)).toEqual(['inspect'])
   })
 
