@@ -188,8 +188,8 @@ describe('bisheng://workbench links', () => {
     }
     expect(describeResult({ state: 'unknown' }, true)).toContain('发布结果未知')
     expect(describeResult({ state: 'unknown' }, false)).toContain('result is unknown')
-    expect(describeResult({ state: 'version_conflict' }, true)).toContain('rebase=online')
-    expect(describeResult({ state: 'version_conflict' }, false)).toContain('rebase=online')
+    expect(describeResult({ state: 'version_conflict' }, true)).toContain('&rebase=online')
+    expect(describeResult({ state: 'version_conflict' }, false)).toContain('&rebase=online')
     expect(describeResult({ state: 'online' }, false)).toBe('Online.')
     expect(describeResult({ state: 'weird' }, true)).toBe('当前状态：weird。')
   })
