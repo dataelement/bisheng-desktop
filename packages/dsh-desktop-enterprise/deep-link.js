@@ -137,7 +137,7 @@ export function parseWorkbenchDeepLink(value, options = {}) {
   const rebaseEntries = entries.filter(([name]) => name === 'rebase')
   if (names.filter(name => name === 'path').length !== 1 || names.some(name => name !== 'path' && name !== 'rebase') ||
       rebaseEntries.length > 1 || (rebaseEntries.length && (action !== 'publish' || rebaseEntries[0][1] !== 'online'))) {
-    throw new Error('The workbench link must contain only one path parameter.')
+    throw new Error('The workbench link takes one path parameter, plus rebase=online on publish only.')
   }
   const rebaseOnline = rebaseEntries.length === 1
   const path = entries.find(([name]) => name === 'path')[1]

@@ -339,26 +339,54 @@ describe('cloud workbench publishing through the enterprise service', () => {
     const uploads = platform.deploys.length
     expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', localBase: r(2), platformCurrent: colleague, message: expect.stringContaining('rebase') })
     expect(platform.deploys.length).toBe(uploads)
-    expect(await readPublishProgress(root)).toMatchObject({ state: 'version_conflict', appId: ids.app, baseVersionId: r(2) })
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'version_conflict', appId: ids.app, baseVersionId: r(2), conflictVersionId: colleague })
     // The detail route missing (plain 404) and the catalog saying the same: still a conflict, still no upload.
     platform.appDetail = null; platform.appDetailPlain404 = true
     platform.market = [{ id: 'w1', package_name: '@acme/customer-visits', display_name: '客户回访台账', source: 'cloud', disabled: false, publisher_user_id: 'x', current_version: { id: 'm'.repeat(32), version: '1.0.0' }, cloud: { app_id: ids.app, slug: 'customer-visits', state: 'online', current_version_id: colleague } }]
     expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', platformCurrent: colleague })
     expect(platform.deploys.length).toBe(uploads)
     platform.appDetailPlain404 = false; platform.market = []
-    // The way out: the employee merged the online changes and says so — published on top of the online version.
-    online(colleague)
+    // "On top of the online version" only works for the version the conflict showed: a newer one meanwhile is another conflict.
+    const newer = 'va'.padEnd(32, 'a')
+    online(newer)
+    expect(await call({ action: 'publish', path: root, rebaseOnline: true })).toMatchObject({ state: 'version_conflict', platformCurrent: newer })
+    expect(platform.deploys.length).toBe(uploads)
+    expect(await readPublishProgress(root)).toMatchObject({ conflictVersionId: newer })
+    // The way out: the employee merged that version and says so — published on top of it.
     await call({ action: 'publish', path: root, rebaseOnline: true })
-    expect(last()).toEqual({ app_id: ids.app, base_version_id: colleague })
-    expect(await readPublishProgress(root)).toMatchObject({ baseVersionId: colleague })
+    expect(last()).toEqual({ app_id: ids.app, base_version_id: newer })
+    expect(await readPublishProgress(root)).toMatchObject({ baseVersionId: newer })
     // Nothing online any more (taken offline): not a conflict, and no base, as the platform expects.
     online(null)
     await call({ action: 'publish', path: root })
     expect(last()).toEqual({ app_id: ids.app })
-    // The server's own check (16102) reads the same way, and the record keeps its identity.
+    // The server's own check (16102) reads the same way. Our previous release is still waiting for approval here,
+    // so the record keeps tracking it (state and deployment unchanged) instead of being replaced by the conflict.
+    const inFlight = await readPublishProgress(root)
+    expect(inFlight).toMatchObject({ state: 'waiting_approval' })
     platform.deployAnswer = () => ({ status: 400, body: { status_code: 16102, status_message: 'The published version changed. Fetch source again and merge your changes.' } })
     expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict' })
-    expect(await readPublishProgress(root)).toMatchObject({ state: 'version_conflict', appId: ids.app })
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'waiting_approval', deploymentId: inFlight!.deploymentId, appId: ids.app })
+    // The online version cannot be determined: "on top of the online version" is refused, nothing recorded or uploaded.
+    platform.appDetail = null; platform.appDetailPlain404 = true
+    await writePublishProgress(root, { ...(await readPublishProgress(root))!, state: 'failed', deploymentId: undefined as unknown as string })
+    const before = platform.deploys.length
+    expect(await call({ action: 'publish', path: root, rebaseOnline: true })).toMatchObject({ state: 'failed', reason: 'version_unknown' })
+    expect(platform.deploys.length).toBe(before)
+    platform.appDetailPlain404 = false
+  })
+
+  it('treats the first release as based on nothing, so a colleague\'s later release is still a conflict', async () => {
+    const { platform, call, ids } = await connectedService()
+    const root = await project()
+    await call({ action: 'publish', path: root })
+    expect(await readPublishProgress(root)).toMatchObject({ appId: ids.app, baseVersionId: '' })
+    platform.appDetail = { app_id: ids.app, slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: 'vc'.padEnd(32, 'c').replace(/^vc/u, 'dd') }
+    await writePublishProgress(root, { ...(await readPublishProgress(root))!, state: 'failed' })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', localBase: null })
+    // The record of another server is not carried into this one.
+    await writePublishProgress(root, { action: 'try', state: 'installed', stage: null, approvers: [], server: 'https://other.example', slug: 'customer-visits', packageVersion: '1.0.0', application: 'applied', rejectReason: null, failure: null, updatedAt: 'now' })
+    expect(await readPublishProgress(root)).not.toHaveProperty('appId')
   })
 
   it('submits a project without a local record as an update of the employee\'s own application, never of a colleague\'s', async () => {

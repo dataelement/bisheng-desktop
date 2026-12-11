@@ -56,6 +56,7 @@ import {
   type LoginCallbackAccepted
 } from './login-callback-server'
 import type { EnterpriseFetch } from './platform-fetch'
+import { isActivePublishState } from './publish-tracker'
 import {
   EnterpriseVaultError,
   type EnterpriseCredentialSession,
@@ -1417,11 +1418,14 @@ export class EnterpriseService {
       // former — that is what lets the server notice a colleague's newer release. When the platform's current
       // version is this project's own last release (it went online meanwhile), that is the base. When the record
       // does not know its base (a project never online from here) the platform's current version is used.
-      const localBase = typeof previous?.baseVersionId === 'string' && previous.baseVersionId ? previous.baseVersionId : undefined
+      // '' records "based on nothing online" (the first release of an application); absent means unknown.
+      const localBase = typeof previous?.baseVersionId === 'string' ? previous.baseVersionId
+        : previous?.state === 'online' && typeof previous.versionId === 'string' ? previous.versionId : undefined
       const ownLast = typeof previous?.versionId === 'string' && previous.versionId ? previous.versionId : undefined
       const rebaseOnline = request.rebaseOnline === true
       let baseVersion: string | undefined
-      let conflict: { localBase: string; platformCurrent: string } | undefined
+      let conflict: { localBase: string | null; platformCurrent: string } | undefined
+      let unknownOnline = false
       if (recordedApp) {
         let known = false
         let platformCurrent: string | null | undefined
@@ -1444,16 +1448,32 @@ export class EnterpriseService {
         }
         if (recordedApp) {
           if (platformCurrent === null) baseVersion = undefined // nothing online: the platform expects no base
-          else if (platformCurrent === undefined) baseVersion = localBase // unknown: send what the content is based on, the server checks
-          else if (!localBase || platformCurrent === localBase || platformCurrent === ownLast || rebaseOnline) baseVersion = platformCurrent
-          else conflict = { localBase, platformCurrent }
+          else if (platformCurrent === undefined) {
+            // Unknown: send what the content is based on and let the server check. Publishing "on top of the online
+            // version" needs to know which version that is, so it cannot be honoured here.
+            if (rebaseOnline) unknownOnline = true
+            else baseVersion = localBase || undefined
+          } else if (localBase === undefined || platformCurrent === localBase || platformCurrent === ownLast) baseVersion = platformCurrent
+          // On top of the online version only if it is still the one the employee was shown and merged.
+          else if (rebaseOnline && previous?.conflictVersionId === platformCurrent) baseVersion = platformCurrent
+          else conflict = { localBase: localBase || null, platformCurrent }
         }
       }
       const versionConflict = async (found: { localBase: string | null; platformCurrent: string | null }) => {
-        const message = '企业里这个工作台已经有更新的版本（可能是同事发布的），本机的内容不是基于它改的，这次没有提交。先在管理后台「构建 → 插件和工作台」看线上版本改了什么、合并进本机项目；合并好后告诉 AI「已合并，按线上最新版本发布」，它会以 rebaseOnline 重新提交（确认卡片会写明）。'
-        await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message } }))
+        const message = '企业里这个工作台已经有更新的版本（可能是同事发布的），本机的内容不是基于它改的，这次没有提交。先在管理后台「构建 → 插件和工作台」看线上版本改了什么、合并进本机项目；合并好后告诉 AI「已合并，按线上最新版本发布」，它会以 rebaseOnline 重新提交（确认卡片会写明）。合并期间线上如果又有新版本，会再提示一次。'
+        // The version shown here is the only one a later rebaseOnline may build on.
+        const conflictVersionId = found.platformCurrent ?? undefined
+        if (previous && isActivePublishState('publish', previous.state)) {
+          // Our own earlier release is still in flight: keep tracking it; only remember what was shown.
+          await writePublishProgress(project.path, { ...previous, conflictVersionId, updatedAt: now() })
+        } else {
+          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, conflictVersionId, ...(previous?.deploymentId ? { deploymentId: previous.deploymentId } : {}) }))
+        }
         this.note('cloud_publish_refused', { code: 'version_conflict' })
         return { state: 'version_conflict', message, server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, ...found }
+      }
+      if (unknownOnline) {
+        return { state: 'failed', reason: 'version_unknown', message: '现在确认不了企业里线上是哪个版本（服务器没有返回应用信息），没法「以线上版本为基准」提交，这次没有提交。稍后再试，或不带这个选项正常发布让服务器检查。', server: base }
       }
       if (conflict) return await versionConflict(conflict)
       if (recordedApp) {
@@ -1498,14 +1518,14 @@ export class EnterpriseService {
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
         const failure = platformError(error)
         // The server's own check found the platform moved past the base this content declared.
-        if (failure.code === '16102') return await versionConflict({ localBase: localBase ?? null, platformCurrent: null })
+        if (failure.code === '16102') return await versionConflict({ localBase: localBase || null, platformCurrent: null })
         await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message }, ...(forgetIdentity ? { appId: undefined, baseVersionId: undefined } : {}) }))
         this.note('cloud_publish_refused', { code: failure.code })
         return { state: 'failed', reason: failure.code, message: failure.message, server: base }
       }
       if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
       const sentBase = form.get('base_version_id')
-      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received', baseVersionId: typeof sentBase === 'string' ? sentBase : undefined })
+      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received', baseVersionId: typeof sentBase === 'string' ? sentBase : '' })
       await this.recordPublishProgress(project.path, next)
       this.note('cloud_publish_submitted', { status: response.status })
       try {
