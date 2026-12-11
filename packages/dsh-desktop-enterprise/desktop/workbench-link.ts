@@ -55,7 +55,7 @@ const COPY = {
       pending: (approvers: string[]) => `申请已提交${approvers.length ? `，审批人：${approvers.join('、')}` : ''}。`,
       already_pending: () => '已经有一张在审批中的申请，不用再提。',
       already_granted: () => '已经有「使用云端服务」权限，不用申请，直接发布即可。',
-      not_allowed: () => '管理员没有开放在线申请，请联系管理员在角色里开通。',
+      not_allowed: (reason: string, fix: string) => reason ? `${reason}${fix ? `\n${fix}` : ''}` : '平台不接受在线申请：角色没开「显示未授权菜单（支持申请）」，或者角色已直接授予「使用云端服务」（已有权限的人不能再申请，直接发布即可）。请联系管理员确认。',
       scenario_off: () => '企业还没有配置「菜单权限申请」的审批流程，请联系管理员在审批中心开通后再申请。',
       none: () => '这个项目还没有发布记录。',
       other: (state: string) => `当前状态：${state}。`
@@ -100,7 +100,7 @@ const COPY = {
       pending: (approvers: string[]) => `Application submitted${approvers.length ? `; approvers: ${approvers.join(', ')}` : ''}.`,
       already_pending: () => 'An application is already waiting for approval.',
       already_granted: () => 'The “Use cloud service” permission is already granted; no application is needed, publish directly.',
-      not_allowed: () => 'Online applications are not enabled; ask an administrator to enable the menu for your role.',
+      not_allowed: (reason: string, fix: string) => reason ? `${reason}${fix ? `\n${fix}` : ''}` : 'The platform refused the application: either online applications are off for your role, or the role already grants "Use cloud service" (holders cannot apply; just publish). Ask an administrator to confirm.',
       scenario_off: () => 'The enterprise has not set up the menu-access approval flow yet; ask an administrator to enable it in the approval center.',
       none: () => 'This project has no publish record yet.',
       other: (state: string) => `Current state: ${state}.`
@@ -158,7 +158,10 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
     case 'pending': return copy.pending(approvers)
     case 'already_pending': return copy.already_pending()
     case 'already_granted': return copy.already_granted()
-    case 'not_allowed': return copy.not_allowed()
+    case 'not_allowed': {
+      const text = (key: string) => typeof result[key] === 'string' && (result[key] as string).length > 0 ? result[key] as string : ''
+      return chinese ? copy.not_allowed(text('reason'), text('fix')) : copy.not_allowed(text('reasonEn'), text('fixEn'))
+    }
     case 'none': return copy.none()
     default: return copy.other(state)
   }
