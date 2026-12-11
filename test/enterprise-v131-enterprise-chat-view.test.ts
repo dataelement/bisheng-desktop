@@ -60,6 +60,78 @@ function fixture(hasMainWindow = false) {
 }
 
 describe('enterprise Chat host boundary', () => {
+  it('releases owner listeners across repeated Chat replacements and hidden presentations', () => {
+    const first = fixture()
+    const owner = first.owner
+    first.host.dispose()
+    const baseline = {
+      closed: owner.listenerCount('closed'),
+      resize: owner.listenerCount('resize'),
+      navigation: owner.webContents.listenerCount('did-start-navigation')
+    }
+    for (let index = 0; index < 12; index++) {
+      const f = fixture()
+      try {
+        f.host.present(owner, { ...presentation, visible: false })
+        f.host.present(owner, { ...presentation, visible: false })
+        expect(owner.listenerCount('closed')).toBe(baseline.closed + 1)
+        expect(owner.listenerCount('resize')).toBe(baseline.resize + 1)
+        expect(owner.webContents.listenerCount('did-start-navigation')).toBe(baseline.navigation + 1)
+      } finally { f.host.dispose() }
+      expect(owner.listenerCount('closed')).toBe(baseline.closed)
+      expect(owner.listenerCount('resize')).toBe(baseline.resize)
+      expect(owner.webContents.listenerCount('did-start-navigation')).toBe(baseline.navigation)
+    }
+  })
+
+  it('detaches listeners from a previous owner without letting its navigation hide the new view', async () => {
+    const f = fixture()
+    const next = fixture()
+    next.host.dispose()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      f.host.present(next.owner, presentation)
+      await flush()
+      expect(f.owner.listenerCount('closed')).toBe(0)
+      expect(f.owner.listenerCount('resize')).toBe(0)
+      expect(f.owner.webContents.listenerCount('did-start-navigation')).toBe(0)
+      expect(next.owner.listenerCount('closed')).toBe(1)
+      expect(next.owner.webContents.listenerCount('did-start-navigation')).toBe(1)
+      const view = fake.views.at(-1)
+      expect(view.visible).toBe(true)
+      f.owner.webContents.emit('did-start-navigation', {}, 'https://old.example/', false, true)
+      f.owner.emit('closed')
+      expect(view.visible).toBe(true)
+      expect(view.webContents.close).not.toHaveBeenCalled()
+      next.owner.webContents.emit('did-start-navigation', {}, 'https://current.example/', false, false)
+      expect(view.visible).toBe(true)
+      next.owner.webContents.emit('did-start-navigation', {}, 'https://current.example/', false, true)
+      expect(view.visible).toBe(false)
+      f.host.present(next.owner, presentation)
+      expect(view.visible).toBe(true)
+    } finally { f.host.dispose() }
+    expect(next.owner.listenerCount('closed')).toBe(0)
+    expect(next.owner.listenerCount('resize')).toBe(0)
+    expect(next.owner.webContents.listenerCount('did-start-navigation')).toBe(0)
+  })
+
+  it('releases owner listeners when its window closes and tolerates later disposal', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const view = fake.views[0]
+      f.owner.emit('closed')
+      expect(f.owner.listenerCount('closed')).toBe(0)
+      expect(f.owner.listenerCount('resize')).toBe(0)
+      expect(f.owner.webContents.listenerCount('did-start-navigation')).toBe(0)
+      expect(view.webContents.close).toHaveBeenCalledOnce()
+      f.host.dispose()
+      expect(view.webContents.close).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
   it('refreshes on native main window focus even before a workspace view exists', () => {
     vi.useFakeTimers()
     const f = fixture(true)
@@ -276,8 +348,12 @@ describe('enterprise Chat host boundary', () => {
       await flush()
       const view = fake.views[0]
       f.owner.isDestroyed = () => true
+      const ownerContents = f.owner.webContents
+      Object.defineProperty(f.owner, 'webContents', { configurable: true, get() { throw new TypeError('Object has been destroyed') } })
       Object.defineProperty(view, 'webContents', { configurable: true, get() { throw new TypeError('Object has been destroyed') } })
       expect(() => f.host.dispose()).not.toThrow()
+      expect(ownerContents.listenerCount('did-start-navigation')).toBe(0)
+      expect(f.owner.listenerCount('closed')).toBe(0)
       expect(f.owner.contentView.removeChildView).not.toHaveBeenCalled()
       expect(fake.sessions[0].clearStorageData).toHaveBeenCalledOnce()
     } finally { f.host.dispose() }

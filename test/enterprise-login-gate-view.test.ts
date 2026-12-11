@@ -1,0 +1,94 @@
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
+import vm from 'node:vm'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { BrowserWindow } from 'electron'
+const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window } }
+class FakeWebContents extends EventEmitter {
+  urls: string[] = []; document!: Document; window!: Window; closed = false; destroyed = false
+  async loadURL(url: string) {
+    this.urls.push(url); const html = decodeURIComponent(url.slice(url.indexOf(',') + 1)); const dom = new JSDOM(html)
+    const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const owner = this
+    const location = { set href(value: string) { owner.emit('will-navigate', { preventDefault() {} }, value) } }
+    vm.runInNewContext(script, { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console })
+    this.document = dom.window.document; this.window = dom.window
+  }
+  setWindowOpenHandler() { return { action: 'deny' } }; focus() {} close() { this.closed = true }; isDestroyed() { return this.destroyed }
+  executeJavaScript(source: string) { return Promise.resolve(vm.runInNewContext(source, { window: this.window })) }
+}
+const createdViews: FakeWebContentsView[] = []
+class FakeWebContentsView { webContents = new FakeWebContents(); bounds: unknown = undefined; setBackgroundColor() {}; setBounds(v: unknown) { this.bounds = v }; constructor() { createdViews.push(this) } }
+class FakeWindow extends EventEmitter { contentView = { addChildView: vi.fn(), removeChildView: vi.fn() }; size = [800, 600]; destroyed = false; isDestroyed() { return this.destroyed }; getContentSize() { return this.size } }
+vi.mock('electron', () => ({ BrowserWindow: FakeWindow, WebContentsView: FakeWebContentsView }))
+const { EnterpriseLoginGateView } = await import('../packages/dsh-desktop-enterprise/desktop/login-gate-view')
+const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+function setup() { const window = new FakeWindow(); const actions: unknown[] = []; const gate = new EnterpriseLoginGateView(window as unknown as BrowserWindow, (action, payload) => actions.push({ action, payload })); const view = createdViews.at(-1)!; return { window, gate, actions, view, get document() { return view.webContents.document } } }
+describe('EnterpriseLoginGateView', () => {
+  const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
+  it('hides retry without a saved session and renders verification feedback', async () => {
+    const f = setup(); gates.push(f.gate); await flush()
+    const retry = f.document.getElementById('retry') as HTMLButtonElement
+    expect(retry.hidden).toBe(true)
+    expect(retry.disabled).toBe(true)
+    f.gate.update({ gateState: 'locked', phase: 'degraded', canRetry: true })
+    expect(retry.hidden).toBe(false)
+    expect(retry.disabled).toBe(false)
+    f.gate.update({ gateState: 'checking', phase: 'refreshing', canRetry: true })
+    expect(retry.disabled).toBe(true)
+    f.gate.update({ gateState: 'locked', phase: 'degraded', canRetry: true, error: 'login_verification_failed' })
+    expect(f.document.getElementById('error')?.textContent).toContain('Session verification failed')
+    f.gate.update({ gateState: 'locked', phase: 'idle', canRetry: false, error: 'login_required' })
+    expect(retry.hidden).toBe(true)
+    expect(retry.disabled).toBe(true)
+    expect(f.document.getElementById('error')?.textContent).toContain('Sign in in your browser')
+    retry.click()
+    expect(f.actions).toEqual([])
+    f.gate.update({ gateState: 'locked', phase: 'authorizing', canRetry: true })
+    expect(retry.hidden).toBe(true)
+    expect(retry.disabled).toBe(true)
+  })
+
+  it('allows cancelling the initial authorization request while other controls are busy', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    f.gate.update({ gateState: 'checking', phase: 'starting' })
+    expect((f.document.getElementById('login') as HTMLButtonElement).disabled).toBe(true)
+    const cancel = f.document.getElementById('cancel') as HTMLButtonElement
+    expect(cancel.hidden).toBe(false)
+    expect(cancel.disabled).toBe(false)
+    cancel.click()
+    expect(f.actions).toEqual([{ action: 'cancel', payload: undefined }])
+  })
+
+  it.each([
+    'https://example.com/',
+    'login-gate://user@action?action=retry',
+    'login-gate://action:123?action=retry',
+    'login-gate://action?action=retry#fragment',
+    'login-gate://action?action=retry&action=login',
+    'login-gate://action?action=retry&base=https://example.com',
+    'login-gate://action?action=login&base=javascript%3Aalert(1)',
+    'login-gate://action?action=manual&identityTicket=one&identityTicket=two'
+  ])('prevents navigation and rejects unexpected authority or parameters: %s', async url => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const preventDefault = vi.fn()
+    f.view.webContents.emit('will-navigate', { preventDefault }, url)
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(f.actions).toEqual([])
+  })
+
+  it('renders data URL and covers input, prefill, checking and tab behavior', async () => {
+    const f = setup(); gates.push(f.gate); await flush(); const d = f.document; expect(f.view.webContents.urls[0]).toMatch(/^data:text\/html/); const server = d.getElementById('server') as HTMLInputElement; const login = d.getElementById('login') as HTMLButtonElement;
+    server.value = 'https://edited.example'; server.dispatchEvent(new d.defaultView!.Event('input')); f.gate.update({ gateState: 'locked', base: 'https://configured.example' }); await flush(); expect(server.value).toBe('https://edited.example'); f.gate.update({ gateState: 'checking' }); expect(server.disabled).toBe(true); expect(login.disabled).toBe(true); f.gate.update({ gateState: 'locked' }); server.value = 'https://login.example'; login.click(); expect(f.actions).toContainEqual({ action: 'login', payload: { base: 'https://login.example' } }); server.focus(); d.dispatchEvent(new d.defaultView!.KeyboardEvent('keydown', { key: 'Tab' })); expect(d.activeElement).not.toBe(server)
+  })
+  it('covers authorizing actions, retry error, and unknown action rejection', async () => {
+    const f = setup(); gates.push(f.gate); await flush(); const d = f.document; f.gate.update({ gateState: 'locked', phase: 'authorizing', error: 'failed' }); await flush(); expect((d.getElementById('reopen') as HTMLButtonElement).hidden).toBe(false); expect((d.getElementById('manualGroup') as HTMLElement).hidden).toBe(false); expect(d.getElementById('error')!.textContent).toContain('action could not'); (d.getElementById('reopen') as HTMLButtonElement).click(); (d.getElementById('cancel') as HTMLButtonElement).click(); const code = d.getElementById('code') as HTMLInputElement; code.value = 'ticket-1'; (d.getElementById('manual') as HTMLButtonElement).click(); f.gate.update({ gateState: 'locked', phase: 'degraded', canRetry: true, error: 'failed' }); await flush(); (d.getElementById('retry') as HTMLButtonElement).click(); expect(f.actions).toEqual(expect.arrayContaining([expect.objectContaining({ action: 'reopen' }), expect.objectContaining({ action: 'cancel' }), { action: 'manual', payload: { identityTicket: 'ticket-1' } }, expect.objectContaining({ action: 'retry' })])); f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=wat'); expect(f.actions).toHaveLength(4)
+  })
+  it('covers attachment, resize, dispose and renderer crash recovery', async () => {
+    const f = setup(); gates.push(f.gate); await flush(); expect(f.window.contentView.addChildView).toHaveBeenCalled(); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 }); f.gate.update({ gateState: 'open' }); expect(f.window.contentView.removeChildView).toHaveBeenCalled(); f.gate.update({ gateState: 'locked' }); f.window.size = [1024, 768]; f.window.emit('resize'); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 1024, height: 768 }); f.view.webContents.emit('render-process-gone'); await flush(); expect((f.document.getElementById('status') as HTMLElement).textContent).toContain('Sign in'); f.view.webContents.destroyed = true; expect(() => f.gate.dispose()).not.toThrow(); expect(f.view.webContents.closed).toBe(false)
+  })
+})

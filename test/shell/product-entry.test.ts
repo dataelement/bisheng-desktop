@@ -1,11 +1,34 @@
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { loadDesktopProductEntry } from '../../src/main/shell/product-entry'
-import { disposeDesktopProduct, isDesktopProductRegistered } from '../../src/main/shell/product-runtime'
+import type { BrowserWindow } from 'electron'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+let entry: typeof import('../../src/main/shell/product-entry')
+let runtime: typeof import('../../src/main/shell/product-runtime')
+beforeEach(async () => {
+  vi.resetModules()
+  entry = await import('../../src/main/shell/product-entry')
+  runtime = await import('../../src/main/shell/product-runtime')
+})
+
+const loadDesktopProductEntry: typeof entry.loadDesktopProductEntry = (...args) => entry.loadDesktopProductEntry(...args)
+const disposeDesktopProduct = () => runtime.disposeDesktopProduct()
+const isDesktopProductRegistered = () => runtime.isDesktopProductRegistered()
 
 describe('installed Desktop product entry', () => {
+  it.each([undefined, null, [], true, {}, { dshDesktopProductRequired: false }, { dshDesktopProductRequired: 'true' }])(
+    'skips optional or invalid product metadata in Safe Mode: %j', metadata => {
+      expect(entry.shouldStartDesktopProduct(metadata, true)).toBe(false)
+      expect(entry.shouldStartDesktopProduct(metadata, false)).toBe(true)
+    }
+  )
+
+  it('starts explicitly required products in either mode', () => {
+    expect(entry.shouldStartDesktopProduct({ dshDesktopProductRequired: true }, true)).toBe(true)
+    expect(entry.shouldStartDesktopProduct({ dshDesktopProductRequired: true }, false)).toBe(true)
+  })
+
   it('skips loading the product entry in Safe Mode even if metadata or entry throws', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-product-safe-mode-'))
     try {
@@ -20,11 +43,75 @@ describe('installed Desktop product entry', () => {
     }
   })
 
+  it('requires an entry when the product is marked required in either mode', async () => {
+    for (const safeMode of [false, true]) {
+      await expect(loadDesktopProductEntry({ dshDesktopProductRequired: true }, '/tmp/desktop-app', safeMode))
+        .rejects.toThrow('dshDesktopProductEntry is required')
+      await expect(loadDesktopProductEntry({ dshDesktopProductRequired: true, dshDesktopProductEntry: 'missing.mjs' }, '/tmp/desktop-app', safeMode))
+        .rejects.toThrow('Desktop product entry does not exist')
+    }
+    await expect(loadDesktopProductEntry({}, '/tmp/desktop-app')).resolves.toBeUndefined()
+    await expect(loadDesktopProductEntry({ dshDesktopProductRequired: false }, '/tmp/desktop-app', true)).resolves.toBeUndefined()
+  })
+
+  it('accepts a statically registered required product in Safe Mode without an entry', async () => {
+    const attachWindow = vi.fn()
+    runtime.registerDesktopProduct(context => ({
+      hostEnvironment: () => ({ PRODUCT_SAFE_MODE: String(context.safeMode) }),
+      attachWindow, dispose: async () => {}
+    }))
+    try {
+      await expect(loadDesktopProductEntry({ dshDesktopProductRequired: true }, '/fixture/app', true)).resolves.toBeUndefined()
+      await runtime.startDesktopProduct({ userDataPath: '/fixture', dshHome: '/fixture/harness', safeMode: true, version: '1' })
+      expect(runtime.readDesktopProductEnvironment()).toEqual({ PRODUCT_SAFE_MODE: 'true' })
+      runtime.attachDesktopProductWindow({} as BrowserWindow, {
+        checkForUpdates: async () => {}, showLogs: async () => {}, restartInSafeMode: () => {}
+      })
+      expect(attachWindow).toHaveBeenCalledOnce()
+      await expect(loadDesktopProductEntry({
+        dshDesktopProductRequired: true, dshDesktopProductEntry: 'missing.mjs'
+      }, '/fixture/app', true)).rejects.toThrow('Desktop product entry does not exist')
+      await expect(loadDesktopProductEntry({
+        dshDesktopProductRequired: true, dshDesktopProductEntry: '../escape.mjs'
+      }, '/fixture/app', true)).rejects.toThrow('must stay inside')
+    } finally {
+      await disposeDesktopProduct()
+    }
+  })
+
+  it('loads a required product entry in Safe Mode', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-product-required-'))
+    try {
+      await writeFile(join(root, 'product.mjs'), `
+        export function registerDesktopProduct(register) {
+          register(context => ({
+            hostEnvironment: () => ({ PRODUCT_SAFE_MODE: String(context.safeMode) }),
+            attachWindow: (_window, services) => { void services.showLogs() },
+            dispose: async () => {}
+          }))
+        }
+      `)
+      await loadDesktopProductEntry({ dshDesktopProductRequired: true, dshDesktopProductEntry: 'product.mjs' }, root, true)
+      expect(isDesktopProductRegistered()).toBe(true)
+      await runtime.startDesktopProduct({ userDataPath: root, dshHome: join(root, 'harness'), safeMode: true, version: '1.0.0' })
+      expect(runtime.readDesktopProductEnvironment()).toEqual({ PRODUCT_SAFE_MODE: 'true' })
+      const showLogs = vi.fn(async () => {})
+      runtime.attachDesktopProductWindow({} as BrowserWindow, {
+        checkForUpdates: async () => {}, showLogs, restartInSafeMode: () => {}
+      })
+      expect(showLogs).toHaveBeenCalledOnce()
+    } finally {
+      await disposeDesktopProduct()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('guards shell product entry and runtime calls in Safe Mode', async () => {
     const source = await readFile(join(import.meta.dirname, '../../src/main/shell/app.ts'), 'utf8')
     expect(source).toContain('await loadDesktopProductEntry(readDesktopPackageMetadata(), app.getAppPath(), safeMode)')
-    expect(source).toContain('...(safeMode ? {} : readDesktopProductEnvironment())')
-    expect(source).toMatch(/if\s*\(!safeMode\)\s*\{[\s\S]*await startDesktopProduct\(/u)
+    expect(source).toContain('...(shouldStartDesktopProduct(readDesktopPackageMetadata(), safeMode) ? readDesktopProductEnvironment() : {})')
+    expect(source).toMatch(/if \(!shouldStartDesktopProduct\(readDesktopPackageMetadata\(\), safeMode\)\) return\s*await startDesktopProduct\([\s\S]*attachDesktopProductWindow\(window,/u)
+    expect(source).toMatch(/attachDesktopProductWindow\(window,[\s\S]*?await waitForDesktopProductAccess\(signal\)[\s\S]*?const startup = backend.start\(prepareDesktopHost\)/u)
   })
 
   it('rejects entries outside the installed application', async () => {

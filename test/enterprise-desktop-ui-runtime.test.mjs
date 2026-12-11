@@ -103,13 +103,13 @@ async function runElectron(executable, fixture, environment) {
   }
 }
 
-it.skipIf(!supported)('opens account settings and keeps repair and phone in the real Electron launcher', async () => {
+it.skipIf(!supported)('opens authenticated account settings and keeps repair and phone in the real Electron launcher', async () => {
   const executable = createRequire(import.meta.url)('electron')
   if (typeof executable !== 'string') throw new Error('Run this suite in ordinary Node with the native Electron dependency installed')
   const fixture = await realpath(await mkdtemp(join(tmpdir(), 'dsh-enterprise-ui-')))
   let childFinished = false
   try {
-    const directories = ['out/main', 'out/preload', 'app-data', 'logs', 'crashes', 'empty-web-home']
+    const directories = ['out/main', 'out/preload', 'app-data', 'logs', 'crashes', 'empty-web-home', 'os-home']
     for (const directory of directories) await mkdir(join(fixture, directory), { recursive: true })
     // These are inputs only. All generated code, profiles, credentials and logs remain in fixture.
     for (const directory of ['node_modules', 'build', '.build']) {
@@ -119,6 +119,7 @@ it.skipIf(!supported)('opens account settings and keeps repair and phone in the 
     const version = sourceManifest.version
     await writeFile(join(fixture, 'package.json'), JSON.stringify({
       name: 'enterprise-desktop-ui-fixture', private: true, type: 'module', version, main: './launcher.cjs',
+      dshDesktopProductRequired: true,
       dshDesktopIdentity: { productName: 'Enterprise UI Fixture', userDataDirectory: 'enterprise-ui-test', developmentUserDataDirectory: DEVELOPMENT_PROFILE },
       dshDesktopHostPlugins: ['dsh-desktop-enterprise', 'dsh-desktop-client-ui', 'dsh-desktop-workbenches']
     }))
@@ -137,6 +138,8 @@ it.skipIf(!supported)('opens account settings and keeps repair and phone in the 
     }, outdir: join(fixture, 'out/preload'), outExtension: { '.js': '.cjs' } })
     const environment = electronFixtureEnvironment()
     Object.assign(environment, {
+      HOME: join(fixture, 'os-home'), USERPROFILE: join(fixture, 'os-home'),
+      DSH_ENTERPRISE_UI_PROJECT: projectRoot,
       APPDATA: join(fixture, 'app-data'), LOCALAPPDATA: join(fixture, 'app-data'),
       DSH_HOME: dshHome, DSH_DEV_PROFILE: DEVELOPMENT_PROFILE,
       DSH_DEV_MOBILE_PORT: String(await availablePort()),
@@ -161,8 +164,8 @@ it.skipIf(!supported)('opens account settings and keeps repair and phone in the 
     expect(marker, evidence).toBeDefined()
     const proof = JSON.parse(marker.slice(SUCCESS.length))
     expect(proof).toEqual({
-      signedOut: true, bridge: true, securePreferences: true, hostEndpoint: 200, accountConnected: false,
-      accountPhase: 'idle', desktopVersion: version, harnessVersion: expect.any(String), loginForm: true, workModeMounted: true,
+      signedIn: true, bridge: true, securePreferences: true, hostEndpoint: 200, accountConnected: true,
+      accountPhase: 'connected', desktopVersion: version, harnessVersion: expect.any(String), loginForm: false, workModeMounted: true,
       escapeClosed: true, accountRepairEntries: 0, accountPhoneEntries: 0, launcherRepairEntries: 1, launcherPhoneEntries: 1,
       wideLauncherAligned: true,
       repairDraftOpened: true
@@ -287,7 +290,7 @@ async function measureWelcomeDock({ welcome, nativeStyles, ppt }) {
 }
 
 function electronFixture() {
-  const { app } = require('electron')
+  const { app, shell, safeStorage } = require('electron')
   const { join } = require('node:path')
   const { pathToFileURL } = require('node:url')
   const root = __dirname
@@ -299,6 +302,42 @@ function electronFixture() {
   app.setAppLogsPath()
   // Native OS protocol registration is unrelated to this UI regression and must not change the desktop.
   app.setAsDefaultProtocolClient = () => true
+  // Exercise the real enterprise gate using only synthetic credentials and loopback SSO.
+  app.commandLine.appendSwitch('use-mock-keychain')
+  safeStorage.isEncryptionAvailable = () => true
+  safeStorage.encryptString = text => Buffer.from('fixture-only:' + Buffer.from(text).toString('base64'))
+  safeStorage.decryptString = bytes => {
+    const value = Buffer.from(bytes).toString()
+    if (!value.startsWith('fixture-only:')) throw new Error('Unexpected non-fixture credential')
+    return Buffer.from(value.slice(13), 'base64').toString()
+  }
+  app.enableSandbox()
+  let mock
+  let origin
+  let loginStarted = false
+  shell.openExternal = async value => {
+    const authorization = new URL(value)
+    if (authorization.origin !== origin || authorization.pathname !== '/desktop-login') throw new Error('Unexpected external login URL')
+    const response = await fetch(new URL('/__mock/authorize', origin), { method: 'POST', body: new URLSearchParams({ auth_id: authorization.searchParams.get('auth_id'), email: 'alice@demo.bisheng.local', password: 'WorkBuddy123!', decision: 'allow' }) })
+    if (response.status !== 200) throw new Error('Fixture authorization failed')
+    const html = await response.text()
+    const callback = html.match(/location\.replace\(("[^"\n]+")\)/)
+    if (!callback) throw new Error('Fixture login callback missing')
+    const callbackUrl = new URL(JSON.parse(callback[1]))
+    if (callbackUrl.hostname !== '127.0.0.1') throw new Error('Unexpected login callback host')
+    if ((await fetch(callbackUrl)).status !== 200) throw new Error('Fixture callback failed')
+  }
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('did-finish-load', () => {
+      if (loginStarted || !contents.getURL().startsWith('data:text/html')) return
+      void (async () => {
+        await mockReady
+        if (!await contents.executeJavaScript('!!document.getElementById("server") && !!document.getElementById("login")')) return
+        loginStarted = true
+        await contents.executeJavaScript('document.getElementById("server").value = ' + JSON.stringify(origin) + '; document.getElementById("server").dispatchEvent(new Event("input", { bubbles: true })); document.getElementById("login").click()')
+      })().catch(error => finish(error))
+    })
+  })
   let finished = false
   let running = false
   const deadline = setTimeout(() => finish(new Error('Enterprise UI fixture deadline exceeded')), 120_000)
@@ -332,15 +371,15 @@ function electronFixture() {
           })
           await waitFor('#dsh-panel-work')
           const launcher = await waitFor('[data-dsh-account-launcher]')
-          await waitFor('[data-dsh-account-launcher] button[aria-label*="Not signed in"], [data-dsh-account-launcher] button[aria-label*="未登录"]')
+          await waitFor('[data-dsh-account-launcher] button[aria-label*="Alice"]')
           if (typeof window.dshEnterpriseChat?.state !== 'function' || typeof window.dshDesktopEnterprise?.settingsInfo !== 'function') throw new Error('Enterprise preload bridge missing')
           const info = await window.dshDesktopEnterprise.settingsInfo()
           const response = await fetch('/api/enterprise.state')
           if (response.status !== 200) throw new Error('Enterprise Host state endpoint failed: ' + response.status)
           const account = await response.json()
-          if (account.connected !== false || account.phase !== 'idle') {
+          if (account.connected !== true || account.phase !== 'connected') {
             const phase = ['disabled', 'idle', 'authorizing', 'refreshing', 'connected', 'degraded', 'reauthRequired', 'error'].includes(account.phase) ? account.phase : 'invalid'
-            throw new Error('Fixture must start with an empty signed-out account: ' + JSON.stringify({
+            throw new Error('Fixture must reach the UI with its authenticated account: ' + JSON.stringify({
               connected: typeof account.connected === 'boolean' ? account.connected : 'missing', phase,
               secureStorageAvailable: typeof account.secureStorageAvailable === 'boolean' ? account.secureStorageAvailable : 'missing'
             }))
@@ -373,13 +412,15 @@ function electronFixture() {
           if ([...launcherRepair, ...launcherPhone].some(button => menu.contains(button) || !button.closest(utilitySelector))) {
             throw new Error('Repair and phone must be mounted in the launcher contribution outside the account menu')
           }
-          const signIn = buttons.find(button => /登录企业账号|^Sign in$/.test(button.innerText.trim()))
-          if (!signIn) throw new Error('Enterprise Sign in menu item missing')
-          signIn.click()
+          const accountSettings = buttons.find(button => /^(账号设置|Account settings)$/.test(button.innerText.trim()))
+          if (!accountSettings) throw new Error('Authenticated account settings menu item missing')
+          accountSettings.click()
           await waitFor('[data-shortcut-modal="settings"]')
-          await waitFor('.dshEnterprise input[placeholder="https://bisheng.example.com"]')
-          return { signedOut: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,
-            desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm: true, workModeMounted: true,
+          await waitFor('.dshEnterprise .dshEnterpriseIdentity')
+          const loginForm = Boolean(document.querySelector('.dshEnterprise input[placeholder="https://bisheng.example.com"]'))
+          if (loginForm) throw new Error('Authenticated settings unexpectedly show a login form')
+          return { signedIn: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,
+            desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm, workModeMounted: true,
             accountRepairEntries, accountPhoneEntries, launcherRepairEntries: launcherRepair.length, launcherPhoneEntries: launcherPhone.length,
             wideLauncherAligned }
         }.toString() + ')()')
@@ -434,5 +475,10 @@ function electronFixture() {
   })
   // Keep native import out of Vitest's SSR rewrite when serializing this launcher function.
   const importModule = new Function('url', 'return import(url)')
-  importModule(pathToFileURL(join(root, 'out/main/index.js')).href).catch(error => finish(error))
+  const mockReady = importModule(pathToFileURL(join(process.env.DSH_ENTERPRISE_UI_PROJECT, 'scripts/mock-bisheng-enterprise.mjs')).href).then(async ({ createMockEnterpriseServer }) => {
+    mock = createMockEnterpriseServer({ port: 0 })
+    origin = await mock.listen()
+  })
+  app.on('will-quit', () => { void mock?.close() })
+  mockReady.then(() => importModule(pathToFileURL(join(root, 'out/main/index.js')).href)).catch(error => finish(error))
 }

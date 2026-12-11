@@ -70,6 +70,12 @@ describe('enterprise deployment prefixes', () => {
     const runtime = {
       snapshot: () => ({ connected: true, connectionKey: 'tenant', secureStorageAvailable: true, phase: 'connected' as const, revision: 1, models: [], modelsAvailable: true }),
       subscribe: () => () => {},
+      authGateState: () => 'open' as const,
+      subscribeAuthGateState: () => () => {},
+      retryAuthGate: async () => 'open' as const,
+      startLogin: vi.fn<EnterpriseDesktopRuntime['startLogin']>(),
+      submitManualTicket: vi.fn<EnterpriseDesktopRuntime['submitManualTicket']>(),
+      cancelLogin: vi.fn<EnterpriseDesktopRuntime['cancelLogin']>(),
       webSession: vi.fn(async () => ({ base, connectionKey: 'tenant', cookie: 'prefixed-cookie-value-for-chat', cookieName: 'access_token_cookie', expiresAt: Date.now() + 300000 })),
       readMobileAccessAccount: vi.fn<EnterpriseDesktopRuntime['readMobileAccessAccount']>(),
       subscribeMobileAccessAccount: vi.fn<EnterpriseDesktopRuntime['subscribeMobileAccessAccount']>(),

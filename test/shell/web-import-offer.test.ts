@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import ts from 'typescript'
 import {
   credentialFileDigest,
   credentialsCopyMatches,
@@ -231,10 +232,29 @@ describe('web home import offer', () => {
 
   it('asks before the profile copy', async () => {
     const source = await readFile(join(import.meta.dirname, '../../src/main/shell/app.ts'), 'utf8')
-    const call = source.indexOf('await offerWebHomeImport(')
-    const migrate = source.indexOf('await migrateWebProfile(')
+    const tree = ts.createSourceFile('app.ts', source, ts.ScriptTarget.Latest, true)
+    const calls = new Map<string, ts.CallExpression>()
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+        && ['offerWebHomeImport', 'migrateWebProfile'].includes(node.expression.text)) {
+        if (calls.has(node.expression.text)) throw new Error('Expected one startup call to ' + node.expression.text)
+        calls.set(node.expression.text, node)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(tree)
+    const call = calls.get('offerWebHomeImport')?.getStart(tree) ?? -1
+    const migrate = calls.get('migrateWebProfile')?.getStart(tree) ?? -1
     expect(call).toBeGreaterThan(0)
     expect(migrate).toBeGreaterThan(call)
+    // Both write-capable stages are tracked so quitting waits for active data work.
+    for (const node of calls.values()) {
+      expect(ts.isArrowFunction(node.parent)).toBe(true)
+      const tracked = node.parent.parent
+      expect(ts.isCallExpression(tracked)).toBe(true)
+      if (!ts.isCallExpression(tracked)) throw new Error('Expected tracked startup stage')
+      expect(tracked.expression.getText(tree)).toBe('runStartupDataStep')
+    }
     expect(source.includes('if (!safeMode)')).toBe(true)
   })
 })

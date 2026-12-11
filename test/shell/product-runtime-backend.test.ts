@@ -36,11 +36,83 @@ function backend(manager: ProductManager) {
     return host
   })
   const controller = new DesktopBackendController(createHost, state => { states.push(state) })
-  const prepare = vi.fn(async () => { await manager.startDesktopProduct(context) })
+  const prepare = vi.fn(async (signal: AbortSignal) => {
+    await manager.startDesktopProduct(context)
+    await manager.waitForDesktopProductAccess(signal)
+  })
   return { controller, prepare, createHost, hosts, states }
 }
 
 describe('desktop product preparation with backend controller', () => {
+  it('stops a pending access wait and retries with a fresh preparation signal', async () => {
+    const manager = await loadProduct()
+    const firstEntered = deferred<void>()
+    const secondEntered = deferred<void>()
+    const firstAccess = deferred<void>()
+    const secondAccess = deferred<void>()
+    const waitForAccess = vi.fn()
+      .mockImplementationOnce(() => { firstEntered.resolve(); return firstAccess.promise })
+      .mockImplementationOnce(() => { secondEntered.resolve(); return secondAccess.promise })
+    const instance = { ...product(), waitForAccess }
+    const factory = vi.fn(() => instance)
+    manager.registerDesktopProduct(factory)
+    const run = backend(manager)
+    const starting = run.controller.start(run.prepare)
+    const aborted = expect(starting).rejects.toThrow('aborted')
+    await firstEntered.promise
+    const firstSignal = run.prepare.mock.calls[0]?.[0]
+    await run.controller.stop()
+    await aborted
+    expect(firstSignal?.aborted).toBe(true)
+    expect(run.createHost).not.toHaveBeenCalled()
+    expect(instance.dispose).not.toHaveBeenCalled()
+    const retrying = run.controller.start(run.prepare)
+    await secondEntered.promise
+    const secondSignal = run.prepare.mock.calls[1]?.[0]
+    expect(secondSignal).not.toBe(firstSignal)
+    expect(secondSignal?.aborted).toBe(false)
+    expect(run.createHost).not.toHaveBeenCalled()
+    secondAccess.resolve()
+    await retrying
+    expect(run.createHost).toHaveBeenCalledOnce()
+    expect(factory).toHaveBeenCalledOnce()
+    await run.controller.close()
+    await manager.disposeDesktopProduct()
+  })
+
+  it('keeps Host uncreated until product access is granted', async () => {
+    const manager = await loadProduct()
+    const access = deferred<void>()
+    const entered = deferred<void>()
+    manager.registerDesktopProduct(() => ({
+      ...product(),
+      waitForAccess: () => { entered.resolve(); return access.promise }
+    }))
+    const run = backend(manager)
+    const starting = run.controller.start(run.prepare)
+    await entered.promise
+    expect(run.createHost).not.toHaveBeenCalled()
+    expect(run.controller.state.phase).toBe('starting')
+    access.resolve()
+    await starting
+    expect(run.createHost).toHaveBeenCalledOnce()
+    expect(run.controller.state.phase).toBe('ready')
+    await run.controller.close()
+    await manager.disposeDesktopProduct()
+  })
+
+  it('reports access rejection without creating Host', async () => {
+    const manager = await loadProduct()
+    const failure = new Error('product access denied')
+    manager.registerDesktopProduct(() => ({ ...product(), waitForAccess: async () => { throw failure } }))
+    const run = backend(manager)
+    await expect(run.controller.start(run.prepare)).rejects.toBe(failure)
+    expect(run.createHost).not.toHaveBeenCalled()
+    expect(run.controller.state).toMatchObject({ phase: 'error', failure })
+    await run.controller.close()
+    await manager.disposeDesktopProduct()
+  })
+
   it('does not create Host until product initialization resolves and reads its actual environment', async () => {
     const manager = await loadProduct()
     const initialized = deferred<DesktopProductRuntime>()
@@ -121,7 +193,7 @@ describe('desktop product preparation with backend controller', () => {
     expect(instance.dispose).toHaveBeenCalledTimes(1)
   })
 
-  it('does not create Host after close during initialization and waits to release the late runtime', async () => {
+  it('does not create Host after close and isolates cleanup of a runtime returned after cancellation', async () => {
     const manager = await loadProduct()
     const initialized = deferred<DesktopProductRuntime>()
     const entered = deferred<void>()
@@ -146,13 +218,13 @@ describe('desktop product preparation with backend controller', () => {
     expect(run.createHost).not.toHaveBeenCalled()
 
     initialized.resolve(instance)
-    await Promise.all([starting, closing, disposing.promise])
+    await Promise.all([expect(starting).rejects.toThrow('aborted'), closing, disposing.promise])
     expect(run.createHost).not.toHaveBeenCalled()
     expect(run.controller.host).toBeUndefined()
     expect(run.states.map(state => state.phase)).toEqual(['starting'])
     expect(instance.hostEnvironment).not.toHaveBeenCalled()
     expect(instance.dispose).toHaveBeenCalledTimes(1)
-    expect(released).toBe(false)
+    expect(released).toBe(true)
     cleanup.resolve()
     await stopped
     expect(released).toBe(true)

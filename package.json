@@ -28,6 +28,7 @@
     "developmentUserDataDirectory": "bisheng-dev",
     "protocolScheme": "bisheng"
   },
+  "dshDesktopProductRequired": true,
   "dshDesktopUpdates": {
     "updatesBaseUrl": "https://dshdesktop.com/work/updates/",
     "strategy": "feed"
@@ -349,6 +350,7 @@
     "productName": "BISHENG",
     "extraMetadata": {
       "productName": "BISHENG",
+      "dshDesktopProductRequired": true,
       "dshDesktopIdentity": {
         "productName": "BISHENG",
         "userDataDirectory": "bisheng",

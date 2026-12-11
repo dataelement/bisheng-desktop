@@ -18,6 +18,7 @@ export interface DesktopBackendHost {
 
 interface Attempt<Host> {
   cancelled: boolean
+  preparation: AbortController
   failure?: Error
   host?: Host
   cleanup?: Promise<void>
@@ -47,7 +48,7 @@ export class DesktopBackendController<Host extends DesktopBackendHost> {
   }
 
   /** Prepare the profile and start one child. Concurrent callers share the attempt. */
-  start(prepare: () => Promise<void>): Promise<void> {
+  start(prepare: (signal: AbortSignal) => Promise<void>): Promise<void> {
     if (this.closed) return Promise.reject(new Error('desktop backend is closed'))
     if (this.stopping !== undefined) return Promise.reject(new Error('desktop backend is stopping'))
     if (this.pending !== undefined) return this.pending
@@ -55,6 +56,7 @@ export class DesktopBackendController<Host extends DesktopBackendHost> {
     const previous = this.attempt
     const attempt: Attempt<Host> = {
       cancelled: false,
+      preparation: new AbortController(),
       ...(previous?.cleanup === undefined ? {} : { cleanup: previous.cleanup })
     }
     this.attempt = attempt
@@ -64,7 +66,7 @@ export class DesktopBackendController<Host extends DesktopBackendHost> {
         await previous?.cleanup
         delete attempt.cleanup
         if (attempt.cancelled) return
-        await prepare()
+        await prepare(attempt.preparation.signal)
         if (attempt.cancelled) return
         const host = this.createHost(error => { this.failed(attempt, error) })
         attempt.host = host
@@ -96,7 +98,10 @@ export class DesktopBackendController<Host extends DesktopBackendHost> {
   stop(): Promise<void> {
     if (this.stopping !== undefined) return this.stopping
     const attempt = this.attempt
-    if (attempt !== undefined) attempt.cancelled = true
+    if (attempt !== undefined) {
+      attempt.cancelled = true
+      attempt.preparation.abort()
+    }
     if (!this.closed) this.update({ phase: 'starting' })
     const pending = this.pending
     const stopping = Promise.allSettled([
