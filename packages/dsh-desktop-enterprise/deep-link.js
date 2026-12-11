@@ -132,8 +132,15 @@ export function parseWorkbenchDeepLink(value, options = {}) {
   const action = url.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
   if (!WORKBENCH_LINK_ACTIONS.includes(action)) throw new Error('The workbench link names an unknown action.')
   const entries = [...url.searchParams.entries()]
-  if (entries.length !== 1 || entries[0][0] !== 'path') throw new Error('The workbench link must contain only one path parameter.')
-  const path = entries[0][1]
+  // `path`, plus — on publish only — `rebase=online`: the employee merged the newer online version and publishes on top of it.
+  const names = entries.map(([name]) => name)
+  const rebaseEntries = entries.filter(([name]) => name === 'rebase')
+  if (names.filter(name => name === 'path').length !== 1 || names.some(name => name !== 'path' && name !== 'rebase') ||
+      rebaseEntries.length > 1 || (rebaseEntries.length && (action !== 'publish' || rebaseEntries[0][1] !== 'online'))) {
+    throw new Error('The workbench link must contain only one path parameter.')
+  }
+  const rebaseOnline = rebaseEntries.length === 1
+  const path = entries.find(([name]) => name === 'path')[1]
   // Absolute, platform-native paths only: no URLs, no relative segments, no control characters.
   if (typeof path !== 'string' || path.length === 0 || path.length > 4096 || /[\0-\x1f\x7f]/.test(path) ||
       !(path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)) || /(^|[\\/])\.\.([\\/]|$)/.test(path)) {
@@ -141,7 +148,8 @@ export function parseWorkbenchDeepLink(value, options = {}) {
   }
   const canonical = new URL(`${url.protocol}//workbench/${action}`)
   canonical.searchParams.set('path', path)
-  return { url: canonical.toString(), action, path }
+  if (rebaseOnline) canonical.searchParams.set('rebase', 'online')
+  return { url: canonical.toString(), action, path, ...(rebaseOnline ? { rebaseOnline: true } : {}) }
 }
 
 export function workbenchDeepLinkFromArgv(argv, options = {}) {

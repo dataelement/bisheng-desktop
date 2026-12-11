@@ -32,6 +32,8 @@ export interface WorkbenchDeepLink {
   url: string
   action: WorkbenchLinkAction
   path: string
+  /** publish only: the employee merged the newer online version and publishes on top of it. */
+  rebaseOnline?: true
 }
 export declare function parseWorkbenchDeepLink(value: string, options?: EnterpriseUrlOptions): WorkbenchDeepLink
 export declare function workbenchDeepLinkFromArgv(argv: readonly string[], options?: EnterpriseUrlOptions): WorkbenchDeepLink | undefined

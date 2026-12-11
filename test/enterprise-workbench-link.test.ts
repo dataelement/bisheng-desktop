@@ -134,6 +134,8 @@ describe('bisheng://workbench links', () => {
     expect(describeResult({ action: 'apply', state: 'failed', message: '此功能未开放申请' }, true)).toBe('申请失败：此功能未开放申请。')
     expect(describeResult({ action: 'try', state: 'failed', message: 'port busy' }, false)).toBe('The trial failed: port busy.')
     expect(describeResult({ state: 'scenario_off' }, true)).toContain('审批流程')
+    expect(describeResult({ state: 'version_conflict' }, true)).toContain('rebase=online')
+    expect(describeResult({ state: 'version_conflict' }, false)).toContain('rebase=online')
     expect(describeResult({ state: 'already_granted' }, true)).toContain('直接发布')
     // not_allowed shows the platform's reason and fix when the service supplied them, else names both possibilities.
     expect(describeResult({ state: 'not_allowed', reason: '原因甲', fix: '办法乙', reasonEn: 'why', fixEn: 'how' }, true)).toBe('原因甲\n办法乙')

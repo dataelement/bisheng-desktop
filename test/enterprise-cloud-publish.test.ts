@@ -302,31 +302,63 @@ describe('cloud workbench publishing through the enterprise service', () => {
     platform.appDetailPlain404 = false
   })
 
-  it('sends the version its content is based on as the base, and refuses when a colleague released a newer one', async () => {
+  it('sends the version its content is based on as the base, follows its own releases, and stops (with a way out) when the platform moved', async () => {
     const { platform, call, ids } = await connectedService()
     const root = await project()
-    const v1 = 'v1'.padEnd(32, '1'), v2 = 'v2'.padEnd(32, '2')
-    // Our own release went online as v1: the record remembers v1 as the base of this project's content.
+    const r = (n: number) => `r${n}`.padEnd(32, String(n % 10))
+    let next = 0
+    const deployed: string[] = []
+    // Each submission is a new version; its deployment waits for approval.
+    platform.deployAnswer = () => { const version = r(++next); deployed.push(version); return { status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: ids.app, deployment_id: ids.deployment, version_id: version } } } }
+    platform.statusAnswer = () => ({ status_code: 200, data: { deployment_id: ids.deployment, app_id: ids.app, version_id: deployed.at(-1), stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] } } })
+    const online = (version: string | null) => { platform.appDetail = { app_id: ids.app, slug: 'customer-visits', kind: 'workbench', state: version ? 'online' : 'draft', current_version_id: version } }
+    const last = () => platform.deploys.at(-1)!.fields
+
+    // First release: a new application, no base.
     await call({ action: 'publish', path: root })
-    platform.statusAnswer = () => ({ status_code: 200, data: { deployment_id: ids.deployment, app_id: ids.app, version_id: v1, stage: 'online', status: 'succeeded', entry_url: `${platform.origin}/apps/customer-visits/` } })
-    expect(await call({ action: 'status', path: root })).toMatchObject({ state: 'online', baseVersionId: v1 })
-    // Platform still at v1: the next release is submitted with base v1 (not re-read from the platform).
-    platform.appDetail = { app_id: ids.app, slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: v1 }
+    expect(last()).toEqual({})
+    // It went online (nobody asked for status): the next release is based on it — our own release is never a "newer version".
+    online(r(1))
     await call({ action: 'publish', path: root })
-    expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: ids.app, base_version_id: v1 })
-    expect(await readPublishProgress(root)).toMatchObject({ baseVersionId: v1 })
-    // A colleague released v2 meanwhile: the project is still based on v1, so nothing is uploaded and the base is not swapped for v2.
-    await call({ action: 'status', path: root })
+    expect(last()).toEqual({ app_id: ids.app, base_version_id: r(1) })
+    online(r(2))
+    await call({ action: 'publish', path: root })
+    expect(last()).toEqual({ app_id: ids.app, base_version_id: r(2) })
+    // A trial in between, and a failed attempt, keep the project's identity and base.
+    await writePublishProgress(root, { action: 'try', state: 'installed', stage: null, approvers: [], server: platform.origin, slug: 'customer-visits', packageVersion: '1.0.0', application: 'applied', rejectReason: null, failure: null, updatedAt: 'now' })
+    expect(await readPublishProgress(root)).toMatchObject({ action: 'try', appId: ids.app, baseVersionId: r(2), versionId: r(3) })
+    const keep = platform.deployAnswer
+    platform.deployAnswer = () => ({ status: 400, body: { status_code: 16201, status_message: 'Package invalid' } })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'failed' })
+    expect(await readPublishProgress(root)).toMatchObject({ appId: ids.app, baseVersionId: r(2) })
+    platform.deployAnswer = keep
+
+    // Someone else's release is online now: nothing is uploaded, the base is not swapped, the answer says what to do.
+    const colleague = 'v9'.padEnd(32, '9')
+    online(colleague)
     const uploads = platform.deploys.length
-    platform.appDetail = { app_id: ids.app, slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: v2 }
-    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', localBase: v1, platformCurrent: v2 })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', localBase: r(2), platformCurrent: colleague, message: expect.stringContaining('rebase') })
     expect(platform.deploys.length).toBe(uploads)
-    // The detail route missing (plain 404) and the catalog saying v2: still a conflict, still no upload.
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'version_conflict', appId: ids.app, baseVersionId: r(2) })
+    // The detail route missing (plain 404) and the catalog saying the same: still a conflict, still no upload.
     platform.appDetail = null; platform.appDetailPlain404 = true
-    platform.market = [{ id: 'w1', package_name: '@acme/customer-visits', display_name: '客户回访台账', source: 'cloud', disabled: false, publisher_user_id: 'x', current_version: { id: 'm'.repeat(32), version: '1.0.0' }, cloud: { app_id: ids.app, slug: 'customer-visits', state: 'online', current_version_id: v2 } }]
-    await writePublishProgress(root, { ...(await readPublishProgress(root))!, deploymentId: undefined as unknown as string })
-    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', localBase: v1, platformCurrent: v2 })
+    platform.market = [{ id: 'w1', package_name: '@acme/customer-visits', display_name: '客户回访台账', source: 'cloud', disabled: false, publisher_user_id: 'x', current_version: { id: 'm'.repeat(32), version: '1.0.0' }, cloud: { app_id: ids.app, slug: 'customer-visits', state: 'online', current_version_id: colleague } }]
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', platformCurrent: colleague })
     expect(platform.deploys.length).toBe(uploads)
+    platform.appDetailPlain404 = false; platform.market = []
+    // The way out: the employee merged the online changes and says so — published on top of the online version.
+    online(colleague)
+    await call({ action: 'publish', path: root, rebaseOnline: true })
+    expect(last()).toEqual({ app_id: ids.app, base_version_id: colleague })
+    expect(await readPublishProgress(root)).toMatchObject({ baseVersionId: colleague })
+    // Nothing online any more (taken offline): not a conflict, and no base, as the platform expects.
+    online(null)
+    await call({ action: 'publish', path: root })
+    expect(last()).toEqual({ app_id: ids.app })
+    // The server's own check (16102) reads the same way, and the record keeps its identity.
+    platform.deployAnswer = () => ({ status: 400, body: { status_code: 16102, status_message: 'The published version changed. Fetch source again and merge your changes.' } })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict' })
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'version_conflict', appId: ids.app })
   })
 
   it('submits a project without a local record as an update of the employee\'s own application, never of a colleague\'s', async () => {

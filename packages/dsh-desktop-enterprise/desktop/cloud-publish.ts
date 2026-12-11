@@ -191,7 +191,20 @@ export interface PublishProgress {
   updatedAt: string
 }
 
+/**
+ * The project's identity on the platform — which application it is (`appId`), which online version its
+ * content is based on (`baseVersionId`) and its own last submitted version (`versionId`) — outlives any single action: a trial, an application, a cancelled
+ * or failed publish write their own record but keep these two from the previous one, unless the writer
+ * sets them explicitly (even to `undefined`, to forget a deleted application).
+ */
 export async function writePublishProgress(projectPath: string, progress: PublishProgress): Promise<void> {
+  const carried = ['appId', 'baseVersionId', 'versionId'] as const
+  const previous = carried.some(key => !(key in progress)) ? await readPublishProgress(projectPath) : null
+  if (previous) {
+    const kept: Partial<PublishProgress> = {}
+    for (const key of carried) if (!(key in progress) && typeof previous[key] === 'string') kept[key] = previous[key] as string
+    progress = { ...progress, ...kept }
+  }
   const directory = join(projectPath, PROGRESS_DIRECTORY)
   await mkdir(directory, { recursive: true })
   const target = join(directory, PROGRESS_FILE)
