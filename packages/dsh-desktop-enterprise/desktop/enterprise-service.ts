@@ -1459,7 +1459,9 @@ export class EnterpriseService {
       const receipt = body.data !== null && typeof body.data === 'object'
       // A 5xx is the platform failing, not refusing: it may have taken the deployment before it failed.
       if (!verdict || (body.status_code === 200 && !receipt) || response.status >= 500) {
-        throw new CloudPublishError(`The server returned no usable publish receipt (HTTP ${response.status}); nothing was recorded — check the status before publishing again.`, 'invalid_response', 502)
+        const said = typeof body.status_message === 'string' ? body.status_message
+          : body.error && typeof body.error === 'object' && typeof (body.error as Record<string, unknown>).message === 'string' ? (body.error as Record<string, unknown>).message as string : ''
+        throw new CloudPublishError(`The server returned no usable publish receipt (HTTP ${response.status}${said ? `: ${said.slice(0, 200)}` : ''}); nothing was recorded — check the status before publishing again.`, 'invalid_response', 502)
       }
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
