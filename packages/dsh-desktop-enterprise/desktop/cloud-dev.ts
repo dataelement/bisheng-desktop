@@ -47,38 +47,56 @@ function words(line: string): string[] {
   return line.trim().split(/\s+/u).filter(Boolean)
 }
 
-/** Whether `command` starts a Python 3 that can run the service (exit 0 from the probe snippet). */
-export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv) => Promise<boolean>
+/** A Python version the service asked for by name (`python3.11` → 3.11); absent means any Python 3. */
+export interface PythonRequirement { minor?: [number, number] }
 
-const PYTHON_PROBE = 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)'
+/** Whether `command` starts a Python that satisfies `requirement` (exit 0 from the probe snippet run by that interpreter). */
+export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv, requirement: PythonRequirement) => Promise<boolean>
 
-/** Runs the candidate for real: a Microsoft Store placeholder, a broken shim or Python 2 all fail here. */
-export const systemInterpreterProbe: InterpreterProbe = (command, env) => new Promise(resolvePromise => {
+export function pythonProbeSnippet(requirement: PythonRequirement): string {
+  const ok = requirement.minor ? `sys.version_info[:2] == (${requirement.minor[0]}, ${requirement.minor[1]})` : 'sys.version_info >= (3, 8)'
+  return `import sys; raise SystemExit(0 if ${ok} else 1)`
+}
+
+/** Runs the candidate for real: a Microsoft Store placeholder, a broken shim, Python 2 or the wrong version all fail here. */
+export const systemInterpreterProbe: InterpreterProbe = (command, env, requirement) => new Promise(resolvePromise => {
   try {
-    execFile(command[0] as string, [...command.slice(1), '-c', PYTHON_PROBE], { env, timeout: 15_000, windowsHide: true }, error => resolvePromise(!error))
+    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env, timeout: 15_000, windowsHide: true }, error => resolvePromise(!error))
   } catch { resolvePromise(false) }
 })
 
-/** Candidates in the order Windows and Unix users actually have them; `py -3` is the Windows launcher. */
-export function pythonCandidates(os: string = platform()): string[][] {
-  return os === 'win32' ? [['py', '-3'], ['python'], ['python3']] : [['python3'], ['python']]
+/** Fallbacks in the order Windows and Unix users actually have them; `py` is the Windows launcher, which can pick a version. */
+export function pythonCandidates(os: string = platform(), requirement: PythonRequirement = {}): string[][] {
+  const version = requirement.minor ? `${requirement.minor[0]}.${requirement.minor[1]}` : ''
+  if (os === 'win32') return [['py', version ? `-${version}` : '-3'], ...(version ? [[`python${version}`]] : []), ['python'], ['python3']]
+  return [...(version ? [[`python${version}`]] : []), ['python3'], ['python']]
 }
 
-const PYTHON_NAME = /^python(?:3(?:\.\d+)?)?(?:\.exe)?$/iu
+const PYTHON_NAME = /^python(?:3(?:\.(\d+))?)?(?:\.exe)?$/iu
+
+/** `python3.11` asks for exactly 3.11; `python` and `python3` ask for any Python 3. */
+export function pythonRequirementOf(name: string): PythonRequirement {
+  const match = PYTHON_NAME.exec(name)
+  return match?.[1] ? { minor: [3, Number(match[1])] } : {}
+}
 
 /**
- * The first candidate that really is a Python 3. On Windows `python3` is usually the Microsoft Store
- * placeholder (exits at once, prints nothing) and `python3.exe` does not come with python.org builds,
- * which is why a fixed `python3` cannot be used there.
+ * The interpreter the service declared, kept whenever it really runs here (a project's PATH may point
+ * at its virtual environment, and `python3.11` means that version); only when it does not run — on
+ * Windows `python3` is usually the Microsoft Store placeholder (exits at once, prints nothing) and
+ * `python3.exe` does not come with python.org builds — the platform's fallbacks are tried in order.
  */
-export async function resolvePythonInterpreter(options: { env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string } = {}): Promise<string[]> {
+export async function resolvePythonInterpreter(options: { declared?: string; env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string } = {}): Promise<string[]> {
   const env = options.env ?? process.env
   const probe = options.probe ?? systemInterpreterProbe
-  const candidates = pythonCandidates(options.os)
-  for (const candidate of candidates) if (await probe(candidate, env)) return [...candidate]
+  const requirement = options.declared ? pythonRequirementOf(options.declared) : {}
+  const fallbacks = pythonCandidates(options.os, requirement)
+  const candidates = options.declared ? [[options.declared], ...fallbacks.filter(candidate => candidate.join(' ') !== options.declared)] : fallbacks
+  for (const candidate of candidates) if (await probe(candidate, env, requirement)) return [...candidate]
   const tried = candidates.map(candidate => candidate.join(' ')).join(', ')
+  const wanted = requirement.minor ? `Python ${requirement.minor[0]}.${requirement.minor[1]}` : 'Python 3'
   throw new CloudPublishError(
-    `No working Python 3 was found on this computer (tried: ${tried}). Install Python 3 and make sure "python" is on PATH${(options.os ?? platform()) === 'win32' ? '; on Windows the "python3" entry from the Microsoft Store is only a placeholder' : ''}.`,
+    `No working ${wanted} was found on this computer (tried: ${tried}). Install it and make sure it is on PATH${(options.os ?? platform()) === 'win32' ? '; on Windows the "python3" entry from the Microsoft Store is only a placeholder' : ''}.`,
     'no_python'
   )
 }
@@ -99,9 +117,10 @@ export function expandCommand(command: string[], env: NodeJS.ProcessEnv): string
 export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv; interpreterProbe?: InterpreterProbe; os?: string } = {}): Promise<StartupCommand> {
   const declared = await declaredStartupCommand(runtime, serviceDir, options)
   if (!runtime.startsWith('python')) return declared
-  // A declared "python …" / "python3 …" (Procfile, manifest, env) means "the Python 3 of this computer", not a literal name.
+  // A declared "python …" / "python3.11 …" is kept when it runs here; our own default (`python3` for
+  // main.py / app.py) is just "the Python 3 of this computer" and takes whatever works.
   if (declared.command.length && PYTHON_NAME.test(declared.command[0] as string)) {
-    const interpreter = await resolvePythonInterpreter({ env: options.env, probe: options.interpreterProbe, os: options.os })
+    const interpreter = await resolvePythonInterpreter({ ...(declared.source === 'entry' ? {} : { declared: declared.command[0] as string }), env: options.env, probe: options.interpreterProbe, os: options.os })
     return { ...declared, command: [...interpreter, ...declared.command.slice(1)] }
   }
   return declared
@@ -307,7 +326,7 @@ export class LocalCloudServices {
     const url = `http://127.0.0.1:${port}`
     const record: DevServiceRecord = {
       packageName: options.packageName, slug: project.manifest.slug ?? 'dev', projectPath: project.path, servicePath, url, port, logPath,
-      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: { ...startup, command }, ...(options.accessToken ? { accessToken: options.accessToken } : {})
+      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: startup, ...(options.accessToken ? { accessToken: options.accessToken } : {})
     }
     this.records.set(options.packageName, { record, child })
     try {
@@ -325,7 +344,8 @@ export class LocalCloudServices {
       const failure = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
       // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an
       // early exit is nearly always a main.py that defines the app without starting a server.
-      const ran = `Command: ${command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`
+      // The command as declared, not as expanded: an expanded line could carry credential values ($OPENAI_API_KEY) into a record file.
+      const ran = `Command: ${startup.command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`
       const hint = failure.code === 'service_exited' && !tail
         ? '\nThe process wrote nothing. A Python entry that only defines `app` and never calls uvicorn.run()/app.run() (or a Node entry that never calls listen()) exits exactly like this: the service must start its own HTTP server on PORT when run directly.'
         : ''

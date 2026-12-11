@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, packWorkbenchPackage, pythonCandidates, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -69,18 +69,41 @@ describe('local trial of a cloud workbench', () => {
     // Windows: `python3` is the Microsoft Store placeholder (the probe fails), `py -3` is the launcher.
     expect(pythonCandidates('win32')).toEqual([['py', '-3'], ['python'], ['python3']])
     expect(pythonCandidates('darwin')).toEqual([['python3'], ['python']])
+    expect(pythonCandidates('win32', { minor: [3, 11] })).toEqual([['py', '-3.11'], ['python3.11'], ['python'], ['python3']])
+    expect(pythonRequirementOf('python3.11')).toEqual({ minor: [3, 11] })
+    expect(pythonRequirementOf('python3')).toEqual({}); expect(pythonRequirementOf('python.exe')).toEqual({})
+    expect(pythonProbeSnippet({})).toContain('>= (3, 8)'); expect(pythonProbeSnippet({ minor: [3, 11] })).toContain('== (3, 11)')
     const tried: string[] = []
     const onlyPython = async (command: string[]) => { tried.push(command.join(' ')); return command[0] === 'python' }
     expect(await resolvePythonInterpreter({ env: {}, probe: onlyPython, os: 'win32' })).toEqual(['python'])
     expect(tried).toEqual(['py -3', 'python'])
     await expect(resolvePythonInterpreter({ env: {}, probe: async () => false, os: 'win32' })).rejects.toMatchObject({ code: 'no_python', message: expect.stringContaining('Microsoft Store') })
-    // A declared "python …" or "python3 …" is replaced by the working interpreter; other programs are left alone.
+    // The declared interpreter wins whenever it runs (a PATH that points at the project's venv, say): probed first, kept as written.
+    const probed: string[] = []
+    const venvPython = async (command: string[]) => { probed.push(command.join(' ')); return command[0] === 'python' }
+    expect(await resolvePythonInterpreter({ declared: 'python', env: {}, probe: venvPython, os: 'win32' })).toEqual(['python'])
+    expect(probed).toEqual(['python'])
+    // A declared version is a requirement: the probe is asked for exactly 3.11, and fallbacks are version-specific first.
+    const asked: Array<[string, unknown]> = []
+    const only311 = async (command: string[], _env: unknown, requirement: unknown) => { asked.push([command.join(' '), requirement]); return command.join(' ') === 'py -3.11' }
+    expect(await resolvePythonInterpreter({ declared: 'python3.11', env: {}, probe: only311, os: 'win32' })).toEqual(['py', '-3.11'])
+    expect(asked).toEqual([['python3.11', { minor: [3, 11] }], ['py -3.11', { minor: [3, 11] }]])
+    await expect(resolvePythonInterpreter({ declared: 'python3.11', env: {}, probe: async () => false, os: 'linux' })).rejects.toMatchObject({ code: 'no_python', message: expect.stringContaining('Python 3.11') })
+    // In a startup command: a declared "python3 …" is only replaced when it does not run here; other programs are left alone;
+    // our own default for main.py (source "entry") takes whatever Python 3 works.
     const root = await trialProject({ procfile: 'web: python3 -m uvicorn main:app --port $PORT\n' })
     const service = join(root, 'service')
     const launcher = async (command: string[]) => command[0] === 'py'
     expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['py', '-3', '-m', 'uvicorn', 'main:app', '--port', '$PORT'], source: 'procfile' })
+    const python3Works = async (command: string[]) => command[0] === 'python3'
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: python3Works, os: 'win32' })).toEqual({ command: ['python3', '-m', 'uvicorn', 'main:app', '--port', '$PORT'], source: 'procfile' })
     expect(await resolveStartupCommand('python3.11', service, { manifestCommand: ['uvicorn', 'main:app'], interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['uvicorn', 'main:app'], source: 'manifest' })
     expect(await resolveStartupCommand('node20', service, { env: { BISHENG_APP_START: 'python3 x.py' }, interpreterProbe: async () => false })).toEqual({ command: ['python3', 'x.py'], source: 'env' })
+    await rm(join(service, 'Procfile')); await writeFile(join(service, 'main.py'), 'print(1)')
+    const entryProbes: string[] = []
+    const onlyPy = async (command: string[]) => { entryProbes.push(command.join(' ')); return command[0] === 'py' }
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: onlyPy, os: 'win32' })).toEqual({ command: ['py', '-3', 'main.py'], source: 'entry' })
+    expect(entryProbes).toEqual(['py -3'])
     // The hosted runtime runs the Procfile line through a shell; the trial expands the platform variables itself.
     expect(expandCommand(['uvicorn', 'main:app', '--port', '$PORT', '--root-path', '${BASE_PATH}', '%PORT%', '$NOPE'], { PORT: '8123', BASE_PATH: '/apps/x' })).toEqual(['uvicorn', 'main:app', '--port', '8123', '--root-path', '/apps/x', '8123', '$NOPE'])
     // The real probe runs the candidate: the Python of this machine answers, a made-up name does not.
@@ -186,6 +209,12 @@ describe('local trial of a cloud workbench', () => {
     const local = new LocalCloudServices()
     services.push(local)
     await expect(local.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })).rejects.toMatchObject({ code: 'service_exited', message: expect.stringMatching(/exited with code 3 before[\s\S]*Command: node crash\.js[\s\S]*The process wrote nothing/u) })
+    // A failing command that expands a credential variable: the value reaches the process, never the diagnostics or the record.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js --key $OPENAI_API_KEY\n')
+    const leaky = await inspectCloudProject(root)
+    const failure = await local.start(leaky, { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-secret-value' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(failure).toContain('Command: node crash.js --key $OPENAI_API_KEY')
+    expect(failure).not.toContain('bs-dev-secret-value')
     expect(local.list()).toHaveLength(0)
   })
 })
