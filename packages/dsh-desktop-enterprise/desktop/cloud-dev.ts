@@ -417,13 +417,16 @@ export class LocalCloudServices {
     const log = await open(logPath, 'w')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)
     const command = expandCommand(startup.command, env)
+    // Put the declared program name back into spawn's own messages (they quote argv[0] as expanded); nothing to do
+    // when nothing was expanded, and never split on an empty string.
+    const restoreProgram = command[0] && command[0] !== startup.command[0] ? command[0] as string : '\u0000'
     let child: ChildProcess
     try {
       child = spawn(command[0] as string, command.slice(1), { cwd: servicePath, env, stdio: ['ignore', log.fd, log.fd], detached: false, windowsHide: true })
     } catch (error) {
       await log.close()
       const redactedStart = redactCommandWithSecrets(startup.command, credentialSecrets(options.credentialEnv))
-      const reason = scrubSecrets((error instanceof Error ? error.message : String(error)).split(command[0] as string).join(startup.command[0] as string), redactedStart.secrets)
+      const reason = scrubSecrets((error instanceof Error ? error.message : String(error)).split(restoreProgram).join(startup.command[0] as string), redactedStart.secrets)
       throw Object.assign(new CloudPublishError(`Could not start the cloud service: ${reason}\nCommand: ${redactedStart.command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`, 'spawn_failed'), { logPath })
     }
     const spawnFailure = new Promise<never>((_resolve, reject) => child.once('error', error => reject(new CloudPublishError(`Could not start the cloud service: ${error.message}`, 'spawn_failed'))))
@@ -452,7 +455,7 @@ export class LocalCloudServices {
       const tail = await logTail(logPath).then(text => scrubSecrets(text, redacted.secrets)).catch(() => '')
       // The failure's own first line is scrubbed as well: spawn's message quotes argv[0] as expanded.
       const raw = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
-      const failure = new CloudPublishError(scrubSecrets(raw.message.split(command[0] as string).join(startup.command[0] as string), redacted.secrets), raw.code, raw.status)
+      const failure = new CloudPublishError(scrubSecrets(raw.message.split(restoreProgram).join(startup.command[0] as string), redacted.secrets), raw.code, raw.status)
       // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an
       // early exit is nearly always a main.py that defines the app without starting a server.
       // The command as declared (not expanded) and with literal secrets masked: nothing a record file may keep.
