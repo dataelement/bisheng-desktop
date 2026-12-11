@@ -82,6 +82,20 @@ export const UNANSWERED = Object.freeze({
   message: '确认卡片在等待时限内没有被回答，什么都没有做（没有安装、发布或申请）。请提醒用户：在对话里找到「BISHENG 客户端确认」卡片并点选项；卡片已经不在时，让用户说一声再重新发起。'
 })
 
+/**
+ * Ask the employee through the confirmation card. The Harness rejects with `ASK_TIMED_OUT` when the card's
+ * countdown ends unanswered (that is the "unanswered" case), and with `ASK_ABORTED` when the tool call itself
+ * is cancelled or times out (that one must surface). Anything else surfaces too.
+ */
+export async function askConfirmation(userQuestions, request, exec) {
+  try {
+    return await userQuestions.ask({ ...request, ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'ASK_TIMED_OUT' && !exec.signal?.aborted) return { answers: [] }
+    throw error
+  }
+}
+
 export function readDecision(answer, questionId, approveLabel) {
   const item = (answer?.answers || []).find(entry => entry.id === questionId)
   // No answer item at all: the card expired or was never answered. An explicit "取消" always carries an item.
@@ -191,7 +205,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           if (action === 'try') {
             let summary
             try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
-            const answer = await scoped.userQuestions.ask({ questions: [tryConfirmation(summary)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+            const answer = await askConfirmation(scoped.userQuestions, { questions: [tryConfirmation(summary)] }, exec)
             const decision = readDecision(answer, 'try', TRY_OPTION)
             if (decision.unanswered) return { ...UNANSWERED }
             if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
@@ -202,7 +216,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
             return installDevelopmentPackage(scoped.pluginManager, started, body => call(body), path, exec)
           }
           if (action === 'apply') {
-            const answer = await scoped.userQuestions.ask({ questions: [applyConfirmation(input.reason)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+            const answer = await askConfirmation(scoped.userQuestions, { questions: [applyConfirmation(input.reason)] }, exec)
             const decision = readDecision(answer, 'apply', APPLY_OPTION)
             if (decision.unanswered) return { ...UNANSWERED }
             if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
@@ -213,7 +227,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           let summary
           try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
           const notes = typeof input.notes === 'string' ? input.notes : ''
-          const answer = await scoped.userQuestions.ask({ questions: [publishConfirmation(summary, summary.server, notes, input.rebase_online === true)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+          const answer = await askConfirmation(scoped.userQuestions, { questions: [publishConfirmation(summary, summary.server, notes, input.rebase_online === true)] }, exec)
           const decision = readDecision(answer, 'publish', PUBLISH_OPTION)
           if (decision.unanswered) return { ...UNANSWERED }
           if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }

@@ -91,6 +91,18 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(expired.calls.map(call => call.action)).toEqual(['inspect'])
     expect(await expired.tool.execute({ action: 'try', path: root }, expired.exec)).toMatchObject({ state: 'unanswered' })
     expect(await expired.tool.execute({ action: 'apply' }, expired.exec)).toMatchObject({ state: 'unanswered' })
+    // What the Harness really does when the card's countdown ends: ask() rejects with ASK_TIMED_OUT. Same answer, nothing submitted.
+    const timedOut = fixture()
+    timedOut.ask.mockRejectedValue(Object.assign(new Error('ask_user_question timed out before the user answered'), { code: 'ASK_TIMED_OUT' }))
+    expect(await timedOut.tool.execute({ action: 'publish', path: root }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
+    expect(await timedOut.tool.execute({ action: 'try', path: root }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
+    expect(await timedOut.tool.execute({ action: 'apply' }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
+    expect(timedOut.calls.map(call => call.action)).toEqual(['inspect', 'inspect'])
+    // The tool call itself cancelled or timed out (ASK_ABORTED): that is not "unanswered", it surfaces as the error it is.
+    const aborted = fixture()
+    aborted.ask.mockRejectedValue(Object.assign(new Error('ask_user_question was aborted before the user answered'), { code: 'ASK_ABORTED' }))
+    await expect(aborted.tool.execute({ action: 'publish', path: root }, aborted.exec)).rejects.toThrow('aborted')
+    expect(aborted.calls.map(call => call.action)).toEqual(['inspect'])
     expect(calls.map(call => call.action)).toEqual(['inspect'])
   })
 
