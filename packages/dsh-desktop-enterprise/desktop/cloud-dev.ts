@@ -173,6 +173,12 @@ export function redactCommandWithSecrets(command: string[], secrets: Iterable<st
   return { command: out, secrets: new Set([...found].filter(value => value.length >= 4 && !value.startsWith('$') && !value.startsWith('%'))) }
 }
 
+/** Keep the most recent trial logs only (one file per start would otherwise pile up in `.local/logs`). */
+export async function pruneServiceLogs(directory: string, keep = 10): Promise<void> {
+  const names = (await readdir(directory).catch(() => [] as string[])).filter(name => /^service-.+\.log$/u.test(name)).sort()
+  await Promise.all(names.slice(0, Math.max(0, names.length - (keep - 1))).map(name => rm(join(directory, name), { force: true })))
+}
+
 /** The last lines of a log, read from its last 16 KiB only (a chatty service must not be loaded whole). */
 export async function logTail(path: string, lines = 40, maxBytes = 16 * 1024): Promise<string> {
   const file = await open(path, 'r')
@@ -405,6 +411,7 @@ export class LocalCloudServices {
     // One log file per start, named by time and a random tag: a previous attempt's output and a concurrent
     // attempt's output (each scrubbed with its own credentials) never end up in this attempt's diagnostics.
     const logPath = join(localRoot, 'logs', `service-${new Date(this.now()).toISOString().replace(/[:.]/gu, '-')}-${randomBytes(3).toString('hex')}.log`)
+    await pruneServiceLogs(join(localRoot, 'logs'))
     const log = await open(logPath, 'w')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)
     const command = expandCommand(startup.command, env)
@@ -449,7 +456,8 @@ export class LocalCloudServices {
       const hint = failure.code === 'service_exited' && !tail
         ? '\nThe process wrote nothing. A Python entry that only defines `app` and never calls uvicorn.run()/app.run() (or a Node entry that never calls listen()) exits exactly like this: the service must start its own HTTP server on PORT when run directly.'
         : ''
-      throw new CloudPublishError(`${failure.message}\n${ran}${hint}${tail ? `\n\n--- log tail ---\n${tail}` : ''}`, failure.code, 502)
+      // The log this start wrote travels with the error, so whoever reports the failure points at the right file.
+      throw Object.assign(new CloudPublishError(`${failure.message}\n${ran}${hint}${tail ? `\n\n--- log tail ---\n${tail}` : ''}`, failure.code, 502), { logPath })
     }
     return record
   }

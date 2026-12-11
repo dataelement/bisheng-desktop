@@ -1327,7 +1327,9 @@ export class EnterpriseService {
         // The record file (often committed with the project) keeps the first line only; the log tail — the service's own
         // output, which may echo whatever the project put in its environment — goes back to the Agent and nowhere else.
         await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message.split('\n')[0] ?? failure.message } }))
-        return { state: 'failed', reason: failure.code, message: failure.message, logs: join(project.path, '.local', 'logs', 'service.log') }
+        // The log of this very start, when there was one (a missing Python or a busy port fails before any log exists).
+        const logs = error && typeof error === 'object' && typeof (error as { logPath?: unknown }).logPath === 'string' ? (error as { logPath: string }).logPath : undefined
+        return { state: 'failed', reason: failure.code, message: failure.message, ...(logs ? { logs } : {}) }
       }
       assertCurrent()
       const packed = await packWorkbenchPackage(project)

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resetInterpreterCache, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pruneServiceLogs, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resetInterpreterCache, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -328,6 +328,18 @@ describe('local trial of a cloud workbench', () => {
     await writeFile(join(root, 'service', 'Procfile'), 'web: $OPENAI_API_KEY serve\n')
     const named = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-program-secret' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
     expect(named).not.toContain('bs-dev-program-secret'); expect(named).toContain('$OPENAI_API_KEY')
+    // The failure carries the log this start wrote.
+    const carried = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error & { logPath?: string }) => error)
+    expect((carried as { logPath?: string }).logPath).toMatch(/[\\/]\.local[\\/]logs[\\/]service-.+\.log$/u)
+    expect((carried as Error).message).toContain(`Log: ${(carried as { logPath?: string }).logPath}`)
+    // Only the most recent logs are kept.
+    const pile = join(root, 'pile'); await mkdir(pile)
+    for (let i = 0; i < 14; i++) await writeFile(join(pile, `service-2026-12-11T10-00-${String(i).padStart(2, '0')}-000Z-aaaaaa.log`), 'x')
+    await writeFile(join(pile, 'other.txt'), 'keep')
+    await pruneServiceLogs(pile, 10)
+    const left = (await readdir(pile)).sort()
+    expect(left.filter(name => name.startsWith('service-'))).toHaveLength(9)
+    expect(left).toContain('other.txt'); expect(left).toContain('service-2026-12-11T10-00-13-000Z-aaaaaa.log'); expect(left).not.toContain('service-2026-12-11T10-00-00-000Z-aaaaaa.log')
     // Each start has its own log file; the second attempt's diagnostics never read the first attempt's file.
     expect((await readdir(join(root, '.local', 'logs'))).filter(name => name.startsWith('service-')).length).toBeGreaterThanOrEqual(2)
     // The tail is read from the end of the file only, never the whole log.
