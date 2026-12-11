@@ -1409,22 +1409,22 @@ export class EnterpriseService {
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
       if (previous?.appId && validDeploymentIdentity(previous.appId)) {
         form.set('app_id', previous.appId)
-        // The server requires the version the employee saw as the base: the last known
-        // deployment tells it; failing that (a failed attempt recorded no deployment), the
-        // catalog's current version of the same application does.
+        // The server requires the version that is online as the base, and nothing when none is
+        // (a draft whose attempt failed): the application's own record says which. The version a
+        // recorded deployment carried is only a base if that deployment went online; a failed
+        // attempt's version never did, and sending it earns a "version changed" refusal.
         let baseVersion: string | undefined
-        if (validDeploymentIdentity(previous.deploymentId)) {
+        let known = false
+        try {
+          const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${previous.appId}`, { method: 'GET' }), 'Application')
+          known = true
+          if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
+        } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        if (!known && existing?.appId === previous.appId) { known = true; if (existing.currentVersionId) baseVersion = existing.currentVersionId }
+        if (!known && validDeploymentIdentity(previous.deploymentId)) {
           try {
             const { data } = await readStatus(previous.appId, previous.deploymentId)
-            if (typeof data.version_id === 'string') baseVersion = data.version_id
-          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
-        }
-        if (!baseVersion && existing?.appId === previous.appId && existing.currentVersionId) baseVersion = existing.currentVersionId
-        if (!baseVersion) {
-          // Not in the catalog either (never registered, or registration failed): ask the platform directly.
-          try {
-            const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${previous.appId}`, { method: 'GET' }), 'Application')
-            if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
+            if (typeof data.version_id === 'string' && (data.status === 'succeeded' || data.stage === 'online')) baseVersion = data.version_id
           } catch (error) { if (platformError(error).code === 'session_changed') throw error }
         }
         if (baseVersion) form.set('base_version_id', baseVersion)
