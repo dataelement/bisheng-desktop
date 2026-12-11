@@ -116,6 +116,10 @@ describe('BiSheng workbench deep link (F009)', () => {
     expect(parseWorkbenchDeepLink('bisheng-dev://workbench/try/?path=' + encodeURIComponent('C:\\Users\\me\\visits')).path).toBe('C:\\Users\\me\\visits')
     for (const action of ['try', 'publish', 'status', 'apply']) expect(parseWorkbenchDeepLink(`bisheng://workbench/${action}?path=%2Fp`).action).toBe(action)
     expect(parseWorkbenchDeepLink('dsh-desktop://workbench/status?path=%2Fp', { protocols: ['dsh-desktop'] }).action).toBe('status')
+    // publish may carry rebase=online (publish on top of the merged online version); nothing else, and on nothing else.
+    expect(parseWorkbenchDeepLink('bisheng://workbench/publish?path=%2Fp&rebase=online')).toMatchObject({ action: 'publish', path: '/p', rebaseOnline: true, url: 'bisheng://workbench/publish?path=%2Fp&rebase=online' })
+    expect(parseWorkbenchDeepLink('bisheng://workbench/publish?path=%2Fp')).not.toHaveProperty('rebaseOnline')
+    for (const bad of ['bisheng://workbench/try?path=%2Fp&rebase=online', 'bisheng://workbench/publish?path=%2Fp&rebase=yes', 'bisheng://workbench/publish?path=%2Fp&rebase=online&rebase=online', 'bisheng://workbench/publish?rebase=online', 'bisheng://workbench/publish?path=%2Fp&path=%2Fq', 'bisheng://workbench/publish?path=%2Fp&x=1']) expect(() => parseWorkbenchDeepLink(bad), bad).toThrow()
   })
 
   it('rejects other hosts, unknown actions, relative or traversing paths and extra parameters', () => {

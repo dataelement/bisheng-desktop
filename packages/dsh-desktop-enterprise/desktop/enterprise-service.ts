@@ -56,6 +56,7 @@ import {
   type LoginCallbackAccepted
 } from './login-callback-server'
 import type { EnterpriseFetch } from './platform-fetch'
+import { isActivePublishState } from './publish-tracker'
 import {
   EnterpriseVaultError,
   type EnterpriseCredentialSession,
@@ -1123,7 +1124,7 @@ export class EnterpriseService {
     const invalid = (message: string) => new CloudPublishError(message, 'invalid_request', 400)
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Invalid cloud publish request.')
     const request = input as Record<string, unknown>
-    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application']
+    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application', 'rebaseOnline']
     if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
     const action = request.action
     if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
@@ -1357,7 +1358,9 @@ export class EnterpriseService {
       this.note('cloud_trial_started', { code: service.command.source })
       return { state: 'started', ...payload, ticket: this.cloudDev.mint(payload), port: service.port }
     }
-    const previous = await readPublishProgress(project.path)
+    // A record made against another server says nothing about this one: no application, no base, no deployment to follow.
+    const stored = await readPublishProgress(project.path)
+    const previous = stored && stored.server === base ? stored : null
     const progress = (state: string, extra: Partial<PublishProgress> = {}): PublishProgress => ({
       action: 'publish', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, packageName: project.packageName,
       ...(previous?.appId ? { appId: previous.appId } : {}), application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
@@ -1387,7 +1390,9 @@ export class EnterpriseService {
       if (previous.action === 'publish' && validDeploymentIdentity(previous.appId) && validDeploymentIdentity(previous.deploymentId)) {
         try {
           const { data, mapped } = await readStatus(previous.appId, previous.deploymentId)
-          const next = { ...previous, ...mapped, versionId: typeof data.version_id === 'string' ? data.version_id : previous.versionId, updatedAt: now() }
+          const versionId = typeof data.version_id === 'string' ? data.version_id : previous.versionId
+          // Once our own release is online, the project's content is based on it.
+          const next = { ...previous, ...mapped, versionId, ...(mapped.state === 'online' && versionId ? { baseVersionId: versionId } : {}), updatedAt: now() }
           if (next.state !== previous.state || next.stage !== previous.stage) await this.recordPublishProgress(project.path, next)
           else await writePublishProgress(project.path, next)
           return { ...next, entryUrl: typeof data.entry_url === 'string' ? data.entry_url : null }
@@ -1407,26 +1412,74 @@ export class EnterpriseService {
       const form = new FormData()
       form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
-      if (previous?.appId && validDeploymentIdentity(previous.appId)) {
-        form.set('app_id', previous.appId)
-        // The server requires the version the employee saw as the base: the last known
-        // deployment tells it; failing that (a failed attempt recorded no deployment), the
-        // catalog's current version of the same application does.
-        let baseVersion: string | undefined
-        if (validDeploymentIdentity(previous.deploymentId)) {
+      // The record's application may be gone (an administrator deleted it): then this is a new application again.
+      let recordedApp = previous?.appId && validDeploymentIdentity(previous.appId) ? previous.appId : undefined
+      let forgetIdentity = false
+      // Two different versions: the one this project's content is based on (remembered in the record, carried
+      // across trials and failed attempts), and the one the platform has online now. The base sent is the
+      // former — that is what lets the server notice a colleague's newer release. When the platform's current
+      // version is this project's own last release (it went online meanwhile), that is the base. When the record
+      // does not know its base (a project never online from here) the platform's current version is used.
+      // '' records "based on nothing online" (the first release of an application); absent means unknown.
+      const localBase = typeof previous?.baseVersionId === 'string' ? previous.baseVersionId
+        : previous?.state === 'online' && typeof previous.versionId === 'string' ? previous.versionId : undefined
+      const ownLast = typeof previous?.versionId === 'string' && previous.versionId ? previous.versionId : undefined
+      const rebaseOnline = request.rebaseOnline === true
+      let baseVersion: string | undefined
+      let conflict: { localBase: string | null; platformCurrent: string } | undefined
+      let unknownOnline = false
+      if (recordedApp) {
+        let known = false
+        let platformCurrent: string | null | undefined
+        try {
+          const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${recordedApp}`, { method: 'GET' }), 'Application')
+          known = true
+          platformCurrent = typeof detail.current_version_id === 'string' && detail.current_version_id ? detail.current_version_id : null
+        } catch (error) {
+          const failure = platformError(error)
+          if (failure.code === 'session_changed') throw failure
+          // 16101 is the platform saying the application does not exist; a plain 404 is a server without the route.
+          if (failure.code === '16101') { recordedApp = undefined; forgetIdentity = true; this.note('cloud_publish_record_stale', { code: failure.code }) }
+        }
+        if (recordedApp && !known && existing?.appId === recordedApp) { known = true; platformCurrent = existing.currentVersionId ?? null }
+        if (recordedApp && !known && validDeploymentIdentity(previous?.deploymentId)) {
           try {
-            const { data } = await readStatus(previous.appId, previous.deploymentId)
-            if (typeof data.version_id === 'string') baseVersion = data.version_id
+            const { data } = await readStatus(recordedApp, previous!.deploymentId as string)
+            if (typeof data.version_id === 'string' && (data.status === 'succeeded' || data.stage === 'online')) platformCurrent = data.version_id
           } catch (error) { if (platformError(error).code === 'session_changed') throw error }
         }
-        if (!baseVersion && existing?.appId === previous.appId && existing.currentVersionId) baseVersion = existing.currentVersionId
-        if (!baseVersion) {
-          // Not in the catalog either (never registered, or registration failed): ask the platform directly.
-          try {
-            const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${previous.appId}`, { method: 'GET' }), 'Application')
-            if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
-          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        if (recordedApp) {
+          if (platformCurrent === null) baseVersion = undefined // nothing online: the platform expects no base
+          else if (platformCurrent === undefined) {
+            // Unknown: send what the content is based on and let the server check. Publishing "on top of the online
+            // version" needs to know which version that is, so it cannot be honoured here.
+            if (rebaseOnline) unknownOnline = true
+            else baseVersion = localBase || undefined
+          } else if (localBase === undefined || platformCurrent === localBase || platformCurrent === ownLast) baseVersion = platformCurrent
+          // On top of the online version only if it is still the one the employee was shown and merged.
+          else if (rebaseOnline && previous?.conflictVersionId === platformCurrent) baseVersion = platformCurrent
+          else conflict = { localBase: localBase || null, platformCurrent }
         }
+      }
+      const versionConflict = async (found: { localBase: string | null; platformCurrent: string | null }) => {
+        const message = '企业里这个工作台已经有更新的版本（可能是同事发布的），本机的内容不是基于它改的，这次没有提交。先在管理后台「构建 → 插件和工作台」看线上版本改了什么、合并进本机项目；合并好后告诉 AI「已合并，按线上最新版本发布」，它会以 rebaseOnline 重新提交（确认卡片会写明）。合并期间线上如果又有新版本，会再提示一次。'
+        // The version shown here is the only one a later rebaseOnline may build on.
+        const conflictVersionId = found.platformCurrent ?? undefined
+        if (previous && isActivePublishState('publish', previous.state)) {
+          // Our own earlier release is still in flight: keep tracking it; only remember what was shown.
+          await writePublishProgress(project.path, { ...previous, conflictVersionId, updatedAt: now() })
+        } else {
+          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, conflictVersionId }))
+        }
+        this.note('cloud_publish_refused', { code: 'version_conflict' })
+        return { state: 'version_conflict', message, server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, ...found }
+      }
+      if (unknownOnline) {
+        return { state: 'failed', reason: 'version_unknown', message: '现在确认不了企业里线上是哪个版本（服务器没有返回应用信息），没法「以线上版本为基准」提交，这次没有提交。稍后再试，或不带这个选项正常发布让服务器检查。', server: base }
+      }
+      if (conflict) return await versionConflict(conflict)
+      if (recordedApp) {
+        form.set('app_id', recordedApp)
         if (baseVersion) form.set('base_version_id', baseVersion)
       } else if (existing?.mine && validDeploymentIdentity(existing.appId)) {
         // The employee's own application: a new version of it. A draft whose first attempt
@@ -1447,7 +1500,7 @@ export class EnterpriseService {
       const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
         : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
       if (code === 16234 || code === 'cloud_workbench_permission') {
-        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
+        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' }, ...(forgetIdentity ? { appId: undefined, baseVersionId: undefined } : {}) }))
         this.note('cloud_publish_refused', { code: 'need_permission' })
         return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
       }
@@ -1466,17 +1519,20 @@ export class EnterpriseService {
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
         const failure = platformError(error)
-        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message } }))
+        // The server's own check found the platform moved past the base this content declared.
+        if (failure.code === '16102') return await versionConflict({ localBase: localBase || null, platformCurrent: null })
+        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message }, ...(forgetIdentity ? { appId: undefined, baseVersionId: undefined } : {}) }))
         this.note('cloud_publish_refused', { code: failure.code })
         return { state: 'failed', reason: failure.code, message: failure.message, server: base }
       }
       if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
-      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received' })
+      const sentBase = form.get('base_version_id')
+      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received', baseVersionId: typeof sentBase === 'string' ? sentBase : '' })
       await this.recordPublishProgress(project.path, next)
       this.note('cloud_publish_submitted', { status: response.status })
       try {
         const { mapped } = await readStatus(accepted.app_id, accepted.deployment_id)
-        next = { ...next, ...mapped, updatedAt: now() }
+        next = { ...next, ...mapped, ...(mapped.state === 'online' && typeof next.versionId === 'string' ? { baseVersionId: next.versionId } : {}), updatedAt: now() }
         await this.recordPublishProgress(project.path, next)
       } catch (error) { if (platformError(error).code === 'session_changed') throw error }
       return { ...next, digest: packed.digest, entries: packed.entries }

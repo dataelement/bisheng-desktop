@@ -73,6 +73,15 @@ describe('bisheng_cloud_workbench tool', () => {
 
   it('treats cancel, skip and a written opinion as not publishing and hands the opinion back', async () => {
     const root = await workspace()
+    // rebase_online: only passed on after the card says so; the card and the request both carry it.
+    const rebased = fixture()
+    await rebased.tool.execute({ action: 'publish', path: root, rebase_online: true }, rebased.exec)
+    expect(rebased.ask.mock.calls[0][0].questions[0].detail).toContain('以企业里当前的线上版本为基准')
+    expect(rebased.calls.find(call => call.action === 'publish')).toMatchObject({ rebaseOnline: true })
+    const plain = fixture()
+    await plain.tool.execute({ action: 'publish', path: root }, plain.exec)
+    expect(plain.ask.mock.calls[0][0].questions[0].detail).not.toContain('基准')
+    expect(plain.calls.find(call => call.action === 'publish')).not.toHaveProperty('rebaseOnline')
     const { tool, calls, exec } = fixture({ answer: { answers: [{ id: 'publish', selected: [], custom: '下周再发' }] } })
     expect(await tool.execute({ action: 'publish', path: root }, exec)).toEqual({ state: 'cancelled', userNote: '下周再发' })
     expect(calls.map(call => call.action)).toEqual(['inspect'])

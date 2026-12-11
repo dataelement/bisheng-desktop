@@ -41,7 +41,7 @@ const COPY = {
     publishDetail: (facts: string[]) => facts.join('\n'),
     applyQuestion: '申请「插件和工作台 → 使用云端服务」权限？',
     applyDetail: '通过后你可以发布带云端能力的工作台。审批人由企业的审批流程指定。',
-    facts: { path: (directory: string) => `项目目录：${directory}`, type: '类型：云端工作台（工作台包 + 云端服务）', pkg: (name: string, version: string) => `工作台包：${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `云端服务：${files} 个文件，${size}`, server: (base: string) => `发布到：${base}`, update: (version: string) => `更新：企业里已有这个工作台${version ? `（线上 v${version}）` : ''}，这次作为新版本提交`, conflict: (slug: string) => `注意：标识 ${slug} 已被同事的工作台占用，平台会拒绝`, approvers: '审批人：由企业的审批流程指定，提交后可查', visibility: '谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事', identity: '以谁的身份：当前登录的企业账号' },
+    facts: { path: (directory: string) => `项目目录：${directory}`, type: '类型：云端工作台（工作台包 + 云端服务）', pkg: (name: string, version: string) => `工作台包：${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `云端服务：${files} 个文件，${size}`, server: (base: string) => `发布到：${base}`, update: (version: string) => `更新：企业里已有这个工作台${version ? `（线上 v${version}）` : ''}，这次作为新版本提交`, conflict: (slug: string) => `注意：标识 ${slug} 已被同事的工作台占用，平台会拒绝`, approvers: '审批人：由企业的审批流程指定，提交后可查', visibility: '谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事', identity: '以谁的身份：当前登录的企业账号', rebase: '基准：以企业里当前的线上版本为基准提交（你已把线上的改动合并进本机项目）' },
     result: {
       started: () => '本机云端服务已启动。',
       installed: () => '开发版已装到本机。',
@@ -52,6 +52,7 @@ const COPY = {
       rejected: (reason: string) => `被驳回${reason ? `：${reason}` : ''}。`,
       failed: (reason: string, action: string) => `${action === 'apply' ? '申请失败' : action === 'try' ? '试用失败' : action === 'status' ? '查询失败' : '发布失败'}${reason ? `：${reason}` : ''}。`,
       need_permission: () => '需要「插件和工作台 → 使用云端服务」权限，这次没有提交。',
+      version_conflict: () => '企业里这个工作台已经有更新的版本，本机的内容不是基于它改的，这次没有提交。先在管理后台「构建 → 插件和工作台」看线上版本改了什么、合并进本机项目；合并好后在发布链接后面加上 &rebase=online 再打开，以线上版本为基准重新发布。',
       pending: (approvers: string[]) => `申请已提交${approvers.length ? `，审批人：${approvers.join('、')}` : ''}。`,
       already_pending: () => '已经有一张在审批中的申请，不用再提。',
       already_granted: () => '已经有「使用云端服务」权限，不用申请，直接发布即可。',
@@ -86,7 +87,7 @@ const COPY = {
     publishDetail: (facts: string[]) => facts.join('\n'),
     applyQuestion: 'Apply for “Plugins and workbenches → Use cloud service”?',
     applyDetail: 'Once approved you can publish cloud-capable workbenches. The approvers are set by the enterprise approval flow.',
-    facts: { path: (directory: string) => `Project directory: ${directory}`, type: 'Type: cloud workbench (workbench package + cloud service)', pkg: (name: string, version: string) => `Workbench package: ${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `Cloud service: ${files} files, ${size}`, server: (base: string) => `Publish to: ${base}`, update: (version: string) => `Update: the enterprise already has this workbench${version ? ` (online v${version})` : ''}; this is submitted as a new version`, conflict: (slug: string) => `Note: the slug ${slug} belongs to a colleague's workbench; the platform will refuse`, approvers: 'Approvers: set by the enterprise approval flow, visible after submission', visibility: 'Who sees it: only you at first; as owner you can authorize colleagues in the admin console', identity: 'As: the signed-in enterprise account' },
+    facts: { path: (directory: string) => `Project directory: ${directory}`, type: 'Type: cloud workbench (workbench package + cloud service)', pkg: (name: string, version: string) => `Workbench package: ${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `Cloud service: ${files} files, ${size}`, server: (base: string) => `Publish to: ${base}`, update: (version: string) => `Update: the enterprise already has this workbench${version ? ` (online v${version})` : ''}; this is submitted as a new version`, conflict: (slug: string) => `Note: the slug ${slug} belongs to a colleague's workbench; the platform will refuse`, approvers: 'Approvers: set by the enterprise approval flow, visible after submission', visibility: 'Who sees it: only you at first; as owner you can authorize colleagues in the admin console', identity: 'As: the signed-in enterprise account', rebase: 'Base: the version currently online in the enterprise (you merged its changes into this project)' },
     result: {
       started: () => 'The local cloud service is running.',
       installed: () => 'The development version is installed locally.',
@@ -97,6 +98,7 @@ const COPY = {
       rejected: (reason: string) => `Rejected${reason ? `: ${reason}` : ''}.`,
       failed: (reason: string, action: string) => `${action === 'apply' ? 'The application failed' : action === 'try' ? 'The trial failed' : action === 'status' ? 'The status check failed' : 'Publishing failed'}${reason ? `: ${reason}` : ''}.`,
       need_permission: () => 'The “Use cloud service” permission is required; nothing was submitted.',
+      version_conflict: () => 'A newer version of this workbench is online; this project is not based on it, so nothing was submitted. Merge the online changes (admin console → Build → Plugins and workbenches), then open the publish link again with &rebase=online appended to publish on top of it.',
       pending: (approvers: string[]) => `Application submitted${approvers.length ? `; approvers: ${approvers.join(', ')}` : ''}.`,
       already_pending: () => 'An application is already waiting for approval.',
       already_granted: () => 'The “Use cloud service” permission is already granted; no application is needed, publish directly.',
@@ -154,6 +156,7 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
       return copy.failed(message, String(result.action ?? ''))
     }
     case 'need_permission': return copy.need_permission()
+    case 'version_conflict': return copy.version_conflict()
     case 'scenario_off': return copy.scenario_off()
     case 'pending': return copy.pending(approvers)
     case 'already_pending': return copy.already_pending()
@@ -248,7 +251,8 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
       copy.facts.pkg(typeof project.packageName === 'string' ? project.packageName : '—', typeof project.packageVersion === 'string' ? project.packageVersion : ''),
       copy.facts.service(Number(project.serviceFiles ?? 0), sizeText(Number(project.serviceBytes ?? 0))),
       ...existingFact(summary.existing, String(manifest.slug ?? ''), copy.facts),
-      copy.facts.server(server), copy.facts.approvers, copy.facts.visibility, copy.facts.identity
+      copy.facts.server(server), copy.facts.approvers, copy.facts.visibility, copy.facts.identity,
+      ...(link.rebaseOnline ? [copy.facts.rebase] : [])
     ]
     const answer = await dialog.showMessageBox(deps.parent, {
       type: 'question', title: copy.confirmTitle, message: copy.publishQuestion(String(manifest.name ?? '')), detail: copy.publishDetail(facts),
@@ -258,7 +262,7 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
       await writePublishProgress(link.path, { action: 'publish', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
       return { outcome: 'cancelled', action: link.action }
     }
-    const result = await call({ action: 'publish', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+    const result = await call({ action: 'publish', path: link.path, ...(link.rebaseOnline ? { rebaseOnline: true } : {}) }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
     await inform(describeResult(result, deps.chinese))
     return { outcome: 'done', action: link.action, result }
   }

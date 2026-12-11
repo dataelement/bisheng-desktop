@@ -12,7 +12,7 @@ import { forgetDevPackage, isDevPackage, registerDevPackage } from './workbench-
 
 export const TOOL_NAME = 'bisheng_cloud_workbench'
 const ACTIONS = ['guide', 'try', 'publish', 'status', 'apply']
-const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
+const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；publish 返回 version_conflict 表示企业里有更新的线上版本、这次没提交：把 message 原样告诉用户，等用户说已合并后再以 rebase_online 重新 publish。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
 
 const TRY_OPTION = '试用（推荐）'
 const PUBLISH_OPTION = '发布（推荐）'
@@ -26,7 +26,7 @@ function sizeText(bytes) {
 }
 
 /** The card body (plan §4.8 item 10): only facts the main process read from the project. */
-export function publishConfirmation(summary, server, notes) {
+export function publishConfirmation(summary, server, notes, rebaseOnline = false) {
   const { project } = summary
   const lines = [
     '- 类型：云端工作台（工作台包 + 云端服务）',
@@ -42,7 +42,8 @@ export function publishConfirmation(summary, server, notes) {
     `- 发布说明：${notes && notes.trim() ? notes.trim() : '（无）'}`,
     '- 审批人：由企业的审批流程指定，提交后可查',
     '- 谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事',
-    '- 以谁的身份：当前登录的企业账号'
+    '- 以谁的身份：当前登录的企业账号',
+    ...(rebaseOnline ? ['- 基准：以企业里当前的线上版本为基准提交（你已把线上的改动合并进本机项目）'] : [])
   ]
   return {
     id: 'publish', header: 'BISHENG 客户端确认 · 发布到企业', question: `把「${project.manifest.name}」发布到企业？`, detail: lines.join('\n'),
@@ -139,7 +140,8 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
         action: { type: 'string', enum: ACTIONS, required: true },
         path: { type: 'string', description: '项目绝对路径（try、publish、status 必填）：含 bisheng-app.yaml 且 kind: workbench 的目录。' },
         notes: { type: 'string', description: 'publish 用：一句发布说明，原样显示在确认卡片里。' },
-        reason: { type: 'string', description: 'apply 用：申请理由；不填时用「制作带云端能力的工作台需要」。' }
+        reason: { type: 'string', description: 'apply 用：申请理由；不填时用「制作带云端能力的工作台需要」。' },
+        rebase_online: { type: 'boolean', description: 'publish 用：只在上一次 publish 返回 version_conflict、且用户明确说已把线上版本的改动合并进本机项目之后才传 true，以企业里当前的线上版本为基准提交；确认卡片会写明。其他情况不要传。' }
       },
       output: { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
       timeoutMs: 30 * 60 * 1000,
@@ -202,11 +204,11 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           let summary
           try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
           const notes = typeof input.notes === 'string' ? input.notes : ''
-          const answer = await scoped.userQuestions.ask({ questions: [publishConfirmation(summary, summary.server, notes)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+          const answer = await scoped.userQuestions.ask({ questions: [publishConfirmation(summary, summary.server, notes, input.rebase_online === true)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
           const decision = readDecision(answer, 'publish', PUBLISH_OPTION)
           if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
           exec.signal?.throwIfAborted()
-          try { return await call({ action: 'publish', path, ...(notes ? { notes } : {}) }) } catch (error) { return describe(error) }
+          try { return await call({ action: 'publish', path, ...(notes ? { notes } : {}), ...(input.rebase_online === true ? { rebaseOnline: true } : {}) }) } catch (error) { return describe(error) }
         } finally { confirming = false }
       }
     }))
