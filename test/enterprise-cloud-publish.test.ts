@@ -148,14 +148,11 @@ interface Platform {
   applyCalls: Array<{ path: string; cookie: string | null; body: unknown }>
   credentialRequests: Array<{ authorization: string | null; body: unknown }>
   market: unknown[]
-  pending: boolean
   cloudAllowed: boolean
-  contextAnswer: null | (() => Response)
-  /** When set, the context answer's body arrives only after this resolves (a slow server). */
+  /** When set, the deployment status answer's body arrives only after this resolves (a slow server). */
   delayBody: null | (() => Promise<void>)
   /** When set, the deploy answer's body arrives only after this resolves. */
   delayDeployBody: null | (() => Promise<void>)
-  applyStatusCode: number
   instanceStatus: string
 }
 
@@ -165,7 +162,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, delayBody: null, delayDeployBody: null, applyStatusCode: 200, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], cloudAllowed: false, delayBody: null, delayDeployBody: null, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -181,22 +178,6 @@ async function connectedService() {
     if (url.pathname === `/api/v1/dsh/apps/${'f'.repeat(32)}` && init?.method === 'GET') return Response.json({ status_code: 200, data: { app_id: 'f'.repeat(32), slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: 'g'.repeat(32), pending_version_id: null } })
     if (url.pathname === '/api/v1/dsh/workbench-cloud/context') {
       platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
-      if (platform.contextAnswer) return platform.contextAnswer()
-      if (platform.delayBody) {
-        const gate = platform.delayBody()
-        const payload = JSON.stringify({ runtime_enabled: true, administrator: false, cloud_allowed: true, can_apply: false, pending_application: null })
-        // Like a real fetch, the body read fails once the request's signal aborts.
-        const stream = new ReadableStream({
-          async start(controller) {
-            const abort = () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))
-            if (init?.signal?.aborted) return abort()
-            init?.signal?.addEventListener('abort', abort, { once: true })
-            await gate
-            if (!init?.signal?.aborted) { controller.enqueue(new TextEncoder().encode(payload)); controller.close() }
-          }
-        })
-        return new Response(stream, { headers: { 'content-type': 'application/json' } })
-      }
       return Response.json({ runtime_enabled: true, administrator: false, cloud_allowed: platform.cloudAllowed, can_apply: !platform.cloudAllowed, pending_application: null })
     }
     if (url.pathname === '/api/v1/dsh/market/workbenches') return Response.json({ status_code: 200, status_message: 'SUCCESS', data: { data: platform.market, total: platform.market.length } })
@@ -222,16 +203,27 @@ async function connectedService() {
       }
       return Response.json(answer.body, { status: answer.status })
     }
-    if (url.pathname === `/api/v1/dsh/apps/${app}/deployments/${deployment}`) return Response.json(platform.statusAnswer())
+    if (url.pathname === `/api/v1/dsh/apps/${app}/deployments/${deployment}`) {
+      if (platform.delayBody) {
+        const gate = platform.delayBody()
+        const payload = JSON.stringify(platform.statusAnswer())
+        // Like a real fetch, the body read fails once the request's signal aborts.
+        const stream = new ReadableStream({
+          async start(controller) {
+            const abort = () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))
+            if (init?.signal?.aborted) return abort()
+            init?.signal?.addEventListener('abort', abort, { once: true })
+            await gate
+            if (!init?.signal?.aborted) { controller.enqueue(new TextEncoder().encode(payload)); controller.close() }
+          }
+        })
+        return new Response(stream, { headers: { 'content-type': 'application/json' } })
+      }
+      return Response.json(platform.statusAnswer())
+    }
     if (/^\/api\/v1\/approval\/instances\/\d+$/u.test(url.pathname)) {
       platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
       return Response.json({ status_code: 200, data: { id: 52, status: platform.instanceStatus, current_approver_names: '王五', tasks: platform.instanceStatus === 'rejected' ? [{ status: 'rejected', comment: '先不开' }] : [] } })
-    }
-    if (url.pathname.startsWith('/api/v1/approval/menu-access/')) {
-      platform.applyCalls.push({ path: url.pathname + url.search, cookie: headers.get('cookie'), body: init?.body ? JSON.parse(init.body as string) : undefined })
-      if (url.pathname.endsWith('/pending-check')) return Response.json({ status_code: 200, data: { has_pending: platform.pending, instance_id: platform.pending ? 51 : null, status: platform.pending ? 'pending' : null } })
-      if (platform.applyStatusCode !== 200) return Response.json({ status_code: platform.applyStatusCode, status_message: 'disabled', data: null })
-      return Response.json({ status_code: 200, data: { instance_id: 52, approver_names: ['王五'] } })
     }
     return fetch(input, init)
   })
@@ -312,7 +304,7 @@ describe('cloud workbench publishing through the enterprise service', () => {
     const { platform, call } = await connectedService()
     const root = await project()
     platform.deployAnswer = () => ({ status: 400, body: { status_code: 16234, status_message: 'Publishing a cloud workbench requires the permission' } })
-    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'need_permission', menuKey: 'plugin_workbench_cloud' })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'need_permission', menuKey: 'plugin_workbench_cloud', message: expect.stringContaining('「系统 → 角色管理」') })
     expect(await readPublishProgress(root)).toMatchObject({ state: 'need_permission' })
     platform.deployAnswer = () => ({ status: 400, body: { status_code: 16202, status_message: 'kind_mismatch' } })
     expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'failed', reason: '16202', message: 'kind_mismatch' })
@@ -332,16 +324,16 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(String(guide.markdown)).toContain('正文')
   })
 
-  it('applies for the cloud menu with the web session, once, and reports the role setting honestly', async () => {
+  it('cannot apply for the permission, but still follows an application recorded by an earlier version', async () => {
     const { platform, call, service } = await connectedService()
     const root = await project()
-    expect(await call({ action: 'apply', path: root, reason: '做共享台账' })).toMatchObject({ state: 'pending', instanceId: 52, approvers: ['王五'], menuKey: 'plugin_workbench_cloud' })
-    expect(platform.applyCalls.map(entry => entry.path)).toEqual(['/api/v1/dsh/workbench-cloud/context', '/api/v1/approval/menu-access/pending-check?menu_key=plugin_workbench_cloud', '/api/v1/approval/menu-access/apply'])
-    expect(platform.applyCalls[0]!.cookie).toBeNull()
-    expect(platform.applyCalls[2]!.cookie).toBe('bs_session=web-session-cookie-' + 'x'.repeat(24))
-    expect(platform.applyCalls[2]!.body).toEqual({ menu_key: 'plugin_workbench_cloud', menu_name: '插件和工作台 → 使用云端服务', reason: '做共享台账' })
-    expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'pending', approvers: ['王五'], instanceId: 52 })
-    // Status for an application reads the approval instance with the web session and records the outcome.
+    // The permission is granted by an administrator on the role (2026-12-11); nothing is ever sent to the approval center.
+    await expect(call({ action: 'apply', path: root })).rejects.toMatchObject({ code: 'invalid_request' })
+    await expect(call({ action: 'publish', path: root, reason: '做共享台账' })).rejects.toMatchObject({ code: 'invalid_request' })
+    expect(platform.applyCalls).toEqual([])
+    expect(await readPublishProgress(root)).toBeNull()
+    // An application an earlier version already submitted keeps being read with the web session until it ends.
+    await writePublishProgress(root, { action: 'apply', state: 'pending', stage: null, approvers: ['王五'], server: platform.origin, slug: null, packageVersion: null, instanceId: 52, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() })
     const events: Array<{ path: string; state: string }> = []
     const off = service.onCloudPublish(event => { events.push({ path: event.path, state: event.progress.state }) })
     expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'pending' })
@@ -352,64 +344,38 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'status', path: root })).toMatchObject({ action: 'apply', state: 'rejected', rejectReason: '先不开' })
     expect(events.map(event => event.state)).toEqual(['approved', 'rejected'])
     off()
-    platform.pending = true
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'already_pending', instanceId: 51 })
-    platform.pending = false; platform.applyStatusCode = 18111
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'not_allowed', code: 18111, reason: expect.stringContaining('显示未授权菜单'), fix: expect.stringContaining('系统 → 角色') })
-    platform.applyStatusCode = 18106
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'scenario_off', code: 18106, reason: expect.stringContaining('审批场景'), fix: expect.stringContaining('menu_access_request') })
-    // A role that already grants the menu: no application is sent at all, and the Agent hears "publish directly".
-    platform.cloudAllowed = true
-    const before = platform.applyCalls.length
-    expect(await call({ action: 'apply', path: root })).toMatchObject({ state: 'already_granted', administrator: false, reason: expect.stringContaining('直接发布'), menuKey: 'plugin_workbench_cloud' })
-    expect(platform.applyCalls.slice(before).map(entry => entry.path)).toEqual(['/api/v1/dsh/workbench-cloud/context'])
-    expect(await readPublishProgress(root)).toMatchObject({ action: 'apply', state: 'already_granted' })
-  })
-
-  it('treats the permission pre-check as best effort with a noted reason, but never swallows a cancelled request', async () => {
-    const { platform, call, entries, service } = await connectedService()
-    const skipped = () => entries.filter(entry => entry.event === 'cloud_context_precheck_skipped')
-    // A server from before the route: the application itself decides, nothing to note.
-    platform.contextAnswer = () => new Response('not found', { status: 404 })
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending', instanceId: 52 })
-    expect(skipped()).toEqual([])
-    // Other failures fall through too, each with the sanitized reason recorded.
-    platform.contextAnswer = () => Response.json({ error: 'boom' }, { status: 500 })
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending' })
-    platform.contextAnswer = () => Response.json({ runtime_enabled: 'yes' })
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending' })
-    platform.contextAnswer = () => { throw new TypeError('fetch failed') }
-    expect(await call({ action: 'apply' })).toMatchObject({ state: 'pending' })
-    expect(skipped().map(entry => [entry.status, entry.code])).toEqual([[500, undefined], [200, 'invalid_context'], [undefined, 'request_failed']])
-    // A cancelled request is the caller's decision and surfaces as such.
-    const controller = new AbortController()
-    platform.contextAnswer = () => { controller.abort(); throw new DOMException('aborted', 'AbortError') }
-    await expect(service.cloudPublish({ connectionKey: service.snapshot().connectionKey!, action: 'apply' }, controller.signal)).rejects.toThrow(/aborted/u)
-    expect(platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/menu-access/apply')).length).toBe(4)
   })
 
   it('never decides on a response whose body arrived after the account changed or the request was cancelled', async () => {
-    const { platform, service, call } = await connectedService()
+    const { platform, service, call, ids } = await connectedService()
     const root = await project()
-    // The account changes while the context body is still in flight: the (now stale) "already granted" answer is dropped.
-    let release = () => {}
+    await call({ action: 'publish', path: root })
+    const recorded = await readPublishProgress(root)
+    expect(recorded).toMatchObject({ state: 'waiting_approval' })
+    // The account changes while the status body is still in flight: the (now stale) "online" answer is dropped.
+    platform.statusAnswer = () => ({ status_code: 200, data: { deployment_id: ids.deployment, app_id: ids.app, version_id: ids.version, stage: 'online', status: 'succeeded', approval: { status: 'approved', approver_names: ['王五'] } } })
+    let release: (() => void) | null = null
     platform.delayBody = () => new Promise<void>(resolve => { release = resolve })
-    const inFlight = call({ action: 'apply', path: root })
-    await waitFor(() => platform.applyCalls.some(entry => entry.path === '/api/v1/dsh/workbench-cloud/context'))
+    const inFlight = call({ action: 'status', path: root })
+    await waitFor(() => release !== null)
     await service.logout()
-    release()
+    release!()
     await expect(inFlight).rejects.toThrow('Enterprise account changed.')
-    expect(platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/')).length).toBe(0)
-    await expect(readPublishProgress(root)).resolves.toBeNull()
-    // Cancelled while the body is in flight: the cancellation surfaces, nothing continues.
+    expect(await readPublishProgress(root)).toEqual(recorded)
+    // Cancelled while the body is in flight: nothing is decided or recorded.
     const controller = new AbortController()
     const reconnected = await connectedService()
-    reconnected.platform.delayBody = () => new Promise<void>(() => {})
-    const cancelled = reconnected.service.cloudPublish({ connectionKey: reconnected.service.snapshot().connectionKey!, action: 'apply', path: root }, controller.signal)
-    await waitFor(() => reconnected.platform.applyCalls.some(entry => entry.path === '/api/v1/dsh/workbench-cloud/context'))
+    const other = await project()
+    await reconnected.call({ action: 'publish', path: other })
+    const before = await readPublishProgress(other)
+    let started = false
+    reconnected.platform.delayBody = () => { started = true; return new Promise<void>(() => {}) }
+    const cancelled = reconnected.service.cloudPublish({ connectionKey: reconnected.service.snapshot().connectionKey!, action: 'status', path: other }, controller.signal)
+    await waitFor(() => started)
     controller.abort()
-    await expect(cancelled).rejects.toThrow()
-    expect(reconnected.platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/')).length).toBe(0)
+    // The status read reports the server as unreachable and hands back the record it already had.
+    expect(await cancelled).toMatchObject({ state: 'waiting_approval', serverErrorCode: 'request_failed' })
+    expect(await readPublishProgress(other)).toEqual(before)
     // The deploy answer too: a publish cancelled while the (accepted) answer's body is still arriving is not recorded as failed.
     const third = await connectedService()
     const target = await project()
@@ -424,11 +390,11 @@ describe('cloud workbench publishing through the enterprise service', () => {
     const fourth = await connectedService()
     const kept = await project()
     await fourth.call({ action: 'publish', path: kept })
-    const before = await readPublishProgress(kept)
-    expect(before).toMatchObject({ state: 'waiting_approval', appId: fourth.ids.app, deploymentId: fourth.ids.deployment })
+    const keptBefore = await readPublishProgress(kept)
+    expect(keptBefore).toMatchObject({ state: 'waiting_approval', appId: fourth.ids.app, deploymentId: fourth.ids.deployment })
     fourth.platform.deployAnswer = () => ({ status: 200, body: null as unknown as Record<string, unknown> })
     await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
-    expect(await readPublishProgress(kept)).toEqual(before)
+    expect(await readPublishProgress(kept)).toEqual(keptBefore)
     // A gateway's error page (no platform verdict) and a verdict without a receipt are the same: nothing known, nothing recorded.
     fourth.platform.deployAnswer = () => ({ status: 502, body: '<html>Bad Gateway</html>' as unknown as Record<string, unknown> })
     await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
@@ -438,7 +404,7 @@ describe('cloud workbench publishing through the enterprise service', () => {
     await expect(fourth.call({ action: 'publish', path: kept })).rejects.toThrow('HTTP 200')
     fourth.platform.deployAnswer = () => ({ status: 500, body: { error: { code: 'internal', message: 'boom' } } })
     await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response', message: expect.stringContaining('HTTP 500: boom') })
-    expect(await readPublishProgress(kept)).toEqual(before)
+    expect(await readPublishProgress(kept)).toEqual(keptBefore)
     // A real refusal (platform verdict) is still recorded as failed.
     fourth.platform.deployAnswer = () => ({ status: 400, body: { status_code: 16201, status_message: 'Package invalid' } })
     expect(await fourth.call({ action: 'publish', path: kept })).toMatchObject({ state: 'failed', reason: '16201' })

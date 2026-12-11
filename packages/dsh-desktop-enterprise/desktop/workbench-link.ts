@@ -26,7 +26,7 @@ export type WorkbenchLinkOutcome =
 
 const COPY = {
   zh: {
-    title: 'BISHENG 客户端', confirmTitle: 'BISHENG 客户端确认', ok: '好', cancel: '取消', publish: '发布', apply: '申请',
+    title: 'BISHENG 客户端', confirmTitle: 'BISHENG 客户端确认', ok: '好', cancel: '取消', publish: '发布',
     notConnected: '客户端还没登录企业账号。请先在客户端登录，再重新打开这个链接。',
     tryUnsupported: '这个版本的 BISHENG 不能从链接启动本机试用。请在 BISHENG 的开发对话里让 AI 调用 bisheng_cloud_workbench 的 try 操作。',
     tryQuestion: (name: string) => `把「${name}」装到这台 BISHENG 试用？`, try: '试用',
@@ -36,11 +36,10 @@ const COPY = {
     tryLogs: (logs: string) => `服务日志：${logs}`,
     notProject: (reason: string) => `这个目录不能发布：${reason}`,
     runtimeOff: '公司服务器还没开通云端服务，暂时不能发布带云端能力的工作台。',
-    noPermission: (canApply: boolean) => `你的角色还没有开通「插件和工作台 → 使用云端服务」。${canApply ? '可以打开 bisheng://workbench/apply?path=… 链接申请，审批通过后再发布。' : '请联系管理员在角色里开通。'}`,
+    noPermission: '你的角色还没有开通「插件和工作台 → 使用云端服务」，这个权限不能在客户端里申请。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存，开通后再发布。',
     publishQuestion: (name: string) => `把「${name}」发布到企业？`,
     publishDetail: (facts: string[]) => facts.join('\n'),
-    applyQuestion: '申请「插件和工作台 → 使用云端服务」权限？',
-    applyDetail: '通过后你可以发布带云端能力的工作台。审批人由企业的审批流程指定。',
+    applyGranted: '你已经有「插件和工作台 → 使用云端服务」权限，不用申请，直接发布即可。',
     facts: { path: (directory: string) => `项目目录：${directory}`, type: '类型：云端工作台（工作台包 + 云端服务）', pkg: (name: string, version: string) => `工作台包：${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `云端服务：${files} 个文件，${size}`, server: (base: string) => `发布到：${base}`, update: (version: string) => `更新：企业里已有这个工作台${version ? `（线上 v${version}）` : ''}，这次作为新版本提交`, conflict: (slug: string) => `注意：标识 ${slug} 已被同事的工作台占用，平台会拒绝`, approvers: '审批人：由企业的审批流程指定，提交后可查', visibility: '谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事', identity: '以谁的身份：当前登录的企业账号' },
     result: {
       started: () => '本机云端服务已启动。',
@@ -51,12 +50,8 @@ const COPY = {
       online: () => '已上线。',
       rejected: (reason: string) => `被驳回${reason ? `：${reason}` : ''}。`,
       failed: (reason: string, action: string) => `${action === 'apply' ? '申请失败' : action === 'try' ? '试用失败' : action === 'status' ? '查询失败' : '发布失败'}${reason ? `：${reason}` : ''}。`,
-      need_permission: () => '需要「插件和工作台 → 使用云端服务」权限，这次没有提交。',
+      need_permission: () => '需要「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存，开通后再发布。',
       pending: (approvers: string[]) => `申请已提交${approvers.length ? `，审批人：${approvers.join('、')}` : ''}。`,
-      already_pending: () => '已经有一张在审批中的申请，不用再提。',
-      already_granted: () => '已经有「使用云端服务」权限，不用申请，直接发布即可。',
-      not_allowed: (reason: string, fix: string) => reason ? `${reason}${fix ? `\n${fix}` : ''}` : '平台不接受在线申请：角色没开「显示未授权菜单（支持申请）」，或者角色已直接授予「使用云端服务」（已有权限的人不能再申请，直接发布即可）。请联系管理员确认。',
-      scenario_off: () => '企业还没有配置「菜单权限申请」的审批流程，请联系管理员在审批中心开通后再申请。',
       none: () => '这个项目还没有发布记录。',
       other: (state: string) => `当前状态：${state}。`
     },
@@ -71,7 +66,7 @@ const COPY = {
     }
   },
   en: {
-    title: 'BISHENG', confirmTitle: 'BISHENG confirmation', ok: 'OK', cancel: 'Cancel', publish: 'Publish', apply: 'Apply',
+    title: 'BISHENG', confirmTitle: 'BISHENG confirmation', ok: 'OK', cancel: 'Cancel', publish: 'Publish',
     notConnected: 'The client is not signed in to an enterprise account. Sign in first, then open the link again.',
     tryUnsupported: 'This BISHENG cannot start a local trial from a link. Ask the AI in a BISHENG development conversation to run the try action of bisheng_cloud_workbench.',
     tryQuestion: (name: string) => `Install “${name}” into this BISHENG for a local trial?`, try: 'Try',
@@ -81,11 +76,10 @@ const COPY = {
     tryLogs: (logs: string) => `Service log: ${logs}`,
     notProject: (reason: string) => `This directory cannot be published: ${reason}`,
     runtimeOff: 'The company server has not enabled the cloud service, so cloud-capable workbenches cannot be published yet.',
-    noPermission: (canApply: boolean) => `Your role does not have “Plugins and workbenches → Use cloud service”. ${canApply ? 'Open bisheng://workbench/apply?path=… to apply, then publish after approval.' : 'Ask an administrator to enable it for your role.'}`,
+    noPermission: 'Your role does not have “Plugins and workbenches → Use cloud service”, and it cannot be applied for from the client. Ask an enterprise administrator to open System → Role management in the admin console, find your role, tick “Plugins and workbenches → Use cloud service” and save; publish again once it is enabled.',
     publishQuestion: (name: string) => `Publish “${name}” to the enterprise?`,
     publishDetail: (facts: string[]) => facts.join('\n'),
-    applyQuestion: 'Apply for “Plugins and workbenches → Use cloud service”?',
-    applyDetail: 'Once approved you can publish cloud-capable workbenches. The approvers are set by the enterprise approval flow.',
+    applyGranted: 'You already have “Plugins and workbenches → Use cloud service”; no application is needed, publish directly.',
     facts: { path: (directory: string) => `Project directory: ${directory}`, type: 'Type: cloud workbench (workbench package + cloud service)', pkg: (name: string, version: string) => `Workbench package: ${name}${version ? ` v${version}` : ''}`, service: (files: number, size: string) => `Cloud service: ${files} files, ${size}`, server: (base: string) => `Publish to: ${base}`, update: (version: string) => `Update: the enterprise already has this workbench${version ? ` (online v${version})` : ''}; this is submitted as a new version`, conflict: (slug: string) => `Note: the slug ${slug} belongs to a colleague's workbench; the platform will refuse`, approvers: 'Approvers: set by the enterprise approval flow, visible after submission', visibility: 'Who sees it: only you at first; as owner you can authorize colleagues in the admin console', identity: 'As: the signed-in enterprise account' },
     result: {
       started: () => 'The local cloud service is running.',
@@ -96,12 +90,8 @@ const COPY = {
       online: () => 'Online.',
       rejected: (reason: string) => `Rejected${reason ? `: ${reason}` : ''}.`,
       failed: (reason: string, action: string) => `${action === 'apply' ? 'The application failed' : action === 'try' ? 'The trial failed' : action === 'status' ? 'The status check failed' : 'Publishing failed'}${reason ? `: ${reason}` : ''}.`,
-      need_permission: () => 'The “Use cloud service” permission is required; nothing was submitted.',
+      need_permission: () => 'The “Use cloud service” permission is required; nothing was submitted. Ask an enterprise administrator to open System → Role management in the admin console, find your role, tick “Plugins and workbenches → Use cloud service” and save; publish again once it is enabled.',
       pending: (approvers: string[]) => `Application submitted${approvers.length ? `; approvers: ${approvers.join(', ')}` : ''}.`,
-      already_pending: () => 'An application is already waiting for approval.',
-      already_granted: () => 'The “Use cloud service” permission is already granted; no application is needed, publish directly.',
-      not_allowed: (reason: string, fix: string) => reason ? `${reason}${fix ? `\n${fix}` : ''}` : 'The platform refused the application: either online applications are off for your role, or the role already grants "Use cloud service" (holders cannot apply; just publish). Ask an administrator to confirm.',
-      scenario_off: () => 'The enterprise has not set up the menu-access approval flow yet; ask an administrator to enable it in the approval center.',
       none: () => 'This project has no publish record yet.',
       other: (state: string) => `Current state: ${state}.`
     },
@@ -154,14 +144,7 @@ export function describeResult(result: Record<string, unknown>, chinese: boolean
       return copy.failed(message, String(result.action ?? ''))
     }
     case 'need_permission': return copy.need_permission()
-    case 'scenario_off': return copy.scenario_off()
     case 'pending': return copy.pending(approvers)
-    case 'already_pending': return copy.already_pending()
-    case 'already_granted': return copy.already_granted()
-    case 'not_allowed': {
-      const text = (key: string) => typeof result[key] === 'string' && (result[key] as string).length > 0 ? result[key] as string : ''
-      return chinese ? copy.not_allowed(text('reason'), text('fix')) : copy.not_allowed(text('reasonEn'), text('fixEn'))
-    }
     case 'none': return copy.none()
     default: return copy.other(state)
   }
@@ -192,6 +175,13 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
   if (!state.connected || !state.connectionKey) return refuse('not_connected', copy.notConnected)
   const connectionKey = state.connectionKey
   const call = async (body: Record<string, unknown>) => record(await deps.desktop.cloudPublish({ connectionKey, ...body }))
+  // apply: the permission can no longer be applied for from the client (2026-12-11). A link copied from an
+  // older prompt still gets an answer — who to ask and what to tick — and nothing is submitted or recorded.
+  if (link.action === 'apply') {
+    const context = record(await deps.desktop.workbenchCloudContext({ connectionKey }).catch(() => ({})))
+    await inform(context.cloudAllowed === true ? copy.applyGranted : copy.noPermission)
+    return { outcome: 'unsupported', action: link.action }
+  }
   let summary: Record<string, unknown>
   try { summary = await call({ action: 'inspect', path: link.path, ...(link.action === 'try' ? { startup: true } : {}) }) } catch (error) {
     const reason = error instanceof CloudPublishError ? error.code : 'invalid_project'
@@ -239,40 +229,27 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
     await inform(describeResult(result, deps.chinese), result.state === 'none' || result.state === 'failed' ? undefined : copy.statusLine(result))
     return { outcome: 'done', action: link.action, result }
   }
-  if (link.action === 'publish') {
-    const context = record(await deps.desktop.workbenchCloudContext({ connectionKey }).catch(() => ({})))
-    if (context.runtimeEnabled === false) return refuse('runtime_disabled', copy.runtimeOff)
-    if (context.cloudAllowed === false) return refuse('no_permission', copy.noPermission(context.canApply === true))
-    const facts = [
-      copy.facts.path(typeof project.path === 'string' ? project.path : link.path),
-      copy.facts.type,
-      copy.facts.pkg(typeof project.packageName === 'string' ? project.packageName : '—', typeof project.packageVersion === 'string' ? project.packageVersion : ''),
-      copy.facts.service(Number(project.serviceFiles ?? 0), sizeText(Number(project.serviceBytes ?? 0))),
-      ...existingFact(summary.existing, String(manifest.slug ?? ''), copy.facts),
-      copy.facts.server(server), copy.facts.approvers, copy.facts.visibility, copy.facts.identity
-    ]
-    const answer = await dialog.showMessageBox(deps.parent, {
-      type: 'question', title: copy.confirmTitle, message: copy.publishQuestion(String(manifest.name ?? '')), detail: copy.publishDetail(facts),
-      buttons: [copy.cancel, copy.publish], defaultId: 0, cancelId: 0, noLink: true
-    })
-    if (deps.parent.isDestroyed() || answer.response !== 1) {
-      await writePublishProgress(link.path, { action: 'publish', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
-      return { outcome: 'cancelled', action: link.action }
-    }
-    const result = await call({ action: 'publish', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
-    await inform(describeResult(result, deps.chinese))
-    return { outcome: 'done', action: link.action, result }
-  }
-  // apply
+  // publish
+  const context = record(await deps.desktop.workbenchCloudContext({ connectionKey }).catch(() => ({})))
+  if (context.runtimeEnabled === false) return refuse('runtime_disabled', copy.runtimeOff)
+  if (context.cloudAllowed === false) return refuse('no_permission', copy.noPermission)
+  const facts = [
+    copy.facts.path(typeof project.path === 'string' ? project.path : link.path),
+    copy.facts.type,
+    copy.facts.pkg(typeof project.packageName === 'string' ? project.packageName : '—', typeof project.packageVersion === 'string' ? project.packageVersion : ''),
+    copy.facts.service(Number(project.serviceFiles ?? 0), sizeText(Number(project.serviceBytes ?? 0))),
+    ...existingFact(summary.existing, String(manifest.slug ?? ''), copy.facts),
+    copy.facts.server(server), copy.facts.approvers, copy.facts.visibility, copy.facts.identity
+  ]
   const answer = await dialog.showMessageBox(deps.parent, {
-    type: 'question', title: copy.confirmTitle, message: copy.applyQuestion, detail: copy.applyDetail,
-    buttons: [copy.cancel, copy.apply], defaultId: 0, cancelId: 0, noLink: true
+    type: 'question', title: copy.confirmTitle, message: copy.publishQuestion(String(manifest.name ?? '')), detail: copy.publishDetail(facts),
+    buttons: [copy.cancel, copy.publish], defaultId: 0, cancelId: 0, noLink: true
   })
   if (deps.parent.isDestroyed() || answer.response !== 1) {
-    await writePublishProgress(link.path, { action: 'apply', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
+    await writePublishProgress(link.path, { action: 'publish', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
     return { outcome: 'cancelled', action: link.action }
   }
-  const result = await call({ action: 'apply', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
+  const result = await call({ action: 'publish', path: link.path }).catch(error => ({ action: link.action, state: 'failed', message: error instanceof Error ? error.message : String(error) }))
   await inform(describeResult(result, deps.chinese))
   return { outcome: 'done', action: link.action, result }
 }

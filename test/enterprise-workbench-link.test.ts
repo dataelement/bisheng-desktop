@@ -24,7 +24,6 @@ function fixture({ connected = true, context = { runtimeEnabled: true, cloudAllo
       if (body.action === 'inspect') { if (body.path === '/not-a-project') throw new CloudPublishError('bisheng-app.yaml must declare kind: workbench.', 'not_workbench'); return inspect }
       if (body.action === 'publish') return publish
       if (body.action === 'status') return { state: 'waiting_approval', stage: 'approval_created', approvers: ['王五'], updatedAt: '2026-11-27T00:00:00Z', action: 'publish' }
-      if (body.action === 'apply') return { state: 'pending', approvers: ['王五'] }
       if (body.action === 'try') return { state: 'started', ticket: 'ticket-1', localUrl: 'http://127.0.0.1:8123', logs: '/p/.local/logs/service.log' }
       return {}
     }),
@@ -84,14 +83,16 @@ describe('bisheng://workbench links', () => {
     expect(notProject.boxes[0]!.message).toContain('kind: workbench')
     const denied = fixture({ context: { runtimeEnabled: true, cloudAllowed: false, canApply: true } })
     expect(await handleWorkbenchLink({ url: '', action: 'publish', path: root }, { desktop: denied.desktop, parent, chinese: true, dialog: denied.dialog })).toMatchObject({ outcome: 'refused', reason: 'no_permission' })
-    expect(denied.boxes[0]!.message).toContain('bisheng://workbench/apply')
+    expect(denied.boxes[0]!.message).toContain('「系统 → 角色管理」')
+    expect(denied.boxes[0]!.message).toContain('勾上「插件和工作台 → 使用云端服务」')
+    expect(denied.boxes[0]!.message).not.toContain('bisheng://workbench/apply')
     expect(denied.calls.map(call => call.action)).toEqual(['inspect'])
     const runtimeOff = fixture({ context: { runtimeEnabled: false, cloudAllowed: false, canApply: false } })
     expect(await handleWorkbenchLink({ url: '', action: 'publish', path: root }, { desktop: runtimeOff.desktop, parent, chinese: false, dialog: runtimeOff.dialog })).toMatchObject({ outcome: 'refused', reason: 'runtime_disabled' })
     expect(runtimeOff.boxes[0]!.message).toContain('cloud service')
   })
 
-  it('shows status without changing anything, applies after confirmation and starts a trial through the page relay', async () => {
+  it('shows status without changing anything, answers an apply link with who to ask and starts a trial through the page relay', async () => {
     const root = await project()
     const status = fixture()
     const shown = await handleWorkbenchLink({ url: '', action: 'status', path: root }, { desktop: status.desktop, parent, chinese: true, dialog: status.dialog })
@@ -99,10 +100,18 @@ describe('bisheng://workbench links', () => {
     expect(status.calls.map(call => call.action)).toEqual(['inspect', 'status'])
     expect(status.boxes[0]).toMatchObject({ type: 'info', message: '已提交，等待审批：王五。进度写在项目的 .bisheng/desktop-publish.json。' })
     expect(String(status.boxes[0]!.detail)).toContain('阶段：approval_created')
-    const apply = fixture()
-    expect(await handleWorkbenchLink({ url: '', action: 'apply', path: root }, { desktop: apply.desktop, parent, chinese: true, dialog: apply.dialog })).toMatchObject({ outcome: 'done', result: { state: 'pending' } })
-    expect(apply.boxes[0]).toMatchObject({ type: 'question', message: '申请「插件和工作台 → 使用云端服务」权限？', buttons: ['取消', '申请'], defaultId: 0, cancelId: 0 })
-    expect(apply.boxes[1]!.message).toBe('申请已提交，审批人：王五。')
+    // An apply link (from an older prompt) submits nothing: it says who grants the permission, or that it is already there.
+    const apply = fixture({ context: { runtimeEnabled: true, cloudAllowed: false, canApply: true } })
+    expect(await handleWorkbenchLink({ url: '', action: 'apply', path: '/not-a-project' }, { desktop: apply.desktop, parent, chinese: true, dialog: apply.dialog })).toEqual({ outcome: 'unsupported', action: 'apply' })
+    expect(apply.calls).toEqual([])
+    expect(apply.boxes).toHaveLength(1)
+    expect(apply.boxes[0]).toMatchObject({ type: 'info', buttons: ['好'], message: expect.stringContaining('不能在客户端里申请') })
+    expect(apply.boxes[0]!.message).toContain('勾上「插件和工作台 → 使用云端服务」')
+    const granted = fixture()
+    expect(await handleWorkbenchLink({ url: '', action: 'apply', path: root }, { desktop: granted.desktop, parent, chinese: false, dialog: granted.dialog })).toEqual({ outcome: 'unsupported', action: 'apply' })
+    expect(granted.boxes[0]!.message).toContain('publish directly')
+    expect(granted.calls).toEqual([])
+    await expect(readPublishProgress(root)).resolves.toBeNull()
     const noRelay = fixture()
     expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: noRelay.desktop, parent, chinese: true, dialog: noRelay.dialog })).toEqual({ outcome: 'unsupported', action: 'try' })
     expect(noRelay.calls.map(call => call.action)).toEqual(['inspect'])
@@ -133,21 +142,16 @@ describe('bisheng://workbench links', () => {
   })
 
   it('describes every documented state in both languages', () => {
-    expect(describeResult({ state: 'need_permission' }, true)).toContain('使用云端服务')
+    expect(describeResult({ state: 'need_permission' }, true)).toContain('「系统 → 角色管理」')
+    expect(describeResult({ state: 'need_permission' }, false)).toContain('System → Role management')
     expect(describeResult({ state: 'rejected', rejectReason: '再改改' }, true)).toBe('被驳回：再改改。')
     expect(describeResult({ state: 'failed', message: 'kind_mismatch' }, false)).toBe('Publishing failed: kind_mismatch.')
     expect(describeResult({ state: 'failed', failure: { code: 16121, message: 'The application runtime is unavailable' } }, false)).toBe('Publishing failed: The application runtime is unavailable.')
     expect(describeResult({ state: 'failed', failure: { code: 'precheck' } }, true)).toBe('发布失败：precheck。')
     expect(describeResult({ action: 'apply', state: 'failed', message: '此功能未开放申请' }, true)).toBe('申请失败：此功能未开放申请。')
     expect(describeResult({ action: 'try', state: 'failed', message: 'port busy' }, false)).toBe('The trial failed: port busy.')
-    expect(describeResult({ state: 'scenario_off' }, true)).toContain('审批流程')
-    expect(describeResult({ state: 'already_granted' }, true)).toContain('直接发布')
-    // not_allowed shows the platform's reason and fix when the service supplied them, else names both possibilities.
-    expect(describeResult({ state: 'not_allowed', reason: '原因甲', fix: '办法乙', reasonEn: 'why', fixEn: 'how' }, true)).toBe('原因甲\n办法乙')
-    expect(describeResult({ state: 'not_allowed', reason: '原因甲', fix: '办法乙', reasonEn: 'why', fixEn: 'how' }, false)).toBe('why\nhow')
-    expect(describeResult({ state: 'not_allowed' }, true)).toContain('已直接授予')
-    expect(describeResult({ state: 'not_allowed' }, false)).toContain('already grants')
-    expect(describeResult({ state: 'already_granted' }, false)).toContain('already granted')
+    // An application submitted by an earlier version is still described while it is followed.
+    expect(describeResult({ action: 'apply', state: 'pending', approvers: ['王五'] }, true)).toBe('申请已提交，审批人：王五。')
     expect(describeResult({ state: 'online' }, false)).toBe('Online.')
     expect(describeResult({ state: 'weird' }, true)).toBe('当前状态：weird。')
   })

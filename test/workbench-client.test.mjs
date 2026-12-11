@@ -1245,14 +1245,29 @@ describe('desktop workbench client navigation', () => {
     expect(cloudExternal).toContain('https://bisheng.example.com/api/v1/dev-toolkit/cloud-workbench-guide.md')
     expect(cloudExternal).toContain('bisheng://workbench/publish?path=')
     expect(cloudExternal).not.toContain('bisheng_cloud_workbench')
-    // No permission: the reason names the role; the application route depends on the role setting.
-    const denied = developmentWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: true, base: 'https://bisheng.example.com' })
-    expect(denied).toContain('你的角色还没有开通「使用云端服务」')
-    expect(denied).toContain('bisheng_cloud_workbench 的 apply 操作')
-    expect(denied).not.toContain('带云端能力的工作台（由 Agent 处理）')
-    expect(developmentWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: false })).toContain('请我联系管理员在角色里开通')
+    // No permission: it cannot be applied for from a conversation, whatever the role setting; the prompt names who grants it and where.
+    for (const canApply of [true, false]) {
+      const context = { connected: true, runtimeEnabled: true, cloudAllowed: false, canApply, base: 'https://bisheng.example.com' }
+      for (const prompt of [developmentWorkbenchAgentPrompt(false, context), externalWorkbenchAgentPrompt(false, context)]) {
+        expect(prompt).toContain('你的角色还没有开通「使用云端服务」')
+        expect(prompt).toContain('管理后台「系统 → 角色管理」')
+        expect(prompt).toContain('勾上「插件和工作台 → 使用云端服务」')
+        expect(prompt).not.toMatch(/apply 操作|workbench\/apply|申请开通|申请权限/u)
+        expect(prompt).not.toContain('带云端能力的工作台（由 Agent 处理）')
+      }
+      for (const prompt of [developmentWorkbenchAgentPrompt(true, context), externalWorkbenchAgentPrompt(true, context)]) {
+        expect(prompt).toContain('System → Role management')
+        expect(prompt).not.toMatch(/apply operation|workbench\/apply|apply for permission|want to apply/u)
+      }
+    }
+    // Cloud available: the publish step says what need_permission means and who to ask, never to apply.
+    for (const prompt of [cloud, cloudExternal]) {
+      expect(prompt).toContain('need_permission')
+      expect(prompt).toContain('「系统 → 角色管理」')
+      expect(prompt).not.toMatch(/调用 apply|workbench\/apply|问我要不要申请/u)
+    }
     expect(developmentWorkbenchAgentPrompt(false, { connected: true, runtimeEnabled: false })).toContain('公司服务器还没开通云端服务')
-    expect(cloudAvailability({ connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: true, base: 'b' })).toEqual({ available: false, reason: 'permission', canApply: true, server: 'b' })
+    expect(cloudAvailability({ connected: true, runtimeEnabled: true, cloudAllowed: false, canApply: true, base: 'b' })).toEqual({ available: false, reason: 'permission', server: 'b' })
   })
 
   it.each([false, true])('ends the copied development prompt with a truthful three-point usage handoff (English: %s)', english => {

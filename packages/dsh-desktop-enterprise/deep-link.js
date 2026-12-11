@@ -116,6 +116,8 @@ export const WORKBENCH_LINK_ACTIONS = ['try', 'publish', 'status', 'apply']
 
 /**
  * F009 D1 (plan v1.4 §4.8 item 6): `bisheng://workbench/{try,publish,status,apply}?path=<absolute project path>`.
+ * `apply` is still parsed so links copied from older prompts get an answer, but it no longer applies for
+ * anything: the Desktop only tells the employee to ask an administrator for the permission.
  * The link can only *ask*; the Desktop checks the directory, shows a native confirmation and writes
  * the outcome to the project's `.bisheng/desktop-publish.json`.
  */

@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyConfirmation, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
+import { installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
 import { isDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
 
 const roots = []
@@ -12,7 +12,7 @@ const summary = { server: 'https://bisheng.example.com', project: { path: '/p', 
 
 function fixture({ mode = 'workspace-write', connected = true, answer, request, installResult, catalog, installEnterprise } = {}) {
   let tool
-  const ask = vi.fn(async () => answer ?? { answers: [{ id: 'publish', selected: ['发布（推荐）'] }, { id: 'apply', selected: ['申请（推荐）'] }, { id: 'try', selected: ['试用（推荐）'] }] })
+  const ask = vi.fn(async () => answer ?? { answers: [{ id: 'publish', selected: ['发布（推荐）'] }, { id: 'try', selected: ['试用（推荐）'] }] })
   const calls = []
   const requestMock = vi.fn(async body => {
     calls.push(body)
@@ -47,7 +47,6 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(card.detail).not.toContain('更新：')
     expect(card.detail).toContain('发布说明：首次发布')
     expect(card.options.map(option => option.label)).toEqual(['发布（推荐）', '取消'])
-    expect(applyConfirmation('').detail).toContain('制作带云端能力的工作台需要')
     expect(readDecision({ answers: [{ id: 'publish', selected: ['发布（推荐）'] }] }, 'publish', '发布（推荐）')).toEqual({ approved: true })
     expect(readDecision({ answers: [{ id: 'publish', selected: ['取消'] }] }, 'publish', '发布（推荐）')).toEqual({ approved: false })
     // The employee's own words never count as approval, even next to the approving option.
@@ -92,18 +91,23 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(offline.requestMock).not.toHaveBeenCalled()
     let release
     const blocked = fixture({ answer: new Promise(resolve => { release = resolve }) })
-    const first = blocked.tool.execute({ action: 'apply' }, exec)
+    const first = blocked.tool.execute({ action: 'try', path: root }, exec)
     await new Promise(resolve => setTimeout(resolve, 5))
-    await expect(blocked.tool.execute({ action: 'apply' }, exec)).rejects.toThrow('confirmation is still open')
-    release({ answers: [{ id: 'apply', selected: ['取消'] }] })
+    await expect(blocked.tool.execute({ action: 'publish', path: root }, exec)).rejects.toThrow('confirmation is still open')
+    release({ answers: [{ id: 'try', selected: ['取消'] }] })
     expect(await first).toEqual({ state: 'cancelled' })
   })
 
-  it('applies after confirmation and passes guide, status and failures through as results', async () => {
+  it('has no apply operation, and passes guide, status and failures through as results', async () => {
     const root = await workspace()
-    const { tool, calls, exec } = fixture()
-    expect(await tool.execute({ action: 'apply', path: root, reason: '做共享台账' }, exec)).toEqual({ state: 'ok', action: 'apply' })
-    expect(calls[0]).toMatchObject({ action: 'apply', path: root, reason: '做共享台账' })
+    const { tool, calls, exec, ask } = fixture()
+    // The permission cannot be applied for from a conversation: the tool says who to ask instead (2026-12-11).
+    expect(tool.description).not.toMatch(/apply：|申请「使用云端服务」权限/u)
+    expect(tool.description).toContain('「插件和工作台 → 使用云端服务」')
+    expect(tool.parameters.reason).toBeUndefined()
+    await expect(tool.execute({ action: 'apply', path: root }, exec)).rejects.toThrow(/must be one of|Unsupported action/u)
+    expect(calls).toEqual([])
+    expect(ask).not.toHaveBeenCalled()
     expect(await tool.execute({ action: 'guide' }, exec)).toEqual({ state: 'ok', action: 'guide' })
     const trial = fixture()
     const installed = await trial.tool.execute({ action: 'try', path: root }, exec)
