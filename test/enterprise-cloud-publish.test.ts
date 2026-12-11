@@ -153,6 +153,8 @@ interface Platform {
   contextAnswer: null | (() => Response)
   /** When set, the context answer's body arrives only after this resolves (a slow server). */
   delayBody: null | (() => Promise<void>)
+  /** When set, the deploy answer's body arrives only after this resolves. */
+  delayDeployBody: null | (() => Promise<void>)
   applyStatusCode: number
   instanceStatus: string
 }
@@ -163,7 +165,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, delayBody: null, applyStatusCode: 200, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, delayBody: null, delayDeployBody: null, applyStatusCode: 200, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -205,6 +207,19 @@ async function connectedService() {
       for (const [key, value] of form.entries()) { if (value instanceof Blob) packageBytes = value.size; else fields[key] = String(value) }
       platform.deploys.push({ fields, packageBytes, authorization: headers.get('authorization') })
       const answer = platform.deployAnswer()
+      if (platform.delayDeployBody) {
+        const gate = platform.delayDeployBody()
+        const stream = new ReadableStream({
+          async start(controller) {
+            const abort = () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))
+            if (init?.signal?.aborted) return abort()
+            init?.signal?.addEventListener('abort', abort, { once: true })
+            await gate
+            if (!init?.signal?.aborted) { controller.enqueue(new TextEncoder().encode(JSON.stringify(answer.body))); controller.close() }
+          }
+        })
+        return new Response(stream, { status: answer.status, headers: { 'content-type': 'application/json' } })
+      }
       return Response.json(answer.body, { status: answer.status })
     }
     if (url.pathname === `/api/v1/dsh/apps/${app}/deployments/${deployment}`) return Response.json(platform.statusAnswer())
@@ -395,6 +410,16 @@ describe('cloud workbench publishing through the enterprise service', () => {
     controller.abort()
     await expect(cancelled).rejects.toThrow()
     expect(reconnected.platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/')).length).toBe(0)
+    // The deploy answer too: a publish cancelled while the (accepted) answer's body is still arriving is not recorded as failed.
+    const third = await connectedService()
+    const target = await project()
+    third.platform.delayDeployBody = () => new Promise<void>(() => {})
+    const aborter = new AbortController()
+    const publishing = third.service.cloudPublish({ connectionKey: third.service.snapshot().connectionKey!, action: 'publish', path: target }, aborter.signal)
+    await waitFor(() => third.platform.deploys.length === 1)
+    aborter.abort()
+    await expect(publishing).rejects.toThrow()
+    await expect(readPublishProgress(target)).resolves.toBeNull()
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {

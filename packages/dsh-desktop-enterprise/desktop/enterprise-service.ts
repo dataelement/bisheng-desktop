@@ -1441,7 +1441,9 @@ export class EnterpriseService {
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
       })
       assertCurrent()
-      const body = await response.json().catch(() => ({})) as Record<string, unknown>
+      // Same rule as every other answer here: a cancelled / timed-out read surfaces, and the session is checked
+      // again once the body is in hand — a deploy the server already accepted must not be recorded as failed.
+      const body = await readJson(response)
       const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
         : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
       if (code === 16234 || code === 'cloud_workbench_permission') {
