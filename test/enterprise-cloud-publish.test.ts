@@ -429,6 +429,15 @@ describe('cloud workbench publishing through the enterprise service', () => {
     fourth.platform.deployAnswer = () => ({ status: 200, body: null as unknown as Record<string, unknown> })
     await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
     expect(await readPublishProgress(kept)).toEqual(before)
+    // A gateway's error page (no platform verdict) and a verdict without a receipt are the same: nothing known, nothing recorded.
+    fourth.platform.deployAnswer = () => ({ status: 502, body: '<html>Bad Gateway</html>' as unknown as Record<string, unknown> })
+    await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
+    fourth.platform.deployAnswer = () => ({ status: 200, body: { status_code: 200, data: null } })
+    await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
+    expect(await readPublishProgress(kept)).toEqual(before)
+    // A real refusal (platform verdict) is still recorded as failed.
+    fourth.platform.deployAnswer = () => ({ status: 400, body: { status_code: 16201, status_message: 'Package invalid' } })
+    expect(await fourth.call({ action: 'publish', path: kept })).toMatchObject({ state: 'failed', reason: '16201' })
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {
