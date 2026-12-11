@@ -1457,7 +1457,10 @@ export class EnterpriseService {
       // an answer without a platform verdict says nothing about the deployment: the server may well have accepted it.
       const verdict = typeof body.status_code === 'number' || (body.error !== null && typeof body.error === 'object')
       const receipt = body.data !== null && typeof body.data === 'object'
-      if (!verdict || (body.status_code === 200 && !receipt)) throw new CloudPublishError('The server returned no usable publish receipt.', 'invalid_response', 502)
+      // A 5xx is the platform failing, not refusing: it may have taken the deployment before it failed.
+      if (!verdict || (body.status_code === 200 && !receipt) || response.status >= 500) {
+        throw new CloudPublishError(`The server returned no usable publish receipt (HTTP ${response.status}); nothing was recorded — check the status before publishing again.`, 'invalid_response', 502)
+      }
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
         const failure = platformError(error)
