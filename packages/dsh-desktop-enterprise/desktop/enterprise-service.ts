@@ -1407,26 +1407,34 @@ export class EnterpriseService {
       const form = new FormData()
       form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
-      if (previous?.appId && validDeploymentIdentity(previous.appId)) {
-        form.set('app_id', previous.appId)
+      // The record's application may be gone (an administrator deleted it): then this is a new application again.
+      let recordedApp = previous?.appId && validDeploymentIdentity(previous.appId) ? previous.appId : undefined
+      let baseVersion: string | undefined
+      if (recordedApp) {
         // The server requires the version that is online as the base, and nothing when none is
         // (a draft whose attempt failed): the application's own record says which. The version a
         // recorded deployment carried is only a base if that deployment went online; a failed
         // attempt's version never did, and sending it earns a "version changed" refusal.
-        let baseVersion: string | undefined
         let known = false
         try {
-          const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${previous.appId}`, { method: 'GET' }), 'Application')
+          const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${recordedApp}`, { method: 'GET' }), 'Application')
           known = true
           if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
-        } catch (error) { if (platformError(error).code === 'session_changed') throw error }
-        if (!known && existing?.appId === previous.appId) { known = true; if (existing.currentVersionId) baseVersion = existing.currentVersionId }
-        if (!known && validDeploymentIdentity(previous.deploymentId)) {
+        } catch (error) {
+          const failure = platformError(error)
+          if (failure.code === 'session_changed') throw failure
+          if (failure.code === '16101' || failure.code === 'http_404') { recordedApp = undefined; this.note('cloud_publish_record_stale', { code: failure.code }) }
+        }
+        if (recordedApp && !known && existing?.appId === recordedApp) { known = true; if (existing.currentVersionId) baseVersion = existing.currentVersionId }
+        if (recordedApp && !known && validDeploymentIdentity(previous?.deploymentId)) {
           try {
-            const { data } = await readStatus(previous.appId, previous.deploymentId)
+            const { data } = await readStatus(recordedApp, previous!.deploymentId as string)
             if (typeof data.version_id === 'string' && (data.status === 'succeeded' || data.stage === 'online')) baseVersion = data.version_id
           } catch (error) { if (platformError(error).code === 'session_changed') throw error }
         }
+      }
+      if (recordedApp) {
+        form.set('app_id', recordedApp)
         if (baseVersion) form.set('base_version_id', baseVersion)
       } else if (existing?.mine && validDeploymentIdentity(existing.appId)) {
         // The employee's own application: a new version of it. A draft whose first attempt

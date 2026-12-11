@@ -156,6 +156,8 @@ interface Platform {
   /** When set, the deploy answer's body arrives only after this resolves. */
   delayDeployBody: null | (() => Promise<void>)
   appDetail: Record<string, unknown> | null
+  /** The record's application no longer exists on the platform (deleted). */
+  appGone: boolean
   applyStatusCode: number
   instanceStatus: string
 }
@@ -166,7 +168,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, delayBody: null, delayDeployBody: null, appDetail: null, applyStatusCode: 200, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, delayBody: null, delayDeployBody: null, appDetail: null, appGone: false, applyStatusCode: 200, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -182,7 +184,8 @@ async function connectedService() {
     if (url.pathname === `/api/v1/dsh/apps/${'f'.repeat(32)}` && init?.method === 'GET') return Response.json({ status_code: 200, data: { app_id: 'f'.repeat(32), slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: 'g'.repeat(32), pending_version_id: null } })
     if (url.pathname === `/api/v1/dsh/apps/${app}` && init?.method === 'GET') {
       platform.applyCalls.push({ path: url.pathname, cookie: null, body: undefined })
-      return platform.appDetail ? Response.json({ status_code: 200, data: platform.appDetail }) : Response.json({ status_code: 16101, status_message: 'not found' }, { status: 404 })
+      if (platform.appGone) return Response.json({ status_code: 16101, status_message: 'Application not found' }, { status: 404 })
+      return platform.appDetail ? Response.json({ status_code: 200, data: platform.appDetail }) : Response.json({ status_code: 500, status_message: 'temporarily unavailable' }, { status: 503 })
     }
     if (url.pathname === '/api/v1/dsh/workbench-cloud/context') {
       platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
@@ -281,10 +284,16 @@ describe('cloud workbench publishing through the enterprise service', () => {
     platform.statusAnswer = () => ({ status_code: 200, data: { deployment_id: ids.deployment, app_id: ids.app, version_id: ids.version, stage: 'online', status: 'succeeded', entry_url: `${platform.origin}/apps/customer-visits/` } })
     await call({ action: 'publish', path: root })
     expect(platform.deploys[4]!.fields).toEqual({ app_id: ids.app, base_version_id: ids.version })
+    // The recorded application was deleted on the platform: the record is stale, and the project is published as a new application.
+    platform.appGone = true
+    await call({ action: 'publish', path: root })
+    expect(platform.deploys[5]!.fields).toEqual({})
+    expect(entries.some(entry => entry.event === 'cloud_publish_record_stale' && entry.code === '16101')).toBe(true)
+    platform.appGone = false
   })
 
   it('submits a project without a local record as an update of the employee\'s own application, never of a colleague\'s', async () => {
-    const { platform, call, service, ids } = await connectedService()
+    const { platform, call, service, entries, ids } = await connectedService()
     const me = service.snapshot().user?.id
     const cloudRow = (publisher: unknown) => ({ id: 'w1', package_name: '@acme/customer-visits', display_name: '客户回访台账', source: 'cloud', disabled: false, publisher_user_id: publisher,
       current_version: { id: 'm'.repeat(32), version: '1.0.0' }, cloud: { app_id: 'f'.repeat(32), slug: 'customer-visits', state: 'online', current_version_id: 'e'.repeat(32) } })
