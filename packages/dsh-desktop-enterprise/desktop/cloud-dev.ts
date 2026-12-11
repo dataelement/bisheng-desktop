@@ -402,8 +402,9 @@ export class LocalCloudServices {
     if (project.manifest.port) await assertPortFree(port, this.probe)
     const localRoot = join(project.path, '.local')
     await mkdir(join(localRoot, 'logs'), { recursive: true })
-    const logPath = join(localRoot, 'logs', 'service.log')
-    // One log per start: a previous attempt's output (and whatever credentials it echoed) never ends up in this attempt's diagnostics.
+    // One log file per start, named by time and a random tag: a previous attempt's output and a concurrent
+    // attempt's output (each scrubbed with its own credentials) never end up in this attempt's diagnostics.
+    const logPath = join(localRoot, 'logs', `service-${new Date(this.now()).toISOString().replace(/[:.]/gu, '-')}-${randomBytes(3).toString('hex')}.log`)
     const log = await open(logPath, 'w')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)
     const command = expandCommand(startup.command, env)
@@ -438,7 +439,9 @@ export class LocalCloudServices {
       await log.close().catch(() => undefined) // spawn ENOENT emits no 'exit', so the handle would otherwise stay open
       const redacted = redactCommandWithSecrets(startup.command, credentialSecrets(options.credentialEnv))
       const tail = await logTail(logPath).then(text => scrubSecrets(text, redacted.secrets)).catch(() => '')
-      const failure = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
+      // The failure's own first line is scrubbed as well: spawn's message quotes argv[0] as expanded.
+      const raw = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
+      const failure = new CloudPublishError(scrubSecrets(raw.message.split(command[0] as string).join(startup.command[0] as string), redacted.secrets), raw.code, raw.status)
       // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an
       // early exit is nearly always a main.py that defines the app without starting a server.
       // The command as declared (not expanded) and with literal secrets masked: nothing a record file may keep.

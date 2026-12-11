@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -214,7 +214,7 @@ describe('local trial of a cloud workbench', () => {
     const local = new LocalCloudServices()
     services.push(local)
     const record = await local.start(project, { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-k' }, accessToken: 'obo', env: { PATH: process.env.PATH ?? '' } })
-    expect(record).toMatchObject({ packageName: '@acme/visits', slug: 'visits', projectPath: project.path, logPath: join(project.path, '.local', 'logs', 'service.log'), accessToken: 'obo', command: { source: 'entry' } })
+    expect(record).toMatchObject({ packageName: '@acme/visits', slug: 'visits', projectPath: project.path, logPath: expect.stringMatching(/[\\/]\.local[\\/]logs[\\/]service-.+\.log$/u), accessToken: 'obo', command: { source: 'entry' } })
     expect(local.lookup('@acme/visits')).toBe(record)
     expect(local.forProject(project.path)).toBe(record)
     const echo = await (await fetch(`${record.url}/api/visits?x=1`, { method: 'POST', body: 'hello' })).json() as Record<string, unknown>
@@ -313,7 +313,23 @@ describe('local trial of a cloud workbench', () => {
     expect(local.lookup('@acme/visits')?.pid).toBe(newer.pid)
     expect((await fetch(`${newer.url}/`)).status).toBe(200)
     await local.stopAll()
-    expect(await readFile(join(root, 'service', '..', '.local', 'logs', 'service.log'), 'utf8')).not.toContain('first-run-credential')
+    // Two overlapping starts write two log files: the older one's diagnostics carry only its own output, scrubbed with its own credentials.
+    await writeFile(join(root, 'service', 'slow.js'), 'console.log("older says", process.env.OPENAI_API_KEY); setTimeout(() => process.exit(3), 1500)\n')
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node slow.js\n')
+    const olderRun = local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'older-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    await new Promise(resolveWait => setTimeout(resolveWait, 300))
+    await writeFile(join(root, 'service', 'chatty.js'), 'console.log("newer says", process.env.OPENAI_API_KEY); process.exit(4)\n')
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node chatty.js\n')
+    const newerRun = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'newer-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    const olderMessage = await olderRun
+    expect(olderMessage).toContain('older says ***'); expect(olderMessage).not.toContain('newer says'); expect(olderMessage).not.toContain('credential')
+    expect(newerRun).toContain('newer says ***'); expect(newerRun).not.toContain('older says'); expect(newerRun).not.toContain('credential')
+    // spawn's own message quotes argv[0] as expanded: a credential used as the program name never reaches the first line.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: $OPENAI_API_KEY serve\n')
+    const named = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-program-secret' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(named).not.toContain('bs-dev-program-secret'); expect(named).toContain('$OPENAI_API_KEY')
+    // Each start has its own log file; the second attempt's diagnostics never read the first attempt's file.
+    expect((await readdir(join(root, '.local', 'logs'))).filter(name => name.startsWith('service-')).length).toBeGreaterThanOrEqual(2)
     // The tail is read from the end of the file only, never the whole log.
     const big = join(root, 'big.log'); await writeFile(big, Array.from({ length: 5000 }, (_, i) => `line ${i} ${'x'.repeat(50)}`).join('\n'))
     const tail = await logTail(big)
