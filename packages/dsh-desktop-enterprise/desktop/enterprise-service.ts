@@ -1146,6 +1146,21 @@ export class EnterpriseService {
       const { endpoint } = await resolveEnterpriseEndpoint(base, path, this.options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
       return endpoint.toString()
     }
+    // The body is read after the headers, and the account may change or the caller cancel meanwhile:
+    // a cancelled or timed-out read surfaces as such, an unparsable body is just an empty one, and the
+    // session is checked again once the body is in hand so nothing is decided on a stale account's answer.
+    const readJson = async (response: Response): Promise<Record<string, unknown>> => {
+      let body: Record<string, unknown>
+      try {
+        const parsed: unknown = await response.json()
+        body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))) throw error
+        body = {}
+      }
+      assertCurrent()
+      return body
+    }
     const bearerJson = async (path: string, init: RequestInit = {}, timeoutMs = 120_000) => {
       const accessToken = await this.ensureAccess(epoch)
       assertCurrent()
@@ -1154,7 +1169,7 @@ export class EnterpriseService {
         headers: { accept: 'application/json', 'x-request-id': randomUUID(), ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${accessToken}` }
       })
       assertCurrent()
-      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+      return { status: response.status, body: await readJson(response) }
     }
     // Approval-center routes take the employee's web login, the same session the cloud channel uses.
     const webJson = async (path: string, body?: unknown) => {
@@ -1166,7 +1181,7 @@ export class EnterpriseService {
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       })
       assertCurrent()
-      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+      return { status: response.status, body: await readJson(response) }
     }
     const envelopeData = (answer: { status: number; body: Record<string, unknown> }, what: string) => {
       const body = answer.body

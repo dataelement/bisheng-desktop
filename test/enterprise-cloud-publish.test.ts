@@ -151,6 +151,8 @@ interface Platform {
   pending: boolean
   cloudAllowed: boolean
   contextAnswer: null | (() => Response)
+  /** When set, the context answer's body arrives only after this resolves (a slow server). */
+  delayBody: null | (() => Promise<void>)
   applyStatusCode: number
   instanceStatus: string
 }
@@ -161,7 +163,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, applyStatusCode: 200, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], pending: false, cloudAllowed: false, contextAnswer: null, delayBody: null, applyStatusCode: 200, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -178,6 +180,21 @@ async function connectedService() {
     if (url.pathname === '/api/v1/dsh/workbench-cloud/context') {
       platform.applyCalls.push({ path: url.pathname, cookie: headers.get('cookie'), body: undefined })
       if (platform.contextAnswer) return platform.contextAnswer()
+      if (platform.delayBody) {
+        const gate = platform.delayBody()
+        const payload = JSON.stringify({ runtime_enabled: true, administrator: false, cloud_allowed: true, can_apply: false, pending_application: null })
+        // Like a real fetch, the body read fails once the request's signal aborts.
+        const stream = new ReadableStream({
+          async start(controller) {
+            const abort = () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))
+            if (init?.signal?.aborted) return abort()
+            init?.signal?.addEventListener('abort', abort, { once: true })
+            await gate
+            if (!init?.signal?.aborted) { controller.enqueue(new TextEncoder().encode(payload)); controller.close() }
+          }
+        })
+        return new Response(stream, { headers: { 'content-type': 'application/json' } })
+      }
       return Response.json({ runtime_enabled: true, administrator: false, cloud_allowed: platform.cloudAllowed, can_apply: !platform.cloudAllowed, pending_application: null })
     }
     if (url.pathname === '/api/v1/dsh/market/workbenches') return Response.json({ status_code: 200, status_message: 'SUCCESS', data: { data: platform.market, total: platform.market.length } })
@@ -354,6 +371,30 @@ describe('cloud workbench publishing through the enterprise service', () => {
     platform.contextAnswer = () => { controller.abort(); throw new DOMException('aborted', 'AbortError') }
     await expect(service.cloudPublish({ connectionKey: service.snapshot().connectionKey!, action: 'apply' }, controller.signal)).rejects.toThrow(/aborted/u)
     expect(platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/menu-access/apply')).length).toBe(4)
+  })
+
+  it('never decides on a response whose body arrived after the account changed or the request was cancelled', async () => {
+    const { platform, service, call } = await connectedService()
+    const root = await project()
+    // The account changes while the context body is still in flight: the (now stale) "already granted" answer is dropped.
+    let release = () => {}
+    platform.delayBody = () => new Promise<void>(resolve => { release = resolve })
+    const inFlight = call({ action: 'apply', path: root })
+    await waitFor(() => platform.applyCalls.some(entry => entry.path === '/api/v1/dsh/workbench-cloud/context'))
+    await service.logout()
+    release()
+    await expect(inFlight).rejects.toThrow('Enterprise account changed.')
+    expect(platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/')).length).toBe(0)
+    await expect(readPublishProgress(root)).resolves.toBeNull()
+    // Cancelled while the body is in flight: the cancellation surfaces, nothing continues.
+    const controller = new AbortController()
+    const reconnected = await connectedService()
+    reconnected.platform.delayBody = () => new Promise<void>(() => {})
+    const cancelled = reconnected.service.cloudPublish({ connectionKey: reconnected.service.snapshot().connectionKey!, action: 'apply', path: root }, controller.signal)
+    await waitFor(() => reconnected.platform.applyCalls.some(entry => entry.path === '/api/v1/dsh/workbench-cloud/context'))
+    controller.abort()
+    await expect(cancelled).rejects.toThrow()
+    expect(reconnected.platform.applyCalls.filter(entry => entry.path.startsWith('/api/v1/approval/')).length).toBe(0)
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {
