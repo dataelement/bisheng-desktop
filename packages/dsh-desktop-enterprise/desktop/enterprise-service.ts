@@ -172,6 +172,8 @@ export interface EnterpriseServiceOptions {
   activateDesktop?: () => Promise<void> | void
   vault: SecureEnterpriseCredentialVault
   fetchImpl: EnterpriseFetch
+  /** Product lifetime cancellation; it never clears persisted credentials. */
+  signal?: AbortSignal
   allowInsecureLoopback: boolean
   note?: (entry: EnterpriseServiceNote) => void
   onStateChange?: (state: EnterprisePublicState) => void
@@ -241,6 +243,19 @@ export class EnterpriseService {
   private usageTelemetryInFlight = false
 
   constructor(private readonly options: EnterpriseServiceOptions) {
+    if (options.signal) {
+      const lifetime = options.signal
+      this.options = {
+        ...options,
+        fetchImpl: async (input, init) => {
+          const signal = init?.signal ? AbortSignal.any([lifetime, init.signal]) : lifetime
+          signal.throwIfAborted()
+          const response = await options.fetchImpl(input, { ...init, signal })
+          signal.throwIfAborted()
+          return response
+        }
+      }
+    }
     this.phase = options.vault.available ? 'idle' : 'disabled'
     if (!options.vault.available) {
       this.error = options.vault.unavailableReason ?? 'Operating-system secure storage is unavailable.'
@@ -386,9 +401,11 @@ export class EnterpriseService {
   }
 
   async restore(): Promise<void> {
+    this.options.signal?.throwIfAborted()
     if (!this.options.vault.available) return
     try {
       const stored = await this.options.vault.read()
+      this.options.signal?.throwIfAborted()
       this.vaultGeneration = stored.generation
       if (!stored.session) return
       this.session = stored.session
@@ -397,11 +414,13 @@ export class EnterpriseService {
       this.allowPrivateHttpForSession = isInsecurePrivateHttpOrigin(stored.session.base ?? '')
       this.phase = 'connected'
       await this.refreshAuditCapability()
+      this.options.signal?.throwIfAborted()
       this.clearError()
       this.publish()
       void this.refreshModels(true)
       void this.refreshProfile()
     } catch (error) {
+      this.options.signal?.throwIfAborted()
       this.session = null
       this.allowPrivateHttpForSession = false
       this.phase = 'error'
@@ -585,6 +604,22 @@ export class EnterpriseService {
     return this.snapshot()
   }
 
+  async cancelLogin(): Promise<EnterprisePublicState> {
+    // Invalidate a callback even when its token exchange currently owns the queue.
+    this.epoch += 1
+    this.invalidateAuthSession()
+    return this.enqueueMutation(async () => {
+      await this.cancelPendingLogin()
+      this.revokeAuditCapability()
+      this.modelsAvailable = false
+      this.phase = this.options.vault.available ? 'idle' : 'disabled'
+      this.clearError()
+      this.publish()
+      this.note('login_cancelled')
+      return this.snapshot()
+    })
+  }
+
   async logout(): Promise<EnterprisePublicState> {
     this.invalidateAuthSession()
     return this.enqueueMutation(async () => {
@@ -647,15 +682,16 @@ export class EnterpriseService {
   }
 
   async stop(): Promise<void> {
-    await this.cloudDev.stopAll().catch(() => undefined)
+    // Invalidate pending restore/refresh work before awaiting resource cleanup.
+    this.epoch += 1
     this.invalidateAuthSession()
     this.revokeAuditCapability()
     await this.cancelPendingLogin()
-    this.epoch += 1
     for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.chatControllers.clear()
     for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.authenticatedControllers.clear()
+    await this.cloudDev.stopAll().catch(() => undefined)
   }
 
   private async completeLogin(expectedEpoch: number, result: LoginCallbackAccepted): Promise<void> {
@@ -729,6 +765,7 @@ export class EnterpriseService {
   }
 
   private async refreshLocked(): Promise<EnterprisePublicState> {
+    this.options.signal?.throwIfAborted()
     if (!this.session?.base || !this.session.refresh_token) {
       throw Object.assign(new Error('No enterprise session is available to refresh.'), { status: 409 })
     }
@@ -757,11 +794,13 @@ export class EnterpriseService {
         this.now()
       )
       if (this.epoch !== epoch) return this.snapshot()
+      this.options.signal?.throwIfAborted()
       await this.commitSession(token as EnterpriseCredentialSession, epoch, generation)
       await this.syncCatalog(epoch, { includeUsage: true })
       this.note('refresh_committed')
       return this.snapshot()
     } catch (error) {
+      this.options.signal?.throwIfAborted()
       if (this.epoch !== epoch) return this.snapshot()
       this.rememberRequest(error)
       if (isInvalidRefreshError(error)) {

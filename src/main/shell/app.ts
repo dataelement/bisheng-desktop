@@ -1,5 +1,5 @@
 import { requireDesktopPlatform } from '../../shared/desktop-platform'
-import { attachDesktopProductWindow, readDesktopProductMobileExtension, disposeDesktopProduct, readDesktopProductEnvironment, startDesktopProduct } from './product-runtime'
+import { attachDesktopProductWindow, readDesktopProductMobileExtension, disposeDesktopProduct, prepareDesktopProductForHost, readDesktopProductEnvironment, startDesktopProduct, waitForDesktopProductAccess } from './product-runtime'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -30,7 +30,7 @@ import {
 import { defaultWebHome, type WebHomePreview } from '../profile/web-home-import'
 import { skipBlockingWindowsDevHmr } from '../development-environment'
 import { resolveDesktopIdentity } from './product-identity'
-import { loadDesktopProductEntry } from './product-entry'
+import { loadDesktopProductEntry, shouldStartDesktopProduct } from './product-entry'
 import { desktopBrandLogoPaths } from './brand-logo'
 import { workspaceDirectoryPrompt } from './directory-picker'
 import { clearNativeLocaleAttempt, confirmNativeLocaleRestart, NativeDirectoryPicker, nativeLocaleRelaunchArguments, shouldCalibrateNativeLocale } from './native-locale'
@@ -459,8 +459,10 @@ function askWebImport(
   window: BrowserWindow,
   pagePath: string,
   preview: WebHomePreview,
-  notice?: string
+  notice?: string,
+  signal?: AbortSignal
 ): Promise<WebImportChoice | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined)
   const state = buildWebImportViewModel({
     locale: app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en',
     productName: app.getName(),
@@ -475,6 +477,9 @@ function askWebImport(
     }
   })
   const onClosed = (): void => finish(undefined)
+  const onAbort = (): void => finish(undefined)
+  signal?.addEventListener('abort', onAbort, { once: true })
+  if (signal?.aborted) onAbort()
   window.once('closed', onClosed)
   ipcMain.removeHandler(DESKTOP_IPC.webImportAction)
   ipcMain.handle(DESKTOP_IPC.webImportAction, (event, action: unknown) => {
@@ -485,7 +490,7 @@ function askWebImport(
     finish(parsed)
     return { ok: true }
   })
-  return loadDesktopPage(window, desktopFileUrl(pagePath, {
+  const loadedChoice = loadDesktopPage(window, desktopFileUrl(pagePath, {
     state: JSON.stringify(state),
     theme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
   })).then(loaded => {
@@ -493,10 +498,13 @@ function askWebImport(
       finish(undefined)
       return choice
     }
-    window.show()
+    if (!signal?.aborted && !window.isDestroyed()) window.show()
     return choice
-  }).finally(() => {
+  })
+  return Promise.race([choice, loadedChoice]).finally(() => {
+    signal?.removeEventListener('abort', onAbort)
     window.removeListener('closed', onClosed)
+    ipcMain.removeHandler(DESKTOP_IPC.webImportAction)
   })
 }
 
@@ -728,6 +736,9 @@ async function main(): Promise<void> {
     window.show()
     window.focus()
   }
+  // Login may wait before backend assembly; Dock/second-instance focus must work then.
+  focusExistingInstance = showMainWindow
+  app.on('activate', () => { showMainWindow() })
   const refreshWindowsTray = (): void => {
     if (process.platform !== 'win32') return
     const icon = packagedPagePath(app.isPackaged ? 'icon.png' : 'app-icon.png')
@@ -763,42 +774,107 @@ async function main(): Promise<void> {
   refreshApplicationMenu()
   app.on('will-quit', () => { shortcuts?.dispose() })
   app.on('window-all-closed', () => { app.quit() })
+  let productWindowAttached = false
+  async function prepareProductAccess(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    if (!shouldStartDesktopProduct(readDesktopPackageMetadata(), safeMode)) return
+    await startDesktopProduct({ userDataPath: app.getPath('userData'), dshHome, safeMode, version: app.getVersion(), signal: initialAccess.signal })
+    signal.throwIfAborted()
+    if (window.isDestroyed()) throw new Error('Desktop product window closed during startup')
+    if (!productWindowAttached) {
+      attachDesktopProductWindow(window, {
+        checkForUpdates: async () => { await checkForUpdates(true) },
+        showLogs: async () => { shell.showItemInFolder(join(app.getPath('logs'), 'harness.log')) },
+        restartInSafeMode: () => { restartInSafeMode() }
+      })
+      productWindowAttached = true
+    }
+    await waitForDesktopProductAccess(signal)
+  }
+  // Keep startup quit ownership through import/migration until normal quit takes over.
+  const initialAccess = new AbortController()
+  let earlyQuitting = false
+  let startupDataWork: Promise<unknown> = Promise.resolve()
+  const runStartupDataStep = <T>(operation: () => Promise<T>): Promise<T> => {
+    const work = operation()
+    startupDataWork = work
+    return work
+  }
+  const quitBeforeAccess = (event: { preventDefault(): void }): void => {
+    event.preventDefault()
+    if (earlyQuitting) return
+    earlyQuitting = true
+    quitting = true
+    initialAccess.abort()
+    // Abort only the import choice. Copies already in progress must finish their
+    // atomic/recoverable writes before the process exits.
+    void Promise.allSettled([
+      startupDataWork,
+      disposeDesktopProduct()
+    ]).then(results => {
+      for (const result of results) {
+        if (result.status === 'rejected') console.error('desktop quit: startup cleanup failed', result.reason)
+      }
+    }).finally(() => {
+      app.removeListener('before-quit', quitBeforeAccess)
+      app.quit()
+    })
+  }
+  app.on('before-quit', quitBeforeAccess)
+  try {
+    await prepareProductAccess(initialAccess.signal)
+    if (earlyQuitting) return
+  } catch (error) {
+    if (earlyQuitting) return
+    app.removeListener('before-quit', quitBeforeAccess)
+    try { await disposeDesktopProduct() }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Desktop product startup and cleanup failed') }
+    throw error
+  }
   if (!safeMode) {
-    const imported = await offerWebHomeImport({
+    const imported = await runStartupDataStep(() => offerWebHomeImport({
       dshHome,
       webHome: defaultWebHome(),
-      choose: (preview, notice) => askWebImport(window, importPage, preview, notice),
+      choose: (preview, notice) => askWebImport(window, importPage, preview, notice, initialAccess.signal),
       onProgress: line => {
         if (window.isDestroyed()) return
         const script = `(() => { const node = document.getElementById('progress'); if (!node) return; node.textContent = ${JSON.stringify(line)}; node.classList.add('visible'); })()`
         void window.webContents.executeJavaScript(script).catch(() => undefined)
       }
-    })
+    }))
+    if (earlyQuitting) return
     if (imported === 'cancelled' || window.isDestroyed()) {
       app.quit()
       return
     }
     if (imported !== 'not-offered') await showSplash(window, splashPage)
   }
-  await migrateWebProfile(dshHome)
+  if (earlyQuitting) return
+  await runStartupDataStep(() => migrateWebProfile(dshHome))
+  if (earlyQuitting) return
   if (!safeMode) {
     try {
-      await restoreLegacyModelLists(dshHome, (line) => console.warn(line))
+      await runStartupDataStep(() => restoreLegacyModelLists(dshHome, (line) => console.warn(line)))
     } catch {
       console.warn('[model-list] unable to restore saved models; continuing')
     }
+    if (earlyQuitting) return
     try {
-      await inheritMissingDesktopTheme(dshHome)
+      await runStartupDataStep(() => inheritMissingDesktopTheme(dshHome))
     } catch (error) {
       console.warn('[desktop-theme] unable to keep the saved appearance; continuing', error)
     }
+    if (earlyQuitting) return
   }
-  await applySavedDesktopTheme()
-  const productPatch = await writeDesktopProductPatch(dshHome, safeMode ? 'safe' : 'desktop', readDesktopPackageMetadata(), {
+  await runStartupDataStep(() => applySavedDesktopTheme())
+  if (earlyQuitting) return
+  const productPatch = await runStartupDataStep(() => writeDesktopProductPatch(dshHome, safeMode ? 'safe' : 'desktop', readDesktopPackageMetadata(), {
     skipBlockingHmr: skipBlockingWindowsDevHmr(app.isPackaged, process.platform)
-  })
+  }))
+  if (earlyQuitting) return
   const paths = resolveDesktopPaths(dshHome)
-  const projectDir = safeMode ? await ensureSafeModeProfile(dshHome, 'desktop') : paths.profile
+  const projectDir = safeMode ? await runStartupDataStep(() => ensureSafeModeProfile(dshHome, 'desktop')) : paths.profile
+  if (earlyQuitting) return
   const desktopStorage = new DesktopStorageManager(projectDir, {
     onError: (error, context) => { console.error(`[desktop-storage] ${context}:`, error) }
   })
@@ -1006,7 +1082,7 @@ async function main(): Promise<void> {
       profile: safeMode ? SAFE_MODE_PROFILE : 'desktop',
       environment: {
         ...hostEnvironment,
-        ...(safeMode ? {} : readDesktopProductEnvironment()),
+        ...(shouldStartDesktopProduct(readDesktopPackageMetadata(), safeMode) ? readDesktopProductEnvironment() : {}),
         DSH_DESKTOP_PRODUCT_NAME: app.getName(),
         DSH_CLIENT_VERSION: app.getVersion(),
         DSH_DESKTOP_PATCH_FILE: productPatch,
@@ -1058,25 +1134,16 @@ async function main(): Promise<void> {
     return window
   }, (address, signal) => desktopHost?.resolveDragResource(address, signal) ?? Promise.resolve(null))
   crashUpload.startSending()
-  let productWindowAttached = false
-  async function prepareDesktopHost(): Promise<void> {
+  async function prepareDesktopHost(signal: AbortSignal): Promise<void> {
+    // Recheck access on every Host restart without recreating the product/window.
+    await prepareProductAccess(signal)
     const result = await loginShell
     hostEnvironment = result.environment
     await prepareDesktopProfileForHost({
       dshHome, safeMode,
       note: line => { console.error(line); harnessLog.note(line) }
     })
-    if (!safeMode) {
-      await startDesktopProduct({ userDataPath: app.getPath('userData'), dshHome, safeMode, version: app.getVersion() })
-      if (!productWindowAttached) {
-        productWindowAttached = true
-        attachDesktopProductWindow(window, {
-          checkForUpdates: async () => { await checkForUpdates(true) },
-          showLogs: async () => { shell.showItemInFolder(join(app.getPath('logs'), 'harness.log')) },
-          restartInSafeMode: () => { restartInSafeMode() }
-        })
-      }
-    }
+    await prepareDesktopProductForHost(signal)
     if (result.failures.length > 0) {
       console.error(`[desktop] login shell: ${result.failures.map(item => `${item.shell} (${item.reason})`).join('; ')}`)
     }
@@ -1489,6 +1556,8 @@ async function main(): Promise<void> {
     if (typeof message !== 'string' || message.length === 0 || message.length > 4_000) {
       throw new Error('dsh desktop: startup failure must be text')
     }
+    // Stopping Host can fail in-flight client loads; these are not startup failures.
+    if (quitting) return
     crashUpload.discardPendingPluginFailure()
     void reportFatal(new Error(message), 'web-boot')
   })
@@ -1525,8 +1594,6 @@ async function main(): Promise<void> {
     }
     callback({ requestHeaders: { ...headers, origin: target.origin, cookie, 'sec-fetch-site': 'same-origin' } })
   })
-  focusExistingInstance = showMainWindow
-  app.on('activate', () => { showMainWindow() })
   const createQuitConfirmation = (): DesktopQuitConfirmation => new DesktopQuitConfirmation({
     locale: () => menuLocale,
     inspect: () => {
@@ -1593,8 +1660,12 @@ async function main(): Promise<void> {
       () => stopOperationReports(),
       () => operationJournal.drain(500),
       () => mobileBridge?.stop(),
-      () => backend.close(),
-      () => disposeDesktopProduct()
+      // Product disposal cancels access preparation that Host closure awaits.
+      // Keep both failures independently logged through the existing quit runner.
+      () => Promise.all([
+        runQuitSteps([() => backend.close()]),
+        runQuitSteps([() => disposeDesktopProduct()])
+      ])
     ]).finally(() => {
       quitCleanupComplete = true
       app.quit()
@@ -1611,8 +1682,9 @@ async function main(): Promise<void> {
       if (approved) finishQuit()
     }).catch((error: unknown) => { console.error('desktop quit: confirmation failed', error) })
   })
+  app.removeListener('before-quit', quitBeforeAccess)
   // The controller already queued this failure. Do not enqueue or report it again.
-  if (!await continueAfterHostStartup(startup)) return
+  if (!await continueAfterHostStartup(startup) || quitting) return
   hostReady = true
   backendReady = true
   if (hostUrl() === undefined) throw new Error('Desktop Host is unavailable')
@@ -1624,6 +1696,7 @@ async function main(): Promise<void> {
     if (!quitting && !stability.blocksNavigation()) stability.processRecovery.start('window')
     return
   }
+  if (quitting || window.isDestroyed()) return
   windowState?.restoreMaximized(window)
   window.show()
   let desktopHealthReports: PluginHealthReport[] = []
@@ -1790,6 +1863,7 @@ async function main(): Promise<void> {
 }
 
 void main().catch((error: unknown) => {
+  if (quitting) return
   console.error(error)
   reportStartupFailure(error)
   void app.whenReady().catch(() => undefined).then(() => reportFatal(error, 'main')).finally(() => { app.exit(1) })

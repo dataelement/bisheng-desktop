@@ -2,6 +2,7 @@ import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
 import type { EnterpriseWebSession } from './web-session'
 import type { PublishProgress } from './cloud-publish'
 import { join } from 'node:path'
+import { AuthGate, type AuthGateRefreshResult, type AuthGateState } from './auth-gate'
 import { parseThirdPartyPolicy } from 'dsh-desktop-enterprise/contract'
 import { sweepWorkbenchVerifyDirectory } from './workbench-artifact'
 import {
@@ -26,6 +27,12 @@ export interface EnterpriseDesktopRuntime {
   profileUpdated(connectionKey: string): Promise<void>
   profileWindowFocused(): Promise<void>
   snapshot(): EnterprisePublicState
+  authGateState(): AuthGateState
+  subscribeAuthGateState(listener: (state: AuthGateState) => void): () => void
+  retryAuthGate(): Promise<AuthGateState>
+  startLogin(base: string): ReturnType<EnterpriseService['startLogin']>
+  submitManualTicket(ticket: string): Promise<EnterprisePublicState>
+  cancelLogin(): Promise<EnterprisePublicState>
   webSession(connectionKey: string): Promise<EnterpriseWebSession>
   subscribe(listener: (state: EnterprisePublicState) => void): () => void
   readThirdPartyPolicy(): Promise<{ allowThirdPartyPlugins: boolean, allowThirdPartyWorkbenches: boolean }>
@@ -34,7 +41,48 @@ export interface EnterpriseDesktopRuntime {
   stop(): Promise<void>
 }
 
+/** Keep metadata publications from recursively starting credential refreshes. */
+export function createEnterpriseDesktopAuthGate(refresh: () => Promise<AuthGateRefreshResult>) {
+  const gate = new AuthGate(refresh)
+  let loginPending = false
+  let stopped = false
+  const retry = async (): Promise<AuthGateState> => {
+    if (stopped) return gate.snapshot()
+    return gate.retry()
+  }
+  return {
+    snapshot: () => gate.snapshot(),
+    subscribe: (listener: (state: AuthGateState) => void) => gate.subscribe(listener),
+    retry,
+    onStateChange(state: AuthGateRefreshResult) {
+      if (stopped) return
+      if (state.phase === 'authorizing') {
+        loginPending = true
+        gate.lock()
+      } else if (state.phase === 'connected' && state.connected) {
+        const completedLogin = loginPending
+        loginPending = false
+        // Consume the login transition before refresh publishes connected again.
+        if (completedLogin) void retry()
+      } else if (state.phase === 'refreshing') {
+        // An expired credential may become valid during this controlled refresh.
+        // Its final auth validity check decides access; do not invalidate that retry.
+        if (!state.connected && gate.snapshot() === 'open') gate.lock()
+      } else {
+        loginPending = false
+        gate.lock()
+      }
+    },
+    dispose() {
+      stopped = true
+      loginPending = false
+      gate.dispose()
+    }
+  }
+}
+
 export async function startEnterpriseDesktop(options: {
+  signal?: AbortSignal
   desktopVersion?: string
   productName?: string
   activateDesktop?: () => Promise<void> | void
@@ -44,14 +92,33 @@ export async function startEnterpriseDesktop(options: {
   allowInsecureLoopback: boolean
   note?: (line: string) => void
 }): Promise<EnterpriseDesktopRuntime> {
+  options.signal?.throwIfAborted()
   await sweepWorkbenchVerifyDirectory().catch(() => undefined)
+  options.signal?.throwIfAborted()
+  const lifetime = new AbortController()
+  const abort = (): void => lifetime.abort(options.signal?.reason)
+  const duringStartup = async <T>(operation: () => Promise<T>): Promise<T> => {
+    lifetime.signal.throwIfAborted()
+    let rejectAbort: () => void = () => {}
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      rejectAbort = () => reject(lifetime.signal.reason)
+      lifetime.signal.addEventListener('abort', rejectAbort, { once: true })
+    })
+    try { return await Promise.race([operation(), cancelled]) }
+    finally { lifetime.signal.removeEventListener('abort', rejectAbort) }
+  }
   const vault = new SecureEnterpriseCredentialVault(
     join(options.userDataPath, ENTERPRISE_VAULT_FILENAME),
     options.safeStorage
   )
   const listeners = new Set<(state: EnterprisePublicState) => void>()
+  const authGate = createEnterpriseDesktopAuthGate(async () => {
+    const state = await service.refresh()
+    return { connected: service.authState().connected && state.connected, phase: state.phase }
+  })
   const service = new EnterpriseService({
     onStateChange: (state) => {
+      authGate.onStateChange({ ...state, connected: state.connected && service.authState().connected })
       for (const listener of listeners) {
         try { listener(state) }
         catch { options.note?.('[enterprise] state_listener_failed') }
@@ -62,6 +129,7 @@ export async function startEnterpriseDesktop(options: {
     activateDesktop: options.activateDesktop,
     vault,
     fetchImpl: options.fetchImpl,
+    signal: lifetime.signal,
     allowInsecureLoopback: options.allowInsecureLoopback,
     note: (entry) => {
       const parts = [`[enterprise] ${entry.event}`]
@@ -82,16 +150,39 @@ export async function startEnterpriseDesktop(options: {
       options.note?.(parts.join(' '))
     }
   })
-  await service.restore()
-
   let broker: EnterpriseCredentialBroker | undefined
+  options.signal?.addEventListener('abort', abort, { once: true })
+  if (options.signal?.aborted) abort()
   try {
-    broker = await startEnterpriseCredentialBroker(service, {
-      allowInsecureLoopback: options.allowInsecureLoopback
-    })
-  } catch {
-    options.note?.('[enterprise] broker_start_failed')
+    await duringStartup(() => service.restore())
+    await duringStartup(() => authGate.retry())
+    lifetime.signal.throwIfAborted()
+    try {
+      broker = await startEnterpriseCredentialBroker(service, {
+        allowInsecureLoopback: options.allowInsecureLoopback
+      })
+    } catch {
+      lifetime.signal.throwIfAborted()
+      options.note?.('[enterprise] broker_start_failed')
+    }
+    lifetime.signal.throwIfAborted()
+  } catch (error) {
+    lifetime.abort(error)
+    options.signal?.removeEventListener('abort', abort)
+    authGate.dispose()
+    listeners.clear()
+    const cleanup = await Promise.allSettled([broker?.stop(), service.stop()])
+    const failures = cleanup.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (failures.length) throw new AggregateError([error, ...failures], 'Enterprise startup and cleanup failed.')
+    throw error
   }
+  // Session expiry does not necessarily publish a service state change.
+  const authExpiryTimer = setInterval(() => {
+    if (authGate.snapshot() === 'open' && !service.authState().connected) {
+      authGate.onStateChange({ connected: false, phase: 'idle' })
+    }
+  }, 1000)
+  authExpiryTimer.unref()
 
   return {
     readMobileAccessAccount: () => service.readMobileAccessAccount(),
@@ -102,6 +193,18 @@ export async function startEnterpriseDesktop(options: {
     profileUpdated: key => service.profileUpdated(key),
     profileWindowFocused: () => service.profileWindowFocused(),
     snapshot: () => service.snapshot(),
+    authGateState: () => authGate.snapshot(),
+    subscribeAuthGateState: listener => authGate.subscribe(listener),
+    retryAuthGate: () => authGate.retry(),
+    startLogin(base) {
+      authGate.onStateChange({ connected: false, phase: 'authorizing' })
+      return service.startLogin(base)
+    },
+    submitManualTicket: ticket => service.submitManualTicket(ticket),
+    cancelLogin() {
+      authGate.onStateChange({ connected: false, phase: 'idle' })
+      return service.cancelLogin()
+    },
     webSession: (key) => service.webSession(key),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async readThirdPartyPolicy() {
@@ -124,8 +227,13 @@ export async function startEnterpriseDesktop(options: {
       broker?.rotateCapability()
     },
     async stop() {
-      await broker?.stop()
-      await service.stop()
+      lifetime.abort()
+      options.signal?.removeEventListener('abort', abort)
+      clearInterval(authExpiryTimer)
+      authGate.dispose()
+      listeners.clear()
+      try { await broker?.stop() }
+      finally { await service.stop() }
     }
   }
 }

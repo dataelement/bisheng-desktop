@@ -1,0 +1,94 @@
+import { randomBytes } from 'node:crypto'
+import { loginGatePage } from './login-gate-page'
+import { BrowserWindow, WebContentsView, type Event } from 'electron'
+
+export type LoginGateState = 'locked' | 'checking' | 'open'
+export type LoginGateAction = 'login' | 'retry' | 'cancel' | 'manual' | 'reopen'
+export interface LoginGateActionPayload { base?: string; identityTicket?: string }
+export interface LoginGateSnapshot { gateState: LoginGateState; canRetry?: boolean; phase?: string; error?: string; base?: string }
+export interface LoginGateOptions { chinese?: boolean }
+export type LoginGateActionHandler = (action: LoginGateAction, payload?: LoginGateActionPayload) => void
+
+const ACTIONS = new Set<LoginGateAction>(['login', 'retry', 'cancel', 'manual', 'reopen'])
+
+function parseAction(url: string): { action: LoginGateAction; payload?: LoginGateActionPayload } | undefined {
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return undefined }
+  if (parsed.protocol !== 'login-gate:' || parsed.hostname !== 'action' || parsed.pathname !== ''
+    || parsed.username || parsed.password || parsed.port || parsed.hash) return undefined
+  const value = parsed.searchParams.get('action')
+  if (!value || !ACTIONS.has(value as LoginGateAction)) return undefined
+  const action = value as LoginGateAction
+  const expectedKeys = action === 'login' ? ['action', 'base'] : action === 'manual' ? ['action', 'identityTicket'] : ['action']
+  const keys = [...parsed.searchParams.keys()]
+  if (keys.length !== expectedKeys.length || new Set(keys).size !== keys.length || keys.some(key => !expectedKeys.includes(key))) return undefined
+  if (action === 'login') {
+    const base = parsed.searchParams.get('base')
+    if (!base || base.length > 2048) return undefined
+    try { const baseUrl = new URL(base); if (baseUrl.protocol !== 'https:' && baseUrl.protocol !== 'http:') return undefined } catch { return undefined }
+    return { action, payload: { base } }
+  }
+  if (action === 'manual') {
+    const identityTicket = parsed.searchParams.get('identityTicket')
+    return identityTicket && identityTicket.length <= 32768 ? { action, payload: { identityTicket } } : undefined
+  }
+  return { action }
+}
+
+export class EnterpriseLoginGateView {
+  private readonly view: WebContentsView
+  private readonly dataUrl: string
+  private attached = false
+  private disposed = false
+  private snapshot: LoginGateSnapshot = { gateState: 'locked', canRetry: false }
+  private readonly resizeHandler = (): void => this.resize()
+  private readonly closedHandler = (): void => this.dispose()
+  private readonly navigateHandler = (event: Event, url: string): void => {
+    event.preventDefault()
+    const result = parseAction(url)
+    if (result && !this.disposed) this.onAction(result.action, result.payload)
+  }
+
+  constructor(private readonly window: BrowserWindow, private readonly onAction: LoginGateActionHandler, options: LoginGateOptions = {}) {
+    const nonce = randomBytes(16).toString('base64url')
+    this.dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(loginGatePage(nonce, options.chinese === true))
+    this.view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, webSecurity: true, nodeIntegration: false } })
+    this.view.setBackgroundColor('#0c121c')
+    this.view.webContents.on('will-navigate', this.navigateHandler)
+    this.view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    this.view.webContents.on('render-process-gone', () => { if (!this.disposed) { this.snapshot = { ...this.snapshot, gateState: 'locked' }; this.attach(); void this.load() } })
+    this.window.on('resize', this.resizeHandler)
+    this.window.once('closed', this.closedHandler)
+    this.attach()
+    void this.load()
+  }
+
+  update(snapshot: LoginGateSnapshot): void {
+    if (this.disposed) return
+    this.snapshot = { gateState: snapshot.gateState, canRetry: snapshot.canRetry === true, ...(snapshot.phase ? { phase: snapshot.phase.slice(0, 32) } : {}), ...(snapshot.error ? { error: snapshot.error.slice(0, 2000) } : {}), ...(snapshot.base ? { base: snapshot.base.slice(0, 2048) } : {}) }
+    if (snapshot.gateState === 'open') this.detach(); else this.attach()
+    try { void this.view.webContents.executeJavaScript('window.__setGateState(' + JSON.stringify(this.snapshot) + ')').catch(() => undefined) } catch { /* renderer may have been destroyed */ }
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.window.off('resize', this.resizeHandler)
+    this.window.off('closed', this.closedHandler)
+    this.detach()
+    try {
+      const contents = this.view.webContents
+      if (!contents.isDestroyed()) {
+        contents.removeAllListeners()
+        contents.close()
+      }
+    } catch {
+      // The updater or native owner may destroy child views before emitting closed.
+    }
+  }
+
+  private async load(): Promise<void> { try { await this.view.webContents.loadURL(this.dataUrl); this.update(this.snapshot) } catch { if (!this.disposed) this.attach() } }
+  private attach(): void { if (this.disposed || this.window.isDestroyed()) return; if (this.attached) this.window.contentView.removeChildView(this.view); this.window.contentView.addChildView(this.view); this.attached = true; this.resize(); this.view.webContents.focus() }
+  private detach(): void { if (!this.attached || this.window.isDestroyed()) return; this.window.contentView.removeChildView(this.view); this.attached = false }
+  private resize(): void { if (!this.attached || this.disposed || this.window.isDestroyed()) return; const [width = 0, height = 0] = this.window.getContentSize(); this.view.setBounds({ x: 0, y: 0, width: Math.max(0, width ?? 0), height: Math.max(0, height ?? 0) }) }
+}
