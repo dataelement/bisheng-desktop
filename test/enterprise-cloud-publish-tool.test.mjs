@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyConfirmation, CONFIRMATION_WAIT_MS, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
+import { applyConfirmation, CONFIRMATION_WAIT_MS, confirmationWaitMs, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
 import { isDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
 
 const roots = []
@@ -109,6 +109,12 @@ describe('bisheng_cloud_workbench tool', () => {
     const [timedRequest, timedCallId, timedWindow] = timed.askTimed.mock.calls[0]
     expect(timedRequest.wait).toEqual({ callId: 'call-1', timed: true }); expect(timedCallId).toBe('call-1')
     expect(timedWindow).toBe(CONFIRMATION_WAIT_MS); expect(timedWindow).toBeLessThan(30 * 60 * 1000)
+    // The window setting is clamped to whole milliseconds between 1 s and 25 min; nonsense falls back to 20 min.
+    expect(confirmationWaitMs(undefined)).toBe(20 * 60 * 1000); expect(confirmationWaitMs('abc')).toBe(20 * 60 * 1000); expect(confirmationWaitMs('-5')).toBe(20 * 60 * 1000)
+    expect(confirmationWaitMs('1.5')).toBe(1_000); expect(confirmationWaitMs('120000.7')).toBe(120_000)
+    expect(confirmationWaitMs('Infinity')).toBe(20 * 60 * 1000); expect(confirmationWaitMs('99999999999')).toBe(25 * 60 * 1000)
+    // The card is gone once it expired: the message asks to have it raised again, not to click it.
+    expect((await timed.tool.execute({ action: 'apply' }, timed.exec)).message).toContain('卡片已过期')
     const answered = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['发布（推荐）'] }] })) })
     expect(await answered.tool.execute({ action: 'publish', path: root }, answered.exec)).toEqual({ state: 'ok', action: 'publish' })
     const declinedTimed = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['取消'] }] })) })
