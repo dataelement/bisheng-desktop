@@ -47,12 +47,187 @@ function words(line: string): string[] {
   return line.trim().split(/\s+/u).filter(Boolean)
 }
 
+/** A Python version the service asked for by name (`python3.11` → 3.11); absent means any Python 3. */
+export interface PythonRequirement { minor?: [number, number] }
+
+/** Whether `command` starts a Python that satisfies `requirement` (exit 0 from the probe snippet run by that interpreter). */
+export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv, requirement: PythonRequirement, signal?: AbortSignal) => Promise<boolean>
+
+export function pythonProbeSnippet(requirement: PythonRequirement): string {
+  const ok = requirement.minor ? `sys.version_info[:2] == (${requirement.minor[0]}, ${requirement.minor[1]})` : 'sys.version_info >= (3, 8)'
+  return `import sys; raise SystemExit(0 if ${ok} else 1)`
+}
+
+/** The Desktop's environment reduced to what a child may see: the allowlist the service itself gets, nothing else. */
+export function inheritedEnvironment(base: NodeJS.ProcessEnv = process.env, os: string = platform()): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  // Windows variable names are case-insensitive (`Path`, `PATH`, `SystemRoot`, `SYSTEMROOT` are one variable).
+  const allowed = os === 'win32' ? new Set([...INHERITED_ENV].map(name => name.toLowerCase())) : INHERITED_ENV
+  const key = (name: string) => os === 'win32' ? name.toLowerCase() : name
+  for (const [name, value] of Object.entries(base)) if (typeof value === 'string' && (allowed.has(key(name)) || key(name).startsWith(os === 'win32' ? 'lc_' : 'LC_'))) env[name] = value
+  return env
+}
+
+/**
+ * Runs the candidate for real: a Microsoft Store placeholder, a broken shim, Python 2 or the wrong version
+ * all fail here. The probe is a child process like the service, so it gets the same reduced environment:
+ * a shim on PATH or Python's own startup code must not read the Desktop's secrets.
+ */
+export const systemInterpreterProbe: InterpreterProbe = (command, env, requirement, signal) => new Promise(resolvePromise => {
+  try {
+    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env: inheritedEnvironment(env), timeout: PROBE_TIMEOUT_MS, windowsHide: true, ...(signal ? { signal } : {}) }, error => resolvePromise(!error))
+  } catch { resolvePromise(false) }
+})
+
+/** A real interpreter answers in well under a second; a placeholder or a hung shim must not hold the confirmation box. */
+export const PROBE_TIMEOUT_MS = 5_000
+/** The same answer serves the confirmation box and the start that follows it; PATH changes invalidate it. */
+const PROBE_CACHE_TTL_MS = 5 * 60_000
+const probeCache = new Map<string, { command: string[]; at: number }>()
+export function resetInterpreterCache(): void { probeCache.clear() }
+
+/** Fallbacks in the order Windows and Unix users actually have them; `py` is the Windows launcher, which can pick a version. */
+export function pythonCandidates(os: string = platform(), requirement: PythonRequirement = {}): string[][] {
+  const version = requirement.minor ? `${requirement.minor[0]}.${requirement.minor[1]}` : ''
+  if (os === 'win32') return [['py', version ? `-${version}` : '-3'], ...(version ? [[`python${version}`]] : []), ['python'], ['python3']]
+  return [...(version ? [[`python${version}`]] : []), ['python3'], ['python']]
+}
+
+const PYTHON_NAME = /^python(?:3(?:\.(\d+))?)?(?:\.exe)?$/iu
+
+/** `python3.11` asks for exactly 3.11; `python` and `python3` ask for any Python 3. */
+export function pythonRequirementOf(name: string): PythonRequirement {
+  const match = PYTHON_NAME.exec(name)
+  return match?.[1] ? { minor: [3, Number(match[1])] } : {}
+}
+
+/**
+ * The interpreter the service declared, kept whenever it really runs here (a project's PATH may point
+ * at its virtual environment, and `python3.11` means that version); only when it does not run — on
+ * Windows `python3` is usually the Microsoft Store placeholder (exits at once, prints nothing) and
+ * `python3.exe` does not come with python.org builds — the platform's fallbacks are tried in order.
+ */
+export async function resolvePythonInterpreter(options: { declared?: string; env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string; signal?: AbortSignal; now?: () => number } = {}): Promise<string[]> {
+  const env = options.env ?? process.env
+  const probe = options.probe ?? systemInterpreterProbe
+  const now = options.now ?? Date.now
+  const requirement = options.declared ? pythonRequirementOf(options.declared) : {}
+  const os = options.os ?? platform()
+  const cacheKey = JSON.stringify([options.declared ?? '', os, env.PATH ?? env.Path ?? ''])
+  const cached = probeCache.get(cacheKey)
+  if (cached && now() - cached.at < PROBE_CACHE_TTL_MS) return [...cached.command]
+  const fallbacks = pythonCandidates(os, requirement)
+  const candidates = options.declared ? [[options.declared], ...fallbacks.filter(candidate => candidate.join(' ') !== options.declared)] : fallbacks
+  for (const candidate of candidates) {
+    options.signal?.throwIfAborted()
+    if (await probe(candidate, env, requirement, options.signal)) { probeCache.set(cacheKey, { command: [...candidate], at: now() }); return [...candidate] }
+  }
+  options.signal?.throwIfAborted()
+  const tried = candidates.map(candidate => candidate.join(' ')).join(', ')
+  const wanted = requirement.minor ? `Python ${requirement.minor[0]}.${requirement.minor[1]}` : 'Python 3'
+  throw new CloudPublishError(
+    `No working ${wanted} was found on this computer (tried: ${tried}). Install it and make sure it is on PATH${(options.os ?? platform()) === 'win32' ? '; on Windows the "python3" entry from the Microsoft Store is only a placeholder' : ''}.`,
+    'no_python'
+  )
+}
+
+const SECRET_FLAG = /^--?(?:[a-z0-9_-]*(?:key|token|secret|password|passwd|credential|auth)[a-z0-9_-]*)$/iu
+const SECRET_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)/iu
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.+)$/u
+/** `NAME=value` where the name is or contains a secret word: `TOKEN=…`, `password=…`, `API_KEY=…`. */
+function secretAssignment(word: string): RegExpExecArray | null {
+  const match = ASSIGNMENT.exec(word)
+  return match && SECRET_NAME.test(match[1] as string) ? match : null
+}
+
+/**
+ * The declared command made safe for diagnostics and records: the argument after `--api-key`-style flags,
+ * the value side of `--api-key=…` and `API_KEY=…`, and any argument that equals a credential value are
+ * replaced by `***`. Variables stay as written (`$OPENAI_API_KEY`); the process itself gets the real line.
+ */
+/** The credential values worth masking: those whose name says secret (`OPENAI_API_KEY`), not base URLs or model names. */
+export function credentialSecrets(credentialEnv: Record<string, unknown> | undefined): string[] {
+  return Object.entries(credentialEnvironment(credentialEnv ?? {})).filter(([name, value]) => SECRET_NAME.test(name) && !/^https?:\/\//iu.test(value)).map(([, value]) => value)
+}
+
+export function redactCommand(command: string[], secrets: Iterable<string> = []): string[] {
+  return redactCommandWithSecrets(command, secrets).command
+}
+
+/** `redactCommand` plus every literal value it masked, so the same values can be scrubbed from a log tail. */
+export function redactCommandWithSecrets(command: string[], secrets: Iterable<string> = []): { command: string[]; secrets: Set<string> } {
+  const values = new Set([...secrets].filter(value => typeof value === 'string' && value.length >= 4))
+  const found = new Set<string>(values)
+  const out: string[] = []
+  let hide = false
+  for (const word of command) {
+    if (hide) { out.push('***'); hide = false; if (!word.startsWith('$') && !word.startsWith('%')) found.add(word); continue }
+    const assignment = secretAssignment(word)
+    const flagged = /^--?[^=]+=(.+)$/u.exec(word)
+    if (values.has(word)) out.push('***')
+    else if (assignment) { out.push(`${assignment[1]}=***`); found.add(assignment[2] as string) }
+    else if (flagged && SECRET_FLAG.test(word.slice(0, word.indexOf('=')))) { out.push(`${word.slice(0, word.indexOf('='))}=***`); found.add(flagged[1] as string) }
+    else if (SECRET_FLAG.test(word)) { out.push(word); hide = true }
+    else out.push([...values].some(value => word.includes(value)) ? '***' : word)
+  }
+  return { command: out, secrets: new Set([...found].filter(value => value.length >= 4 && !value.startsWith('$') && !value.startsWith('%'))) }
+}
+
+/** Keep the most recent trial logs only (one file per start would otherwise pile up in `.local/logs`). */
+export async function pruneServiceLogs(directory: string, keep = 10): Promise<void> {
+  const names = (await readdir(directory).catch(() => [] as string[])).filter(name => /^service-.+\.log$/u.test(name)).sort()
+  // Best effort: on Windows a log still held open by a leftover child process cannot be removed (EBUSY / EPERM);
+  // that must never stop the next trial from starting.
+  await Promise.all(names.slice(0, Math.max(0, names.length - (keep - 1))).map(name => rm(join(directory, name), { force: true }).catch(() => undefined)))
+}
+
+/** The last lines of a log, read from its last 16 KiB only (a chatty service must not be loaded whole). */
+export async function logTail(path: string, lines = 40, maxBytes = 16 * 1024): Promise<string> {
+  const file = await open(path, 'r')
+  try {
+    const { size } = await file.stat()
+    const length = Math.min(size, maxBytes)
+    const buffer = Buffer.alloc(length)
+    if (length) await file.read(buffer, 0, length, size - length)
+    const text = buffer.toString('utf8')
+    return (length < size ? text.slice(text.indexOf('\n') + 1) : text).split('\n').slice(-lines).join('\n').trim()
+  } finally { await file.close() }
+}
+
+/** Text with every known secret value replaced by `***` (the service may echo its own arguments). */
+export function scrubSecrets(text: string, secrets: Iterable<string>): string {
+  let out = text
+  for (const value of secrets) if (value.length >= 4) out = out.split(value).join('***')
+  return out
+}
+
+/** `$PORT`, `${PORT}` and `%PORT%` in a Procfile line, which the hosted runtime's shell would expand and a direct spawn would not. */
+export function expandCommand(command: string[], env: NodeJS.ProcessEnv): string[] {
+  return command.map(word => word.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%/gu, (match, a: string | undefined, b: string | undefined, c: string | undefined) => {
+    const value = env[(a ?? b ?? c) as string]
+    return typeof value === 'string' ? value : match
+  }))
+}
+
 /**
  * The same resolution order the hosted runtime and `bisheng dev` use: an explicit manifest
  * command, then `BISHENG_APP_START` (local only), the Procfile's `web:` line, then the
  * runtime's conventional entries.
  */
-export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<StartupCommand> {
+export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv; interpreterProbe?: InterpreterProbe; os?: string; signal?: AbortSignal } = {}): Promise<StartupCommand> {
+  const declared = await declaredStartupCommand(runtime, serviceDir, options)
+  if (!runtime.startsWith('python')) return declared
+  // Whatever names the interpreter — the project's own "python …" / "python3.11 …", or our default `python3`
+  // for main.py / app.py — is tried first as written, so a PATH that points at the project's virtual
+  // environment wins; the platform's fallbacks only come in when that name does not run here.
+  if (declared.command.length && PYTHON_NAME.test(declared.command[0] as string)) {
+    const interpreter = await resolvePythonInterpreter({ declared: declared.command[0] as string, env: options.env, probe: options.interpreterProbe, os: options.os, signal: options.signal })
+    return { ...declared, command: [...interpreter, ...declared.command.slice(1)] }
+  }
+  return declared
+}
+
+async function declaredStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv }): Promise<StartupCommand> {
   if (options.manifestCommand?.length) return { command: [...options.manifestCommand], source: 'manifest' }
   const start = options.env?.BISHENG_APP_START
   if (typeof start === 'string' && start.trim()) return { command: words(start), source: 'env' }
@@ -91,8 +266,7 @@ export function serviceEnvironment(project: CloudProjectSummary, port: number, c
   const dbPath = join(project.path, '.local', 'app.db')
   // Start from an allowlist of the Desktop's variables, not from the whole process environment:
   // the project's code must not read secrets the Desktop was launched with.
-  const env: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(base)) if (typeof value === 'string' && (INHERITED_ENV.has(key) || key.startsWith('LC_'))) env[key] = value
+  const env = inheritedEnvironment(base)
   Object.assign(env, credentialEnvironment(credentialEnv), {
     PORT: String(port), BISHENG_APP_PORT: String(port),
     BISHENG_APP_BASE_PATH: `/apps/${slug}`, BASE_PATH: `/apps/${slug}`, UVICORN_ROOT_PATH: `/apps/${slug}`,
@@ -103,11 +277,18 @@ export function serviceEnvironment(project: CloudProjectSummary, port: number, c
   return env
 }
 
-/** A manifest may pin the port; refuse to start when something else already listens there. */
-export async function assertPortFree(port: number): Promise<void> {
+/**
+ * A manifest may pin the port; refuse to start when something else already listens there.
+ * The bind test alone is not enough on macOS: with SO_REUSEADDR a loopback bind succeeds while
+ * another process holds the wildcard address, so the listener probe is asked too when available.
+ */
+export async function assertPortFree(port: number, probe: ListenerProbe = systemListenerProbe): Promise<void> {
+  const busy = (detail: string) => new CloudPublishError(`Port ${port} is already in use on this machine${detail}; the cloud service was not started. Stop that program or change "port" in bisheng-app.yaml.`, 'port_in_use')
+  const listeners = await probe.listeners(port).catch(() => null)
+  if (listeners?.length) throw busy(` (pid ${listeners.join(', ')})`)
   await new Promise<void>((resolveFree, reject) => {
     const server = createServer()
-    server.once('error', () => reject(new CloudPublishError(`Port ${port} is already in use on this machine; the cloud service was not started.`, 'port_in_use')))
+    server.once('error', () => reject(busy('')))
     server.listen(port, '127.0.0.1', () => server.close(() => resolveFree()))
   })
 }
@@ -131,7 +312,7 @@ export const systemListenerProbe: ListenerProbe = {
     if (platform() === 'win32') return null
     const output = await run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])
     if (!output.trim()) return null
-    return output.split(/\s+/u).map(Number).filter(Number.isInteger)
+    return output.split(/\s+/u).filter(Boolean).map(Number).filter(Number.isInteger)
   },
   async family(pid) {
     const family = new Set([pid])
@@ -159,10 +340,13 @@ export async function freePort(): Promise<number> {
 
 async function waitForHealth(url: string, child: ChildProcess, timeoutMs: number, fetchImpl: typeof fetch): Promise<void> {
   const deadline = Date.now() + timeoutMs
-  let exited = false
-  child.once('exit', () => { exited = true })
+  let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined
+  child.once('exit', (code, signal) => { exited = { code, signal } })
   while (Date.now() < deadline) {
-    if (exited) throw new CloudPublishError('The cloud service exited before it answered the health check.', 'service_exited')
+    if (exited) {
+      const how = exited.signal ? `was killed by ${exited.signal}` : `exited with code ${exited.code ?? 'unknown'}`
+      throw new CloudPublishError(`The cloud service ${how} before it answered the health check.`, 'service_exited')
+    }
     try {
       const response = await fetchImpl(url, { signal: AbortSignal.timeout(2_000), redirect: 'manual' })
       await response.body?.cancel().catch(() => undefined)
@@ -223,25 +407,34 @@ export class LocalCloudServices {
     const servicePath = resolve(project.path, project.manifest.service)
     const startup = await resolveStartupCommand(project.manifest.runtime, servicePath, { manifestCommand: project.startupCommand, env: options.env ?? process.env })
     const port = project.manifest.port ?? await freePort()
-    if (project.manifest.port) await assertPortFree(port)
+    if (project.manifest.port) await assertPortFree(port, this.probe)
     const localRoot = join(project.path, '.local')
     await mkdir(join(localRoot, 'logs'), { recursive: true })
-    const logPath = join(localRoot, 'logs', 'service.log')
-    const log = await open(logPath, 'a')
+    // One log file per start, named by time and a random tag: a previous attempt's output and a concurrent
+    // attempt's output (each scrubbed with its own credentials) never end up in this attempt's diagnostics.
+    const logPath = join(localRoot, 'logs', `service-${new Date(this.now()).toISOString().replace(/[:.]/gu, '-')}-${randomBytes(3).toString('hex')}.log`)
+    await pruneServiceLogs(join(localRoot, 'logs')).catch(() => undefined)
+    const log = await open(logPath, 'w')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)
+    const command = expandCommand(startup.command, env)
+    // Put the declared program name back into spawn's own messages (they quote argv[0] as expanded); nothing to do
+    // when nothing was expanded, and never split on an empty string.
+    const restoreProgram = command[0] && command[0] !== startup.command[0] ? command[0] as string : '\u0000'
     let child: ChildProcess
     try {
-      child = spawn(startup.command[0] as string, startup.command.slice(1), { cwd: servicePath, env, stdio: ['ignore', log.fd, log.fd], detached: false })
+      child = spawn(command[0] as string, command.slice(1), { cwd: servicePath, env, stdio: ['ignore', log.fd, log.fd], detached: false, windowsHide: true })
     } catch (error) {
       await log.close()
-      throw new CloudPublishError(`Could not start the cloud service: ${error instanceof Error ? error.message : String(error)}`, 'spawn_failed')
+      const redactedStart = redactCommandWithSecrets(startup.command, credentialSecrets(options.credentialEnv))
+      const reason = scrubSecrets((error instanceof Error ? error.message : String(error)).split(restoreProgram).join(startup.command[0] as string), redactedStart.secrets)
+      throw Object.assign(new CloudPublishError(`Could not start the cloud service: ${reason}\nCommand: ${redactedStart.command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`, 'spawn_failed'), { logPath })
     }
     const spawnFailure = new Promise<never>((_resolve, reject) => child.once('error', error => reject(new CloudPublishError(`Could not start the cloud service: ${error.message}`, 'spawn_failed'))))
     child.once('exit', () => { void log.close().catch(() => undefined) })
     const url = `http://127.0.0.1:${port}`
     const record: DevServiceRecord = {
       packageName: options.packageName, slug: project.manifest.slug ?? 'dev', projectPath: project.path, servicePath, url, port, logPath,
-      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: startup, ...(options.accessToken ? { accessToken: options.accessToken } : {})
+      pid: child.pid, startedAt: new Date(this.now()).toISOString(), command: { ...startup, command: redactCommand(startup.command, credentialSecrets(options.credentialEnv)) }, ...(options.accessToken ? { accessToken: options.accessToken } : {})
     }
     this.records.set(options.packageName, { record, child })
     try {
@@ -254,10 +447,24 @@ export class LocalCloudServices {
         if (!listeners.some(pid => family.has(pid))) throw new CloudPublishError(`Port ${port} is served by another process (pid ${listeners.join(', ')}), not by the cloud service that was started.`, 'port_hijacked')
       }
     } catch (error) {
-      await this.stop(options.packageName)
-      const tail = await readFile(logPath, 'utf8').then(text => text.split('\n').slice(-40).join('\n')).catch(() => '')
-      const failure = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
-      throw new CloudPublishError(`${failure.message}${tail ? `\n\n--- ${logPath} (tail) ---\n${tail}` : ''}`, failure.code, 502)
+      // Only this start's own process: a newer start for the same package may already own the record.
+      if (this.records.get(options.packageName)?.child === child) await this.stop(options.packageName)
+      else await terminate(child)
+      await log.close().catch(() => undefined) // spawn ENOENT emits no 'exit', so the handle would otherwise stay open
+      const redacted = redactCommandWithSecrets(startup.command, credentialSecrets(options.credentialEnv))
+      const tail = await logTail(logPath).then(text => scrubSecrets(text, redacted.secrets)).catch(() => '')
+      // The failure's own first line is scrubbed as well: spawn's message quotes argv[0] as expanded.
+      const raw = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
+      const failure = new CloudPublishError(scrubSecrets(raw.message.split(restoreProgram).join(startup.command[0] as string), redacted.secrets), raw.code, raw.status)
+      // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an
+      // early exit is nearly always a main.py that defines the app without starting a server.
+      // The command as declared (not expanded) and with literal secrets masked: nothing a record file may keep.
+      const ran = `Command: ${redacted.command.join(' ')}\nWorking directory: ${servicePath}\nLog: ${logPath}`
+      const hint = failure.code === 'service_exited' && !tail
+        ? '\nThe process wrote nothing. A Python entry that only defines `app` and never calls uvicorn.run()/app.run() (or a Node entry that never calls listen()) exits exactly like this: the service must start its own HTTP server on PORT when run directly.'
+        : ''
+      // The log this start wrote travels with the error, so whoever reports the failure points at the right file.
+      throw Object.assign(new CloudPublishError(`${failure.message}\n${ran}${hint}${tail ? `\n\n--- log tail ---\n${tail}` : ''}`, failure.code, 502), { logPath })
     }
     return record
   }

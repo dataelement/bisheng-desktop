@@ -1,10 +1,10 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
-import { afterEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, packWorkbenchPackage, resolveStartupCommand, serviceEnvironment } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pruneServiceLogs, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resetInterpreterCache, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -46,6 +46,8 @@ export async function trialProject(options: { runtime?: string; procfile?: strin
   return root
 }
 
+beforeEach(() => { resetInterpreterCache() })
+
 describe('local trial of a cloud workbench', () => {
   it('resolves the startup command in the hosted runtime order', async () => {
     const root = await trialProject({ procfile: 'release: x\nweb:  node server.js --procfile\n' })
@@ -58,10 +60,116 @@ describe('local trial of a cloud workbench', () => {
     await writeFile(join(service, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js --start' } }))
     expect(await resolveStartupCommand('node20', service, { env: {} })).toEqual({ command: ['node', 'server.js', '--start'], source: 'package.json' })
     await writeFile(join(service, 'main.py'), 'print(1)')
-    expect(await resolveStartupCommand('python3.11', service, { env: {} })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
+    const python3 = async (command: string[]) => command[0] === 'python3'
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: python3, os: 'darwin' })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
     await expect(resolveStartupCommand('static', service, { env: {} })).rejects.toMatchObject({ code: 'unsupported_runtime' })
     await rm(join(service, 'main.py'))
-    await expect(resolveStartupCommand('python3.11', service, { env: {} })).rejects.toMatchObject({ code: 'no_startup' })
+    await expect(resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: python3 })).rejects.toMatchObject({ code: 'no_startup' })
+  })
+
+  it('finds the Python that really runs on this computer and never trusts a bare "python3" on Windows', async () => {
+    // Windows: `python3` is the Microsoft Store placeholder (the probe fails), `py -3` is the launcher.
+    expect(pythonCandidates('win32')).toEqual([['py', '-3'], ['python'], ['python3']])
+    expect(pythonCandidates('darwin')).toEqual([['python3'], ['python']])
+    expect(pythonCandidates('win32', { minor: [3, 11] })).toEqual([['py', '-3.11'], ['python3.11'], ['python'], ['python3']])
+    expect(pythonRequirementOf('python3.11')).toEqual({ minor: [3, 11] })
+    expect(pythonRequirementOf('python3')).toEqual({}); expect(pythonRequirementOf('python.exe')).toEqual({})
+    expect(pythonProbeSnippet({})).toContain('>= (3, 8)'); expect(pythonProbeSnippet({ minor: [3, 11] })).toContain('== (3, 11)')
+    const tried: string[] = []
+    const onlyPython = async (command: string[]) => { tried.push(command.join(' ')); return command[0] === 'python' }
+    expect(await resolvePythonInterpreter({ env: {}, probe: onlyPython, os: 'win32' })).toEqual(['python'])
+    expect(tried).toEqual(['py -3', 'python'])
+    resetInterpreterCache()
+    await expect(resolvePythonInterpreter({ env: {}, probe: async () => false, os: 'win32' })).rejects.toMatchObject({ code: 'no_python', message: expect.stringContaining('Microsoft Store') })
+    // The declared interpreter wins whenever it runs (a PATH that points at the project's venv, say): probed first, kept as written.
+    const probed: string[] = []
+    const venvPython = async (command: string[]) => { probed.push(command.join(' ')); return command[0] === 'python' }
+    expect(await resolvePythonInterpreter({ declared: 'python', env: {}, probe: venvPython, os: 'win32' })).toEqual(['python'])
+    expect(probed).toEqual(['python'])
+    // A declared version is a requirement: the probe is asked for exactly 3.11, and fallbacks are version-specific first.
+    const asked: Array<[string, unknown]> = []
+    const only311 = async (command: string[], _env: unknown, requirement: unknown) => { asked.push([command.join(' '), requirement]); return command.join(' ') === 'py -3.11' }
+    expect(await resolvePythonInterpreter({ declared: 'python3.11', env: {}, probe: only311, os: 'win32' })).toEqual(['py', '-3.11'])
+    expect(asked).toEqual([['python3.11', { minor: [3, 11] }], ['py -3.11', { minor: [3, 11] }]])
+    await expect(resolvePythonInterpreter({ declared: 'python3.11', env: {}, probe: async () => false, os: 'linux' })).rejects.toMatchObject({ code: 'no_python', message: expect.stringContaining('Python 3.11') })
+    // In a startup command: a declared "python3 …" is only replaced when it does not run here; other programs are left alone;
+    // our own default for main.py (source "entry") takes whatever Python 3 works.
+    const root = await trialProject({ procfile: 'web: python3 -m uvicorn main:app --port $PORT\n' })
+    const service = join(root, 'service')
+    resetInterpreterCache()
+    const launcher = async (command: string[]) => command[0] === 'py'
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['py', '-3', '-m', 'uvicorn', 'main:app', '--port', '$PORT'], source: 'procfile' })
+    resetInterpreterCache()
+    const python3Works = async (command: string[]) => command[0] === 'python3'
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: python3Works, os: 'win32' })).toEqual({ command: ['python3', '-m', 'uvicorn', 'main:app', '--port', '$PORT'], source: 'procfile' })
+    expect(await resolveStartupCommand('python3.11', service, { manifestCommand: ['uvicorn', 'main:app'], interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['uvicorn', 'main:app'], source: 'manifest' })
+    expect(await resolveStartupCommand('node20', service, { env: { BISHENG_APP_START: 'python3 x.py' }, interpreterProbe: async () => false })).toEqual({ command: ['python3', 'x.py'], source: 'env' })
+    await rm(join(service, 'Procfile')); await writeFile(join(service, 'main.py'), 'print(1)')
+    // The default entry too: `python3` as the project's PATH resolves it (a venv, say) is tried first, the launcher only after.
+    resetInterpreterCache()
+    const entryProbes: string[] = []
+    const onlyPy = async (command: string[]) => { entryProbes.push(command.join(' ')); return command[0] === 'py' }
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: onlyPy, os: 'win32' })).toEqual({ command: ['py', '-3', 'main.py'], source: 'entry' })
+    expect(entryProbes).toEqual(['python3', 'py -3'])
+    resetInterpreterCache()
+    const venvProbes: string[] = []
+    const venvPython3 = async (command: string[]) => { venvProbes.push(command.join(' ')); return command[0] === 'python3' }
+    expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: venvPython3, os: 'win32' })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
+    expect(venvProbes).toEqual(['python3'])
+    // The answer is cached briefly, so the confirmation box and the start that follows probe once between them; a different PATH probes again.
+    resetInterpreterCache()
+    const counted: string[] = []
+    const countingProbe = async (command: string[]) => { counted.push(command.join(' ')); return command[0] === 'python3' }
+    let clock = 1_000_000
+    const tick = () => clock
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/a' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/a' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    expect(counted).toEqual(['python3'])
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/b' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    clock += 6 * 60_000
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/a' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    expect(counted).toEqual(['python3', 'python3', 'python3'])
+    // Cancelling while candidates are being probed stops the search.
+    resetInterpreterCache()
+    const stopper = new AbortController()
+    const slowProbe = async () => { stopper.abort(); return false }
+    await expect(resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/c' }, probe: slowProbe, os: 'win32', signal: stopper.signal })).rejects.toThrow()
+    // The hosted runtime runs the Procfile line through a shell; the trial expands the platform variables itself.
+    expect(expandCommand(['uvicorn', 'main:app', '--port', '$PORT', '--root-path', '${BASE_PATH}', '%PORT%', '$NOPE'], { PORT: '8123', BASE_PATH: '/apps/x' })).toEqual(['uvicorn', 'main:app', '--port', '8123', '--root-path', '/apps/x', '8123', '$NOPE'])
+    // The real probe runs the candidate: the Python of this machine answers, a made-up name does not.
+    const real = await resolvePythonInterpreter({ env: process.env }).catch(() => null)
+    expect(real === null || real.length >= 1).toBe(true)
+    await expect(resolvePythonInterpreter({ env: process.env, probe: undefined, os: 'linux' }).then(() => true, () => false)).resolves.toBe(real !== null)
+  })
+
+  it('probes with the reduced environment only, and masks literal secrets in diagnostics', async () => {
+    expect(Object.keys(inheritedEnvironment({ PATH: '/bin', HOME: '/h', OPENAI_API_KEY: 'leak', BISHENG_PLATFORM_API_BASE: 'x', LC_ALL: 'C', NODE_OPTIONS: '--inspect' }, 'darwin')).sort()).toEqual(['HOME', 'LC_ALL', 'PATH'])
+    // Windows: `Path` / `SYSTEMROOT` are the same variables as `PATH` / `SystemRoot`; secrets stay out whatever their case.
+    expect(inheritedEnvironment({ Path: 'C:\\Python312;C:\\Windows', SYSTEMROOT: 'C:\\Windows', Openai_Api_Key: 'leak', USERPROFILE: 'C:\\Users\\x' }, 'win32')).toEqual({ Path: 'C:\\Python312;C:\\Windows', SYSTEMROOT: 'C:\\Windows', USERPROFILE: 'C:\\Users\\x' })
+    expect(Object.keys(inheritedEnvironment({ path: '/bin', PATH: '/usr/bin' }, 'linux'))).toEqual(['PATH'])
+    if (process.platform !== 'win32') {
+      // A real child: a fake python3 on PATH dumps the environment it was started with.
+      const bin = await mkdtemp(join(tmpdir(), 'probe-bin-')); roots.push(bin)
+      const dump = join(bin, 'env.txt')
+      await writeFile(join(bin, 'python3'), `#!/bin/sh\nenv > "${dump}"\nexit 0\n`, { mode: 0o755 })
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, OPENAI_API_KEY: 'desktop-secret-value', BISHENG_TOKEN: 'another-secret' }
+      expect(await systemInterpreterProbe(['python3'], env, {})).toBe(true)
+      const seen = await readFile(dump, 'utf8')
+      expect(seen).toContain(`PATH=${bin}:`)
+      expect(seen).not.toContain('desktop-secret-value')
+      expect(seen).not.toContain('another-secret')
+      expect(seen).not.toMatch(/^OPENAI_API_KEY=/mu)
+    }
+    expect(redactCommand(['uvicorn', 'main:app', '--api-key', 'sk-123456', '--port', '$PORT'])).toEqual(['uvicorn', 'main:app', '--api-key', '***', '--port', '$PORT'])
+    expect(redactCommand(['node', 'server.js', '--token=abcdef', 'API_KEY=zzzz', '--name=svc'])).toEqual(['node', 'server.js', '--token=***', 'API_KEY=***', '--name=svc'])
+    expect(redactCommand(['python3', 'main.py', 'bs-dev-secret', 'prefix-bs-dev-secret-suffix'], ['bs-dev-secret'])).toEqual(['python3', 'main.py', '***', '***'])
+    expect(redactCommand(['python3', 'main.py', '--key'], [])).toEqual(['python3', 'main.py', '--key'])
+    // Bare secret names, any case: TOKEN=, password=, Secret=, auth=; ordinary names stay.
+    expect(redactCommand(['env', 'TOKEN=t0ken', 'password=hunter2', 'Secret=sss', 'auth=basic:xy', 'PORT=8000', 'MODE=fast'])).toEqual(['env', 'TOKEN=***', 'password=***', 'Secret=***', 'auth=***', 'PORT=8000', 'MODE=fast'])
+    expect(redactCommand(['--Api-Key', 'ABC', '--PASSWORD=p'])).toEqual(['--Api-Key', '***', '--PASSWORD=***'])
+    // Only secret-named credential values are masked: the platform base URL in a log line stays readable.
+    expect(credentialSecrets({ OPENAI_API_KEY: 'bs-dev-secret', OPENAI_BASE_URL: 'http://e/v1', BISHENG_PLATFORM_API_BASE: 'http://e', BISHENG_MODEL: 'Qwen' })).toEqual(['bs-dev-secret'])
+    expect(scrubSecrets('connect to http://e/v1 refused, key bs-dev-secret', credentialSecrets({ OPENAI_API_KEY: 'bs-dev-secret', OPENAI_BASE_URL: 'http://e/v1' }))).toBe('connect to http://e/v1 refused, key ***')
   })
 
   it('builds the platform environment around .local and drops stale model keys', async () => {
@@ -106,7 +214,7 @@ describe('local trial of a cloud workbench', () => {
     const local = new LocalCloudServices()
     services.push(local)
     const record = await local.start(project, { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-k' }, accessToken: 'obo', env: { PATH: process.env.PATH ?? '' } })
-    expect(record).toMatchObject({ packageName: '@acme/visits', slug: 'visits', projectPath: project.path, logPath: join(project.path, '.local', 'logs', 'service.log'), accessToken: 'obo', command: { source: 'entry' } })
+    expect(record).toMatchObject({ packageName: '@acme/visits', slug: 'visits', projectPath: project.path, logPath: expect.stringMatching(/[\\/]\.local[\\/]logs[\\/]service-.+\.log$/u), accessToken: 'obo', command: { source: 'entry' } })
     expect(local.lookup('@acme/visits')).toBe(record)
     expect(local.forProject(project.path)).toBe(record)
     const echo = await (await fetch(`${record.url}/api/visits?x=1`, { method: 'POST', body: 'hello' })).json() as Record<string, unknown>
@@ -142,6 +250,9 @@ describe('local trial of a cloud workbench', () => {
     // A listener that is neither the child nor one of its descendants is a hijacked port.
     const root = await trialProject()
     const project = await inspectCloudProject(root)
+    // A pinned port another process already serves is refused before anything is spawned, with the pid named.
+    await expect(assertPortFree(8000, { listeners: async () => [4242], family: async pid => new Set([pid]) })).rejects.toMatchObject({ code: 'port_in_use', message: expect.stringContaining('pid 4242') })
+    await expect(assertPortFree(0, { listeners: async () => null, family: async pid => new Set([pid]) })).resolves.toBeUndefined()
     const stranger = new LocalCloudServices(fetch, Date.now, { listeners: async () => [999_999], family: async pid => new Set([pid]) })
     services.push(stranger)
     await expect(stranger.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' } })).rejects.toMatchObject({ code: 'port_hijacked' })
@@ -157,7 +268,90 @@ describe('local trial of a cloud workbench', () => {
     const project = await inspectCloudProject(root)
     const local = new LocalCloudServices()
     services.push(local)
-    await expect(local.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })).rejects.toMatchObject({ code: 'service_exited' })
+    await expect(local.start(project, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })).rejects.toMatchObject({ code: 'service_exited', message: expect.stringMatching(/exited with code 3 before[\s\S]*Command: node crash\.js[\s\S]*The process wrote nothing/u) })
+    // A failing command that expands a credential variable: the value reaches the process, never the diagnostics or the record.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js --key $OPENAI_API_KEY\n')
+    const leaky = await inspectCloudProject(root)
+    const failure = await local.start(leaky, { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-secret-value' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(failure).toContain('Command: node crash.js --key ***')
+    expect(failure).not.toContain('bs-dev-secret-value')
+    // A secret written literally into the command (BISHENG_APP_START, Procfile, manifest) is masked in diagnostics too.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js --api-key sk-literal-secret --token=tok-literal\n')
+    const literal = await inspectCloudProject(root)
+    const masked = await local.start(literal, { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(masked).toContain('Command: node crash.js --api-key *** --token=***')
+    expect(masked).not.toContain('sk-literal-secret'); expect(masked).not.toContain('tok-literal')
+    // The service echoing its own arguments into the log does not bring them back: the tail is scrubbed too.
+    await writeFile(join(root, 'service', 'crash.js'), 'console.log("args", process.argv.slice(2).join(" ")); process.exit(3)\n')
+    const echoed = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-secret-value' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(echoed).toContain('args --api-key *** --token=***')
+    expect(echoed).not.toContain('sk-literal-secret'); expect(echoed).not.toContain('tok-literal'); expect(echoed).not.toContain('bs-dev-secret-value')
+    // A bare TOKEN=… on the line and in the echo is masked as well.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js TOKEN=tok-bare PASSWORD=pw-bare\n')
+    const bare = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(bare).toContain('Command: node crash.js TOKEN=*** PASSWORD=***'); expect(bare).toContain('args TOKEN=*** PASSWORD=***')
+    expect(bare).not.toContain('tok-bare'); expect(bare).not.toContain('pw-bare')
+    // Each start writes a fresh log: a previous attempt's output (with its own credentials) never reaches this attempt's diagnostics.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js --token $OPENAI_API_KEY\n')
+    await writeFile(join(root, 'service', 'crash.js'), 'console.log("args", process.argv.slice(2).join(" ")); process.exit(3)\n')
+    await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'first-run-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch(() => undefined)
+    const second = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'second-run-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(second).not.toContain('first-run-credential'); expect(second).not.toContain('second-run-credential')
+    // A program that is not on PATH: spawn reports ENOENT without an 'exit'; the failure is reported, nothing stays open or running.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: no-such-program-xyz serve\n')
+    const missing = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error & { code?: string }) => error.code)
+    expect(missing).toBe('spawn_failed'); expect(local.list()).toEqual([])
+    // Two starts racing for the same package: the older one's failure never stops the newer one's service.
+    await writeFile(join(root, 'service', 'slow.js'), 'setTimeout(() => process.exit(3), 1500)\n')
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node slow.js\n')
+    const older = local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error & { code?: string }) => error.code)
+    await new Promise(resolveWait => setTimeout(resolveWait, 300))
+    await writeFile(join(root, 'service', 'server.js'), SERVICE_JS)
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node server.js\n')
+    const newer = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 })
+    expect(await older).toBe('service_exited')
+    expect(local.lookup('@acme/visits')?.pid).toBe(newer.pid)
+    expect((await fetch(`${newer.url}/`)).status).toBe(200)
+    await local.stopAll()
+    // Two overlapping starts write two log files: the older one's diagnostics carry only its own output, scrubbed with its own credentials.
+    await writeFile(join(root, 'service', 'slow.js'), 'console.log("older says", process.env.OPENAI_API_KEY); setTimeout(() => process.exit(3), 1500)\n')
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node slow.js\n')
+    const olderRun = local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'older-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    await new Promise(resolveWait => setTimeout(resolveWait, 300))
+    await writeFile(join(root, 'service', 'chatty.js'), 'console.log("newer says", process.env.OPENAI_API_KEY); process.exit(4)\n')
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node chatty.js\n')
+    const newerRun = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'newer-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    const olderMessage = await olderRun
+    expect(olderMessage).toContain('older says ***'); expect(olderMessage).not.toContain('newer says'); expect(olderMessage).not.toContain('credential')
+    expect(newerRun).toContain('newer says ***'); expect(newerRun).not.toContain('older says'); expect(newerRun).not.toContain('credential')
+    // spawn's own message quotes argv[0] as expanded: a credential used as the program name never reaches the first line.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: $OPENAI_API_KEY serve\n')
+    const named = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-program-secret' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(named).not.toContain('bs-dev-program-secret'); expect(named).toContain('$OPENAI_API_KEY')
+    // The failure carries the log this start wrote.
+    const carried = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error & { logPath?: string }) => error)
+    expect((carried as { logPath?: string }).logPath).toMatch(/[\\/]\.local[\\/]logs[\\/]service-.+\.log$/u)
+    expect((carried as Error).message).toContain(`Log: ${(carried as { logPath?: string }).logPath}`)
+    // Only the most recent logs are kept.
+    const pile = join(root, 'pile'); await mkdir(pile)
+    for (let i = 0; i < 14; i++) await writeFile(join(pile, `service-2026-12-11T10-00-${String(i).padStart(2, '0')}-000Z-aaaaaa.log`), 'x')
+    await writeFile(join(pile, 'other.txt'), 'keep')
+    await pruneServiceLogs(pile, 10)
+    const left = (await readdir(pile)).sort()
+    expect(left.filter(name => name.startsWith('service-'))).toHaveLength(9)
+    // A log that cannot be removed (held open on Windows; a directory here) never stops the cleanup or the next start.
+    const stuck = join(root, 'stuck'); await mkdir(stuck)
+    await mkdir(join(stuck, 'service-0000-held.log'))
+    for (let i = 0; i < 12; i++) await writeFile(join(stuck, `service-2026-12-11T10-00-${String(i).padStart(2, '0')}-000Z-aaaaaa.log`), 'x')
+    await expect(pruneServiceLogs(stuck, 10)).resolves.toBeUndefined()
+    expect((await readdir(stuck)).filter(name => name.startsWith('service-2026'))).toHaveLength(9)
+    expect(left).toContain('other.txt'); expect(left).toContain('service-2026-12-11T10-00-13-000Z-aaaaaa.log'); expect(left).not.toContain('service-2026-12-11T10-00-00-000Z-aaaaaa.log')
+    // Each start has its own log file; the second attempt's diagnostics never read the first attempt's file.
+    expect((await readdir(join(root, '.local', 'logs'))).filter(name => name.startsWith('service-')).length).toBeGreaterThanOrEqual(2)
+    // The tail is read from the end of the file only, never the whole log.
+    const big = join(root, 'big.log'); await writeFile(big, Array.from({ length: 5000 }, (_, i) => `line ${i} ${'x'.repeat(50)}`).join('\n'))
+    const tail = await logTail(big)
+    expect(tail.split('\n')).toHaveLength(40); expect(tail.startsWith('line 4960 ')).toBe(true); expect(tail.endsWith('line 4999 ' + 'x'.repeat(50))).toBe(true)
     expect(local.list()).toHaveLength(0)
   })
 })

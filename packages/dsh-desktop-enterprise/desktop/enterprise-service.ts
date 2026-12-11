@@ -1277,7 +1277,7 @@ export class EnterpriseService {
     if (action === 'inspect') {
       // The confirmation box shows exactly what a trial would execute; resolve it here, before anything runs.
       const cwd = resolvePath(project.path, project.manifest.service)
-      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env })
+      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env, ...(signal ? { signal } : {}) })
         .then(found => ({ ...found, cwd }))
         .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), cwd }))
       return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, startup }
@@ -1324,8 +1324,12 @@ export class EnterpriseService {
         service = await this.cloudDev.start(project, { packageName: project.packageName, credentialEnv, ...(accessToken ? { accessToken } : {}) })
       } catch (error) {
         const failure = platformError(error)
-        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message } }))
-        return { state: 'failed', reason: failure.code, message: failure.message, logs: join(project.path, '.local', 'logs', 'service.log') }
+        // The record file (often committed with the project) keeps the first line only; the log tail — the service's own
+        // output, which may echo whatever the project put in its environment — goes back to the Agent and nowhere else.
+        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message.split('\n')[0] ?? failure.message } }))
+        // The log of this very start, when there was one (a missing Python or a busy port fails before any log exists).
+        const logs = error && typeof error === 'object' && typeof (error as { logPath?: unknown }).logPath === 'string' ? (error as { logPath: string }).logPath : undefined
+        return { state: 'failed', reason: failure.code, message: failure.message, ...(logs ? { logs } : {}) }
       }
       assertCurrent()
       const packed = await packWorkbenchPackage(project)
