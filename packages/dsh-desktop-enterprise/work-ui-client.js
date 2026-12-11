@@ -2093,15 +2093,41 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
     }
 
 const NAV_ICON_PATHS = {
-      new: 'M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7M16 16v6m-3-3h6M7 8h10M7 12h5',
-      knowledge: 'M5 3h14v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 14h14M7 6h8',
-      channel: 'M5 3h14v18l-7-4-7 4V3Zm7 3v8m-4-4h8',
-      apps: 'M8 5V3h8v2M3 7h18v14H3V7Zm0 5h18M9 10v5h6v-5',
-      tools: 'M14.7 6.3a5.5 5.5 0 0 0-7 7L3 18a2.1 2.1 0 0 0 3 3l4.7-4.7a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3 3.5-3.5Z',
-      skills: 'M5 3h14v18H5V3Zm3 4h8M8 11h8M8 15h5',
-      square: 'M3 4h6v6H3V4Zm12 0h6v6h-6V4ZM3 14h6v6H3v-6Zm12 0h6v6h-6v-6',
-      more: 'M5 12h.01M12 12h.01M19 12h.01'
-    };
+      // Outlined artwork from bisheng-icons 0.2.38 (see LICENSE-bisheng-icons).
+      channel: [ // Rss
+        { d: 'M4 22V3C4 2.44771 4.44771 2 5 2H19C19.5523 2 20 2.44771 20 3V22L12 17.8636L4 22Z' },
+        { d: 'M11.9749 6.97485V12.9749' },
+        { d: 'M8.97485 9.97485H14.9749' }
+      ],
+      apps: [ // Application
+        { d: 'M3.5 9H20.5C21.0523 9 21.5 9.44772 21.5 10V20C21.5 20.5523 21.0523 21 20.5 21H3.5C2.94772 21 2.5 20.5523 2.5 20V10C2.5 9.44772 2.94772 9 3.5 9Z' },
+        { d: 'M4 6H20' },
+        { d: 'M7.5 3H16.5' },
+        { d: 'M12 11C12.1322 11 12.2608 11.0522 12.3651 11.1449C12.4695 11.2377 12.5399 11.3639 12.5841 11.4952C12.6231 11.6119 12.6598 11.7287 12.6948 11.8454C13.0449 13.0124 13.9876 13.9551 15.1546 14.3052C15.2713 14.3402 15.3881 14.3769 15.5048 14.4159C15.6361 14.4601 15.7623 14.5305 15.8551 14.6349C15.9478 14.7392 16 14.8678 16 15C16 15.1322 15.9478 15.2608 15.8551 15.3651C15.7623 15.4695 15.6361 15.5399 15.5048 15.5841C15.3881 15.6231 15.2713 15.6598 15.1546 15.6948C13.987 16.0451 13.0451 16.987 12.6948 18.1546C12.6598 18.2713 12.6231 18.3881 12.5841 18.5048C12.5399 18.6361 12.4695 18.7623 12.3651 18.8551C12.2608 18.9478 12.1322 19 12 19C11.8678 19 11.7392 18.9478 11.6349 18.8551C11.5305 18.7623 11.4601 18.6361 11.4159 18.5048C11.3769 18.3881 11.3402 18.2713 11.3052 18.1546C10.9551 16.9876 10.0124 16.0449 8.84541 15.6948C8.72868 15.6598 8.61188 15.6231 8.49515 15.5841C8.36391 15.5399 8.2377 15.4695 8.14489 15.3651C8.05222 15.2608 8 15.1322 8 15C8 14.8678 8.05222 14.7392 8.14489 14.6349C8.2377 14.5305 8.36391 14.4601 8.49515 14.4159C8.61188 14.3769 8.72868 14.3402 8.84541 14.3052C10.0125 13.9551 10.9551 13.0125 11.3052 11.8454C11.3402 11.7287 11.3769 11.6119 11.4159 11.4952C11.4601 11.3639 11.5305 11.2377 11.6349 11.1449C11.7392 11.0522 11.8678 11 12 11Z', fill: 'currentColor', stroke: 'none' },
+        { d: 'M14 11.5C13.918 11.5835 13.8394 11.6652 13.7815 11.7482C13.7235 11.8317 13.691 11.9144 13.691 12C13.691 12.0856 13.7235 12.1683 13.7815 12.2518C13.8394 12.3348 13.918 12.4165 14 12.5C14 12.5 14 12.5 14 12.5C14.0333 12.5333 14.0667 12.565 14.1 12.595C14.4 12.865 14.7 13 15 13C15.3 13 15.6 12.865 15.9 12.595C15.9333 12.565 15.9667 12.5333 16 12.5C16.082 12.4165 16.1606 12.3348 16.2185 12.2518C16.2765 12.1683 16.309 12.0856 16.309 12C16.309 11.9144 16.2765 11.8317 16.2185 11.7482C16.1606 11.6652 16.082 11.5835 16 11.5C15.9667 11.4667 15.9333 11.435 15.9 11.405C15.6 11.135 15.3 11 15 11C14.7 11 14.4 11.135 14.1 11.405C14.0667 11.435 14.0333 11.4667 14 11.5Z', fill: 'currentColor', stroke: 'none' },
+        { d: 'M15.5 11C15.4165 10.918 15.3348 10.8394 15.2518 10.7815C15.1683 10.7235 15.0856 10.691 15 10.691C14.9144 10.691 14.8317 10.7235 14.7482 10.7815C14.6652 10.8394 14.5835 10.918 14.5 11C14.5 11 14.5 11 14.5 11C14.4667 11.0333 14.435 11.0667 14.405 11.1C14.135 11.4 14 11.7 14 12C14 12.3 14.135 12.6 14.405 12.9C14.435 12.9333 14.4667 12.9667 14.5 13C14.5835 13.082 14.6652 13.1606 14.7482 13.2185C14.8317 13.2765 14.9144 13.309 15 13.309C15.0856 13.309 15.1683 13.2765 15.2518 13.2185C15.3348 13.1606 15.4165 13.082 15.5 13C15.5333 12.9667 15.565 12.9333 15.595 12.9C15.865 12.6 16 12.3 16 12C16 11.7 15.865 11.4 15.595 11.1C15.565 11.0667 15.5333 11.0333 15.5 11Z', fill: 'currentColor', stroke: 'none' }
+      ],
+      skills: [ // Newspaper
+        { d: 'M10.5749 21.5001L9.09985 17.7001' },
+        { d: 'M21.4999 21.4999V6.29993H12.4749L12.9499 10.0999L13.4249 13.8999L13.8999 17.6999L10.575 21.4999H21.4999Z' },
+        { d: 'M13.425 13.9H17.225' },
+        { d: 'M12.95 10.1H17.2249' },
+        { d: 'M2.5 2.5H12L12.475 6.29999L12.95 10.1L13.425 13.9L13.9 17.7H10.1H2.5V2.5Z' },
+        { d: 'M5.34985 6.29993H8.67485' },
+        { d: 'M5.34985 10.1H9.14985' },
+        { d: 'M5.34985 13.9H9.62485' }
+      ],
+      square: [ // Binoculars
+        { d: 'M1.76636 16.7178C1.76636 17.2464 1.87047 17.7698 2.07276 18.2582C2.27504 18.7465 2.57153 19.1902 2.9453 19.564C3.31907 19.9378 3.7628 20.2343 4.25116 20.4366C4.73951 20.6388 5.26293 20.743 5.79152 20.743C6.32012 20.743 6.84353 20.6388 7.33189 20.4366C7.82024 20.2343 8.26397 19.9378 8.63775 19.564C9.01152 19.1902 9.30801 18.7465 9.51029 18.2582C9.71257 17.7698 9.81669 17.2464 9.81669 16.7178C9.81669 16.1892 9.71257 15.6658 9.51029 15.1774C9.30801 14.6891 9.01152 14.2453 8.63775 13.8716C8.26397 13.4978 7.82024 13.2013 7.33189 12.999C6.84353 12.7967 6.32012 12.6926 5.79152 12.6926C5.26293 12.6926 4.73951 12.7967 4.25116 12.999C3.7628 13.2013 3.31907 13.4978 2.9453 13.8716C2.57153 14.2453 2.27504 14.6891 2.07276 15.1774C1.87047 15.6658 1.76636 16.1892 1.76636 16.7178Z' },
+        { d: 'M14.1833 16.7178C14.1833 17.7853 14.6074 18.8092 15.3623 19.564C16.1172 20.3189 17.141 20.743 18.2085 20.743C19.2761 20.743 20.2999 20.3189 21.0547 19.564C21.8096 18.8092 22.2337 17.7853 22.2337 16.7178C22.2337 15.6503 21.8096 14.6264 21.0547 13.8716C20.2999 13.1167 19.2761 12.6926 18.2085 12.6926C17.141 12.6926 16.1172 13.1167 15.3623 13.8716C14.6074 14.6264 14.1833 15.6503 14.1833 16.7178Z' },
+        { d: 'M21.913 15.126L18.1025 4.16945C17.8489 3.75352 17.3082 3.25708 16.1959 3.25708C15.085 3.25708 14.1833 3.85817 14.1833 4.5988V16.7186' },
+        { d: 'M2.08667 15.126L5.89716 4.16945C6.15075 3.75352 6.69146 3.25708 7.80375 3.25708C8.91469 3.25708 9.81633 3.85817 9.81633 4.5988V16.7186' },
+        { d: 'M14.1833 11.4682V8.22583H9.81665V11.4682V14.7106H14.1833V11.4682ZM14.1833 11.4682H9.91222' }
+      ],
+      more: [{ d: 'M5 12h.01M12 12h.01M19 12h.01' }],
+      tools: [{ d: 'M14.7 6.3a5.5 5.5 0 0 0-7 7L3 18a2.1 2.1 0 0 0 3 3l4.7-4.7a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3 3.5-3.5Z' }],
+      new: [{ d: 'M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7M16 16v6m-3-3h6M7 8h10M7 12h5' }],
+    }
 
 // BISHENG outlined Skill, Hammer and Book artwork used by the Chat composer.
 const RESOURCE_ICON_PATHS = {
@@ -2128,8 +2154,10 @@ function ResourceIcon({ id, size = 16, className }) {
     }
 
 function NavigationIcon({ id, size = 16 }) {
-      return React.createElement('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: id === 'more' ? 3 : 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-        React.createElement('path', { d: NAV_ICON_PATHS[id === 'capabilities' ? 'skills' : id] || NAV_ICON_PATHS.apps }))
+      if (id === 'knowledge') return React.createElement(ResourceIcon, { id, size })
+      const paths = NAV_ICON_PATHS[id === 'capabilities' ? 'skills' : id] ?? NAV_ICON_PATHS.apps
+      return React.createElement('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: id === 'more' ? 3 : ['new', 'tools'].includes(id) ? 1.5 : 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        paths.map(path => React.createElement('path', { key: path.d, ...path })))
     }
 
 const NATIVE_PANEL_ICONS = new Map([
@@ -2169,6 +2197,8 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
         items.length > 0 && React.createElement(Menu, {
           open: menuOpen, onClose: () => setMenuOpen(false), items, autoFocus: true, dense: true,
+          // The macOS sidebar tint filters its backdrop. Mount the menu outside it so its blur can sample the full page.
+          portal: document.documentElement.dataset.platform === 'darwin',
           className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
           selectedId: activeId ? `web:${activeId}` : state.mode === 'work' && state.activePanelId ? `local:${state.activePanelId}` : undefined,
           onSelect: id => {
@@ -2214,7 +2244,9 @@ function installDesktopModes(ctx) {
           /* Match the native sidebar panel list's grid seat. */
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
-          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}
+          .dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%}
+          .dshNavigationMenuList[data-anchor-side]{left:anchor(left);width:anchor-size(width);min-width:0;max-width:none}
           .dshNavigationTrigger{
             display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap,6px);box-sizing:border-box;min-height:32px;margin:0;
             padding:5px calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));
@@ -2244,6 +2276,8 @@ function installDesktopModes(ctx) {
           .dshModes button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
           .dshModeStage{flex:1;min-width:0;min-height:0;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr)}
           .dshModeBody{grid-area:1/1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}.dshModeBody[hidden]{display:none}
+          /* Keep the full 8px grip on the sidebar so the native page paints right up to its edge. */
+          :has(.dshModes #dsh-panel-chat:not([hidden])) > [data-side="sidebar"]{margin-left:-8px}
           #dsh-panel-chat::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-square-chrome-height,0px);background:var(--dsh-square-chrome-fill,transparent);pointer-events:none}
           .dshWorkContent{display:grid;grid-template-rows:minmax(0,1fr);isolation:isolate}.dshWorkContent[hidden]{display:none}
           /* The contributed handle keeps frame coordinates; anchor it to the nested right track. */

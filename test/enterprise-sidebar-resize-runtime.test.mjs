@@ -155,6 +155,19 @@ function renderer() {
     const nativeBorder = process.platform === 'darwin' && process.env.RESIZE_CONTRIBUTION === 'fallback'
     check((parseFloat(borderWidth) > 0) === nativeBorder, 'Unexpected center border width: ' + borderWidth)
     check(hitsSidebar, 'The sidebar drag handle must remain hittable')
+    if (process.env.RESIZE_CONTRIBUTION === 'enterprise') {
+      const chat = document.createElement('section')
+      chat.id = 'dsh-panel-chat'
+      document.querySelector('.dshModeStage').append(chat)
+      const grip = rect(sidebarHandle)
+      const painted = reserveSidebarResizeBounds(snapshot.center)
+      check(grip.width === 8 && grip.x + grip.width === snapshot.center.x && painted.x === snapshot.center.x,
+        'Visible native Chat must reach the sidebar without clipping the drag grip')
+      check(document.elementFromPoint(grip.x + grip.width - 1, grip.y + grip.height / 2) === sidebarHandle,
+        'The inset sidebar grip must remain hittable at the page edge')
+      chat.hidden = true
+      check(rect(sidebarHandle).x === sidebar.x, 'Work must restore its centered grip')
+    }
     stage = 'unreserved native bounds'
     const initial = await ipcRenderer.invoke('resize:bounds', snapshot.center)
     check(Object.keys(snapshot.center).every(key => initial[key] === snapshot.center[key]), 'Native view must initially cover the whole center')

@@ -11,12 +11,17 @@ const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js
 let root
 let host
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-afterEach(() => { if (root) act(() => root.unmount()); root = undefined; document.body.replaceChildren() })
+afterEach(() => {
+  if (root) act(() => root.unmount())
+  root = undefined
+  document.body.replaceChildren()
+  delete document.documentElement.dataset.platform
+})
 function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, primitives = {} } = {}) {
   const state = { mode: 'work', connected, epoch: 1, activePanelId: 'tools', navigation: { entries } }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
-  const context = vm.createContext({ React, window, CustomEvent,
+  const context = vm.createContext({ React, window, document, CustomEvent,
     Tooltip: ({ children }) => children,
     IconPluginPinwheelOutlineRegular: undefined, IconClockOutlineRegular: undefined,
     Menu: ({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
@@ -108,22 +113,36 @@ it('allows the account settings bridge to open the Plugins section', async () =>
   expect(openSettingsSection).toHaveBeenCalledWith('plugins')
 })
 
-it.each([false, true])('renders native and third-party panel icons in More (legacy Plugins panel: %s)', async hasPluginPanel => {
+async function loadNativeMenuPrimitives() {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js', 'utf8')
   const context = vm.createContext({ react: React, react_jsx_runtime: jsxRuntime, react_dom: { createPortal },
-    window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
+    window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, MutationObserver, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
     clsx: (...args) => args.filter(Boolean).join(' ') })
   const primitiveNames = ['Menu', 'Tooltip', 'IconPluginPinwheelOutlineRegular', 'IconClockOutlineRegular', 'IconSparkleRegular']
   vm.runInContext(shippedFixture(primitives).declarations(...primitiveNames), context)
+  return vm.runInContext(`({ ${primitiveNames.join(', ')} })`, context)
+}
+
+it('renders the five BiSheng menu glyphs with theme-aware outline and fill', async () => {
+  const ids = ['knowledge', 'channel', 'apps', 'skills', 'square']
+  const { open } = mount({ entries: ids.map(id => ({ id, label: id })), primitives: await loadNativeMenuPrimitives() })
+  open()
+  const icons = [...document.querySelectorAll('.dshNavigationMenuList [role="menuitem"]')].slice(0, 5).map(row => row.querySelector('svg'))
+  expect(icons.map(icon => icon.querySelectorAll('path').length)).toEqual([3, 3, 6, 8, 5])
+  expect(icons.every(icon => icon.getAttribute('stroke') === 'currentColor' && icon.getAttribute('stroke-width') === '2')).toBe(true)
+  expect(icons[2].querySelectorAll('path[fill="currentColor"][stroke="none"]')).toHaveLength(3)
+})
+
+it.each([false, true])('renders native and third-party panel icons in More (legacy Plugins panel: %s)', async hasPluginPanel => {
+  const primitives = await loadNativeMenuPrimitives()
   const panels = [
     { id: 'schedules', label: 'Schedules' },
     { id: 'publisher-studio', label: 'Creator Workspace' },
     { id: 'apps', label: 'Research Workspace' }
   ]
   if (hasPluginPanel) panels.unshift({ id: 'plugins', label: 'plugins' })
-  const nativePrimitives = vm.runInContext(`({ ${primitiveNames.join(', ')} })`, context)
-  const { open, selectPanel } = mount({ entries: [{ id: 'apps', label: 'Apps' }], panels, primitives: nativePrimitives })
+  const { open, selectPanel } = mount({ entries: [{ id: 'apps', label: 'Apps' }], panels, primitives })
   open()
   const rows = [...document.querySelectorAll('.dshNavigationMenuList [role="menuitem"]')]
   expect(rows.map(row => row.textContent)).toEqual(['Apps', 'plugins', 'Schedules', 'Creator Workspace', 'Research Workspace'])
@@ -134,6 +153,28 @@ it.each([false, true])('renders native and third-party panel icons in More (lega
   ])
   await act(async () => rows[3].click())
   expect(selectPanel).toHaveBeenCalledExactlyOnceWith('publisher-studio')
+})
+
+it.each(['darwin', 'win32'])('keeps More usable with its platform-specific menu placement (%s)', async platform => {
+  document.documentElement.dataset.platform = platform
+  const { open, trigger, navigation } = mount({ primitives: await loadNativeMenuPrimitives() })
+  open()
+  const list = document.querySelector('.dshNavigationMenuList')
+  const anchor = trigger().closest('.dshNavigationMenu')
+  // On macOS the popup must escape the sidebar's backdrop root for the native blur to work.
+  expect(list.parentElement).toBe(platform === 'darwin' ? document.body : anchor)
+  expect(list.getAttribute('data-anchor-side')).toBe(platform === 'darwin' ? 'bottom' : null)
+
+  const firstItem = list.querySelector('[role=menuitem]')
+  expect(document.activeElement).toBe(firstItem)
+  await act(async () => firstItem.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  expect(document.querySelector('.dshNavigationMenuList')).toBeNull()
+  expect(document.activeElement).toBe(trigger())
+
+  open()
+  await act(async () => document.querySelector('.dshNavigationMenuList [role=menuitem]').click())
+  expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
+  expect(document.querySelector('.dshNavigationMenuList')).toBeNull()
 })
 
 it('places the More launcher in the shipped navigation grid seat rather than the gutter', async () => {
