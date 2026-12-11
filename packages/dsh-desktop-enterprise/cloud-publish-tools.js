@@ -75,26 +75,28 @@ export function applyConfirmation(reason) {
   }
 }
 
-/** The outcome of one card: the chosen option, or the employee's own words standing in for a cancel. */
 /** What the confirmation card is told the employee did not answer in time; the Agent must say so, not "cancelled". */
 export const UNANSWERED = Object.freeze({
   state: 'unanswered',
   message: '确认卡片在等待时限内没有被回答，已经过期，什么都没有做（没有安装、发布或申请）。请告诉用户：卡片已过期，说一声就重新发起，到时请在对话里的「BISHENG 客户端确认」卡片上点选项。'
 })
 
-/** How long the confirmation card waits for the employee: well inside the tool call's own 30-minute budget. */
+/**
+ * How long the confirmation card waits for the employee. The tool call has 30 minutes in all, and after the card
+ * a publish may still spend several minutes uploading and reading status, so the wait stays at or under 15 minutes.
+ */
 export function confirmationWaitMs(value = process.env.BISHENG_CONFIRM_WAIT_MS) {
-  const parsed = Math.floor(Number(value))
-  // Whole milliseconds between 1 second and 25 minutes: always inside the tool's own 30-minute budget.
-  return Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.max(parsed, 1_000), 25 * 60 * 1000) : 20 * 60 * 1000
+  const number = Number(value)
+  // Any positive finite value counts (rounded down, at least 1 second); anything else means the default.
+  return Number.isFinite(number) && number > 0 ? Math.min(Math.max(Math.floor(number), 1_000), 15 * 60 * 1000) : 15 * 60 * 1000
 }
 export const CONFIRMATION_WAIT_MS = confirmationWaitMs()
 
 /**
  * Ask the employee through the confirmation card as a *timed* wait: the card shows a countdown, and when it
- * ends unanswered the Harness settles the call with `{ pending: true }` (the card belongs to this call and is removed)
- * instead of letting the tool call run into its own timeout — that pending result is the "unanswered" case.
- * The card is gone after that (it belongs to this tool call), so the employee is asked to have it raised again.
+ * ends unanswered the Harness settles the call with `{ pending: true }` instead of letting the tool call run into
+ * its own timeout — that pending result is the "unanswered" case. The card belongs to this tool call and is gone
+ * after that, so the employee is asked to have it raised again.
  * A cancelled tool call (`ASK_ABORTED`) and any other error surface. Hosts without `askTimed` fall back to the
  * indefinite `ask`, where a countdown rejection (`ASK_TIMED_OUT`) means the same thing.
  */
@@ -112,6 +114,7 @@ export async function askConfirmation(userQuestions, request, exec) {
   }
 }
 
+/** The outcome of one card: the chosen option, or the employee's own words standing in for a cancel. */
 export function readDecision(answer, questionId, approveLabel) {
   const item = (answer?.answers || []).find(entry => entry.id === questionId)
   // No answer item at all: the card expired or was never answered. An explicit "取消" always carries an item.

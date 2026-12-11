@@ -109,10 +109,10 @@ describe('bisheng_cloud_workbench tool', () => {
     const [timedRequest, timedCallId, timedWindow] = timed.askTimed.mock.calls[0]
     expect(timedRequest.wait).toEqual({ callId: 'call-1', timed: true }); expect(timedCallId).toBe('call-1')
     expect(timedWindow).toBe(CONFIRMATION_WAIT_MS); expect(timedWindow).toBeLessThan(30 * 60 * 1000)
-    // The window setting is clamped to whole milliseconds between 1 s and 25 min; nonsense falls back to 20 min.
-    expect(confirmationWaitMs(undefined)).toBe(20 * 60 * 1000); expect(confirmationWaitMs('abc')).toBe(20 * 60 * 1000); expect(confirmationWaitMs('-5')).toBe(20 * 60 * 1000)
-    expect(confirmationWaitMs('1.5')).toBe(1_000); expect(confirmationWaitMs('120000.7')).toBe(120_000)
-    expect(confirmationWaitMs('Infinity')).toBe(20 * 60 * 1000); expect(confirmationWaitMs('99999999999')).toBe(25 * 60 * 1000)
+    // The window setting: any positive finite value (rounded down, at least 1 s, at most 15 min); anything else is the 15-minute default.
+    expect(confirmationWaitMs(undefined)).toBe(15 * 60 * 1000); expect(confirmationWaitMs('abc')).toBe(15 * 60 * 1000); expect(confirmationWaitMs('-5')).toBe(15 * 60 * 1000)
+    expect(confirmationWaitMs('0.5')).toBe(1_000); expect(confirmationWaitMs('1.5')).toBe(1_000); expect(confirmationWaitMs('120000.7')).toBe(120_000)
+    expect(confirmationWaitMs('Infinity')).toBe(15 * 60 * 1000); expect(confirmationWaitMs('99999999999')).toBe(15 * 60 * 1000)
     // The card is gone once it expired: the message asks to have it raised again, not to click it.
     expect((await timed.tool.execute({ action: 'apply' }, timed.exec)).message).toContain('卡片已过期')
     const answered = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['发布（推荐）'] }] })) })
