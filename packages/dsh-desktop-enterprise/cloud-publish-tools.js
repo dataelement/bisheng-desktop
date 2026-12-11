@@ -12,7 +12,7 @@ import { forgetDevPackage, isDevPackage, registerDevPackage } from './workbench-
 
 export const TOOL_NAME = 'bisheng_cloud_workbench'
 const ACTIONS = ['guide', 'try', 'publish', 'status', 'apply']
-const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；publish 返回 version_conflict 表示企业里有更新的线上版本、这次没提交：把 message 原样告诉用户，等用户说已合并后再以 rebase_online 重新 publish。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
+const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；返回 unanswered 表示确认卡片到期没人回答、什么都没做，告诉用户卡片已过期、说一声你再重新发起，不要说成超时或失败；publish 返回 version_conflict 表示企业里有更新的线上版本、这次没提交：把 message 原样告诉用户，等用户说已合并后再以 rebase_online 重新 publish。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
 
 const TRY_OPTION = '试用（推荐）'
 const PUBLISH_OPTION = '发布（推荐）'
@@ -75,10 +75,50 @@ export function applyConfirmation(reason) {
   }
 }
 
+/** What the confirmation card is told the employee did not answer in time; the Agent must say so, not "cancelled". */
+export const UNANSWERED = Object.freeze({
+  state: 'unanswered',
+  message: '确认卡片在等待时限内没有被回答，已经过期，什么都没有做（没有安装、发布或申请）。请告诉用户：卡片已过期，说一声就重新发起，到时请在对话里的「BISHENG 客户端确认」卡片上点选项。'
+})
+
+/**
+ * How long the confirmation card waits for the employee. The tool call has 30 minutes in all, and after the card
+ * a publish may still spend several minutes uploading and reading status, so the wait stays at or under 15 minutes.
+ */
+export function confirmationWaitMs(value = process.env.BISHENG_CONFIRM_WAIT_MS) {
+  const number = Number(value)
+  // Any positive finite value counts (rounded down, at least 1 second); anything else means the default.
+  return Number.isFinite(number) && number > 0 ? Math.min(Math.max(Math.floor(number), 1_000), 15 * 60 * 1000) : 15 * 60 * 1000
+}
+export const CONFIRMATION_WAIT_MS = confirmationWaitMs()
+
+/**
+ * Ask the employee through the confirmation card as a *timed* wait: the card shows a countdown, and when it
+ * ends unanswered the Harness settles the call with `{ pending: true }` instead of letting the tool call run into
+ * its own timeout — that pending result is the "unanswered" case. The card belongs to this tool call and is gone
+ * after that, so the employee is asked to have it raised again.
+ * A cancelled tool call (`ASK_ABORTED`) and any other error surface. Hosts without `askTimed` fall back to the
+ * indefinite `ask`, where a countdown rejection (`ASK_TIMED_OUT`) means the same thing.
+ */
+export async function askConfirmation(userQuestions, request, exec) {
+  const scoped = { ...request, ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal }
+  try {
+    if (exec.agent && typeof userQuestions.askTimed === 'function') {
+      const result = await userQuestions.askTimed({ ...scoped, wait: { callId: exec.callId, timed: true } }, exec.callId, CONFIRMATION_WAIT_MS)
+      return result && result.pending === true ? { answers: [] } : result
+    }
+    return await userQuestions.ask({ ...scoped, wait: { callId: exec.callId } })
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'ASK_TIMED_OUT' && !exec.signal?.aborted) return { answers: [] }
+    throw error
+  }
+}
+
 /** The outcome of one card: the chosen option, or the employee's own words standing in for a cancel. */
 export function readDecision(answer, questionId, approveLabel) {
   const item = (answer?.answers || []).find(entry => entry.id === questionId)
-  if (!item) return { approved: false }
+  // No answer item at all: the card expired or was never answered. An explicit "取消" always carries an item.
+  if (!item) return { approved: false, unanswered: true }
   const custom = typeof item.custom === 'string' && item.custom.trim() ? item.custom.trim() : undefined
   const approved = !custom && Array.isArray(item.selected) && item.selected.includes(approveLabel)
   return approved ? { approved: true } : { approved: false, ...(custom ? { userNote: custom } : {}) }
@@ -184,8 +224,9 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           if (action === 'try') {
             let summary
             try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
-            const answer = await scoped.userQuestions.ask({ questions: [tryConfirmation(summary)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+            const answer = await askConfirmation(scoped.userQuestions, { questions: [tryConfirmation(summary)] }, exec)
             const decision = readDecision(answer, 'try', TRY_OPTION)
+            if (decision.unanswered) return { ...UNANSWERED }
             if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
             exec.signal?.throwIfAborted()
             let started
@@ -194,8 +235,9 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
             return installDevelopmentPackage(scoped.pluginManager, started, body => call(body), path, exec)
           }
           if (action === 'apply') {
-            const answer = await scoped.userQuestions.ask({ questions: [applyConfirmation(input.reason)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+            const answer = await askConfirmation(scoped.userQuestions, { questions: [applyConfirmation(input.reason)] }, exec)
             const decision = readDecision(answer, 'apply', APPLY_OPTION)
+            if (decision.unanswered) return { ...UNANSWERED }
             if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
             try { return await call({ action: 'apply', ...(typeof input.path === 'string' && isAbsolute(input.path) ? { path: input.path } : {}), ...(typeof input.reason === 'string' ? { reason: input.reason } : {}) }) }
             catch (error) { return describe(error) }
@@ -204,8 +246,9 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           let summary
           try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
           const notes = typeof input.notes === 'string' ? input.notes : ''
-          const answer = await scoped.userQuestions.ask({ questions: [publishConfirmation(summary, summary.server, notes, input.rebase_online === true)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+          const answer = await askConfirmation(scoped.userQuestions, { questions: [publishConfirmation(summary, summary.server, notes, input.rebase_online === true)] }, exec)
           const decision = readDecision(answer, 'publish', PUBLISH_OPTION)
+          if (decision.unanswered) return { ...UNANSWERED }
           if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
           exec.signal?.throwIfAborted()
           try { return await call({ action: 'publish', path, ...(notes ? { notes } : {}), ...(input.rebase_online === true ? { rebaseOnline: true } : {}) }) } catch (error) { return describe(error) }
