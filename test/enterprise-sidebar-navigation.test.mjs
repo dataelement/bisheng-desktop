@@ -12,15 +12,15 @@ let root
 let host
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 afterEach(() => { if (root) act(() => root.unmount()); root = undefined; document.body.replaceChildren() })
-function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, primitives = {} } = {}) {
-  const state = { mode: 'work', connected, epoch: 1, activePanelId: 'tools', navigation: { entries } }
+function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, activePanelId = 'tools', primitives = {} } = {}) {
+  const state = { mode: 'work', connected, epoch: 1, activePanelId, navigation: { entries } }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
   const context = vm.createContext({ React, window, CustomEvent,
     Tooltip: ({ children }) => children,
-    IconPluginPinwheelOutlineRegular: undefined, IconClockOutlineRegular: undefined,
+    IconPluginPinwheelOutlineRegular: undefined, IconClockOutlineRegular: undefined, IconSparkleRegular: undefined,
     Menu: ({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
-      open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label)))),
+      open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, disabled: item.disabled, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label)))),
     ...primitives })
   vm.runInContext(source.slice(source.indexOf('const NAV_ICON_PATHS ='), source.indexOf('function PrimaryNavigation(')), context)
   vm.runInContext(source.slice(source.indexOf('function PrimaryNavigation('), source.indexOf('function installDesktopModes(')), context)
@@ -43,28 +43,51 @@ function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }
   const select = id => act(() => host.querySelector(`[data-id="${id}"]`).click())
   return { navigation, selectPanel, expandSidebar, open, select, resize, trigger }
 }
-it('keeps Plugins in More when it is no longer a panel, and routes all entries', () => {
-  const { open, select, navigation, selectPanel } = mount({ panels: [{ id: 'tools', label: 'Tools' }] })
+const primary = id => host.querySelector(`[data-navigation-id="${id}"]`)
+it('promotes Plugins and Schedules before More while preserving the remaining routes', () => {
+  const { open, select, navigation, selectPanel } = mount({ panels: [
+    { id: 'tools', label: 'Tools' }, { id: 'schedules', label: 'Schedules' }, { id: 'market', label: 'Plugin Market' }
+  ] })
   const listener = vi.fn()
   window.addEventListener('dsh-desktop:open-settings-section', listener)
   try {
-    expect(host.querySelectorAll('[data-navigation-id]')).toHaveLength(1)
-    const button = host.querySelector('[data-navigation-id=more]')
+    expect([...host.querySelectorAll('[data-navigation-id]')].map(row => row.dataset.navigationId)).toEqual(['plugins', 'schedules', 'more'])
+    const button = primary('more')
     expect(button.getAttribute('aria-current')).toBe('page')
     expect(button.getAttribute('aria-haspopup')).toBe('menu')
-    expect(button.querySelector('svg path').getAttribute('d')).toBe('M5 12h.01M12 12h.01M19 12h.01')
-    open()
-    expect(host.querySelectorAll('[role="menuitem"]')).toHaveLength(3)
-    expect(host.querySelector('[data-id="local:tools"]').getAttribute('aria-current')).toBe('true')
-    select('settings:plugins')
+    act(() => primary('plugins').click())
     expect(listener.mock.calls[0][0].detail).toEqual({ id: 'plugins' })
     expect(host.querySelector('[role="menu"]')).toBeNull()
-    open(); select('local:tools')
+    act(() => primary('schedules').click())
+    expect(selectPanel).toHaveBeenCalledExactlyOnceWith('schedules')
+    open()
+    expect([...host.querySelectorAll('[role="menuitem"]')].map(row => row.dataset.id)).toEqual(['web:knowledge', 'local:tools', 'local:market'])
+    expect(host.querySelector('[data-id="local:tools"]').getAttribute('aria-current')).toBe('true')
+    select('local:tools')
     expect(navigation.select).toHaveBeenCalledWith('work')
     expect(selectPanel).toHaveBeenCalledWith('tools')
     open(); select('web:knowledge')
     expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
   } finally { window.removeEventListener('dsh-desktop:open-settings-section', listener) }
+})
+it('disables More without hiding it and closes the menu if the last item disappears', () => {
+  const panels = [{ id: 'schedules', label: 'Schedules' }]
+  const { open, resize, trigger } = mount({ connected: false, panels })
+  expect([...host.querySelectorAll('[data-navigation-id]')].map(row => row.dataset.navigationId)).toEqual(['plugins', 'schedules', 'more'])
+  expect(trigger().disabled).toBe(true)
+  open()
+  expect(host.querySelector('[role=menu]')).toBeNull()
+  const tools = { id: 'tools', label: 'Tools' }
+  panels.push(tools); resize(330)
+  expect(trigger().disabled).toBe(false)
+  open()
+  expect(host.querySelector('[role=menuitem]').textContent).toBe('Tools')
+  panels.pop(); resize(330)
+  expect(trigger().disabled).toBe(true)
+  expect(host.querySelector('[role=menu]')).toBeNull()
+  panels.push(tools); resize(330)
+  expect(trigger().disabled).toBe(false)
+  expect(trigger().getAttribute('aria-expanded')).toBe('false')
 })
 it('preserves the More trigger and its focus while the sidebar width changes', () => {
   const { trigger, open, select, resize, navigation } = mount()
@@ -85,18 +108,22 @@ it('preserves the More trigger and its focus while the sidebar width changes', (
   expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
   expect(button.getAttribute('aria-expanded')).toBe('false')
 })
-it('preserves one legacy Plugins panel entry in More', () => {
-  const { open, select, selectPanel } = mount({ panels: [{ id: 'plugins', label: 'Plugins' }], connected: false })
+it.each(['plugins', 'schedules'])('marks the active %s panel on its primary launcher instead of More', id => {
+  const { open, selectPanel } = mount({ panels: [{ id, label: id }, { id: 'tools', label: 'Tools' }], activePanelId: id })
+  expect(primary(id).getAttribute('aria-current')).toBe('page')
+  expect(primary('more').hasAttribute('aria-current')).toBe(false)
+  act(() => primary(id).click())
+  expect(selectPanel).toHaveBeenCalledExactlyOnceWith(id)
   open()
-  expect(host.querySelectorAll('[role="menuitem"]')).toHaveLength(1)
-  select('local:plugins')
-  expect(selectPanel).toHaveBeenCalledWith('plugins')
+  expect(host.querySelector(`[data-id="local:${id}"]`)).toBeNull()
 })
-it('keeps More accessible without an account or panels and expands the narrow sidebar', () => {
-  const { open, expandSidebar } = mount({ connected: false, wide: false })
+it('retains accessible narrow navigation when disconnected and omits unavailable schedules', () => {
+  const { open, expandSidebar } = mount({ connected: false, wide: false, panels: [{ id: 'tools', label: 'Tools' }] })
+  expect(primary('plugins').getAttribute('aria-label')).toBeTruthy()
+  expect(primary('schedules')).toBeNull()
   open()
   expect(expandSidebar).toHaveBeenCalledOnce()
-  expect(host.querySelector('[data-id="settings:plugins"]')).not.toBeNull()
+  expect(host.querySelector('[data-id="local:tools"]')).not.toBeNull()
   expect(host.querySelector('[data-id="web:knowledge"]')).toBeNull()
 })
 it('allows the account settings bridge to open the Plugins section', async () => {
@@ -108,11 +135,11 @@ it('allows the account settings bridge to open the Plugins section', async () =>
   expect(openSettingsSection).toHaveBeenCalledWith('plugins')
 })
 
-it.each([false, true])('renders native and third-party panel icons in More (legacy Plugins panel: %s)', async hasPluginPanel => {
+it.each([false, true])('retains native primary and third-party menu icons (legacy Plugins panel: %s)', async hasPluginPanel => {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   const primitives = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js', 'utf8')
   const context = vm.createContext({ react: React, react_jsx_runtime: jsxRuntime, react_dom: { createPortal },
-    window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
+    window, document, navigator, Element, HTMLElement, HTMLButtonElement, Node, MutationObserver, getComputedStyle, queueMicrotask, setTimeout, clearTimeout,
     clsx: (...args) => args.filter(Boolean).join(' ') })
   const primitiveNames = ['Menu', 'Tooltip', 'IconPluginPinwheelOutlineRegular', 'IconClockOutlineRegular', 'IconSparkleRegular']
   vm.runInContext(shippedFixture(primitives).declarations(...primitiveNames), context)
@@ -125,14 +152,19 @@ it.each([false, true])('renders native and third-party panel icons in More (lega
   const nativePrimitives = vm.runInContext(`({ ${primitiveNames.join(', ')} })`, context)
   const { open, selectPanel } = mount({ entries: [{ id: 'apps', label: 'Apps' }], panels, primitives: nativePrimitives })
   open()
+  const menuList = document.querySelector('.dshNavigationMenuList')
+  expect(menuList).not.toBeNull()
+  expect(host.contains(menuList)).toBe(false)
+  expect(menuList.parentElement).toBe(document.body)
   const rows = [...document.querySelectorAll('.dshNavigationMenuList [role="menuitem"]')]
-  expect(rows.map(row => row.textContent)).toEqual(['Apps', 'plugins', 'Schedules', 'Creator Workspace', 'Research Workspace'])
+  expect(rows.map(row => row.textContent)).toEqual(['Apps', 'Creator Workspace', 'Research Workspace'])
+  expect(primary('plugins').querySelector('svg[data-icon] use')?.getAttribute('href')).toBe('#dsw-icon-plugin-pinwheel-outline-regular')
+  expect(primary('schedules').querySelector('svg[data-icon] use')?.getAttribute('href')).toBe('#dsw-icon-clock-outline-regular')
   expect(rows[0].querySelector('svg path')).not.toBeNull()
   expect(rows.map(row => row.querySelector('svg[data-icon] use')?.getAttribute('href'))).toEqual([
-    undefined, '#dsw-icon-plugin-pinwheel-outline-regular', '#dsw-icon-clock-outline-regular',
-    '#dsw-icon-sparkle-regular', '#dsw-icon-sparkle-regular'
+    undefined, '#dsw-icon-sparkle-regular', '#dsw-icon-sparkle-regular'
   ])
-  await act(async () => rows[3].click())
+  await act(async () => rows[1].click())
   expect(selectPanel).toHaveBeenCalledExactlyOnceWith('publisher-studio')
 })
 
