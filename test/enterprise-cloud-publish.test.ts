@@ -420,6 +420,15 @@ describe('cloud workbench publishing through the enterprise service', () => {
     aborter.abort()
     await expect(publishing).rejects.toThrow()
     await expect(readPublishProgress(target)).resolves.toBeNull()
+    // HTTP 200 with a `null` body: no usable receipt. Reported as such, and the earlier record (with its deployment id) is kept.
+    const fourth = await connectedService()
+    const kept = await project()
+    await fourth.call({ action: 'publish', path: kept })
+    const before = await readPublishProgress(kept)
+    expect(before).toMatchObject({ state: 'waiting_approval', appId: fourth.ids.app, deploymentId: fourth.ids.deployment })
+    fourth.platform.deployAnswer = () => ({ status: 200, body: null as unknown as Record<string, unknown> })
+    await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
+    expect(await readPublishProgress(kept)).toEqual(before)
   })
 
   it('rejects malformed requests, stale accounts and non-project paths without touching the server', async () => {

@@ -1451,6 +1451,9 @@ export class EnterpriseService {
         this.note('cloud_publish_refused', { code: 'need_permission' })
         return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
       }
+      // HTTP 200 without a platform envelope (a `null` body, a proxy page): the client only knows it got no usable
+      // receipt, not that the server refused — nothing is recorded, the previous (still trackable) record stays.
+      if (response.status === 200 && typeof body.status_code !== 'number') throw new CloudPublishError('The server returned no usable publish receipt.', 'invalid_response', 502)
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
         const failure = platformError(error)
