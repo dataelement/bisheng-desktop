@@ -51,7 +51,7 @@ function words(line: string): string[] {
 export interface PythonRequirement { minor?: [number, number] }
 
 /** Whether `command` starts a Python that satisfies `requirement` (exit 0 from the probe snippet run by that interpreter). */
-export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv, requirement: PythonRequirement) => Promise<boolean>
+export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv, requirement: PythonRequirement, signal?: AbortSignal) => Promise<boolean>
 
 export function pythonProbeSnippet(requirement: PythonRequirement): string {
   const ok = requirement.minor ? `sys.version_info[:2] == (${requirement.minor[0]}, ${requirement.minor[1]})` : 'sys.version_info >= (3, 8)'
@@ -73,11 +73,18 @@ export function inheritedEnvironment(base: NodeJS.ProcessEnv = process.env, os: 
  * all fail here. The probe is a child process like the service, so it gets the same reduced environment:
  * a shim on PATH or Python's own startup code must not read the Desktop's secrets.
  */
-export const systemInterpreterProbe: InterpreterProbe = (command, env, requirement) => new Promise(resolvePromise => {
+export const systemInterpreterProbe: InterpreterProbe = (command, env, requirement, signal) => new Promise(resolvePromise => {
   try {
-    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env: inheritedEnvironment(env), timeout: 15_000, windowsHide: true }, error => resolvePromise(!error))
+    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env: inheritedEnvironment(env), timeout: PROBE_TIMEOUT_MS, windowsHide: true, ...(signal ? { signal } : {}) }, error => resolvePromise(!error))
   } catch { resolvePromise(false) }
 })
+
+/** A real interpreter answers in well under a second; a placeholder or a hung shim must not hold the confirmation box. */
+export const PROBE_TIMEOUT_MS = 5_000
+/** The same answer serves the confirmation box and the start that follows it; PATH changes invalidate it. */
+const PROBE_CACHE_TTL_MS = 5 * 60_000
+const probeCache = new Map<string, { command: string[]; at: number }>()
+export function resetInterpreterCache(): void { probeCache.clear() }
 
 /** Fallbacks in the order Windows and Unix users actually have them; `py` is the Windows launcher, which can pick a version. */
 export function pythonCandidates(os: string = platform(), requirement: PythonRequirement = {}): string[][] {
@@ -100,13 +107,22 @@ export function pythonRequirementOf(name: string): PythonRequirement {
  * Windows `python3` is usually the Microsoft Store placeholder (exits at once, prints nothing) and
  * `python3.exe` does not come with python.org builds — the platform's fallbacks are tried in order.
  */
-export async function resolvePythonInterpreter(options: { declared?: string; env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string } = {}): Promise<string[]> {
+export async function resolvePythonInterpreter(options: { declared?: string; env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string; signal?: AbortSignal; now?: () => number } = {}): Promise<string[]> {
   const env = options.env ?? process.env
   const probe = options.probe ?? systemInterpreterProbe
+  const now = options.now ?? Date.now
   const requirement = options.declared ? pythonRequirementOf(options.declared) : {}
-  const fallbacks = pythonCandidates(options.os, requirement)
+  const os = options.os ?? platform()
+  const cacheKey = JSON.stringify([options.declared ?? '', os, env.PATH ?? env.Path ?? ''])
+  const cached = probeCache.get(cacheKey)
+  if (cached && now() - cached.at < PROBE_CACHE_TTL_MS) return [...cached.command]
+  const fallbacks = pythonCandidates(os, requirement)
   const candidates = options.declared ? [[options.declared], ...fallbacks.filter(candidate => candidate.join(' ') !== options.declared)] : fallbacks
-  for (const candidate of candidates) if (await probe(candidate, env, requirement)) return [...candidate]
+  for (const candidate of candidates) {
+    options.signal?.throwIfAborted()
+    if (await probe(candidate, env, requirement, options.signal)) { probeCache.set(cacheKey, { command: [...candidate], at: now() }); return [...candidate] }
+  }
+  options.signal?.throwIfAborted()
   const tried = candidates.map(candidate => candidate.join(' ')).join(', ')
   const wanted = requirement.minor ? `Python ${requirement.minor[0]}.${requirement.minor[1]}` : 'Python 3'
   throw new CloudPublishError(
@@ -190,14 +206,14 @@ export function expandCommand(command: string[], env: NodeJS.ProcessEnv): string
  * command, then `BISHENG_APP_START` (local only), the Procfile's `web:` line, then the
  * runtime's conventional entries.
  */
-export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv; interpreterProbe?: InterpreterProbe; os?: string } = {}): Promise<StartupCommand> {
+export async function resolveStartupCommand(runtime: string, serviceDir: string, options: { manifestCommand?: string[]; env?: NodeJS.ProcessEnv; interpreterProbe?: InterpreterProbe; os?: string; signal?: AbortSignal } = {}): Promise<StartupCommand> {
   const declared = await declaredStartupCommand(runtime, serviceDir, options)
   if (!runtime.startsWith('python')) return declared
   // Whatever names the interpreter — the project's own "python …" / "python3.11 …", or our default `python3`
   // for main.py / app.py — is tried first as written, so a PATH that points at the project's virtual
   // environment wins; the platform's fallbacks only come in when that name does not run here.
   if (declared.command.length && PYTHON_NAME.test(declared.command[0] as string)) {
-    const interpreter = await resolvePythonInterpreter({ declared: declared.command[0] as string, env: options.env, probe: options.interpreterProbe, os: options.os })
+    const interpreter = await resolvePythonInterpreter({ declared: declared.command[0] as string, env: options.env, probe: options.interpreterProbe, os: options.os, signal: options.signal })
     return { ...declared, command: [...interpreter, ...declared.command.slice(1)] }
   }
   return declared

@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
-import { afterEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resetInterpreterCache, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -46,6 +46,8 @@ export async function trialProject(options: { runtime?: string; procfile?: strin
   return root
 }
 
+beforeEach(() => { resetInterpreterCache() })
+
 describe('local trial of a cloud workbench', () => {
   it('resolves the startup command in the hosted runtime order', async () => {
     const root = await trialProject({ procfile: 'release: x\nweb:  node server.js --procfile\n' })
@@ -77,6 +79,7 @@ describe('local trial of a cloud workbench', () => {
     const onlyPython = async (command: string[]) => { tried.push(command.join(' ')); return command[0] === 'python' }
     expect(await resolvePythonInterpreter({ env: {}, probe: onlyPython, os: 'win32' })).toEqual(['python'])
     expect(tried).toEqual(['py -3', 'python'])
+    resetInterpreterCache()
     await expect(resolvePythonInterpreter({ env: {}, probe: async () => false, os: 'win32' })).rejects.toMatchObject({ code: 'no_python', message: expect.stringContaining('Microsoft Store') })
     // The declared interpreter wins whenever it runs (a PATH that points at the project's venv, say): probed first, kept as written.
     const probed: string[] = []
@@ -93,22 +96,44 @@ describe('local trial of a cloud workbench', () => {
     // our own default for main.py (source "entry") takes whatever Python 3 works.
     const root = await trialProject({ procfile: 'web: python3 -m uvicorn main:app --port $PORT\n' })
     const service = join(root, 'service')
+    resetInterpreterCache()
     const launcher = async (command: string[]) => command[0] === 'py'
     expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['py', '-3', '-m', 'uvicorn', 'main:app', '--port', '$PORT'], source: 'procfile' })
+    resetInterpreterCache()
     const python3Works = async (command: string[]) => command[0] === 'python3'
     expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: python3Works, os: 'win32' })).toEqual({ command: ['python3', '-m', 'uvicorn', 'main:app', '--port', '$PORT'], source: 'procfile' })
     expect(await resolveStartupCommand('python3.11', service, { manifestCommand: ['uvicorn', 'main:app'], interpreterProbe: launcher, os: 'win32' })).toEqual({ command: ['uvicorn', 'main:app'], source: 'manifest' })
     expect(await resolveStartupCommand('node20', service, { env: { BISHENG_APP_START: 'python3 x.py' }, interpreterProbe: async () => false })).toEqual({ command: ['python3', 'x.py'], source: 'env' })
     await rm(join(service, 'Procfile')); await writeFile(join(service, 'main.py'), 'print(1)')
     // The default entry too: `python3` as the project's PATH resolves it (a venv, say) is tried first, the launcher only after.
+    resetInterpreterCache()
     const entryProbes: string[] = []
     const onlyPy = async (command: string[]) => { entryProbes.push(command.join(' ')); return command[0] === 'py' }
     expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: onlyPy, os: 'win32' })).toEqual({ command: ['py', '-3', 'main.py'], source: 'entry' })
     expect(entryProbes).toEqual(['python3', 'py -3'])
+    resetInterpreterCache()
     const venvProbes: string[] = []
     const venvPython3 = async (command: string[]) => { venvProbes.push(command.join(' ')); return command[0] === 'python3' }
     expect(await resolveStartupCommand('python3.11', service, { env: {}, interpreterProbe: venvPython3, os: 'win32' })).toEqual({ command: ['python3', 'main.py'], source: 'entry' })
     expect(venvProbes).toEqual(['python3'])
+    // The answer is cached briefly, so the confirmation box and the start that follows probe once between them; a different PATH probes again.
+    resetInterpreterCache()
+    const counted: string[] = []
+    const countingProbe = async (command: string[]) => { counted.push(command.join(' ')); return command[0] === 'python3' }
+    let clock = 1_000_000
+    const tick = () => clock
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/a' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/a' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    expect(counted).toEqual(['python3'])
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/b' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    clock += 6 * 60_000
+    expect(await resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/a' }, probe: countingProbe, os: 'darwin', now: tick })).toEqual(['python3'])
+    expect(counted).toEqual(['python3', 'python3', 'python3'])
+    // Cancelling while candidates are being probed stops the search.
+    resetInterpreterCache()
+    const stopper = new AbortController()
+    const slowProbe = async () => { stopper.abort(); return false }
+    await expect(resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/c' }, probe: slowProbe, os: 'win32', signal: stopper.signal })).rejects.toThrow()
     // The hosted runtime runs the Procfile line through a shell; the trial expands the platform variables itself.
     expect(expandCommand(['uvicorn', 'main:app', '--port', '$PORT', '--root-path', '${BASE_PATH}', '%PORT%', '$NOPE'], { PORT: '8123', BASE_PATH: '/apps/x' })).toEqual(['uvicorn', 'main:app', '--port', '8123', '--root-path', '/apps/x', '8123', '$NOPE'])
     // The real probe runs the candidate: the Python of this machine answers, a made-up name does not.

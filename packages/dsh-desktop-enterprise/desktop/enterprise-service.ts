@@ -1277,7 +1277,7 @@ export class EnterpriseService {
     if (action === 'inspect') {
       // The confirmation box shows exactly what a trial would execute; resolve it here, before anything runs.
       const cwd = resolvePath(project.path, project.manifest.service)
-      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env })
+      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env, ...(signal ? { signal } : {}) })
         .then(found => ({ ...found, cwd }))
         .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), cwd }))
       return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, startup }
