@@ -2157,31 +2157,46 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
-      const active = Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId))
       const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
-      const hasPluginPanel = panels.some(panel => panel.id === 'plugins')
+      const pluginPanel = panels.find(panel => panel.id === 'plugins')
+      const schedulePanel = panels.find(panel => panel.id === 'schedules')
+      const primary = [pluginPanel || { id: 'plugins', label: t('plugins') }, schedulePanel].filter(Boolean)
+      const activePanel = state.mode === 'work' && !state.settingsOpen ? state.activePanelId : undefined
       const items = [
         ...entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) })),
-        ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(PanelNavigationIcon, { id: 'plugins' }) }] : []),
-        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
+        ...panels.filter(panel => panel.id !== 'plugins' && panel.id !== 'schedules').map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
       ]
+      const hasMore = items.length > 0
+      React.useEffect(() => { if (!hasMore) setMenuOpen(false) }, [hasMore])
+      const selectedId = state.settingsOpen ? undefined : activeId ? `web:${activeId}` : activePanel ? `local:${activePanel}` : undefined
+      const openPanel = id => { navigation.select('work'); selectPanel(id) }
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
-        items.length > 0 && React.createElement(Menu, {
-          open: menuOpen, onClose: () => setMenuOpen(false), items, autoFocus: true, dense: true,
+        primary.map(({ id, label }) => React.createElement(Tooltip, { key: id, label, delayMs: 500, side: 'right', disabled: wide },
+          React.createElement('button', {
+            type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': id, 'aria-label': label,
+            'aria-current': activePanel === id || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
+            onClick: () => {
+              setMenuOpen(false)
+              if (id === 'plugins' && !pluginPanel) window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id } }))
+              else openPanel(id)
+            }
+          }, React.createElement(PanelNavigationIcon, { id }), wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))),
+        React.createElement(Menu, {
+          open: hasMore && menuOpen, onClose: () => setMenuOpen(false), portal: true, minWidthFromAnchor: true, autoFocus: true, dense: true,
+          items,
           className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
-          selectedId: activeId ? `web:${activeId}` : state.mode === 'work' && state.activePanelId ? `local:${state.activePanelId}` : undefined,
+          selectedId,
           onSelect: id => {
             setMenuOpen(false)
-            if (id === 'settings:plugins') window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id: 'plugins' } }))
-            else if (id.startsWith('web:')) void navigation.openPage(id.slice(4))
-            else { navigation.select('work'); selectPanel(id.slice(6)) }
+            if (id.startsWith('web:')) void navigation.openPage(id.slice(4))
+            else openPanel(id.slice(6))
           },
           // The sidebar's renderAction recreates its row component on every resize. Keep this anchor mounted.
           anchor: React.createElement(Tooltip, { label: moreLabel, delayMs: 500, side: 'right', disabled: wide },
             React.createElement('button', {
               type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': 'more',
-              'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-current': active ? 'page' : undefined,
+              disabled: !hasMore, 'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': hasMore && menuOpen, 'aria-current': items.some(item => item.id === selectedId) ? 'page' : undefined,
               onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) }
             }, React.createElement(NavigationIcon, { id: 'more' }),
             wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel)))
@@ -2214,7 +2229,7 @@ function installDesktopModes(ctx) {
           /* Match the native sidebar panel list's grid seat. */
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
-          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenuList{box-sizing:border-box}
           .dshNavigationTrigger{
             display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap,6px);box-sizing:border-box;min-height:32px;margin:0;
             padding:5px calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));
@@ -2228,9 +2243,10 @@ function installDesktopModes(ctx) {
             @keyframes dshNavigationLabelIn{from{opacity:0}}
           }
           .dshPrimaryNavigation[data-wide=false] .dshNavigationTrigger{width:36px;height:36px;justify-content:center;padding:0;border-inline:0;background-clip:border-box}
-          .dshNavigationTrigger[aria-expanded=true]{background-color:var(--dsw-alias-interactive-bg-hover)}
+          .dshNavigationTrigger[aria-expanded=true],.dshNavigationTrigger[aria-current=page]{background-color:var(--dsw-alias-interactive-bg-hover)}
           .dshNavigationTrigger:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
-          @media(hover:hover){.dshNavigationTrigger:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
+          .dshNavigationTrigger:disabled{color:var(--dsw-alias-label-tertiary);cursor:default}
+          @media(hover:hover){.dshNavigationTrigger:enabled:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
