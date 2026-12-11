@@ -82,14 +82,24 @@ export const UNANSWERED = Object.freeze({
   message: '确认卡片在等待时限内没有被回答，什么都没有做（没有安装、发布或申请）。请提醒用户：在对话里找到「BISHENG 客户端确认」卡片并点选项；卡片已经不在时，让用户说一声再重新发起。'
 })
 
+/** How long the confirmation card waits for the employee: well inside the tool call's own 30-minute budget. */
+export const CONFIRMATION_WAIT_MS = Number(process.env.BISHENG_CONFIRM_WAIT_MS) > 0 ? Number(process.env.BISHENG_CONFIRM_WAIT_MS) : 20 * 60 * 1000
+
 /**
- * Ask the employee through the confirmation card. The Harness rejects with `ASK_TIMED_OUT` when the card's
- * countdown ends unanswered (that is the "unanswered" case), and with `ASK_ABORTED` when the tool call itself
- * is cancelled or times out (that one must surface). Anything else surfaces too.
+ * Ask the employee through the confirmation card as a *timed* wait: the card shows a countdown, and when it
+ * ends unanswered the Harness settles the call with `{ pending: true }` (the question stays in the conversation)
+ * instead of letting the tool call run into its own timeout — that pending result is the "unanswered" case.
+ * A cancelled tool call (`ASK_ABORTED`) and any other error surface. Hosts without `askTimed` fall back to the
+ * indefinite `ask`, where a countdown rejection (`ASK_TIMED_OUT`) means the same thing.
  */
 export async function askConfirmation(userQuestions, request, exec) {
+  const scoped = { ...request, ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal }
   try {
-    return await userQuestions.ask({ ...request, ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+    if (exec.agent && typeof userQuestions.askTimed === 'function') {
+      const result = await userQuestions.askTimed({ ...scoped, wait: { callId: exec.callId, timed: true } }, exec.callId, CONFIRMATION_WAIT_MS)
+      return result && result.pending === true ? { answers: [] } : result
+    }
+    return await userQuestions.ask({ ...scoped, wait: { callId: exec.callId } })
   } catch (error) {
     if (error && typeof error === 'object' && error.code === 'ASK_TIMED_OUT' && !exec.signal?.aborted) return { answers: [] }
     throw error

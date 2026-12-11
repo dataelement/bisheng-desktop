@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyConfirmation, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
+import { applyConfirmation, CONFIRMATION_WAIT_MS, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
 import { isDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
 
 const roots = []
@@ -10,7 +10,7 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 
 const summary = { server: 'https://bisheng.example.com', project: { path: '/p', manifest: { name: '客户回访台账', slug: 'customer-visits', kind: 'workbench', package: 'workbench', service: 'service', runtime: 'python3.12', port: 8000 }, packageName: '@acme/customer-visits', packageVersion: '0.1.0', serviceFiles: 3, serviceBytes: 2048, tables: ['visits'] } }
 
-function fixture({ mode = 'workspace-write', connected = true, answer, request, installResult, catalog, installEnterprise } = {}) {
+function fixture({ mode = 'workspace-write', connected = true, answer, request, installResult, catalog, installEnterprise, askTimed } = {}) {
   let tool
   const ask = vi.fn(async () => answer ?? { answers: [{ id: 'publish', selected: ['发布（推荐）'] }, { id: 'apply', selected: ['申请（推荐）'] }, { id: 'try', selected: ['试用（推荐）'] }] })
   const calls = []
@@ -25,11 +25,11 @@ function fixture({ mode = 'workspace-write', connected = true, answer, request, 
   const pluginManager = { installBundle: vi.fn(async () => installResult ?? { application: 'applied', bundle: '@acme/customer-visits', stage: 'enable' }), cancelInstall: vi.fn(async () => {}) }
   const workspaceRoot = roots[roots.length - 1]
   const enterpriseWorkbenchPackages = { open: vi.fn() }
-  const scoped = { tools: { register: value => { tool = value } }, sandboxPolicy: { resolve: () => ({ mode, workspaceRoot }) }, userQuestions: { ask }, pluginManager, enterpriseWorkbenchPackages }
+  const scoped = { tools: { register: value => { tool = value } }, sandboxPolicy: { resolve: () => ({ mode, workspaceRoot }) }, userQuestions: askTimed ? { ask, askTimed } : { ask }, pluginManager, enterpriseWorkbenchPackages }
   const installEnterpriseMock = installEnterprise ?? vi.fn(async (_manager, _packages, id) => ({ status: 200, body: { application: 'restart-required', restartRequired: true, install: { id } } }))
   registerCloudPublishTool({ inject: (_names, callback) => callback(scoped) }, { request: requestMock, account: { state: () => connected ? { connected: true, connectionKey: 'k'.repeat(16) } : { connected: false } }, market: () => ({ catalog: async () => ({ data: catalog ?? [{ id: 'e'.repeat(32), packageName: '@acme/customer-visits', currentVersion: { version: '0.1.0' } }] }) }), installEnterprise: installEnterpriseMock })
   const exec = { signal: new AbortController().signal, callId: 'call-1', agent: { id: 'agent', session: {} } }
-  return { tool, ask, calls, exec, requestMock, pluginManager, installEnterpriseMock, enterpriseWorkbenchPackages }
+  return { tool, ask, askTimed, calls, exec, requestMock, pluginManager, installEnterpriseMock, enterpriseWorkbenchPackages }
 }
 async function workspace() { const root = await mkdtemp(join(tmpdir(), 'cloud-tool-')); roots.push(root); return root }
 
@@ -98,6 +98,21 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(await timedOut.tool.execute({ action: 'try', path: root }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
     expect(await timedOut.tool.execute({ action: 'apply' }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
     expect(timedOut.calls.map(call => call.action)).toEqual(['inspect', 'inspect'])
+    // The host's timed API (what a locked Harness really provides): the card gets a countdown, and its expiry settles as
+    // { pending: true } — the unanswered case — while an answer inside the window is used as is. Nothing is submitted on pending.
+    const timed = fixture({ askTimed: vi.fn(async () => ({ pending: true, callId: 'call-1' })) })
+    expect(await timed.tool.execute({ action: 'publish', path: root }, timed.exec)).toMatchObject({ state: 'unanswered' })
+    expect(await timed.tool.execute({ action: 'try', path: root }, timed.exec)).toMatchObject({ state: 'unanswered' })
+    expect(await timed.tool.execute({ action: 'apply' }, timed.exec)).toMatchObject({ state: 'unanswered' })
+    expect(timed.ask).not.toHaveBeenCalled()
+    expect(timed.calls.map(call => call.action)).toEqual(['inspect', 'inspect'])
+    const [timedRequest, timedCallId, timedWindow] = timed.askTimed.mock.calls[0]
+    expect(timedRequest.wait).toEqual({ callId: 'call-1', timed: true }); expect(timedCallId).toBe('call-1')
+    expect(timedWindow).toBe(CONFIRMATION_WAIT_MS); expect(timedWindow).toBeLessThan(30 * 60 * 1000)
+    const answered = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['发布（推荐）'] }] })) })
+    expect(await answered.tool.execute({ action: 'publish', path: root }, answered.exec)).toEqual({ state: 'ok', action: 'publish' })
+    const declinedTimed = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['取消'] }] })) })
+    expect(await declinedTimed.tool.execute({ action: 'publish', path: root }, declinedTimed.exec)).toEqual({ state: 'cancelled' })
     // The tool call itself cancelled or timed out (ASK_ABORTED): that is not "unanswered", it surfaces as the error it is.
     const aborted = fixture()
     aborted.ask.mockRejectedValue(Object.assign(new Error('ask_user_question was aborted before the user answered'), { code: 'ASK_ABORTED' }))
