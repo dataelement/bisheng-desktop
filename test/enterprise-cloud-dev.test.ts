@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, inheritedEnvironment, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resolvePythonInterpreter, resolveStartupCommand, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -118,7 +118,10 @@ describe('local trial of a cloud workbench', () => {
   })
 
   it('probes with the reduced environment only, and masks literal secrets in diagnostics', async () => {
-    expect(Object.keys(inheritedEnvironment({ PATH: '/bin', HOME: '/h', OPENAI_API_KEY: 'leak', BISHENG_PLATFORM_API_BASE: 'x', LC_ALL: 'C', NODE_OPTIONS: '--inspect' })).sort()).toEqual(['HOME', 'LC_ALL', 'PATH'])
+    expect(Object.keys(inheritedEnvironment({ PATH: '/bin', HOME: '/h', OPENAI_API_KEY: 'leak', BISHENG_PLATFORM_API_BASE: 'x', LC_ALL: 'C', NODE_OPTIONS: '--inspect' }, 'darwin')).sort()).toEqual(['HOME', 'LC_ALL', 'PATH'])
+    // Windows: `Path` / `SYSTEMROOT` are the same variables as `PATH` / `SystemRoot`; secrets stay out whatever their case.
+    expect(inheritedEnvironment({ Path: 'C:\\Python312;C:\\Windows', SYSTEMROOT: 'C:\\Windows', Openai_Api_Key: 'leak', USERPROFILE: 'C:\\Users\\x' }, 'win32')).toEqual({ Path: 'C:\\Python312;C:\\Windows', SYSTEMROOT: 'C:\\Windows', USERPROFILE: 'C:\\Users\\x' })
+    expect(Object.keys(inheritedEnvironment({ path: '/bin', PATH: '/usr/bin' }, 'linux'))).toEqual(['PATH'])
     if (process.platform !== 'win32') {
       // A real child: a fake python3 on PATH dumps the environment it was started with.
       const bin = await mkdtemp(join(tmpdir(), 'probe-bin-')); roots.push(bin)
@@ -136,6 +139,9 @@ describe('local trial of a cloud workbench', () => {
     expect(redactCommand(['node', 'server.js', '--token=abcdef', 'API_KEY=zzzz', '--name=svc'])).toEqual(['node', 'server.js', '--token=***', 'API_KEY=***', '--name=svc'])
     expect(redactCommand(['python3', 'main.py', 'bs-dev-secret', 'prefix-bs-dev-secret-suffix'], ['bs-dev-secret'])).toEqual(['python3', 'main.py', '***', '***'])
     expect(redactCommand(['python3', 'main.py', '--key'], [])).toEqual(['python3', 'main.py', '--key'])
+    // Bare secret names, any case: TOKEN=, password=, Secret=, auth=; ordinary names stay.
+    expect(redactCommand(['env', 'TOKEN=t0ken', 'password=hunter2', 'Secret=sss', 'auth=basic:xy', 'PORT=8000', 'MODE=fast'])).toEqual(['env', 'TOKEN=***', 'password=***', 'Secret=***', 'auth=***', 'PORT=8000', 'MODE=fast'])
+    expect(redactCommand(['--Api-Key', 'ABC', '--PASSWORD=p'])).toEqual(['--Api-Key', '***', '--PASSWORD=***'])
   })
 
   it('builds the platform environment around .local and drops stale model keys', async () => {
@@ -252,6 +258,22 @@ describe('local trial of a cloud workbench', () => {
     const echoed = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'bs-dev-secret-value' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
     expect(echoed).toContain('args --api-key *** --token=***')
     expect(echoed).not.toContain('sk-literal-secret'); expect(echoed).not.toContain('tok-literal'); expect(echoed).not.toContain('bs-dev-secret-value')
+    // A bare TOKEN=… on the line and in the echo is masked as well.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js TOKEN=tok-bare PASSWORD=pw-bare\n')
+    const bare = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(bare).toContain('Command: node crash.js TOKEN=*** PASSWORD=***'); expect(bare).toContain('args TOKEN=*** PASSWORD=***')
+    expect(bare).not.toContain('tok-bare'); expect(bare).not.toContain('pw-bare')
+    // Each start writes a fresh log: a previous attempt's output (with its own credentials) never reaches this attempt's diagnostics.
+    await writeFile(join(root, 'service', 'Procfile'), 'web: node crash.js --token $OPENAI_API_KEY\n')
+    await writeFile(join(root, 'service', 'crash.js'), 'console.log("args", process.argv.slice(2).join(" ")); process.exit(3)\n')
+    await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'first-run-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch(() => undefined)
+    const second = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', credentialEnv: { OPENAI_API_KEY: 'second-run-credential' }, env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error) => error.message)
+    expect(second).not.toContain('first-run-credential'); expect(second).not.toContain('second-run-credential')
+    expect(await readFile(join(root, 'service', '..', '.local', 'logs', 'service.log'), 'utf8')).not.toContain('first-run-credential')
+    // The tail is read from the end of the file only, never the whole log.
+    const big = join(root, 'big.log'); await writeFile(big, Array.from({ length: 5000 }, (_, i) => `line ${i} ${'x'.repeat(50)}`).join('\n'))
+    const tail = await logTail(big)
+    expect(tail.split('\n')).toHaveLength(40); expect(tail.startsWith('line 4960 ')).toBe(true); expect(tail.endsWith('line 4999 ' + 'x'.repeat(50))).toBe(true)
     expect(local.list()).toHaveLength(0)
   })
 })

@@ -59,9 +59,12 @@ export function pythonProbeSnippet(requirement: PythonRequirement): string {
 }
 
 /** The Desktop's environment reduced to what a child may see: the allowlist the service itself gets, nothing else. */
-export function inheritedEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function inheritedEnvironment(base: NodeJS.ProcessEnv = process.env, os: string = platform()): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(base)) if (typeof value === 'string' && (INHERITED_ENV.has(key) || key.startsWith('LC_'))) env[key] = value
+  // Windows variable names are case-insensitive (`Path`, `PATH`, `SystemRoot`, `SYSTEMROOT` are one variable).
+  const allowed = os === 'win32' ? new Set([...INHERITED_ENV].map(name => name.toLowerCase())) : INHERITED_ENV
+  const key = (name: string) => os === 'win32' ? name.toLowerCase() : name
+  for (const [name, value] of Object.entries(base)) if (typeof value === 'string' && (allowed.has(key(name)) || key(name).startsWith(os === 'win32' ? 'lc_' : 'LC_'))) env[name] = value
   return env
 }
 
@@ -113,7 +116,13 @@ export async function resolvePythonInterpreter(options: { declared?: string; env
 }
 
 const SECRET_FLAG = /^--?(?:[a-z0-9_-]*(?:key|token|secret|password|passwd|credential|auth)[a-z0-9_-]*)$/iu
-const SECRET_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_]*)=(.+)$/iu
+const SECRET_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)/iu
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.+)$/u
+/** `NAME=value` where the name is or contains a secret word: `TOKEN=…`, `password=…`, `API_KEY=…`. */
+function secretAssignment(word: string): RegExpExecArray | null {
+  const match = ASSIGNMENT.exec(word)
+  return match && SECRET_NAME.test(match[1] as string) ? match : null
+}
 
 /**
  * The declared command made safe for diagnostics and records: the argument after `--api-key`-style flags,
@@ -132,7 +141,7 @@ export function redactCommandWithSecrets(command: string[], secrets: Iterable<st
   let hide = false
   for (const word of command) {
     if (hide) { out.push('***'); hide = false; if (!word.startsWith('$') && !word.startsWith('%')) found.add(word); continue }
-    const assignment = SECRET_ASSIGNMENT.exec(word)
+    const assignment = secretAssignment(word)
     const flagged = /^--?[^=]+=(.+)$/u.exec(word)
     if (values.has(word)) out.push('***')
     else if (assignment) { out.push(`${assignment[1]}=***`); found.add(assignment[2] as string) }
@@ -141,6 +150,19 @@ export function redactCommandWithSecrets(command: string[], secrets: Iterable<st
     else out.push([...values].some(value => word.includes(value)) ? '***' : word)
   }
   return { command: out, secrets: new Set([...found].filter(value => value.length >= 4 && !value.startsWith('$') && !value.startsWith('%'))) }
+}
+
+/** The last lines of a log, read from its last 16 KiB only (a chatty service must not be loaded whole). */
+export async function logTail(path: string, lines = 40, maxBytes = 16 * 1024): Promise<string> {
+  const file = await open(path, 'r')
+  try {
+    const { size } = await file.stat()
+    const length = Math.min(size, maxBytes)
+    const buffer = Buffer.alloc(length)
+    if (length) await file.read(buffer, 0, length, size - length)
+    const text = buffer.toString('utf8')
+    return (length < size ? text.slice(text.indexOf('\n') + 1) : text).split('\n').slice(-lines).join('\n').trim()
+  } finally { await file.close() }
 }
 
 /** Text with every known secret value replaced by `***` (the service may echo its own arguments). */
@@ -360,7 +382,8 @@ export class LocalCloudServices {
     const localRoot = join(project.path, '.local')
     await mkdir(join(localRoot, 'logs'), { recursive: true })
     const logPath = join(localRoot, 'logs', 'service.log')
-    const log = await open(logPath, 'a')
+    // One log per start: a previous attempt's output (and whatever credentials it echoed) never ends up in this attempt's diagnostics.
+    const log = await open(logPath, 'w')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)
     const command = expandCommand(startup.command, env)
     let child: ChildProcess
@@ -390,7 +413,7 @@ export class LocalCloudServices {
     } catch (error) {
       await this.stop(options.packageName)
       const redacted = redactCommandWithSecrets(startup.command, Object.values(credentialEnvironment(options.credentialEnv ?? {})))
-      const tail = await readFile(logPath, 'utf8').then(text => scrubSecrets(text.split('\n').slice(-40).join('\n').trim(), redacted.secrets)).catch(() => '')
+      const tail = await logTail(logPath).then(text => scrubSecrets(text, redacted.secrets)).catch(() => '')
       const failure = error instanceof CloudPublishError ? error : new CloudPublishError(String(error), 'service_failed')
       // Everything the Agent needs to act on: what was run, where, and what it printed. An empty log with an
       // early exit is nearly always a main.py that defines the app without starting a server.
