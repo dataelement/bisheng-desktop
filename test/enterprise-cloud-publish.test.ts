@@ -434,6 +434,10 @@ describe('cloud workbench publishing through the enterprise service', () => {
     await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
     fourth.platform.deployAnswer = () => ({ status: 200, body: { status_code: 200, data: null } })
     await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response' })
+    // The status code is named, and a 5xx with a platform error body counts as unknown too.
+    await expect(fourth.call({ action: 'publish', path: kept })).rejects.toThrow('HTTP 200')
+    fourth.platform.deployAnswer = () => ({ status: 500, body: { error: { code: 'internal', message: 'boom' } } })
+    await expect(fourth.call({ action: 'publish', path: kept })).rejects.toMatchObject({ code: 'invalid_response', message: expect.stringContaining('HTTP 500') })
     expect(await readPublishProgress(kept)).toEqual(before)
     // A real refusal (platform verdict) is still recorded as failed.
     fourth.platform.deployAnswer = () => ({ status: 400, body: { status_code: 16201, status_message: 'Package invalid' } })
