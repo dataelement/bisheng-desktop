@@ -26,6 +26,24 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 function setup() { const window = new FakeWindow(); const actions: unknown[] = []; const gate = new EnterpriseLoginGateView(window as unknown as BrowserWindow, (action, payload) => actions.push({ action, payload })); const view = createdViews.at(-1)!; return { window, gate, actions, view, get document() { return view.webContents.document } } }
 describe('EnterpriseLoginGateView', () => {
   const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
+  it('keeps labels and keyboard focus on the native inputs inside the DSH wrappers', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const d = f.document
+    const server = d.querySelector('.field > input[type="url"]')
+    expect(server).toBeInstanceOf(d.defaultView!.HTMLInputElement)
+    expect(d.querySelector<HTMLLabelElement>('#serverLabel')?.control).toBe(server)
+    expect(d.activeElement).toBe(server)
+    f.gate.update({ gateState: 'locked', phase: 'authorizing' })
+    const code = d.querySelector<HTMLInputElement>('.field > input[type="password"]')
+    expect(d.querySelector<HTMLLabelElement>('#codeLabel')?.control).toBe(code)
+    code?.focus()
+    expect(d.activeElement).toBe(code)
+    d.dispatchEvent(new d.defaultView!.KeyboardEvent('keydown', { key: 'Tab' }))
+    expect(d.activeElement?.id).toBe('manual')
+  })
+
   it('hides retry without a saved session and renders verification feedback', async () => {
     const f = setup(); gates.push(f.gate); await flush()
     const retry = f.document.getElementById('retry') as HTMLButtonElement
