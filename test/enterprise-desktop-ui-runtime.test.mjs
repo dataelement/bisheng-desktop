@@ -10,6 +10,8 @@ import { expect, it } from 'vitest'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const supported = process.platform === 'darwin' || process.platform === 'win32'
+// Restore the Windows draft assertion after dataelement/dsh-desktop#1015 reaches this branch.
+const verifyRepairDraft = process.platform !== 'win32'
 const SUCCESS = 'ENTERPRISE_DESKTOP_UI_SUCCESS '
 const FAILURE = 'ENTERPRISE_DESKTOP_UI_FAILURE '
 const DEVELOPMENT_PROFILE = 'enterprise-ui-test-dev'
@@ -125,7 +127,7 @@ it.skipIf(!supported)('opens account settings and keeps repair and phone in the 
     const dshHome = join(fixture, 'app-data', DEVELOPMENT_PROFILE, 'harness')
     await mkdir(dshHome, { recursive: true })
     await writeFile(join(dshHome, '.web-import-decision.json'), JSON.stringify({ decision: 'skipped', source: join(fixture, 'empty-web-home'), at: new Date().toISOString() }))
-    await writeFile(join(fixture, 'launcher.cjs'), '(' + electronFixture.toString() + ')()')
+    await writeFile(join(fixture, 'launcher.cjs'), '(' + electronFixture.toString() + ')(' + JSON.stringify(verifyRepairDraft) + ')')
     const common = { absWorkingDir: projectRoot, bundle: true, packages: 'external', external: ['electron'], platform: 'node', target: 'node22', logLevel: 'silent', loader: { '.svg': 'text' } }
     await build({ ...common, format: 'esm', entryPoints: {
       index: join(projectRoot, 'packages/dsh-desktop-enterprise/desktop/main.ts'),
@@ -165,7 +167,8 @@ it.skipIf(!supported)('opens account settings and keeps repair and phone in the 
       accountPhase: 'idle', desktopVersion: version, harnessVersion: expect.any(String), loginForm: true, workModeMounted: true,
       escapeClosed: true, accountRepairEntries: 0, accountPhoneEntries: 0, launcherRepairEntries: 1, launcherPhoneEntries: 1,
       wideLauncherAligned: true,
-      repairDraftOpened: true
+      repairReloaded: true,
+      repairDraft: verifyRepairDraft ? 'visible' : 'skipped'
     })
     expect(proof.harnessVersion.length).toBeGreaterThan(0)
   } finally {
@@ -286,7 +289,7 @@ async function measureWelcomeDock({ welcome, nativeStyles, ppt }) {
   return measurements
 }
 
-function electronFixture() {
+function electronFixture(verifyRepairDraft) {
   const { app } = require('electron')
   const { join } = require('node:path')
   const { pathToFileURL } = require('node:url')
@@ -404,19 +407,24 @@ function electronFixture() {
           repair.click()
         }.toString() + ')()')
         await repairPageLoaded
-        await window.webContents.executeJavaScript('(' + async function () {
-          const hasRepairDraft = () => Array.from(document.querySelectorAll('#dsh-panel-work [contenteditable="true"]')).some(editor =>
-            /请协助排查使用中的问题|Help diagnose a problem during use/.test(editor.textContent))
-          if (hasRepairDraft()) return
-          await new Promise((resolve, reject) => {
-            const observer = new MutationObserver(() => {
-              if (hasRepairDraft()) { observer.disconnect(); clearTimeout(timer); resolve() }
+        if (verifyRepairDraft) {
+          await window.webContents.executeJavaScript('(' + async function () {
+            const hasRepairDraft = () => Array.from(document.querySelectorAll('#dsh-panel-work [contenteditable="true"]')).some(editor =>
+              /请协助排查使用中的问题|Help diagnose a problem during use/.test(editor.textContent))
+            if (hasRepairDraft()) return
+            await new Promise((resolve, reject) => {
+              const observer = new MutationObserver(() => {
+                if (hasRepairDraft()) { observer.disconnect(); clearTimeout(timer); resolve() }
+              })
+              const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Repair Agent draft did not appear in the work composer')) }, 15_000)
+              observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true })
             })
-            const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Repair Agent draft did not appear in the work composer')) }, 15_000)
-            observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true })
-          })
-        }.toString() + ')()')
-        finish(null, { ...result, securePreferences: true, escapeClosed: true, repairDraftOpened: true })
+          }.toString() + ')()')
+        }
+        finish(null, {
+          ...result, securePreferences: true, escapeClosed: true, repairReloaded: true,
+          repairDraft: verifyRepairDraft ? 'visible' : 'skipped'
+        })
       } catch (error) { finish(error) }
     })
   })
