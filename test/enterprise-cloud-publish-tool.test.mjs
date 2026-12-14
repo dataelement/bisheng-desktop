@@ -206,3 +206,23 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(await plain.tool.execute({ action: 'status', path: root }, plain.exec)).not.toHaveProperty('enterpriseVersion')
   })
 })
+
+describe('confirmation card contract with the Harness question projection', () => {
+  it('never lists this tool\'s card as answerable after its window, while ask_user_question\'s own card is', async () => {
+    // The Harness keeps a question answerable past its window only when its projection tracks the call as
+    // `continued`, and the Client removes every card the projection does not list. If a Harness upgrade starts
+    // tracking other tools' cards, the "expired, raise it again" answer must change: this test is the alarm.
+    const { applyUserQuestionEvent } = await import('@deepseek-ai/dsh-user-questions/src/projection.ts')
+    const question = { id: 'try', header: 'BISHENG 客户端确认 · 本机试用', question: '试用？', options: [{ label: '试用（推荐）', description: '' }, { label: '取消', description: '' }] }
+    const pending = callId => [{ type: 'text', text: JSON.stringify({ pending: true, callId }) }]
+    const events = [
+      { type: 'request/header', data: { header: { tools: [{ name: 'ask_user_question', parameters: { properties: { questions: {}, timeout: {} } } }, { name: TOOL_NAME, parameters: { properties: { action: {} } } }] } } },
+      { type: 'tool/call', data: { name: TOOL_NAME, callId: 'ours', arguments: JSON.stringify({ action: 'try', path: '/p' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'ours', content: pending('ours') } } },
+      { type: 'tool/call', data: { name: 'ask_user_question', callId: 'native', arguments: JSON.stringify({ questions: [question], timeout: 60 }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'native', content: pending('native') } } }
+    ]
+    const fold = events.reduce(applyUserQuestionEvent, { timed: false, questions: { active: [], settled: [] } })
+    expect(fold.questions.active.map(row => [row.callId, row.state])).toEqual([['native', 'continued']])
+  })
+})
