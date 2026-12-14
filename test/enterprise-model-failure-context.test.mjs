@@ -122,12 +122,42 @@ describe.each([false, true])('failure context (responses=%s)', responses => {
     if (responses) observed = normalizeLlmFailure(await failure(adapter.stream(input)))
     else observed = (await collect(adapter.stream(input))).at(-1).reason.failure
     expect(observed).toMatchObject({ code: 'upstream_timeout', requestId: records[0].operationId })
-    expect(observed.status).toBeUndefined()
+    expect(observed.status).toBe(200)
   })
 
   it('retains structured HTTP business failures, messages and statuses', async () => {
     const { adapter } = fixture(responses, async () => new Response(JSON.stringify({ error: { code: 'monthly_token_limit_exceeded', message: 'Monthly token limit exceeded' } }), { status: 429, headers: { 'x-request-id': 'quota-request' } }))
     expect(normalizeLlmFailure(await failure(adapter.stream(input)))).toMatchObject({ code: 'monthly_token_limit_exceeded', message: 'Monthly token limit exceeded', status: 429, requestId: 'quota-request' })
+  })
+
+  it('keeps the SSE body ID ahead of the local attempt ID and links both in diagnostics', async () => {
+    const body = 'event: error\ndata: {"type":"error","error":{"code":"upstream_error","message":"Unavailable"},"request_id":"gateway-body"}\n\n'
+    const { adapter, records } = fixture(responses, async () => new Response(body, {
+      headers: { 'content-type': 'text/event-stream', 'x-dsh-client-request-id': 'local-attempt' }
+    }))
+    const observed = responses
+      ? normalizeLlmFailure(await failure(adapter.stream(input)))
+      : (await collect(adapter.stream(input))).at(-1).reason.failure
+    expect(observed).toMatchObject({ code: 'upstream_error', requestId: 'gateway-body', status: 200 })
+    expect(records.at(-1)).toMatchObject({ event: 'model_failed', requestId: 'local-attempt', diagnosticRequestId: 'gateway-body' })
+  })
+
+  it('carries only known broker network causes alongside the original provider error', async () => {
+    for (const networkCode of ['UND_ERR_CONNECT_TIMEOUT', 'private-detail']) {
+      const { adapter, records } = fixture(responses, async () => Response.json({
+        error: 'Could not reach the BiSheng platform.', errorCode: 'network_error', networkCode
+      }, { status: 400 }))
+      const error = await failure(adapter.stream(input))
+      expect(normalizeLlmFailure(error)).toMatchObject({ code: 'PROVIDER_ERROR', status: 400 })
+      if (networkCode === 'private-detail') {
+        expect(error.cause).toBeUndefined()
+        expect(records.at(-1).networkCategory).toBeUndefined()
+        expect(JSON.stringify(records)).not.toContain(networkCode)
+      } else {
+        expect(error.cause).toEqual({ code: networkCode })
+        expect(records.at(-1)).toMatchObject({ networkCode, networkCategory: 'TIMEOUT' })
+      }
+    }
   })
 
   it('only fills a missing public requestId on existing structured failures', async () => {
@@ -210,11 +240,16 @@ it('keeps onComplete exceptions distinct from a model network failure', async ()
   expect(await failure(adapter.stream(input))).toBe(error)
 })
 
-it('adds missing correlation to finish.failure business errors without HTTP 200 status', async () => {
+it('retains the HTTP envelope status for an invalid non-SSE chat response', async () => {
+  const { adapter } = fixture(false, async () => Response.json({}))
+  expect(normalizeLlmFailure(await failure(adapter.stream(input)))).toMatchObject({ code: 'INVALID_RESPONSE', status: 200 })
+})
+
+it('adds missing correlation to finish.failure business errors while preserving HTTP 200', async () => {
   const { adapter, records } = fixture(false, async () => new Response('event: error\ndata: {"error":{"code":"monthly_token_limit_exceeded","message":"Monthly token limit exceeded"}}\n\n', { headers: { 'content-type': 'text/event-stream' } }))
   const chunks = await collect(adapter.stream(input))
   expect(chunks.at(-1).reason.failure).toMatchObject({ code: 'monthly_token_limit_exceeded', requestId: records[0].operationId })
-  expect(chunks.at(-1).reason.failure.status).toBeUndefined()
+  expect(chunks.at(-1).reason.failure.status).toBe(200)
 })
 
 it('uses the existing UI language reader for bilingual network summaries', async () => {

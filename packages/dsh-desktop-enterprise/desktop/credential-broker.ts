@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { safeEnterpriseTraceId } from './platform-fetch'
+import { enterpriseNetworkFailure, safeEnterpriseTraceId } from './platform-fetch'
 import { SlidingWindowLimiter } from './enterprise-rate-limit'
 import type { EnterpriseService } from './enterprise-service'
 import { createEnterpriseAuthBroker } from './enterprise-auth-broker'
@@ -280,7 +280,7 @@ export async function startEnterpriseCredentialBroker(
         if (!response.writableEnded) response.destroy()
         return
       }
-      const detail = typeof error === 'object' && error !== null ? error as { requestId?: unknown, clientTrace?: unknown } : {}
+      const detail = typeof error === 'object' && error !== null ? error as { requestId?: unknown, clientTrace?: unknown, networkCode?: unknown } : {}
       const requestId = safeEnterpriseTraceId(detail.requestId)
       const traceId = safeEnterpriseTraceId(detail.clientTrace)
       if (requestId) response.setHeader('x-request-id', requestId)
@@ -290,6 +290,7 @@ export async function startEnterpriseCredentialBroker(
       sendJson(response, Number.isInteger(status) && status >= 400 && status < 600 ? status : 400, {
         error: error instanceof Error ? error.message : 'Enterprise request failed.',
         ...(typeof code === 'string' && code.length > 0 ? { errorCode: code } : {}),
+        ...(code === 'network_error' ? enterpriseNetworkFailure({ code: detail.networkCode }) : {}),
         ...(requestId ? { request_id: requestId } : {}),
         ...(traceId ? { trace_id: traceId } : {})
       })

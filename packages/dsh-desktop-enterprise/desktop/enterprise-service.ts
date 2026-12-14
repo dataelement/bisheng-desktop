@@ -984,24 +984,19 @@ export class EnterpriseService {
       if (upstream.status === 401 && !retried && !response.headersSent) {
         await upstream.body?.cancel().catch(() => undefined)
         report('chat_retry', { phase, status: 401, requestId })
-        clearTimeout(totalTimer)
-        await this.refresh()
-        if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
-        // Return the next attempt directly so its error keeps its own request ID and attempt log.
-        return this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true, traceId)
-      }
-      const contentType = upstream.headers.get('content-type')
-      if (!upstream.ok || !isSseContentType(contentType)) {
+      } else if (!upstream.ok || !isSseContentType(upstream.headers.get('content-type'))) {
         phase = 'stream'
         const text = await this.boundedResponseText(upstream)
         this.handleChatStatus(upstream.status, text, parsed.model, epoch)
         this.writeForwarded(response, upstream, text)
         report(upstream.ok ? 'chat_finished' : 'chat_failed', { phase, status: upstream.status, requestId })
         return
+      } else {
+        phase = 'first_chunk'
+        const completed = await this.pipeSse(upstream, response, upstreamSignal, 'protocol' in parsed, report, callerSignal, { requestId, traceId }, totalController.signal)
+        if (completed && this.epoch === epoch) void this.syncUsage(epoch, parsed.model)
+        return
       }
-      phase = 'first_chunk'
-      const completed = await this.pipeSse(upstream, response, upstreamSignal, 'protocol' in parsed, report, callerSignal, { requestId, traceId }, totalController.signal)
-      if (completed && this.epoch === epoch) void this.syncUsage(epoch, parsed.model)
     } catch (error) {
       if (lifetime.aborted) {
         report(callerSignal.aborted ? 'chat_caller_aborted' : 'chat_cancelled', { phase, code: phase })
@@ -1009,14 +1004,31 @@ export class EnterpriseService {
       }
       const timedOut = headerController.signal.aborted || totalController.signal.aborted
       const failedPhase = totalController.signal.aborted ? 'total' : phase
-      const failure = Object.assign(timedOut ? enterpriseHeaderTimeoutAbortReason() : new EnterprisePlatformError('Could not reach the BiSheng platform.', { code: 'network_error' }), { requestId: currentRequestId, clientTrace: traceId })
-      report('chat_failed', { requestId: currentRequestId, upstreamTraceId, phase: failedPhase, code: timedOut ? 'upstream_timeout' : 'network_error', ...enterpriseNetworkFailure(error), ...(error instanceof EnterprisePlatformError && error.networkCode ? { networkCode: error.networkCode } : {}) })
-      if (timedOut) report('chat_timeout', { phase: failedPhase, code: failedPhase, timeoutMs: totalController.signal.aborted ? CHAT_TOTAL_TIMEOUT_MS : CHAT_HEADER_TIMEOUT_MS })
-      throw failure
+      if (timedOut) {
+        report('chat_failed', { requestId: currentRequestId, upstreamTraceId, phase: failedPhase, code: 'upstream_timeout' })
+        report('chat_timeout', { phase: failedPhase, code: failedPhase, timeoutMs: totalController.signal.aborted ? CHAT_TOTAL_TIMEOUT_MS : CHAT_HEADER_TIMEOUT_MS })
+        throw Object.assign(enterpriseHeaderTimeoutAbortReason(), { requestId: currentRequestId, clientTrace: traceId })
+      }
+      report('chat_failed', {
+        requestId: currentRequestId, upstreamTraceId, phase, ...noteFromError(error),
+        ...(error instanceof EnterprisePlatformError ? { networkCode: error.networkCode } : enterpriseNetworkFailure(error))
+      })
+      throw error
     } finally {
       clearTimeout(headerTimer)
       clearTimeout(totalTimer)
     }
+
+    // A refresh is a separate platform request. Keep its own rejection, status and ID.
+    try {
+      await this.refresh()
+    } catch (error) {
+      // Concurrent chats may share this refresh rejection. Correlate each trace in its own note.
+      report('chat_failed', noteFromError(error))
+      throw error
+    }
+    if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
+    return this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true, traceId)
   }
 
   private connectionKey(): string {
@@ -1763,13 +1775,16 @@ export class EnterpriseService {
 
   private async pipeSse(upstream: Response, response: ServerResponse, signal: AbortSignal, native = false, report: (event: string, details: Omit<EnterpriseServiceNote, 'event'>) => void, callerSignal: AbortSignal, ids?: { requestId: string, traceId: string }, totalSignal?: AbortSignal): Promise<boolean> {
     if (response.headersSent) return false
-    const requestId = sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined) ?? ids?.requestId
+    const serverRequestId = sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined)
+    const requestId = serverRequestId ?? ids?.requestId
     const traceId = ids?.traceId ?? safeEnterpriseTraceId(upstream.headers.get('x-trace-id')) ?? enterpriseResponseTrace(upstream)?.traceId
     const upstreamTraceId = safeEnterpriseTraceId(upstream.headers.get('x-trace-id'))
     response.writeHead(upstream.status, {
       'content-type': upstream.headers.get('content-type') ?? 'text/event-stream',
       'cache-control': 'no-store',
-      ...(requestId ? { 'x-request-id': requestId } : {}),
+      // A synthetic x-request-id would outrank a real request_id in a later SSE error.
+      ...(serverRequestId ? { 'x-request-id': serverRequestId } : {}),
+      ...(!serverRequestId && requestId ? { 'x-dsh-client-request-id': requestId } : {}),
       ...(traceId ? { 'x-trace-id': traceId } : {})
     })
     if (!upstream.body) {

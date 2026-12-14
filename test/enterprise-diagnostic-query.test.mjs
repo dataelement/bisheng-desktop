@@ -33,6 +33,16 @@ it('links model operation, local trace and upstream request across safe timeline
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
+it('retains known HTTP operations and network classifications without accepting arbitrary paths', () => {
+  for (const operation of ['token', 'chat/completions', 'responses', 'models']) {
+    const record = { event: 'http_failed', operation, traceId: 'local-id' }
+    expect(parseEnterpriseDiagnostic('[enterprise-http] ' + JSON.stringify(record))).toEqual(record)
+  }
+  expect(parseEnterpriseDiagnostic('[enterprise-http] {"event":"http_failed","operation":"private/path"}')).toEqual({ event: 'http_failed' })
+  expect(parseEnterpriseDiagnostic('[enterprise-model] {"event":"model_failed","networkCategory":"TIMEOUT","networkCode":"ETIMEDOUT"}'))
+    .toMatchObject({ networkCategory: 'TIMEOUT', networkCode: 'ETIMEDOUT' })
+})
+
 it('ignores malformed records and rejects unsafe ID fields', () => {
   expect(parseEnterpriseDiagnostic('[enterprise-http] {bad')).toBeUndefined()
   expect(parseEnterpriseDiagnostic('[other] {"event":"model_failed"}')).toBeUndefined()

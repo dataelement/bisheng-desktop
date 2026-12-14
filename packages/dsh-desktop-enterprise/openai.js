@@ -98,10 +98,13 @@ function modelFailure(error, context) {
 
 function diagnosticFailure(error) {
   const failure = error?.failure ?? error
+  const causeCode = networkCode(error)
   return {
     code: diagnosticId(failure?.code),
     ...(diagnosticId(failure?.requestId) ? { requestId: diagnosticId(failure.requestId) } : {}),
-    networkCode: networkCode(error),
+    networkCode: causeCode,
+    ...(causeCode && failure?.code === 'PROVIDER_ERROR'
+      ? { networkCategory: TIMEOUT_CODES.has(causeCode) ? 'TIMEOUT' : 'TRANSPORT' } : {}),
     ...(Number.isInteger(failure?.status) && failure.status >= 400 && failure.status <= 599 ? { status: failure.status } : {})
   }
 }
@@ -110,7 +113,7 @@ function diagnosticFailure(error) {
 export function recordModelResponse(response, diagnostic, context) {
   if (context) {
     context.phase = 'response_headers'
-    context.requestId = diagnosticId(response.headers.get('x-request-id'))
+    context.requestId = diagnosticId(response.headers.get('x-request-id')) ?? diagnosticId(response.headers.get('x-dsh-client-request-id'))
     context.traceId = diagnosticId(response.headers.get('x-trace-id')) ?? context.traceId
   }
   try {
@@ -536,6 +539,8 @@ export function requestFailure(status, requestId, payload, localizeContentSafety
     ?? resolveContentSafetyError(payload?.errorCode, rawChatMessage(payload))
   const safetyBodyId = typeof payload?.request_id === 'string' && payload.request_id.trim() ? payload.request_id : undefined
   const resolvedId = safety ? safetyBodyId ?? requestIdFrom(requestId, null) : requestIdFrom(requestId, payload)
+  // A broker transport diagnostic must not change the public HTTP or retry contract.
+  const causeCode = payload?.errorCode === 'network_error' && NETWORK_CODES.has(payload.networkCode) ? payload.networkCode : undefined
   const language = readUiLanguage().toLowerCase()
   const locale = language.startsWith('zh') ? 'zh' : language.startsWith('ja') ? 'ja' : 'en'
   return new LlmError(
@@ -543,7 +548,8 @@ export function requestFailure(status, requestId, payload, localizeContentSafety
       : formatEnterpriseChatFailure(status, payload, language),
     safety?.code ?? classifyChatFailure(platformChatCode(payload), status),
     {
-      ...(status >= 400 ? { status } : {}),
+      status,
+      ...(causeCode ? { cause: Object.freeze({ code: causeCode }) } : {}),
       ...(resolvedId ? { requestId: ProviderRequestId(resolvedId) } : {})
     }
   )
@@ -804,7 +810,9 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
     if (!response.ok) throw await responseFailure(response, localizeContentSafety)
     const contentType = response.headers.get('content-type') ?? ''
     if (!contentType.toLowerCase().startsWith('text/event-stream')) {
-      throw new LlmError('BiSheng returned a non-SSE model response.', 'INVALID_RESPONSE')
+      throw new LlmError('BiSheng returned a non-SSE model response.', 'INVALID_RESPONSE', {
+        status: response.status
+      })
     }
 
     context.phase = 'stream_read'

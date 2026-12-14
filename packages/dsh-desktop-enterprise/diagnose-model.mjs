@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024
 const MAX_RECORDS = 50_000
+const HTTP_OPERATIONS = new Set(['config', 'authorizations', 'token', 'logout', 'models', 'chat/completions', 'responses', 'usage', 'other'])
 const ID_FIELDS = ['diagnosticRequestId', 'operationId', 'traceId', 'requestId', 'clientRequestId', 'upstreamTraceId', 'serverRequestId']
 const STRING_FIELDS = [...ID_FIELDS, 'event', 'protocol', 'model', 'sessionId', 'conversationId', 'purpose',
   'phase', 'stage', 'code', 'networkCode', 'outcome', 'action', 'reason', 'provider', 'instanceId', 'registrationId',
@@ -39,6 +40,8 @@ export function parseEnterpriseDiagnostic(line) {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !safeToken(raw.event)) return undefined
   const record = { event: raw.event }
+  if (marker[1] === 'enterprise-http' && HTTP_OPERATIONS.has(raw.operation)) record.operation = raw.operation
+  if (raw.networkCategory === 'TRANSPORT' || raw.networkCategory === 'TIMEOUT') record.networkCategory = raw.networkCategory
   for (const key of STRING_FIELDS) if (safeToken(raw[key])) record[key] = raw[key]
   for (const key of NUMBER_FIELDS) if (typeof raw[key] === 'number' && Number.isFinite(raw[key]) && raw[key] >= 0) record[key] = raw[key]
   for (const key of BOOLEAN_FIELDS) if (typeof raw[key] === 'boolean') record[key] = raw[key]

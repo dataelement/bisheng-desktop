@@ -29,7 +29,13 @@ async function until(predicate: () => boolean) {
   throw new Error('Broker test did not reach expected state.')
 }
 
-async function fixture(options: { networkFailure?: boolean, retry?: boolean } = {}) {
+async function fixture(options: {
+  networkFailure?: string
+  retry?: boolean
+  refreshDenied?: boolean
+  omitRequestId?: boolean
+  holdHeaders?: boolean
+} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'broker-stream-diagnostics-'))
   cleanups.push(() => rm(directory, { recursive: true, force: true }))
   const platform = createMockEnterpriseServer({ port: 0 })
@@ -38,7 +44,11 @@ async function fixture(options: { networkFailure?: boolean, retry?: boolean } = 
   let upstream: ServerResponse | undefined
   const upstreamServer = createServer((_request, response) => {
     upstream = response
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': 'backend-attempt', 'x-trace-id': 'backend-trace' })
+    if (options.holdHeaders) return
+    response.writeHead(200, {
+      'content-type': 'text/event-stream', 'x-trace-id': 'backend-trace',
+      ...(!options.omitRequestId ? { 'x-request-id': 'backend-attempt' } : {})
+    })
     response.flushHeaders()
   })
   await new Promise<void>(resolve => upstreamServer.listen(0, '127.0.0.1', resolve))
@@ -57,10 +67,16 @@ async function fixture(options: { networkFailure?: boolean, retry?: boolean } = 
   const service = new EnterpriseService({
     vault, allowInsecureLoopback: true, note: entry => entries.push(entry),
     fetchImpl: createEnterpriseFetch(async (input, init) => {
-      if (new URL(input).pathname === '/api/v1/dsh/chat/completions') {
+      const path = new URL(input).pathname
+      if (options.refreshDenied && requests.length === 1 && path === '/api/v1/dsh/token') {
+        return Response.json({ error: { code: 'user_disabled', message: 'User disabled' } }, {
+          status: 403, headers: { 'x-request-id': 'refresh-denied' }
+        })
+      }
+      if (path === '/api/v1/dsh/chat/completions') {
         requests.push(new Headers(init?.headers))
         if (options.retry && requests.length === 1) return new Response(null, { status: 401 })
-        if (options.networkFailure) throw Object.assign(new Error('secret-token-and-url'), { code: 'ECONNRESET' })
+        if (options.networkFailure) throw Object.assign(new Error('secret-token-and-url'), { code: options.networkFailure })
         return fetch('http://127.0.0.1:' + address.port, init)
       }
       return fetch(input, init)
@@ -102,7 +118,7 @@ it('rejects invalid logical traces and never broadens the attribution header all
 })
 
 it('returns safe request and logical trace IDs in headers-before-network-failure JSON', async () => {
-  const test = await fixture({ networkFailure: true })
+  const test = await fixture({ networkFailure: 'ECONNRESET' })
   const response = await test.post()
   const body = await response.json()
   const requestId = test.requests[0]?.get('x-request-id')
@@ -180,6 +196,20 @@ it.each(['caller', 'session'] as const)('keeps %s cancellation distinct from net
   expect(test.entries.some(entry => entry.event === 'chat_failed')).toBe(false)
 })
 
+it('keeps the broker response header deadline distinct from a native transport timeout', async () => {
+  const test = await fixture({ holdHeaders: true })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const pending = test.post()
+  await until(() => test.requests.length === 1)
+  await vi.advanceTimersByTimeAsync(300_000)
+  const response = await pending
+  expect(response.status).toBe(504)
+  expect(await response.json()).toMatchObject({
+    errorCode: 'upstream_timeout', request_id: test.requests[0]?.get('x-request-id'), trace_id: test.traceId
+  })
+  expect(test.entries).toContainEqual(expect.objectContaining({ event: 'chat_timeout', phase: 'response_headers', timeoutMs: 300_000 }))
+})
+
 it.each(['first_chunk', 'stream_idle', 'total'] as const)('reports %s timeout with unchanged deadlines through real broker HTTP', async phase => {
   const test = await fixture()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -213,7 +243,7 @@ it.each(['first_chunk', 'stream_idle', 'total'] as const)('reports %s timeout wi
 })
 
 it('keeps a failed second attempt ID through the 401 recursion', async () => {
-  const test = await fixture({ retry: true, networkFailure: true })
+  const test = await fixture({ retry: true, networkFailure: 'ECONNRESET' })
   const response = await test.post()
   const body = await response.json()
   expect(test.requests).toHaveLength(2)
@@ -233,6 +263,63 @@ it('writes a fixed error event if the upstream socket fails before the first bod
   expect(body).toContain('event: error')
   expect(body).toContain('"code":"network_error"')
   expect(test.entries).toContainEqual(expect.objectContaining({ event: 'chat_failed', phase: 'first_chunk', bytes: 0, upstreamTraceId: 'backend-trace', errorEventWritten: true }))
+})
+
+async function runAdapter(test: Awaited<ReturnType<typeof fixture>>) {
+  const model = test.service.snapshot().models[0]
+  if (!model) throw new Error('Missing assigned model.')
+  const adapter = new EnterpriseLlmAdapter({
+    models: () => test.service.snapshot().models,
+    request: (body, signal, headers) => test.post(signal, headers, body)
+  })
+  const chunks: StreamChunk[] = []
+  for await (const chunk of adapter.stream({ provider: 'bisheng-enterprise', model: model.id, messages: [] })) chunks.push(chunk)
+  return chunks
+}
+
+it('preserves the refresh denial after a model 401 and does not retry a disabled account', async () => {
+  const test = await fixture({ retry: true, refreshDenied: true })
+  await expect(runAdapter(test)).rejects.toMatchObject({
+    failure: { code: 'user_disabled', status: 403, message: 'User disabled', requestId: 'refresh-denied' }
+  })
+  expect(test.requests).toHaveLength(1)
+  expect(test.entries).toContainEqual(expect.objectContaining({
+    event: 'chat_failed', code: 'user_disabled', status: 403, requestId: 'refresh-denied',
+    traceId: test.requests[0]?.get('x-trace-id')
+  }))
+})
+
+it.each([
+  ['ETIMEDOUT', 'TIMEOUT'], ['UND_ERR_HEADERS_TIMEOUT', 'TIMEOUT'], ['ECONNRESET', 'TRANSPORT']
+])('diagnoses %s across broker HTTP without changing the public failure', async (networkCode, networkCategory) => {
+  const test = await fixture({ networkFailure: networkCode })
+  const sink = vi.spyOn(console, 'info').mockImplementation(() => {})
+  try {
+    await expect(runAdapter(test)).rejects.toMatchObject({
+      failure: { status: 400, code: 'PROVIDER_ERROR', message: 'Could not reach the BiSheng platform.' }
+    })
+    const requestId = test.requests[0]?.get('x-request-id')
+    const records = sink.mock.calls.filter(([tag]) => tag === '[enterprise-model]').map(([, json]) => JSON.parse(String(json)))
+    expect(records.at(-1)).toMatchObject({ event: 'model_failed', requestId, networkCode, networkCategory, status: 400, code: 'PROVIDER_ERROR' })
+    expect(JSON.stringify(records)).not.toContain('secret-token-and-url')
+    expect(test.requests).toHaveLength(1)
+  } finally { sink.mockRestore() }
+})
+
+it.each(['body-only', 'header-and-body', 'neither'])('preserves SSE quota failure identity with %s', async source => {
+  const test = await fixture({ omitRequestId: source !== 'header-and-body' })
+  const pending = runAdapter(test)
+  await until(() => test.entries.some(entry => entry.event === 'chat_headers'))
+  const payload = {
+    error: { code: 'monthly_token_limit_exceeded', message: 'quota reached' },
+    ...(source === 'neither' ? {} : { request_id: 'server-body-id' })
+  }
+  test.upstream().end('event: error\ndata: ' + JSON.stringify(payload) + '\n\n')
+  const localId = test.requests[0]?.get('x-request-id')
+  const requestId = source === 'header-and-body' ? 'backend-attempt' : source === 'body-only' ? 'server-body-id' : localId
+  expect((await pending).at(-1)).toMatchObject({
+    type: 'finish', reason: { kind: 'error', failure: { status: 200, code: 'monthly_token_limit_exceeded', requestId } }
+  })
 })
 
 it('preserves broker trace and backend request identity through the real Chat adapter failure', async () => {

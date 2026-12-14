@@ -15,6 +15,7 @@ export interface EnterpriseModelDiagnostic {
   status?: number
   requestId?: string
   diagnosticRequestId?: string
+  networkCategory?: 'TRANSPORT' | 'TIMEOUT'
   traceId?: string
   code?: string
   phase: 'preparation' | 'response_headers' | 'stream_read'
