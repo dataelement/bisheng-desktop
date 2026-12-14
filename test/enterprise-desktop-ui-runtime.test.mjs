@@ -434,6 +434,25 @@ function electronFixture() {
             observer.observe(document.documentElement, { childList: true, subtree: true })
           })
         }.toString() + ')()')
+        const previousSelection = await window.webContents.executeJavaScript('(' + async function (cwd) {
+          const existing = localStorage.getItem('dsh.sessions.current')
+          if (existing) return existing
+          const method = 'session/create'
+          const response = await fetch('/api/' + method, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args: { request: { cwd } } } })
+          })
+          const { result } = await response.json()
+          if (!response.ok || !result?.ok || typeof result.value?.sessionId !== 'string') {
+            throw new Error('Could not create the original session for the storage-write replay')
+          }
+          return JSON.stringify({ sessionId: result.value.sessionId })
+        }.toString() + ')(' + JSON.stringify(root) + ')')
+        window.webContents.once('did-start-navigation', () => {
+          trace('replay outgoing selection', { previousSelection })
+          ipcMain.emit('dsh:storage-sync', { sender: window.webContents }, { type: 'set', key: selectionKey, val: previousSelection })
+        })
         const repairPageLoaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve))
         await window.webContents.executeJavaScript('(' + function () {
           const repair = document.querySelector('[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities] button[data-dsh-repair-entry]')
