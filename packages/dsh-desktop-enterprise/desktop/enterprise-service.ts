@@ -1274,9 +1274,10 @@ export class EnterpriseService {
         const answer = await bearerJson('/api/v1/dsh/apps/dev-credential', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: project.manifest.slug ?? 'dev', capabilities: project.capabilities })
         })
-        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code : undefined
+        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code
+          : answer.body.error && typeof answer.body.error === 'object' ? (answer.body.error as Record<string, unknown>).code : undefined
         // A 5xx carrying the code is the platform failing, not a judged refusal: envelopeData reports it as a failure.
-        if (code === 16234 && answer.status < 500) {
+        if ((code === 16234 || code === 'cloud_workbench_permission') && answer.status < 500) {
           await writePublishProgress(project.path, trialProgress('need_permission'))
           return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
         }
@@ -1398,8 +1399,10 @@ export class EnterpriseService {
       // an answer without a platform verdict says nothing about the deployment: the server may well have accepted it.
       const verdict = typeof body.status_code === 'number' || (body.error !== null && typeof body.error === 'object')
       const receipt = body.data !== null && typeof body.data === 'object'
-      // A 5xx is the platform failing, not refusing: it may have taken the deployment before it failed.
-      if (!verdict || (body.status_code === 200 && !receipt) || response.status >= 500) {
+      // A 5xx is the platform failing, not refusing: it may have taken the deployment before it failed. The platform
+      // wraps an HTTPException as HTTP 200 with the code in the body, so a 5xx `status_code` counts the same.
+      const serverFailure = response.status >= 500 || (typeof body.status_code === 'number' && body.status_code >= 500 && body.status_code < 600)
+      if (!verdict || (body.status_code === 200 && !receipt) || serverFailure) {
         const said = typeof body.status_message === 'string' ? body.status_message
           : body.error && typeof body.error === 'object' && typeof (body.error as Record<string, unknown>).message === 'string' ? (body.error as Record<string, unknown>).message as string : ''
         throw new CloudPublishError(`The server returned no usable publish receipt (HTTP ${response.status}${said ? `: ${said.slice(0, 200)}` : ''}); nothing was recorded — check the status before publishing again.`, 'invalid_response', 502)

@@ -329,6 +329,12 @@ describe('cloud workbench publishing through the enterprise service', () => {
         expect(await readPublishProgress(root)).toEqual(before)
       }
     }
+    // The platform wraps an HTTPException as HTTP 200 with the code in the envelope: a 5xx there is unknown too.
+    for (const code of [500, 502, 503]) {
+      platform.deployAnswer = () => ({ status: 200, body: { status_code: code, status_message: 'upstream failed', data: null } })
+      await expect(call({ action: 'publish', path: root })).rejects.toMatchObject({ code: 'invalid_response' })
+      expect(await readPublishProgress(root)).toEqual(before)
+    }
     // A judged refusal (not a 5xx) still says need_permission, in both shapes.
     platform.deployAnswer = () => ({ status: 403, body: { error: { code: 'cloud_workbench_permission', message: 'permission' } } })
     expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'need_permission' })
@@ -341,6 +347,9 @@ describe('cloud workbench publishing through the enterprise service', () => {
     await expect(call({ action: 'try', path: root })).rejects.toBeInstanceOf(CloudPublishError)
     expect(await readPublishProgress(root)).toBeNull()
     platform.credentialAnswer = () => Response.json({ status_code: 16234, status_message: 'permission' }, { status: 403 })
+    expect(await call({ action: 'try', path: root })).toMatchObject({ state: 'need_permission' })
+    // Same two spellings of the refusal as publishing.
+    platform.credentialAnswer = () => Response.json({ error: { code: 'cloud_workbench_permission', message: 'permission' } }, { status: 403 })
     expect(await call({ action: 'try', path: root })).toMatchObject({ state: 'need_permission' })
   })
 
