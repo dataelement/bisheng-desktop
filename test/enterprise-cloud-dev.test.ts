@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { t as listTar } from 'tar'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pruneServiceLogs, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resetInterpreterCache, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
+import { LocalCloudServices, assertPortFree, credentialEnvironment, credentialSecrets, expandCommand, inheritedEnvironment, logTail, packWorkbenchPackage, pruneServiceLogs, serviceLogName, SERVICE_LOG_NAME, pythonCandidates, pythonProbeSnippet, pythonRequirementOf, redactCommand, resetInterpreterCache, resolvePythonInterpreter, resolveStartupCommand, scrubSecrets, serviceEnvironment, systemInterpreterProbe } from '../packages/dsh-desktop-enterprise/desktop/cloud-dev'
 import { inspectCloudProject } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
@@ -332,6 +332,11 @@ describe('local trial of a cloud workbench', () => {
     const carried = await local.start(await inspectCloudProject(root), { packageName: '@acme/visits', env: { PATH: process.env.PATH ?? '' }, healthTimeoutMs: 5_000 }).catch((error: Error & { logPath?: string }) => error)
     expect((carried as { logPath?: string }).logPath).toMatch(/[\\/]\.local[\\/]logs[\\/]service-.+\.log$/u)
     expect((carried as Error).message).toContain(`Log: ${(carried as { logPath?: string }).logPath}`)
+    // The names the client generates are exactly the ones pruning recognises (any time, any random part).
+    for (const at of [0, Date.UTC(2026, 11, 11, 9, 5, 7, 8), Date.UTC(2099, 0, 1, 23, 59, 59, 999)]) {
+      expect(serviceLogName(at)).toMatch(SERVICE_LOG_NAME)
+      expect(serviceLogName(at, 'a0b1c2')).toMatch(SERVICE_LOG_NAME)
+    }
     // Only the most recent logs are kept.
     const pile = join(root, 'pile'); await mkdir(pile)
     for (let i = 0; i < 14; i++) await writeFile(join(pile, `service-2026-12-11T10-00-${String(i).padStart(2, '0')}-000Z-aaaaaa.log`), 'x')

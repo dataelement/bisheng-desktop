@@ -173,7 +173,6 @@ export function redactCommandWithSecrets(command: string[], secrets: Iterable<st
   return { command: out, secrets: new Set([...found].filter(value => value.length >= 4 && !value.startsWith('$') && !value.startsWith('%'))) }
 }
 
-/** Keep the most recent trial logs only (one file per start would otherwise pile up in `.local/logs`). */
 /**
  * The name of one service start's log: `service-<UTC time>-<6 hex>.log`. Pruning matches exactly this shape,
  * so a `service-*.log` the project or the employee keeps in `.local/logs/` is never touched.
@@ -181,8 +180,9 @@ export function redactCommandWithSecrets(command: string[], secrets: Iterable<st
 export function serviceLogName(now: number, random = randomBytes(3).toString('hex')): string {
   return `service-${new Date(now).toISOString().replace(/[:.]/gu, '-')}-${random}.log`
 }
-const SERVICE_LOG_NAME = /^service-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{6}\.log$/u
+export const SERVICE_LOG_NAME = /^service-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{6}\.log$/u
 
+/** Keep the most recent trial logs only (one file per start would otherwise pile up in `.local/logs`). */
 export async function pruneServiceLogs(directory: string, keep = 10): Promise<void> {
   const names = (await readdir(directory).catch(() => [] as string[])).filter(name => SERVICE_LOG_NAME.test(name)).sort()
   // Best effort: on Windows a log still held open by a leftover child process cannot be removed (EBUSY / EPERM);
