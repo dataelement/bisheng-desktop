@@ -1275,7 +1275,8 @@ export class EnterpriseService {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: project.manifest.slug ?? 'dev', capabilities: project.capabilities })
         })
         const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code : undefined
-        if (code === 16234) {
+        // A 5xx carrying the code is the platform failing, not a judged refusal: envelopeData reports it as a failure.
+        if (code === 16234 && answer.status < 500) {
           await writePublishProgress(project.path, trialProgress('need_permission'))
           return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
         }
@@ -1391,11 +1392,6 @@ export class EnterpriseService {
       const body = await readJson(response)
       const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
         : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
-      if (code === 16234 || code === 'cloud_workbench_permission') {
-        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
-        this.note('cloud_publish_refused', { code: 'need_permission' })
-        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
-      }
       // No usable receipt: the client only knows it got no answer it can read, not that the server refused —
       // nothing is recorded, the previous (still trackable) record stays.
       // Whatever the HTTP status (a gateway's 502 page, a 202 with an empty body, `{status_code: 200, data: null}`),
@@ -1407,6 +1403,12 @@ export class EnterpriseService {
         const said = typeof body.status_message === 'string' ? body.status_message
           : body.error && typeof body.error === 'object' && typeof (body.error as Record<string, unknown>).message === 'string' ? (body.error as Record<string, unknown>).message as string : ''
         throw new CloudPublishError(`The server returned no usable publish receipt (HTTP ${response.status}${said ? `: ${said.slice(0, 200)}` : ''}); nothing was recorded — check the status before publishing again.`, 'invalid_response', 502)
+      }
+      // Only a verdict that can be judged (not a 5xx, see above) may say "no permission" and replace the record.
+      if (code === 16234 || code === 'cloud_workbench_permission') {
+        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
+        this.note('cloud_publish_refused', { code: 'need_permission' })
+        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
       }
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {

@@ -153,6 +153,8 @@ interface Platform {
   delayBody: null | (() => Promise<void>)
   /** When set, the deploy answer's body arrives only after this resolves. */
   delayDeployBody: null | (() => Promise<void>)
+  /** When set, replaces the development-credential answer. */
+  credentialAnswer: null | (() => Response)
   instanceStatus: string
 }
 
@@ -162,7 +164,7 @@ async function connectedService() {
   cleanups.push(() => mock.close())
   const app = 'a'.repeat(32), deployment = 'b'.repeat(32), version = 'c'.repeat(32)
   const platform: Platform = {
-    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], cloudAllowed: false, delayBody: null, delayDeployBody: null, instanceStatus: 'pending',
+    origin, deploys: [], applyCalls: [], credentialRequests: [], market: [], cloudAllowed: false, delayBody: null, delayDeployBody: null, credentialAnswer: null, instanceStatus: 'pending',
     deployAnswer: () => ({ status: 200, body: { status_code: 200, status_message: 'SUCCESS', data: { app_id: app, deployment_id: deployment, version_id: version } } }),
     statusAnswer: () => ({ status_code: 200, data: { deployment_id: deployment, app_id: app, version_id: version, stage: 'approval_created', status: 'waiting_approval', approval: { status: 'pending', approver_names: ['王五'] }, entry_url: `${origin}/apps/customer-visits/` } })
   }
@@ -173,6 +175,7 @@ async function connectedService() {
     if (url.pathname === '/api/v1/dev-toolkit/cloud-workbench-guide.md') return new Response('# 「云端工作台」规范\n\n版本：2026-11-27（v1）\n\n正文', { headers: { 'content-type': 'text/markdown; charset=utf-8' } })
     if (url.pathname === '/api/v1/dsh/apps/dev-credential') {
       platform.credentialRequests.push({ authorization: headers.get('authorization'), body: JSON.parse(init?.body as string) })
+      if (platform.credentialAnswer) return platform.credentialAnswer()
       return Response.json({ status_code: 200, data: { credential_id: 'c1', token: 'bs-dev-secret', expires_at: 'later', access_token: 'obo-token', capability_ref: 'dev:visits', env: { OPENAI_API_KEY: 'bs-dev-secret', BISHENG_PLATFORM_API_BASE: origin }, declaration: { models: ['Qwen'], knowledge: [] } } })
     }
     if (url.pathname === `/api/v1/dsh/apps/${'f'.repeat(32)}` && init?.method === 'GET') return Response.json({ status_code: 200, data: { app_id: 'f'.repeat(32), slug: 'customer-visits', kind: 'workbench', state: 'online', current_version_id: 'g'.repeat(32), pending_version_id: null } })
@@ -311,6 +314,34 @@ describe('cloud workbench publishing through the enterprise service', () => {
     platform.deployAnswer = () => ({ status: 400, body: { status_code: 16202, status_message: 'kind_mismatch' } })
     expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'failed', reason: '16202', message: 'kind_mismatch' })
     expect(await readPublishProgress(root)).toMatchObject({ state: 'failed', failure: { code: '16202' } })
+  })
+
+  it('never reads a 5xx carrying the permission code as need_permission, and keeps the earlier record', async () => {
+    const { platform, call } = await connectedService()
+    const root = await project()
+    await call({ action: 'publish', path: root })
+    const before = await readPublishProgress(root)
+    expect(before).toMatchObject({ state: 'waiting_approval' })
+    for (const status of [500, 502, 503]) {
+      for (const body of [{ status_code: 16234, status_message: 'permission' }, { error: { code: 'cloud_workbench_permission', message: 'permission' } }]) {
+        platform.deployAnswer = () => ({ status, body })
+        await expect(call({ action: 'publish', path: root })).rejects.toMatchObject({ code: 'invalid_response' })
+        expect(await readPublishProgress(root)).toEqual(before)
+      }
+    }
+    // A judged refusal (not a 5xx) still says need_permission, in both shapes.
+    platform.deployAnswer = () => ({ status: 403, body: { error: { code: 'cloud_workbench_permission', message: 'permission' } } })
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'need_permission' })
+  })
+
+  it('does not take a 5xx carrying the permission code for need_permission when issuing a trial credential', async () => {
+    const { platform, call } = await connectedService()
+    const root = await project({ manifest: MANIFEST + 'capabilities:\n  models:\n    - name: Qwen\n' })
+    platform.credentialAnswer = () => Response.json({ status_code: 16234, status_message: 'permission' }, { status: 500 })
+    await expect(call({ action: 'try', path: root })).rejects.toBeInstanceOf(CloudPublishError)
+    expect(await readPublishProgress(root)).toBeNull()
+    platform.credentialAnswer = () => Response.json({ status_code: 16234, status_message: 'permission' }, { status: 403 })
+    expect(await call({ action: 'try', path: root })).toMatchObject({ state: 'need_permission' })
   })
 
   it('reports status from the progress file plus the server, and reads the guide with its version', async () => {
