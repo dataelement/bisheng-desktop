@@ -5,18 +5,17 @@ import { forgetDevPackage, isDevPackage, registerDevPackage } from './workbench-
 
 /**
  * F009 C1 — `bisheng_cloud_workbench` (plan v1.4 §4.9.4): the Agent's handle on a cloud
- * workbench project. try / publish / apply ask the employee first through the host's
+ * workbench project. try / publish ask the employee first through the host's
  * question card (`ctx.userQuestions.ask`): the question belongs to this tool call, the
  * answer can only come from the UI, and the model only sees the outcome.
  */
 
 export const TOOL_NAME = 'bisheng_cloud_workbench'
-const ACTIONS = ['guide', 'try', 'publish', 'status', 'apply']
-const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
+const ACTIONS = ['guide', 'try', 'publish', 'status']
+const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度。返回 need_permission 表示当前账号没有「使用云端服务」权限：不能在对话里申请，告诉用户请企业管理员在管理后台「系统 → 角色管理」里给他所在的角色勾上「插件和工作台 → 使用云端服务」，开通后再继续。try、publish 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；publish 返回 unknown 表示服务器没给出能判断的回应、结果未知且没有记录：先用 status 查，确认没有提交成功再问用户要不要重新发布，不要说成发布失败。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
 
 const TRY_OPTION = '试用（推荐）'
 const PUBLISH_OPTION = '发布（推荐）'
-const APPLY_OPTION = '申请（推荐）'
 const CANCEL_OPTION = '取消'
 
 function sizeText(bytes) {
@@ -63,14 +62,6 @@ export function tryConfirmation(summary) {
   return {
     id: 'try', header: 'BISHENG 客户端确认 · 本机试用', question: `把「${project.manifest.name}」装到这台 BISHENG 试用？`, detail: lines.join('\n'),
     options: [{ label: TRY_OPTION, description: '启动本机云端服务并安装开发版工作台包' }, { label: CANCEL_OPTION, description: '先不装' }]
-  }
-}
-
-export function applyConfirmation(reason) {
-  return {
-    id: 'apply', header: 'BISHENG 客户端确认 · 申请权限', question: '申请「插件和工作台 → 使用云端服务」权限？',
-    detail: `- 申请理由：${reason && reason.trim() ? reason.trim() : '制作带云端能力的工作台需要'}\n- 审批人：由企业的审批流程指定\n- 通过后：你可以发布带云端能力的工作台`,
-    options: [{ label: APPLY_OPTION, description: '向审批人提交一张菜单权限申请单' }, { label: CANCEL_OPTION, description: '不申请，先做本地版' }]
   }
 }
 
@@ -130,7 +121,11 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
   const installEnterpriseWorkbench = installEnterprise ?? (async () => ({ status: 503, body: { error: 'Enterprise install is unavailable.' } }))
   // One confirmation at a time (plan §4.9.4): the conversation card and the link's native box share this lock.
   let confirming = false
-  const describe = error => ({ state: 'failed', reason: error?.code || error?.errorCode || 'request_failed', message: error?.message || String(error) })
+  // A publish answer without a usable receipt is not a failure: the server may have taken it, so it reads as unknown.
+  // The main process's errors reach this plugin through the credential broker, which carries the code as `errorCode`
+  // (`requestBrokerJson`); an in-process error carries it as `code`.
+  const codeOf = error => (typeof error?.code === 'string' && error.code) || (typeof error?.errorCode === 'string' && error.errorCode) || undefined
+  const describe = error => ({ state: codeOf(error) === 'invalid_response' ? 'unknown' : 'failed', reason: codeOf(error) || 'request_failed', message: error?.message || String(error) })
   ctx.inject(['tools', 'sandboxPolicy', 'userQuestions', 'pluginManager', 'enterpriseWorkbenchPackages'], scoped => {
     scoped.tools.register(defineTool({
       name: TOOL_NAME,
@@ -138,8 +133,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
       parameters: {
         action: { type: 'string', enum: ACTIONS, required: true },
         path: { type: 'string', description: '项目绝对路径（try、publish、status 必填）：含 bisheng-app.yaml 且 kind: workbench 的目录。' },
-        notes: { type: 'string', description: 'publish 用：一句发布说明，原样显示在确认卡片里。' },
-        reason: { type: 'string', description: 'apply 用：申请理由；不填时用「制作带云端能力的工作台需要」。' }
+        notes: { type: 'string', description: 'publish 用：一句发布说明，原样显示在确认卡片里。' }
       },
       output: { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
       timeoutMs: 30 * 60 * 1000,
@@ -190,13 +184,6 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
             try { started = await call({ action: 'try', path }) } catch (error) { return describe(error) }
             if (started.state !== 'started') return started
             return installDevelopmentPackage(scoped.pluginManager, started, body => call(body), path, exec)
-          }
-          if (action === 'apply') {
-            const answer = await scoped.userQuestions.ask({ questions: [applyConfirmation(input.reason)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
-            const decision = readDecision(answer, 'apply', APPLY_OPTION)
-            if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
-            try { return await call({ action: 'apply', ...(typeof input.path === 'string' && isAbsolute(input.path) ? { path: input.path } : {}), ...(typeof input.reason === 'string' ? { reason: input.reason } : {}) }) }
-            catch (error) { return describe(error) }
           }
           // publish: the card shows what the main process read from the project, never the model's words.
           let summary

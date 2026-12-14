@@ -22,7 +22,7 @@ import { resolveEnterpriseEndpoint } from './enterprise-request'
 import { tmpdir } from 'node:os'
 import { rm } from 'node:fs/promises'
 import {
-  CLOUD_MENU_KEY, CLOUD_MENU_NAME, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
+  CLOUD_MENU_KEY, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
   readPublishProgress, temporaryArchivePath, validDeploymentIdentity, writePublishProgress, type PublishProgress
 } from './cloud-publish'
 import { LocalCloudServices, packWorkbenchPackage, resolveStartupCommand } from './cloud-dev'
@@ -189,6 +189,9 @@ interface PendingLogin {
   expiresAt: number
   callback: EnterpriseLoginCallbackServer
 }
+
+// The permission cannot be applied for from the client (plan change 2026-12-11): the employee asks an administrator.
+const NEED_PERMISSION_MESSAGE = '当前账号没有「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存；开通后再试。'
 
 export class EnterpriseService {
   private mutation: Promise<unknown> = Promise.resolve()
@@ -1123,12 +1126,11 @@ export class EnterpriseService {
     const invalid = (message: string) => new CloudPublishError(message, 'invalid_request', 400)
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Invalid cloud publish request.')
     const request = input as Record<string, unknown>
-    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application', 'startup']
+    const keys = ['action', 'connectionKey', 'path', 'notes', 'ticket', 'application', 'startup']
     if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
     const action = request.action
-    if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
+    if (!['guide', 'inspect', 'publish', 'status', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
     if (request.notes !== undefined && (typeof request.notes !== 'string' || request.notes.length > 2000)) throw invalid('The release note must be a short text.')
-    if (request.reason !== undefined && (typeof request.reason !== 'string' || request.reason.length > 500)) throw invalid('The application reason must be a short text.')
     if (request.startup !== undefined && typeof request.startup !== 'boolean') throw invalid('Invalid cloud publish request.')
     const connectionKey = request.connectionKey
     const epoch = this.epoch
@@ -1147,6 +1149,21 @@ export class EnterpriseService {
       const { endpoint } = await resolveEnterpriseEndpoint(base, path, this.options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
       return endpoint.toString()
     }
+    // The body is read after the headers, and the account may change or the caller cancel meanwhile:
+    // a cancelled or timed-out read surfaces as such, an unparsable body is just an empty one, and the
+    // session is checked again once the body is in hand so nothing is decided on a stale account's answer.
+    const readJson = async (response: Response): Promise<Record<string, unknown>> => {
+      let body: Record<string, unknown>
+      try {
+        const parsed: unknown = await response.json()
+        body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))) throw error
+        body = {}
+      }
+      assertCurrent()
+      return body
+    }
     const bearerJson = async (path: string, init: RequestInit = {}) => {
       const accessToken = await this.ensureAccess(epoch)
       assertCurrent()
@@ -1155,7 +1172,7 @@ export class EnterpriseService {
         headers: { accept: 'application/json', 'x-request-id': randomUUID(), ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${accessToken}` }
       })
       assertCurrent()
-      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+      return { status: response.status, body: await readJson(response) }
     }
     // Approval-center routes take the employee's web login, the same session the cloud channel uses.
     const webJson = async (path: string, body?: unknown) => {
@@ -1167,7 +1184,7 @@ export class EnterpriseService {
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       })
       assertCurrent()
-      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+      return { status: response.status, body: await readJson(response) }
     }
     const envelopeData = (answer: { status: number; body: Record<string, unknown> }, what: string) => {
       const body = answer.body
@@ -1196,62 +1213,6 @@ export class EnterpriseService {
       const version = /^版本：\s*(.+?)\s*$/mu.exec(markdown)?.[1] ?? /^Version:\s*(.+?)\s*$/mu.exec(markdown)?.[1] ?? null
       this.note('cloud_guide_read', { status: response.status })
       return { url: await endpointOf('/api/v1/dev-toolkit/cloud-workbench-guide.md'), version, markdown, sha256: createHash('sha256').update(markdown).digest('hex') }
-    }
-    if (action === 'apply') {
-      let result: Record<string, unknown>
-      // The platform answers 18111 both when applications are off and when the role already grants the
-      // menu, so read the cloud context first: an employee who already holds the permission must hear
-      // "publish directly", not "ask the administrator". A server without the route falls through.
-      const context = await bearerJson('/api/v1/dsh/workbench-cloud/context').then(answer => {
-        try { return answer.status === 200 ? parseWorkbenchCloudContext(answer.body) : null } catch { return null }
-      }, () => null)
-      const pending = context?.cloudAllowed ? null : envelopeData(await webJson(`/api/v1/approval/menu-access/pending-check?menu_key=${CLOUD_MENU_KEY}`), 'Pending check')
-      if (context?.cloudAllowed) {
-        result = {
-          state: 'already_granted', administrator: context.administrator,
-          reason: context.administrator ? '这个账号是管理员，本来就有「使用云端服务」权限，不用申请，直接发布即可。' : '这个账号已经有「插件和工作台 → 使用云端服务」权限（角色直接包含或此前已审批通过），不用申请，直接发布即可。',
-          reasonEn: context.administrator ? 'This account is an administrator and already holds "Use cloud service"; publish directly.' : 'This account already holds "Plugins & workbenches → Use cloud service" (granted by its role or an earlier approval); publish directly.'
-        }
-      } else if (pending?.has_pending === true) result = { state: 'already_pending', instanceId: pending.instance_id ?? null, status: pending.status ?? null }
-      else {
-        const answer = await webJson('/api/v1/approval/menu-access/apply', {
-          menu_key: CLOUD_MENU_KEY, menu_name: CLOUD_MENU_NAME, reason: typeof request.reason === 'string' && request.reason.trim() ? request.reason.trim() : '制作带云端能力的工作台需要'
-        })
-        // The Agent only sees this object: say what refused the application and who can fix it, in plain words.
-        if (answer.body.status_code === 18111) {
-          result = {
-            state: 'not_allowed', code: 18111,
-            reason: '平台不接受在线申请（18111）：角色设置「显示未授权菜单（支持申请）」的管理后台一档是关的；如果管理员刚刚把「使用云端服务」直接勾给了角色，那就是已经有权限了，重新发布即可。',
-            fix: '请管理员在 系统 → 角色 里打开该开关后再申请，或直接在角色里勾上「插件和工作台 → 使用云端服务」。',
-            reasonEn: 'The platform refused the application (18111): the role setting "show unauthorized menus (allow applications)" for the admin console is off; if an administrator just granted "Use cloud service" to the role directly, the permission is already there and publishing will work.',
-            fixEn: 'Ask an administrator to enable it under System → Roles, or to grant "Plugins & workbenches → Use cloud service" to the role directly.'
-          }
-        } else if (answer.body.status_code === 18106) {
-          // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
-          result = {
-            state: 'scenario_off', code: 18106,
-            reason: '企业还没有配置「菜单权限申请」的审批场景（平台出厂不开启，要管理员建一次）。',
-            fix: '请管理员在 审批 → 审批场景 新建编码为 menu_access_request 的场景，配一条默认流程并启用。',
-            reasonEn: 'The enterprise has not set up the menu-access approval scenario (menu_access_request); it ships disabled.',
-            fixEn: 'Ask an administrator to create and enable it under Approvals → Scenarios.'
-          }
-        }
-        else {
-          const data = envelopeData(answer, 'Menu access application')
-          const instanceId = data.instance_id ?? data.id ?? null
-          result = { state: 'pending', instanceId, approvers: Array.isArray(data.approver_names) ? data.approver_names : [] }
-        }
-      }
-      this.note('cloud_menu_apply', { code: String(result.state) })
-      if (typeof request.path === 'string') {
-        const previous = await readPublishProgress(request.path).catch(() => null)
-        await this.recordPublishProgress(request.path, {
-          action: 'apply', state: String(result.state), stage: null, approvers: Array.isArray(result.approvers) ? result.approvers as string[] : [], server: base,
-          slug: previous?.slug ?? null, packageVersion: previous?.packageVersion ?? null, packageName: previous?.packageName ?? null,
-          instanceId: Number.isSafeInteger(result.instanceId) ? result.instanceId as number : null, application: null, rejectReason: null, failure: null, updatedAt: now()
-        }).catch(() => undefined)
-      }
-      return { ...result, menuKey: CLOUD_MENU_KEY }
     }
     if (action === 'claimTry') {
       const payload = this.cloudDev.claim(request.ticket)
@@ -1313,10 +1274,12 @@ export class EnterpriseService {
         const answer = await bearerJson('/api/v1/dsh/apps/dev-credential', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: project.manifest.slug ?? 'dev', capabilities: project.capabilities })
         })
-        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code : undefined
-        if (code === 16234) {
+        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code
+          : answer.body.error && typeof answer.body.error === 'object' ? (answer.body.error as Record<string, unknown>).code : undefined
+        // A 5xx carrying the code is the platform failing, not a judged refusal: envelopeData reports it as a failure.
+        if ((code === 16234 || code === 'cloud_workbench_permission') && answer.status < 500) {
           await writePublishProgress(project.path, trialProgress('need_permission'))
-          return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+          return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
         }
         const data = envelopeData(answer, 'Development credential')
         credentialEnv = Object.fromEntries(Object.entries(record(data.env)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
@@ -1420,18 +1383,48 @@ export class EnterpriseService {
       }
       const accessToken = await this.ensureAccess(epoch)
       assertCurrent()
-      const response = await fetchEnterprise(await endpointOf('/api/v1/dsh/apps/deploy'), {
-        method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
-      })
-      assertCurrent()
-      const body = await response.json().catch(() => ({})) as Record<string, unknown>
-      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
-        : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
+      const deployUrl = await endpointOf('/api/v1/dsh/apps/deploy')
+      let response: Response
+      let body: Record<string, unknown>
+      try {
+        response = await fetchEnterprise(deployUrl, {
+          method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
+        })
+        assertCurrent()
+        // Same rule as every other answer here: a cancelled / timed-out read surfaces, and the session is checked
+        // again once the body is in hand — a deploy the server already accepted must not be recorded as failed.
+        body = await readJson(response)
+      } catch (error) {
+        // The employee cancelled, or the account changed: that is what they see. Anything else on the way (the
+        // 5-minute timeout, a dropped connection) leaves the package possibly taken: the outcome is unknown, not "failed".
+        if (signal?.aborted || error instanceof EnterpriseAuthError || error instanceof CloudPublishError) throw error
+        if (error instanceof Error && error.message === 'Enterprise account changed.') throw error
+        throw new CloudPublishError(`No answer arrived for the publish request (${error instanceof Error && error.name === 'TimeoutError' ? 'timed out' : 'connection lost'}); it may have been received — nothing was recorded, check the status before publishing again.`, 'invalid_response', 502)
+      }
+      // An `error` counts only as an object carrying a real business code: `{}`, `[]` or `{code: ''}` say nothing.
+      const errorBody = body.error !== null && typeof body.error === 'object' && !Array.isArray(body.error) ? body.error as Record<string, unknown> : undefined
+      const errorCode = errorBody && ((typeof errorBody.code === 'string' && errorBody.code.trim() !== '') || (typeof errorBody.code === 'number' && Number.isFinite(errorBody.code))) ? errorBody.code as string | number : undefined
+      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code : errorCode
+      // No usable receipt: the client only knows it got no answer it can read, not that the server refused —
+      // nothing is recorded, the previous (still trackable) record stays.
+      // Whatever the HTTP status (a gateway's 502 page, a 202 with an empty body, `{status_code: 200, data: null}`),
+      // an answer without a platform verdict says nothing about the deployment: the server may well have accepted it.
+      const verdict = typeof body.status_code === 'number' || errorCode !== undefined
+      const receipt = body.data !== null && typeof body.data === 'object'
+      // A 5xx is the platform failing, not refusing: it may have taken the deployment before it failed. The platform
+      // wraps an HTTPException as HTTP 200 with the code in the body, so a 5xx `status_code` counts the same.
+      const serverFailure = response.status >= 500 || (typeof body.status_code === 'number' && body.status_code >= 500 && body.status_code < 600)
+      if (!verdict || (body.status_code === 200 && !receipt) || serverFailure) {
+        const said = typeof body.status_message === 'string' ? body.status_message
+          : body.error && typeof body.error === 'object' && typeof (body.error as Record<string, unknown>).message === 'string' ? (body.error as Record<string, unknown>).message as string : ''
+        throw new CloudPublishError(`The server returned no usable publish receipt (HTTP ${response.status}${said ? `: ${said.slice(0, 200)}` : ''}); nothing was recorded — check the status before publishing again.`, 'invalid_response', 502)
+      }
+      // Only a verdict that can be judged (not a 5xx, see above) may say "no permission" and replace the record.
       if (code === 16234 || code === 'cloud_workbench_permission') {
         await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
         this.note('cloud_publish_refused', { code: 'need_permission' })
-        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
       }
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {

@@ -17,7 +17,6 @@ export const CLOUD_PACKAGE_LIMIT = 64 * 1024 * 1024
 export const PROGRESS_DIRECTORY = '.bisheng'
 export const PROGRESS_FILE = 'desktop-publish.json'
 export const CLOUD_MENU_KEY = 'plugin_workbench_cloud'
-export const CLOUD_MENU_NAME = '插件和工作台 → 使用云端服务'
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u
 const RELATIVE_DIRECTORY = /^[A-Za-z0-9_.-]+$/u
