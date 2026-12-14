@@ -11,7 +11,7 @@ export interface EnterpriseWorkbenchScreenshot {
 
 export interface EnterpriseWorkbenchListItem {
   id: string
-  identityKind: 'repository' | 'legacy'
+  identityKind: 'repository' | 'legacy' | 'package'
   workbenchKey: string | null
   legacyId: string | null
   packageName: string

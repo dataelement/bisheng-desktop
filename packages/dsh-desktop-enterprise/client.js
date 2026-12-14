@@ -1954,6 +1954,28 @@ window.__ModuleLoader__.load({
       return () => { close?.(); focus?.() }
     }
 
+    /**
+     * F009: the main process asks the Harness to install a local trial package (E1) or to
+     * replace a development package with the enterprise version once it is online (F1).
+     * Bound for the life of the page, not of the account section: the trial ticket arrives
+     * whether or not the settings page is open.
+     */
+    function bindWorkbenchDesktopEvents() {
+      const bridge = window.dshDesktopEnterprise
+      const post = (path, body, failure) => fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+        .then(response => { if (!response.ok) return response.text().then(text => { console.warn(failure, response.status, text) }) })
+        .catch(error => console.warn(failure, error))
+      const trial = bridge?.onWorkbenchDevInstall?.(value => {
+        if (!value || typeof value.ticket !== 'string' || !value.ticket) return
+        void post('/api/enterprise.workbenches/dev-install', { ticket: value.ticket }, '[enterprise] local trial install request failed')
+      })
+      const online = bridge?.onWorkbenchPublishOnline?.(value => {
+        if (!value || typeof value.path !== 'string' || !value.path) return
+        void post('/api/enterprise.workbenches/dev-replace', { path: value.path, packageName: value.packageName }, '[enterprise] enterprise version replacement request failed')
+      })
+      return () => { trial?.(); online?.() }
+    }
+
     function About({ t }) {
       const settingsInfo = desktopSettingsCapability('settingsInfo')
       const settingsAction = desktopSettingsCapability('settingsAction')
@@ -2556,6 +2578,7 @@ window.__ModuleLoader__.load({
       }, 'enterprise: claimed inbox echo')
       ctx.effect(bindWorkToolChanges, 'enterprise: refresh saved tool availability')
       ctx.effect(bindDesktopSettingsEvents, 'enterprise: desktop settings events')
+      ctx.effect(bindWorkbenchDesktopEvents, 'enterprise: local trial install and enterprise replacement')
       installStyles()
       installMarketStyles()
       ctx.effect(

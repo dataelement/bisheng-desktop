@@ -50,9 +50,30 @@ export async function bindEnterpriseAuth(ctx, transport, onRequestSettled) {
   }
 }
 
+/** Encode a fetch-style init as the broker's JSON wire form (string body as-is, bytes as base64). */
+export function encodeBrokerRequest(path, init = {}) {
+  if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) {
+    throw new EnterpriseAuthError('invalid_request', 'An enterprise-relative request path is required.', 400)
+  }
+  let headers
+  try { headers = Object.fromEntries(new Headers(init.headers)) }
+  catch { throw new EnterpriseAuthError('invalid_request', 'Invalid enterprise request headers.', 400) }
+  let body = init.body, bodyEncoding
+  if (body != null && typeof body !== 'string') {
+    if (body instanceof ArrayBuffer) body = new Uint8Array(body)
+    if (!ArrayBuffer.isView(body)) throw new EnterpriseAuthError('invalid_request', 'Unsupported request body.', 400)
+    body = Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString('base64')
+    bodyEncoding = 'base64'
+  }
+  return {
+    path, ...(init.method === undefined ? {} : { method: init.method }), headers,
+    ...(body == null ? {} : { body }), ...(bodyEncoding ? { bodyEncoding } : {})
+  }
+}
+
 /** Capabilities remain in transport closures, never SDK properties. */
-export function createEnterpriseAuthTransport(origin, capability) {
-  const send = async (path, body, signal) => {
+export function createBrokerStreamSender(origin, capability) {
+  return async (path, body, signal) => {
     if (signal?.aborted) throw abortError(signal)
     let response
     try {
@@ -125,33 +146,32 @@ export function createEnterpriseAuthTransport(origin, capability) {
     }, { highWaterMark: 0 })
     return new Response(bodyStream, { status: response.status, statusText: response.statusText, headers: response.headers })
   }
+}
 
+export function createEnterpriseAuthTransport(origin, capability) {
+  const send = createBrokerStreamSender(origin, capability)
   const request = async (path, init = {}, appId) => {
     if (appId !== undefined) validateEnterpriseAppId(appId)
-    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) {
-      throw new EnterpriseAuthError('invalid_request', 'An enterprise-relative request path is required.', 400)
-    }
-    let headers
-    try { headers = Object.fromEntries(new Headers(init.headers)) }
-    catch { throw new EnterpriseAuthError('invalid_request', 'Invalid enterprise request headers.', 400) }
-    let body = init.body, bodyEncoding
     // Bound the wire size even when JSON would escape every byte of application text.
-    if (appId !== undefined && typeof body === 'string') body = Buffer.from(body)
-    if (body != null && typeof body !== 'string') {
-      if (body instanceof ArrayBuffer) body = new Uint8Array(body)
-      if (!ArrayBuffer.isView(body)) throw new EnterpriseAuthError('invalid_request', 'Unsupported request body.', 400)
-      body = Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString('base64')
-      bodyEncoding = 'base64'
-    }
+    const wire = appId !== undefined && typeof init.body === 'string' ? { ...init, body: Buffer.from(init.body) } : init
     return send('/v1/auth/request', {
       ...(appId === undefined ? {} : { appId, appBaseUrl: init.appBaseUrl, ...(init.appScopes === undefined ? {} : { appScopes: init.appScopes }) }),
-      path, ...(init.method === undefined ? {} : { method: init.method }), headers,
-      ...(body == null ? {} : { body }), ...(bodyEncoding ? { bodyEncoding } : {}), sessionVersion: init.sessionVersion
+      ...encodeBrokerRequest(path, wire), sessionVersion: init.sessionVersion
     }, init.signal)
   }
   return {
     async state(signal) { return publicState(await (await send('/v1/auth/state', undefined, signal)).json()) },
     request,
     requestApp: (appId, path, init) => request(path, init, appId)
+  }
+}
+
+/** F009: the cloud workbench channel; the enterprise plugin (broker owner) names the calling package. */
+export function createWorkbenchCloudTransport(origin, capability) {
+  const send = createBrokerStreamSender(origin, capability)
+  return {
+    async request(identity, path, init = {}) {
+      return send('/v1/workbench-cloud', { packageName: identity.packageName, connectionKey: identity.connectionKey, ...encodeBrokerRequest(path, init) }, init.signal)
+    }
   }
 }

@@ -1,6 +1,6 @@
 import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
-import type { CloudAuthorize } from './cloud-workbench'
 import type { EnterpriseWebSession } from './web-session'
+import type { PublishProgress } from './cloud-publish'
 import { join } from 'node:path'
 import { parseThirdPartyPolicy } from 'dsh-desktop-enterprise/contract'
 import { sweepWorkbenchVerifyDirectory } from './workbench-artifact'
@@ -19,7 +19,10 @@ import {
 export interface EnterpriseDesktopRuntime {
   readMobileAccessAccount(): MobileAccessAccount
   subscribeMobileAccessAccount(listener: (account: MobileAccessAccount) => void): () => void
-  cloudRequest(input: unknown): Promise<unknown>
+  /** F009: publish-tool actions and the development-instruction facts, for the link handler. */
+  cloudPublish(input: unknown, signal?: AbortSignal): Promise<unknown>
+  workbenchCloudContext(input: unknown): Promise<unknown>
+  onCloudPublish(listener: (event: { path: string; progress: PublishProgress }) => void): () => void
   profileUpdated(connectionKey: string): Promise<void>
   profileWindowFocused(): Promise<void>
   snapshot(): EnterprisePublicState
@@ -32,7 +35,6 @@ export interface EnterpriseDesktopRuntime {
 }
 
 export async function startEnterpriseDesktop(options: {
-  confirmCloudEffect?: CloudAuthorize
   desktopVersion?: string
   productName?: string
   activateDesktop?: () => Promise<void> | void
@@ -55,8 +57,6 @@ export async function startEnterpriseDesktop(options: {
         catch { options.note?.('[enterprise] state_listener_failed') }
       }
     },
-    cloudRoot: join(options.userDataPath, 'cloud-development'),
-    confirmCloudEffect: options.confirmCloudEffect,
     desktopVersion: options.desktopVersion,
     productName: options.productName,
     activateDesktop: options.activateDesktop,
@@ -96,7 +96,9 @@ export async function startEnterpriseDesktop(options: {
   return {
     readMobileAccessAccount: () => service.readMobileAccessAccount(),
     subscribeMobileAccessAccount: listener => service.subscribeMobileAccessAccount(listener),
-    cloudRequest: input => service.cloudRequest(input),
+    cloudPublish: (input, signal) => service.cloudPublish(input, signal),
+    onCloudPublish: listener => service.onCloudPublish(listener),
+    workbenchCloudContext: input => service.workbenchCloudContext(input),
     profileUpdated: key => service.profileUpdated(key),
     profileWindowFocused: () => service.profileWindowFocused(),
     snapshot: () => service.snapshot(),

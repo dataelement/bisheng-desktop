@@ -231,9 +231,13 @@ describe('usage public Harness event adapter', () => {
       handle = await ctx.agents.create({ sessionId: SessionId('e2e-real-web-owner'), agentOptions: { provider: 'third-party-owner-fixture', model: 'fixture' } })
       handle.agent.send(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'private owner input' }] }), 'next-turn', true)
       await handle.agent.whenIdle()
-      await vi.waitFor(() => expect(reports.flatMap(item => item.batch.events).filter(event => event.event_type === 'dsh_user_submission')).toHaveLength(1), { timeout: 3000 })
+      // Submission is queued at insert; model/driver spans close at turn end and can flush in the next 1s batch.
+      await vi.waitFor(() => {
+        const reported = reports.flatMap(item => item.batch.events)
+        expect(reported.filter(event => event.event_type === 'dsh_user_submission')).toHaveLength(1)
+        expect(reported.filter(event => event.event_type === 'dsh_agent_span').map(event => event.span_type)).toEqual(expect.arrayContaining(['model', 'driver']))
+      }, { timeout: 3000 })
       const events = reports.flatMap(item => item.batch.events)
-      expect(events.filter(event => event.event_type === 'dsh_agent_span').map(event => event.span_type)).toEqual(expect.arrayContaining(['model', 'driver']))
       expect(events.find(event => event.event_type === 'dsh_client_capture')).toMatchObject({ runtime: 'web' })
       expect(reports.every(item => item.bearer === 'Bearer fixture-original-desktop-access')).toBe(true)
       expect(events.find(event => event.event_type === 'dsh_user_submission')?.query_text).toBe('private owner input')

@@ -28,10 +28,16 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
     let output = ''
     child.stdout.on('data', value => { output += value })
     child.stderr.on('data', value => { output += value })
-    const timeout = setTimeout(() => child.kill('SIGKILL'), 25000)
-    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) }).finally(() => clearTimeout(timeout))
-    expect(output, output).toContain('NATIVE_OVERLAY_SUCCESS')
+    let timedOut = false
+    const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 25000)
+    const { code, signal } = await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    }).finally(() => clearTimeout(timeout))
+    output += `\nElectron exit: code=${code}; signal=${signal}; timedOut=${timedOut}`
+    expect(timedOut, output).toBe(false)
     expect(code, output).toBe(0)
+    expect(output, output).toContain('NATIVE_OVERLAY_SUCCESS')
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 30000)
 
@@ -39,6 +45,18 @@ function main() {
   const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron')
   const { join } = require('node:path')
   app.setPath('userData', join(__dirname, 'profile'))
+  const stage = value => console.log('NATIVE_OVERLAY_STAGE ' + value)
+  let finished = false
+  const finish = error => {
+    if (finished) return
+    finished = true
+    // stdout is a pipe in Vitest. app.exit() can discard a queued console.log,
+    // so flush the result before terminating Electron and its native child views.
+    process.stdout.write((error ? 'NATIVE_OVERLAY_FAILURE ' + error : 'NATIVE_OVERLAY_SUCCESS') + '\n', () => app.exit(error ? 1 : 0))
+  }
+  ipcMain.on('overlay:stage', (_event, value) => stage(value))
+  ipcMain.on('overlay:result', (_event, error) => finish(error))
+  stage('app ready pending')
   app.whenReady().then(async () => {
     // Windows native occlusion can mark even a shown CI window as document.hidden.
     // This fixture exercises DOM overlay/seat visibility, so keep its renderer active
@@ -47,6 +65,10 @@ function main() {
     const native = new WebContentsView()
     native.setVisible(false)
     host.contentView.addChildView(native)
+    for (const [name, contents] of [['host', host.webContents], ['native', native.webContents]]) {
+      contents.on('render-process-gone', (_event, details) => finish(`${name} renderer gone: ${JSON.stringify(details)}`))
+    }
+    stage('native page loading')
     await native.webContents.loadURL('data:text/html,<body style="background:green">Native Chat</body>')
     ipcMain.handle('overlay:present', (_event, value) => { native.setBounds(value.bounds); native.setVisible(value.visible); return {} })
     ipcMain.handle('overlay:capture', async () => ({ dataURL: (await native.webContents.capturePage()).toDataURL(), bounds: native.getBounds() }))
@@ -57,11 +79,12 @@ function main() {
       try { await host.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }) }
       finally { host.webContents.debugger.detach() }
     })
-    ipcMain.on('overlay:result', (_event, error) => { console.log(error ? 'NATIVE_OVERLAY_FAILURE ' + error : 'NATIVE_OVERLAY_SUCCESS'); host.destroy(); app.exit(error ? 1 : 0) })
+    stage('host page loading')
     await host.loadFile(join(__dirname, 'page.html'))
     host.showInactive()
+    stage('renderer starting')
     await host.webContents.executeJavaScript(require('node:fs').readFileSync(join(__dirname, 'client.cjs'), 'utf8'))
-  }).catch(error => { console.error(error); app.exit(1) })
+  }).catch(error => finish(error.stack))
 }
 function renderer() {
   const { ipcRenderer } = require('electron')
@@ -101,11 +124,21 @@ function renderer() {
     openDelayMs: 800, grouped: true
   })))
   const waitFor = async (stage, predicate) => {
-    const deadline = Date.now() + 5000
-    while (!await predicate()) {
-      if (Date.now() > deadline) throw new Error(`Native visibility did not converge: ${stage}; document.visibilityState=${document.visibilityState}; native.visible=${await ipcRenderer.invoke('overlay:visible')}`)
-      await new Promise(resolve => setTimeout(resolve, 20))
-    }
+    ipcRenderer.send('overlay:stage', stage)
+    let timeout, expired = false
+    try {
+      await Promise.race([
+        (async () => {
+          while (!expired && !await predicate()) await new Promise(resolve => setTimeout(resolve, 20))
+        })(),
+        new Promise((_resolve, reject) => {
+          timeout = setTimeout(() => {
+            expired = true
+            reject(new Error(`Native visibility did not converge: ${stage}; document.visibilityState=${document.visibilityState}`))
+          }, 5000)
+        })
+      ])
+    } finally { expired = true; clearTimeout(timeout) }
   }
   const visible = value => async () => await ipcRenderer.invoke('overlay:visible') === value
   ;(async () => {

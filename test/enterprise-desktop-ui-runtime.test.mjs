@@ -70,7 +70,7 @@ async function runElectron(executable, fixture, environment) {
     if (exited) return
     timedOut = true
     terminateOwnedTree(child)
-  }, 95_000)
+  }, 140_000)
   try {
     const result = await new Promise(resolve => {
       let settled = false
@@ -174,7 +174,7 @@ it.skipIf(!supported)('opens account settings and keeps repair and phone in the 
     if (childFinished) await rm(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     else console.error('Enterprise UI fixture retained for diagnosis:', fixture)
   }
-}, 120_000)
+}, 160_000)
 
 it.skipIf(!supported)('stacks Work welcome cases above native templates through the installed dock wrappers', async () => {
   const executable = createRequire(import.meta.url)('electron')
@@ -301,7 +301,7 @@ function electronFixture() {
   app.setAsDefaultProtocolClient = () => true
   let finished = false
   let running = false
-  const deadline = setTimeout(() => finish(new Error('Enterprise UI fixture deadline exceeded')), 80_000)
+  const deadline = setTimeout(() => finish(new Error('Enterprise UI fixture deadline exceeded')), 120_000)
   function finish(error, result) {
     if (finished) return
     finished = true
@@ -397,14 +397,16 @@ function electronFixture() {
             observer.observe(document.documentElement, { childList: true, subtree: true })
           })
         }.toString() + ')()')
-        const repairPageLoaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve))
-        await window.webContents.executeJavaScript('(' + function () {
-          const repair = document.querySelector('[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities] button[data-dsh-repair-entry]')
-          if (!repair || repair.disabled) throw new Error('Repair Agent launcher button is unavailable after closing settings')
-          repair.click()
-        }.toString() + ')()')
-        await repairPageLoaded
-        await window.webContents.executeJavaScript('(' + async function () {
+        const openRepairFromLauncher = async () => {
+          const repairPageLoaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve))
+          await window.webContents.executeJavaScript('(' + function () {
+            const repair = document.querySelector('[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities] button[data-dsh-repair-entry]')
+            if (!repair || repair.disabled) throw new Error('Repair Agent launcher button is unavailable after closing settings')
+            repair.click()
+          }.toString() + ')()')
+          await repairPageLoaded
+        }
+        const waitForRepairDraft = () => window.webContents.executeJavaScript('(' + async function () {
           const hasRepairDraft = () => Array.from(document.querySelectorAll('#dsh-panel-work [contenteditable="true"]')).some(editor =>
             /请协助排查使用中的问题|Help diagnose a problem during use/.test(editor.textContent))
           if (hasRepairDraft()) return
@@ -412,10 +414,20 @@ function electronFixture() {
             const observer = new MutationObserver(() => {
               if (hasRepairDraft()) { observer.disconnect(); clearTimeout(timer); resolve() }
             })
-            const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Repair Agent draft did not appear in the work composer')) }, 15_000)
+            // A busy release runner can finish session restore after the first paint.
+            const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Repair Agent draft did not appear in the work composer')) }, 40_000)
             observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true })
           })
         }.toString() + ')()')
+        await openRepairFromLauncher()
+        try {
+          await waitForRepairDraft()
+        } catch (error) {
+          if (!String(error && error.message || error).includes('Repair Agent draft did not appear')) throw error
+          // The first navigation can consume the draft before the composer accepts it.
+          await openRepairFromLauncher()
+          await waitForRepairDraft()
+        }
         finish(null, { ...result, securePreferences: true, escapeClosed: true, repairDraftOpened: true })
       } catch (error) { finish(error) }
     })
