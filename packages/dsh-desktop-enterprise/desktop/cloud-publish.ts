@@ -163,7 +163,7 @@ export async function packCloudProject(project: CloudProjectSummary, archive: st
   return { bytes, digest: createHash('sha256').update(bytes).digest('hex'), entries }
 }
 
-export type PublishState = 'submitted' | 'checking' | 'waiting_approval' | 'online' | 'rejected' | 'failed' | 'cancelled' | 'need_permission'
+export type PublishState = 'submitted' | 'checking' | 'waiting_approval' | 'online' | 'rejected' | 'failed' | 'cancelled' | 'need_permission' | 'version_conflict'
 export type ApplyState = 'pending' | 'approved' | 'rejected' | 'not_allowed' | 'cancelled' | 'already_granted' | 'already_pending'
 
 export interface PublishProgress {
@@ -180,6 +180,10 @@ export interface PublishProgress {
   appId?: string
   deploymentId?: string
   versionId?: string
+  /** The online version this project's content is based on (sent as `base_version_id`); absent until one of its releases went online. */
+  baseVersionId?: string
+  /** The online version shown by the last version_conflict: the only one a later "publish on top of the online version" may use. */
+  conflictVersionId?: string
   application: string | null
   rejectReason: string | null
   failure: unknown
@@ -188,7 +192,22 @@ export interface PublishProgress {
   updatedAt: string
 }
 
+/**
+ * The project's identity on the platform — which application it is (`appId`), which online version its
+ * content is based on (`baseVersionId`), its own last submitted version (`versionId`) and the online version a conflict
+ * showed (`conflictVersionId`, the only one a later rebase may build on) — outlives any single action: a trial, an application, a cancelled
+ * or failed publish write their own record but keep these two from the previous one, unless the writer
+ * sets them explicitly (even to `undefined`, to forget a deleted application).
+ */
 export async function writePublishProgress(projectPath: string, progress: PublishProgress): Promise<void> {
+  const carried = ['appId', 'baseVersionId', 'versionId', 'conflictVersionId'] as const
+  const previous = carried.some(key => !(key in progress)) ? await readPublishProgress(projectPath) : null
+  // Only within the same server: another server knows nothing of this application.
+  if (previous && previous.server === progress.server) {
+    const kept: Partial<PublishProgress> = {}
+    for (const key of carried) if (!(key in progress) && typeof previous[key] === 'string') kept[key] = previous[key] as string
+    progress = { ...progress, ...kept }
+  }
   const directory = join(projectPath, PROGRESS_DIRECTORY)
   await mkdir(directory, { recursive: true })
   const target = join(directory, PROGRESS_FILE)
