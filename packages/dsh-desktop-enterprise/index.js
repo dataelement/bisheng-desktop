@@ -1,10 +1,6 @@
 import { parseDisplayProfile } from './display-profile.js'
 import { enterpriseProductName } from './product-name.js'
 import { createAuditFeedbackSync } from './audit-feedback.js'
-import { registerCloudTools } from './cloud-tools.js'
-import { changeCloudMembership } from './cloud-membership.js'
-import { createCloudSessionStore } from './cloud-session-store.js'
-import { applyCloudBrowse, cloudLaunch } from './cloud-browse.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -19,15 +15,18 @@ import { applyEnterpriseSkills } from './work-skills.js'
 import { applyWorkResources } from './work-resources.js'
 import { applyEnterpriseSearchPolicy } from './search-policy.js'
 import { applyWorkCapabilities } from './work-capabilities.js'
-import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
+import { enterpriseImageRequestTarget } from './request-images.js'
 import { applyEnterpriseMarket } from './market.js'
 import { applyEnterpriseWorkbenchMarket } from './workbench-market.js'
 import { applyWorkbenchFavorites } from './workbench-favorites.js'
 import { applyEnterpriseWorkbenchAccess } from './workbench-access.js'
 import { applyEnterpriseWorkbenchInstall } from './workbench-install.js'
 import { readScreenshotResponse } from './workbench-screenshots.js'
-import { applyEnterpriseAuth, createEnterpriseAuthTransport, EnterpriseAuthError } from './enterprise-auth.js'
+import { applyEnterpriseAuth, createEnterpriseAuthTransport, createWorkbenchCloudTransport, EnterpriseAuthError } from './enterprise-auth.js'
 import { createWebEnterpriseAuth } from './web-auth.js'
+import { applyWorkbenchCloud, configureDevPackageStore } from './workbench-cloud.js'
+import { installDevelopmentPackage, registerCloudPublishTool, replaceDevelopmentWithEnterprise } from './cloud-publish-tools.js'
+import { installEnterpriseWorkbench } from './workbench-install.js'
 import {
   API_PATHS,
   CLIENT_ID,
@@ -809,49 +808,81 @@ export function apply(ctx, config) {
   for (const [name, type] of [['work-ui-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
     connection.fetch.register({ path: `/api/enterprise.workbenches/${name}`, methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL(`./${name}`, import.meta.url)), { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' } }) })
   }
-  connection.fetch.register({ path: '/api/enterprise.workbenches/cloud-collection-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./cloud-collection-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
+  connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-favorites-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-favorites-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
   connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-card-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-card-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
   connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-counts-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-counts-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
   connection.fetch.register({ path: '/api/enterprise.workbenches/client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-collection-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
-  const cloudSessions = createCloudSessionStore(join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'enterprise'), () => {
-    if (!account.connected || !account.connectionKey) throw new Error('Enterprise login required.')
-    return account.base && account.tenant?.id && account.user?.id ? JSON.stringify([account.base, account.tenant.id, account.user.id]) : account.connectionKey
-  }, process.env.DSH_ENTERPRISE_LEGACY_CLOUD_PROJECTS)
-  const browseCloud = async (input, identity) => {
-    if (broker) return brokerJson('/v1/cloud', input)
-    const path = input.operation === 'list' ? `/api/v1/dsh/apps${input.cursor ? '?cursor=' + encodeURIComponent(input.cursor) : ''}` : `/api/v1/dsh/apps/${input.appId}/launch`
-    const value = await enterpriseClient.requestJson(path, { method: input.operation === 'launch' ? 'POST' : 'GET' })
-    if (value?.status_code !== 200 || !value.data) throw new Error(value?.status_message || 'Cloud workbench request failed.')
-    return input.operation === 'launch' ? cloudLaunch(value.data, identity.base, input.appId, identity.connectionKey) : { ...value.data, connectionKey: identity.connectionKey }
-  }
-  applyCloudBrowse(ctx, accountController, async (input, identity) => {
-    if (input.operation === 'state') return { state: (await cloudSessions.read()).state, connectionKey: identity.connectionKey }
-    if (['list', 'launch'].includes(input.operation)) return browseCloud(input, identity)
-    const saved = await changeCloudMembership(cloudSessions, input, async appId => {
-      const seen = new Set()
-      let cursor
-      for (let page = 0; page < 100; page++) {
-        const catalog = await browseCloud({ operation: 'list', ...(cursor ? { cursor } : {}) }, identity)
-        if (catalog.connectionKey !== identity.connectionKey || account.connectionKey !== identity.connectionKey) throw new Error('Enterprise account changed.')
-        if (!Array.isArray(catalog.items)) throw new Error('Invalid cloud catalog.')
-        const item = catalog.items.find(value => value.id === appId)
-        if (item) return item
-        cursor = catalog.next_cursor
-        if (!cursor) return undefined
-        if (!/^[a-f0-9]{32}$/.test(cursor) || seen.has(cursor)) throw new Error('Invalid cloud catalog cursor.')
-        seen.add(cursor)
-      }
-      throw new Error('Cloud catalog page limit exceeded.')
-    }, () => account.connected ? account.connectionKey : '')
-    return { state: saved.state, connectionKey: identity.connectionKey }
-  })
   applyWorkbenchFavorites(ctx, accountController, join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'desktop-workbenches'))
-  if (broker && typeof ctx.provide === 'function' && typeof ctx.inject === 'function') {
-    ctx.provide('desktopCloud', { request: input => brokerJson('/v1/cloud', input) })
-    registerCloudTools(ctx, cloudSessions)
-  }
   workbenches = applyEnterpriseWorkbenchMarket(ctx, accountController)
   const workbenchAccess = applyEnterpriseWorkbenchAccess(ctx, { root: join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'desktop-workbenches'), account: accountController, market: workbenches })
+  // F009: the workbench page asks whether this employee may build a cloud workbench before it writes the instruction.
+  connection.fetch.register({ path: '/api/enterprise.workbenches/development-context', methods: ['GET'], requestBody: 'buffered', async fetch() {
+    const headers = { 'cache-control': 'no-store' }
+    try {
+      await readBrokerState()
+      if (!broker || !account.connected || !account.connectionKey) return Response.json({ connected: false }, { headers })
+      const context = await brokerJson('/v1/workbench-cloud/context', { connectionKey: account.connectionKey })
+      if (!account.connected || account.connectionKey !== context.connectionKey) return Response.json({ connected: false }, { headers })
+      return Response.json({ connected: true, ...context }, { headers })
+    } catch (error) {
+      return Response.json({ connected: false, error: error.message }, { status: 503, headers })
+    }
+  } })
+  if (broker && typeof ctx.provide === 'function' && typeof ctx.inject === 'function') {
+    // F009: installed enterprise workbenches call their own cloud service through the Desktop main process.
+    // Development packages survive a restart of the Harness (which applying a replaced package needs) and of the Desktop.
+    void configureDevPackageStore(join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'desktop-workbenches', 'dev-packages.json'))
+    applyWorkbenchCloud(ctx, {
+      transport: createWorkbenchCloudTransport(broker.origin, broker.capability), account: accountController, installs: () => workbenchAccess.installs(),
+      trials: async () => {
+        const state = accountController.state()
+        if (!state?.connected || !state.connectionKey) return []
+        const answer = await brokerJson('/v1/cloud-publish', { action: 'trials', connectionKey: state.connectionKey })
+        return Array.isArray(answer?.trials) ? answer.trials : []
+      }
+    })
+    // F009 C1: the Agent's publish tool; confirmations happen in the conversation, packaging and submission in the main process.
+    registerCloudPublishTool(ctx, { request: body => brokerJson('/v1/cloud-publish', body), account: accountController, market: () => workbenches, installEnterprise: (manager, packages, id) => installEnterpriseWorkbench(manager, packages, id) })
+  }
+  // F009 E1: a link-started local trial; the main process minted the ticket after the employee confirmed in the native box.
+  let trialManager, trialPackages
+  if (typeof ctx.inject === 'function') {
+    // A standalone Web plugin has no Harness services (and no broker) to resolve these from.
+    ctx.inject(['pluginManager'], scoped => { trialManager = scoped.pluginManager; return () => { if (trialManager === scoped.pluginManager) trialManager = undefined } })
+    ctx.inject(['enterpriseWorkbenchPackages'], scoped => { trialPackages = scoped.enterpriseWorkbenchPackages; return () => { if (trialPackages === scoped.enterpriseWorkbenchPackages) trialPackages = undefined } })
+  }
+  // F009 F1: the tracker saw the publish go online; swap the development version for the enterprise version (AC-07).
+  connection.fetch.register({ path: '/api/enterprise.workbenches/dev-replace', methods: ['POST'], requestBody: 'buffered', async fetch(request) {
+    const headers = { 'cache-control': 'no-store' }
+    try {
+      const text = await request.text()
+      if (text.length > 4096) return Response.json({ error: 'Request is too large.' }, { status: 413, headers })
+      const body = JSON.parse(text)
+      if (!body || typeof body.path !== 'string' || typeof body.packageName !== 'string') return Response.json({ error: 'A project path and package name are required.' }, { status: 400, headers })
+      if (!account.connected || !account.connectionKey) return Response.json({ error: 'Sign in first.' }, { status: 401, headers })
+      const call = value => brokerJson('/v1/cloud-publish', { ...value, connectionKey: account.connectionKey })
+      const result = await replaceDevelopmentWithEnterprise({ manager: trialManager, packages: trialPackages, market: () => workbenches, packageName: body.packageName, call, path: body.path, install: (manager, packages, id) => installEnterpriseWorkbench(manager, packages, id) })
+      return Response.json(result ?? { state: 'not_development' }, { headers })
+    } catch (error) {
+      return Response.json({ error: error.message }, { status: 500, headers })
+    }
+  } })
+  connection.fetch.register({ path: '/api/enterprise.workbenches/dev-install', methods: ['POST'], requestBody: 'buffered', async fetch(request) {
+    const headers = { 'cache-control': 'no-store' }
+    try {
+      const text = await request.text()
+      if (text.length > 4096) return Response.json({ error: 'Request is too large.' }, { status: 413, headers })
+      const body = JSON.parse(text)
+      if (!body || typeof body.ticket !== 'string' || !body.ticket) return Response.json({ error: 'A trial ticket is required.' }, { status: 400, headers })
+      if (!account.connected || !account.connectionKey) return Response.json({ error: 'Sign in first.' }, { status: 401, headers })
+      const call = value => brokerJson('/v1/cloud-publish', { ...value, connectionKey: account.connectionKey })
+      const payload = await call({ action: 'claimTry', ticket: body.ticket })
+      const result = await installDevelopmentPackage(trialManager, payload, call, payload.projectPath)
+      return Response.json(result, { status: result.state === 'installed' ? 200 : 409, headers })
+    } catch (error) {
+      return Response.json({ error: error.message }, { status: [400, 401, 404, 409].includes(error.status) ? error.status : 500, headers })
+    }
+  } })
   applyEnterpriseWorkbenchInstall(ctx)
   if (typeof ctx.provide === 'function') {
     ctx.provide('enterpriseWorkbenchPackages', {
@@ -1414,11 +1445,7 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
     connectionKey: () => latest.connectionKey,
     contentSafetyFormatterFor: options => safetyLocaleScope.formatterFor(options),
     onReplayDegrade: (reason) => ctx.logger?.info?.(`Enterprise Responses replay degraded: ${reason}`),
-    readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, {
-      ...requestImageDimensions(ref.width, ref.height, 4_194_304),
-      maxImageBytes: 5 * 1024 * 1024,
-      imageTargetBytes: 5 * 1024 * 1024
-    }, signal)
+    readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, enterpriseImageRequestTarget(ref), signal)
   })
 
   const ingest = (state) => {

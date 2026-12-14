@@ -5,14 +5,14 @@ function fixture() {
   const service = { getMarketTabs: () => [], registerMarketCollection: value => { if (records.has(value.id)) throw new Error('duplicate'); records.set(value.id, value); return () => records.delete(value.id) } }
   return { records, service, render }
 }
-it('registers the V1.3.1 source order and replaces the existing favorites instead of adding more tabs', () => {
+it('registers the F009 source order and replaces the existing favorites instead of adding more tabs', () => {
   const { records, service, render } = fixture()
   const disposers = registerCollectionTabs(service, key => copy.zh[key], render)
   expect([...records.keys()]).toEqual(['enterprise', 'market', 'favorites', 'mine'])
   expect([...records.values()].map(item => item.label)).toEqual(['来自企业', '工作台市场', '我的收藏', '已安装'])
   expect(records.get('favorites')).toMatchObject({ replace: true })
   expect(records.get('favorites').render()).toEqual({ kind: 'all', favoritesOnly: true, publicMarket: true })
-  expect(records.get('mine').render({ renderDefault: () => 'Native installed cards' })).toEqual({ kind: 'cloud', installedOnly: true, defaultContent: 'Native installed cards' })
+  expect(records.get('mine').render({ renderDefault: () => 'Native installed cards' })).toEqual({ kind: 'enterprise', installedOnly: true, defaultContent: 'Native installed cards' })
   for (const dispose of disposers) dispose()
   expect(records.size).toBe(0)
 })

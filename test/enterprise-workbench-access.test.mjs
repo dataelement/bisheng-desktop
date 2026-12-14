@@ -85,7 +85,7 @@ describe('installed workbench access check', () => {
     await installs.record({ id: B, pluginName: 'revoked', version: '1.0.0' })
     const plugins = manager()
     const result = await checkEnterpriseWorkbenchAccess({ installs, access: async () => ({ [A]: true, [B]: false }), manager: plugins })
-    expect(result).toEqual({ status: 'checked', revoked: ['revoked'] })
+    expect(result).toEqual({ status: 'checked', revoked: ['revoked'], restored: [] })
     expect(plugins.setBundleEnabled).toHaveBeenCalledTimes(1)
     expect(plugins.setBundleEnabled).toHaveBeenCalledWith('revoked', false)
     expect((await installs.read())[B]).toMatchObject({ pluginName: 'revoked', revoked: true })
@@ -97,9 +97,21 @@ describe('installed workbench access check', () => {
     const plugins = manager()
     await checkEnterpriseWorkbenchAccess({ installs, access: async () => ({ [B]: false }), manager: plugins })
     const result = await checkEnterpriseWorkbenchAccess({ installs, access: async () => ({ [B]: true }), manager: plugins })
-    expect(result).toEqual({ status: 'checked', revoked: [] })
+    expect(result).toEqual({ status: 'checked', revoked: [], restored: [] })
     expect(plugins.setBundleEnabled).toHaveBeenCalledTimes(1)
     expect((await installs.read())[B]).not.toHaveProperty('revoked')
+  })
+
+  it('names the workbenches whose access is back but which are still switched off (F009)', async () => {
+    const { installs } = await store()
+    await installs.record({ id: A, pluginName: 'kept', version: '1.0.0' })
+    await installs.record({ id: B, pluginName: 'revoked', version: '1.0.0' })
+    const plugins = manager()
+    plugins.listBundles = vi.fn(async () => [{ name: 'kept', installed: true, enabled: true }, { name: 'revoked', installed: true, enabled: false }])
+    await checkEnterpriseWorkbenchAccess({ installs, access: async () => ({ [A]: true, [B]: false }), manager: plugins })
+    const result = await checkEnterpriseWorkbenchAccess({ installs, access: async () => ({ [A]: true, [B]: true }), manager: plugins })
+    expect(result).toEqual({ status: 'checked', revoked: [], restored: ['revoked'] })   // only the one that is off
+    expect(plugins.setBundleEnabled).not.toHaveBeenCalledWith('revoked', true)          // the employee decides
   })
 
   it('keeps every workbench as it was when access cannot be confirmed', async () => {
@@ -120,16 +132,28 @@ describe('installed workbench access check', () => {
     await installs.record({ id: B, pluginName: 'gone', version: '1.0.0' })
     const plugins = manager(['kept'])
     const access = vi.fn(async () => ({ [A]: false }))
-    expect(await checkEnterpriseWorkbenchAccess({ installs, access, manager: plugins })).toEqual({ status: 'checked', revoked: ['kept'] })
+    expect(await checkEnterpriseWorkbenchAccess({ installs, access, manager: plugins })).toEqual({ status: 'checked', revoked: ['kept'], restored: [] })
     expect(access).toHaveBeenCalledWith([A])
     expect(plugins.setBundleEnabled).toHaveBeenCalledExactlyOnceWith('kept', false)
     expect(Object.keys(await installs.read())).toEqual([A])
   })
 
+  it('lets a republished workbench\'s allowed record retire its denied twin instead of disabling the bundle', async () => {
+    const { installs } = await store()
+    await installs.record({ id: A, pluginName: 'kept', version: '1.0.0' })
+    await installs.setRevoked(A, true)
+    await installs.record({ id: B, pluginName: 'kept', version: '1.0.1' })
+    const plugins = { listBundles: vi.fn(async () => [{ name: 'kept', installed: true, enabled: false }]), setBundleEnabled: vi.fn(async () => ({ application: 'applied' })) }
+    const result = await checkEnterpriseWorkbenchAccess({ installs, access: async () => ({ [A]: false, [B]: true }), manager: plugins })
+    expect(result).toEqual({ status: 'checked', revoked: [], restored: ['kept'] })
+    expect(plugins.setBundleEnabled).not.toHaveBeenCalled()
+    expect(Object.keys(await installs.read())).toEqual([B])
+  })
+
   it('does not ask the server when nothing came from the enterprise', async () => {
     const { installs } = await store()
     const access = vi.fn()
-    expect(await checkEnterpriseWorkbenchAccess({ installs, access, manager: manager() })).toEqual({ status: 'checked', revoked: [] })
+    expect(await checkEnterpriseWorkbenchAccess({ installs, access, manager: manager() })).toEqual({ status: 'checked', revoked: [], restored: [] })
     expect(access).not.toHaveBeenCalled()
   })
 
@@ -205,7 +229,7 @@ describe('enterprise access service lifecycle', () => {
       connection: { fetch: { register: route => routes.set(route.path, route) } }
     }, { root, market, account: { state: () => ({ connected: true, connectionKey: 'a' }) } })
     try {
-      expect(await service.refresh()).toEqual({ status: 'checked', revoked: ['enterprise'] })
+      expect(await service.refresh()).toEqual({ status: 'checked', revoked: ['enterprise'], restored: [] })
       expect(market.checkAccess).toHaveBeenCalledExactlyOnceWith([A])
       expect(plugins.setBundleEnabled).toHaveBeenCalledWith('enterprise', false)
       // Someone re-enabled the package through another existing Manager entry point.
