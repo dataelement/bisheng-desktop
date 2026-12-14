@@ -152,7 +152,9 @@ describe('local trial of a cloud workbench', () => {
     // The real probe runs the candidate: the Python of this machine answers, a made-up name does not.
     const real = await resolvePythonInterpreter({ env: process.env }).catch(() => null)
     if (real !== null) expect(real[0]).toMatch(/^(?:py|python(?:3(?:\.\d+)?)?)$/u)
-    await expect(resolvePythonInterpreter({ env: process.env, probe: undefined, os: 'linux' }).then(() => true, () => false)).resolves.toBe(real !== null)
+    // Whatever this platform is: a name that is no program at all never passes the real probe (no cross-platform
+    // comparison — on Windows only `py -3` may exist, which the Linux candidate list never tries).
+    await expect(systemInterpreterProbe(['bisheng-no-such-python-3f9a'], process.env, {})).resolves.toBe(false)
   })
 
   it('probes with the reduced environment only, and masks literal secrets in diagnostics', async () => {
