@@ -447,6 +447,29 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await readPublishProgress(root)).toMatchObject({ state: 'failed', failure: { code: '16202' } })
   })
 
+  it('drops every identity of an application the platform says is gone, whatever the next publish answers', async () => {
+    const { platform, call } = await connectedService()
+    const root = await project()
+    await call({ action: 'publish', path: root })
+    expect(await readPublishProgress(root)).toMatchObject({ appId: expect.any(String), deploymentId: expect.any(String) })
+    platform.appGone = true
+    const answers = [
+      { status: 403, body: { status_code: 16234, status_message: 'permission' } },
+      { status: 400, body: { status_code: 16202, status_message: 'kind_mismatch' } },
+      { status: 409, body: { status_code: 16102, status_message: 'The published version changed' } }
+    ]
+    for (const answer of answers) {
+      platform.deployAnswer = () => answer
+      await call({ action: 'publish', path: root })
+      const record = await readPublishProgress(root)
+      expect(record?.appId).toBeUndefined()
+      expect(record?.baseVersionId).toBeUndefined()
+      expect(record?.versionId).toBeUndefined()
+      expect(record?.deploymentId).toBeUndefined()
+    }
+    platform.appGone = false
+  })
+
   it('never reads a 5xx carrying the permission code as need_permission, and keeps the earlier record', async () => {
     const { platform, call } = await connectedService()
     const root = await project()

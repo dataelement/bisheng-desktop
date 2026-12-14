@@ -1362,6 +1362,8 @@ export class EnterpriseService {
       // The record's application may be gone (an administrator deleted it): then this is a new application again.
       let recordedApp = previous?.appId && validDeploymentIdentity(previous.appId) ? previous.appId : undefined
       let forgetIdentity = false
+      // Once the platform said the recorded application is gone, nothing of its identity may be carried forward.
+      const forgotten = () => (forgetIdentity ? { appId: undefined, baseVersionId: undefined, versionId: undefined, deploymentId: undefined } : {})
       // Two different versions: the one this project's content is based on (remembered in the record, carried
       // across trials and failed attempts), and the one the platform has online now. The base sent is the
       // former — that is what lets the server notice a colleague's newer release. When the platform's current
@@ -1412,11 +1414,11 @@ export class EnterpriseService {
         const message = '企业里这个工作台已经有更新的版本（可能是同事发布的），本机的内容不是基于它改的，这次没有提交。先在管理后台「构建 → 插件和工作台」看线上版本改了什么、合并进本机项目；合并好后告诉 AI「已合并，按线上最新版本发布」，它会以 rebaseOnline 重新提交（确认卡片会写明）。合并期间线上如果又有新版本，会再提示一次。'
         // The version shown here is the only one a later rebaseOnline may build on.
         const conflictVersionId = found.platformCurrent ?? undefined
-        if (previous && isActivePublishState('publish', previous.state)) {
+        if (previous && !forgetIdentity && isActivePublishState('publish', previous.state)) {
           // Our own earlier release is still in flight: keep tracking it; only remember what was shown.
           await writePublishProgress(project.path, { ...previous, conflictVersionId, updatedAt: now() })
         } else {
-          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, conflictVersionId }))
+          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, conflictVersionId, ...forgotten() }))
         }
         this.note('cloud_publish_refused', { code: 'version_conflict' })
         return { state: 'version_conflict', message, server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, ...found }
@@ -1475,7 +1477,7 @@ export class EnterpriseService {
       }
       // Only a verdict that can be judged (not a 5xx, see above) may say "no permission" and replace the record.
       if (code === 16234 || code === 'cloud_workbench_permission') {
-        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' }, ...(forgetIdentity ? { appId: undefined, baseVersionId: undefined } : {}) }))
+        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' }, ...forgotten() }))
         this.note('cloud_publish_refused', { code: 'need_permission' })
         return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
       }
@@ -1484,7 +1486,7 @@ export class EnterpriseService {
         const failure = platformError(error)
         // The server's own check found the platform moved past the base this content declared.
         if (failure.code === '16102') return await versionConflict({ localBase: localBase || null, platformCurrent: null })
-        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message }, ...(forgetIdentity ? { appId: undefined, baseVersionId: undefined } : {}) }))
+        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message }, ...forgotten() }))
         this.note('cloud_publish_refused', { code: failure.code })
         return { state: 'failed', reason: failure.code, message: failure.message, server: base }
       }
