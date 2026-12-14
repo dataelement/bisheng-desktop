@@ -335,6 +335,14 @@ describe('cloud workbench publishing through the enterprise service', () => {
       await expect(call({ action: 'publish', path: root })).rejects.toMatchObject({ code: 'invalid_response' })
       expect(await readPublishProgress(root)).toEqual(before)
     }
+    // An `error` without a real business code is no verdict: unknown, the earlier record stays.
+    for (const status of [200, 400, 403]) {
+      for (const error of [{}, [], { code: '' }, { code: '   ' }, { message: 'something' }, { code: null }]) {
+        platform.deployAnswer = () => ({ status, body: { error } })
+        await expect(call({ action: 'publish', path: root })).rejects.toMatchObject({ code: 'invalid_response' })
+        expect(await readPublishProgress(root)).toEqual(before)
+      }
+    }
     // No answer at all after the package went out (the connection dropped): unknown too, not "failed".
     platform.deployAnswer = () => { throw new TypeError('fetch failed') }
     await expect(call({ action: 'publish', path: root })).rejects.toMatchObject({ code: 'invalid_response', message: expect.stringContaining('connection lost') })

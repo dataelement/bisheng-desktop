@@ -1402,13 +1402,15 @@ export class EnterpriseService {
         if (error instanceof Error && error.message === 'Enterprise account changed.') throw error
         throw new CloudPublishError(`No answer arrived for the publish request (${error instanceof Error && error.name === 'TimeoutError' ? 'timed out' : 'connection lost'}); it may have been received — nothing was recorded, check the status before publishing again.`, 'invalid_response', 502)
       }
-      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
-        : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
+      // An `error` counts only as an object carrying a real business code: `{}`, `[]` or `{code: ''}` say nothing.
+      const errorBody = body.error !== null && typeof body.error === 'object' && !Array.isArray(body.error) ? body.error as Record<string, unknown> : undefined
+      const errorCode = errorBody && ((typeof errorBody.code === 'string' && errorBody.code.trim() !== '') || (typeof errorBody.code === 'number' && Number.isFinite(errorBody.code))) ? errorBody.code as string | number : undefined
+      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code : errorCode
       // No usable receipt: the client only knows it got no answer it can read, not that the server refused —
       // nothing is recorded, the previous (still trackable) record stays.
       // Whatever the HTTP status (a gateway's 502 page, a 202 with an empty body, `{status_code: 200, data: null}`),
       // an answer without a platform verdict says nothing about the deployment: the server may well have accepted it.
-      const verdict = typeof body.status_code === 'number' || (body.error !== null && typeof body.error === 'object')
+      const verdict = typeof body.status_code === 'number' || errorCode !== undefined
       const receipt = body.data !== null && typeof body.data === 'object'
       // A 5xx is the platform failing, not refusing: it may have taken the deployment before it failed. The platform
       // wraps an HTTPException as HTTP 200 with the code in the body, so a 5xx `status_code` counts the same.
