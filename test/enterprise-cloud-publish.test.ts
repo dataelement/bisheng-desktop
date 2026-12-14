@@ -367,6 +367,10 @@ describe('local trial through the enterprise service and the cloud channel', () 
       expect(await call({ action: 'tryInstalled', path: root, application: 'applied' })).toMatchObject({ action: 'try', state: 'installed', application: 'applied', localUrl: started.localUrl })
       expect(await readPublishProgress(root)).toMatchObject({ action: 'try', state: 'installed' })
       expect((await call({ action: 'inspect', path: root }) as Record<string, unknown>).localTrial).toMatchObject({ packageName: '@acme/customer-visits' })
+      // Resolving the startup command runs interpreters: only a trial's confirmation asks for it.
+      expect(await call({ action: 'inspect', path: root })).not.toHaveProperty('startup')
+      expect(await call({ action: 'inspect', path: root, startup: true })).toMatchObject({ startup: { command: expect.any(Array), cwd: expect.any(String) } })
+      await expect(call({ action: 'inspect', path: root, startup: 'yes' })).rejects.toMatchObject({ code: 'invalid_request' })
       // The channel now reaches the local service as the employee, no enterprise slug lookup involved.
       const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
       cleanups.push(() => broker.stop())

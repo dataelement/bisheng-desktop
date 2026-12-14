@@ -118,6 +118,13 @@ describe('bisheng://workbench links', () => {
     const noStartup = fixture({ inspect: { ...summary, startup: { error: 'no Procfile', cwd: '/p/service' } } })
     expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: noStartup.desktop, parent, chinese: true, dialog: noStartup.dialog, notifyDevInstall: vi.fn() })).toMatchObject({ outcome: 'refused', reason: 'no_startup' })
     expect(String(noStartup.boxes[0]!.message)).toContain('没法启动：no Procfile')
+    // Only the trial asks the main process to resolve the startup command (it runs interpreters); the reason names what is missing.
+    expect(noStartup.calls.find(call => call.action === 'inspect')).toMatchObject({ startup: true })
+    const noPython = fixture({ inspect: { ...summary, startup: { error: 'No working Python 3 was found', code: 'no_python', cwd: '/p/service' } } })
+    expect(await handleWorkbenchLink({ url: '', action: 'try', path: root }, { desktop: noPython.desktop, parent, chinese: true, dialog: noPython.dialog, notifyDevInstall: vi.fn() })).toMatchObject({ outcome: 'refused', reason: 'no_python' })
+    const publishing = fixture()
+    await handleWorkbenchLink({ url: '', action: 'publish', path: root }, { desktop: publishing.desktop, parent, chinese: true, dialog: publishing.dialog })
+    expect(publishing.calls.find(call => call.action === 'inspect')).not.toHaveProperty('startup')
     expect(notify).toHaveBeenCalledWith('ticket-1')
     expect(trial.boxes[1]).toMatchObject({ type: 'info', message: expect.stringContaining('本机云端服务已启动'), detail: '服务日志：/p/.local/logs/service.log' })
     const declinedTrial = fixture({ answer: 0 })

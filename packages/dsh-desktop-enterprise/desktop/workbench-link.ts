@@ -190,7 +190,7 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
   const connectionKey = state.connectionKey
   const call = async (body: Record<string, unknown>) => record(await deps.desktop.cloudPublish({ connectionKey, ...body }))
   let summary: Record<string, unknown>
-  try { summary = await call({ action: 'inspect', path: link.path }) } catch (error) {
+  try { summary = await call({ action: 'inspect', path: link.path, ...(link.action === 'try' ? { startup: true } : {}) }) } catch (error) {
     const reason = error instanceof CloudPublishError ? error.code : 'invalid_project'
     return refuse(reason, copy.notProject(error instanceof Error ? error.message : String(error)))
   }
@@ -203,7 +203,8 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
       return { outcome: 'unsupported', action: link.action }
     }
     const startup = record(summary.startup)
-    if (typeof startup.error === 'string') return refuse('no_startup', copy.tryNoStartup(startup.error))
+    // The reason names what is missing (`no_python`, a missing entry, …) so callers and the audit can tell them apart.
+    if (typeof startup.error === 'string') return refuse(typeof startup.code === 'string' ? startup.code : 'no_startup', copy.tryNoStartup(startup.error))
     const command = Array.isArray(startup.command) ? (startup.command as unknown[]).filter((part): part is string => typeof part === 'string').join(' ') : ''
     const facts = [
       copy.facts.path(typeof project.path === 'string' ? project.path : link.path),

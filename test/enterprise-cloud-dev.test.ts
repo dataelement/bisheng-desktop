@@ -132,13 +132,26 @@ describe('local trial of a cloud workbench', () => {
     // Cancelling while candidates are being probed stops the search.
     resetInterpreterCache()
     const stopper = new AbortController()
-    const slowProbe = async () => { stopper.abort(); return false }
-    await expect(resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/c' }, probe: slowProbe, os: 'win32', signal: stopper.signal })).rejects.toThrow()
+    const stopped: string[] = []
+    const slowProbe = async (command: string[]) => { stopped.push(command.join(' ')); stopper.abort(); return false }
+    await expect(resolvePythonInterpreter({ declared: 'python3', env: { PATH: '/c' }, probe: slowProbe, os: 'win32', signal: stopper.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(stopped).toEqual(['python3'])
+    // The probe runs where the service will run (pyenv / asdf / mise pin a version per directory), and the
+    // answer is remembered per directory.
+    resetInterpreterCache()
+    const seen: Array<string | undefined> = []
+    const whereProbe = async (_command: string[], _env: NodeJS.ProcessEnv, _requirement: unknown, _signal?: AbortSignal, cwd?: string) => { seen.push(cwd); return true }
+    await resolvePythonInterpreter({ declared: 'python3.11', env: { PATH: '/d' }, probe: whereProbe, os: 'darwin', cwd: '/p/one' })
+    await resolvePythonInterpreter({ declared: 'python3.11', env: { PATH: '/d' }, probe: whereProbe, os: 'darwin', cwd: '/p/two' })
+    await resolvePythonInterpreter({ declared: 'python3.11', env: { PATH: '/d' }, probe: whereProbe, os: 'darwin', cwd: '/p/one' })
+    expect(seen).toEqual(['/p/one', '/p/two'])
     // The hosted runtime runs the Procfile line through a shell; the trial expands the platform variables itself.
     expect(expandCommand(['uvicorn', 'main:app', '--port', '$PORT', '--root-path', '${BASE_PATH}', '%PORT%', '$NOPE'], { PORT: '8123', BASE_PATH: '/apps/x' })).toEqual(['uvicorn', 'main:app', '--port', '8123', '--root-path', '/apps/x', '8123', '$NOPE'])
+    // `${NAME:-default}` reads as sh reads it: the value when set and non-empty, else the default.
+    expect(expandCommand(['--port', '${PORT:-8000}', '--host', '${HOST:-0.0.0.0}', '${EMPTY:-x}', '--log=${LEVEL:-info}'], { PORT: '8123', EMPTY: '' })).toEqual(['--port', '8123', '--host', '0.0.0.0', 'x', '--log=info'])
     // The real probe runs the candidate: the Python of this machine answers, a made-up name does not.
     const real = await resolvePythonInterpreter({ env: process.env }).catch(() => null)
-    expect(real === null || real.length >= 1).toBe(true)
+    if (real !== null) expect(real[0]).toMatch(/^(?:py|python(?:3(?:\.\d+)?)?)$/u)
     await expect(resolvePythonInterpreter({ env: process.env, probe: undefined, os: 'linux' }).then(() => true, () => false)).resolves.toBe(real !== null)
   })
 
@@ -146,6 +159,8 @@ describe('local trial of a cloud workbench', () => {
     expect(Object.keys(inheritedEnvironment({ PATH: '/bin', HOME: '/h', OPENAI_API_KEY: 'leak', BISHENG_PLATFORM_API_BASE: 'x', LC_ALL: 'C', NODE_OPTIONS: '--inspect' }, 'darwin')).sort()).toEqual(['HOME', 'LC_ALL', 'PATH'])
     // Windows: `Path` / `SYSTEMROOT` are the same variables as `PATH` / `SystemRoot`; secrets stay out whatever their case.
     expect(inheritedEnvironment({ Path: 'C:\\Python312;C:\\Windows', SYSTEMROOT: 'C:\\Windows', Openai_Api_Key: 'leak', USERPROFILE: 'C:\\Users\\x' }, 'win32')).toEqual({ Path: 'C:\\Python312;C:\\Windows', SYSTEMROOT: 'C:\\Windows', USERPROFILE: 'C:\\Users\\x' })
+    // What Python itself reads on Windows (getpass.getuser, platform.machine) comes along; none of it is a secret.
+    expect(Object.keys(inheritedEnvironment({ USERNAME: 'x', PROCESSOR_ARCHITECTURE: 'AMD64', NUMBER_OF_PROCESSORS: '8', COMPUTERNAME: 'PC', USERDOMAIN: 'D', OS: 'Windows_NT', GITHUB_TOKEN: 'leak' }, 'win32')).sort()).toEqual(['COMPUTERNAME', 'NUMBER_OF_PROCESSORS', 'OS', 'PROCESSOR_ARCHITECTURE', 'USERDOMAIN', 'USERNAME'])
     expect(Object.keys(inheritedEnvironment({ path: '/bin', PATH: '/usr/bin' }, 'linux'))).toEqual(['PATH'])
     if (process.platform !== 'win32') {
       // A real child: a fake python3 on PATH dumps the environment it was started with.

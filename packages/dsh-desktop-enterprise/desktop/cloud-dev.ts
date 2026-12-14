@@ -25,7 +25,7 @@ const NODE_ENTRIES = ['server.js', 'index.js', 'app.js', 'main.js']
  * home directory, nothing that could carry a secret the Desktop was started with.
  */
 const INHERITED_ENV = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'TZ', 'TERM',
-  'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)'])
+  'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'USERNAME', 'USERDOMAIN', 'COMPUTERNAME', 'OS', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)'])
 /** The platform's development credential is a model credential: only these names may come from the server. */
 const CREDENTIAL_ENV = /^(?:OPENAI|BISHENG)_[A-Z0-9_]+$/u
 /** Names the trial sets itself; a server-supplied value never replaces them. */
@@ -51,7 +51,7 @@ function words(line: string): string[] {
 export interface PythonRequirement { minor?: [number, number] }
 
 /** Whether `command` starts a Python that satisfies `requirement` (exit 0 from the probe snippet run by that interpreter). */
-export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv, requirement: PythonRequirement, signal?: AbortSignal) => Promise<boolean>
+export type InterpreterProbe = (command: string[], env: NodeJS.ProcessEnv, requirement: PythonRequirement, signal?: AbortSignal, cwd?: string) => Promise<boolean>
 
 export function pythonProbeSnippet(requirement: PythonRequirement): string {
   const ok = requirement.minor ? `sys.version_info[:2] == (${requirement.minor[0]}, ${requirement.minor[1]})` : 'sys.version_info >= (3, 8)'
@@ -73,9 +73,9 @@ export function inheritedEnvironment(base: NodeJS.ProcessEnv = process.env, os: 
  * all fail here. The probe is a child process like the service, so it gets the same reduced environment:
  * a shim on PATH or Python's own startup code must not read the Desktop's secrets.
  */
-export const systemInterpreterProbe: InterpreterProbe = (command, env, requirement, signal) => new Promise(resolvePromise => {
+export const systemInterpreterProbe: InterpreterProbe = (command, env, requirement, signal, cwd) => new Promise(resolvePromise => {
   try {
-    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env: inheritedEnvironment(env), timeout: PROBE_TIMEOUT_MS, windowsHide: true, ...(signal ? { signal } : {}) }, error => resolvePromise(!error))
+    execFile(command[0] as string, [...command.slice(1), '-c', pythonProbeSnippet(requirement)], { env: inheritedEnvironment(env), timeout: PROBE_TIMEOUT_MS, windowsHide: true, ...(signal ? { signal } : {}), ...(cwd ? { cwd } : {}) }, error => resolvePromise(!error))
   } catch { resolvePromise(false) }
 })
 
@@ -107,20 +107,21 @@ export function pythonRequirementOf(name: string): PythonRequirement {
  * Windows `python3` is usually the Microsoft Store placeholder (exits at once, prints nothing) and
  * `python3.exe` does not come with python.org builds — the platform's fallbacks are tried in order.
  */
-export async function resolvePythonInterpreter(options: { declared?: string; env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string; signal?: AbortSignal; now?: () => number } = {}): Promise<string[]> {
+export async function resolvePythonInterpreter(options: { declared?: string; env?: NodeJS.ProcessEnv; probe?: InterpreterProbe; os?: string; signal?: AbortSignal; now?: () => number; cwd?: string } = {}): Promise<string[]> {
   const env = options.env ?? process.env
   const probe = options.probe ?? systemInterpreterProbe
   const now = options.now ?? Date.now
   const requirement = options.declared ? pythonRequirementOf(options.declared) : {}
   const os = options.os ?? platform()
-  const cacheKey = JSON.stringify([options.declared ?? '', os, env.PATH ?? env.Path ?? ''])
+  // The service directory belongs in the key: pyenv / asdf / mise pin a version per directory.
+  const cacheKey = JSON.stringify([options.declared ?? '', os, env.PATH ?? env.Path ?? '', options.cwd ?? ''])
   const cached = probeCache.get(cacheKey)
   if (cached && now() - cached.at < PROBE_CACHE_TTL_MS) return [...cached.command]
   const fallbacks = pythonCandidates(os, requirement)
   const candidates = options.declared ? [[options.declared], ...fallbacks.filter(candidate => candidate.join(' ') !== options.declared)] : fallbacks
   for (const candidate of candidates) {
     options.signal?.throwIfAborted()
-    if (await probe(candidate, env, requirement, options.signal)) { probeCache.set(cacheKey, { command: [...candidate], at: now() }); return [...candidate] }
+    if (await probe(candidate, env, requirement, options.signal, options.cwd)) { probeCache.set(cacheKey, { command: [...candidate], at: now() }); return [...candidate] }
   }
   options.signal?.throwIfAborted()
   const tried = candidates.map(candidate => candidate.join(' ')).join(', ')
@@ -212,8 +213,10 @@ export function scrubSecrets(text: string, secrets: Iterable<string>): string {
 
 /** `$PORT`, `${PORT}` and `%PORT%` in a Procfile line, which the hosted runtime's shell would expand and a direct spawn would not. */
 export function expandCommand(command: string[], env: NodeJS.ProcessEnv): string[] {
-  return command.map(word => word.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%/gu, (match, a: string | undefined, b: string | undefined, c: string | undefined) => {
+  // `${NAME:-default}` as sh reads it on the platform: the default when NAME is unset or empty.
+  return command.map(word => word.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%/gu, (match, a: string | undefined, fallback: string | undefined, b: string | undefined, c: string | undefined) => {
     const value = env[(a ?? b ?? c) as string]
+    if (fallback !== undefined) return typeof value === 'string' && value !== '' ? value : fallback
     return typeof value === 'string' ? value : match
   }))
 }
@@ -230,7 +233,7 @@ export async function resolveStartupCommand(runtime: string, serviceDir: string,
   // for main.py / app.py — is tried first as written, so a PATH that points at the project's virtual
   // environment wins; the platform's fallbacks only come in when that name does not run here.
   if (declared.command.length && PYTHON_NAME.test(declared.command[0] as string)) {
-    const interpreter = await resolvePythonInterpreter({ declared: declared.command[0] as string, env: options.env, probe: options.interpreterProbe, os: options.os, signal: options.signal })
+    const interpreter = await resolvePythonInterpreter({ declared: declared.command[0] as string, env: options.env, probe: options.interpreterProbe, os: options.os, signal: options.signal, cwd: serviceDir })
     return { ...declared, command: [...interpreter, ...declared.command.slice(1)] }
   }
   return declared

@@ -1123,12 +1123,13 @@ export class EnterpriseService {
     const invalid = (message: string) => new CloudPublishError(message, 'invalid_request', 400)
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Invalid cloud publish request.')
     const request = input as Record<string, unknown>
-    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application']
+    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application', 'startup']
     if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
     const action = request.action
     if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
     if (request.notes !== undefined && (typeof request.notes !== 'string' || request.notes.length > 2000)) throw invalid('The release note must be a short text.')
     if (request.reason !== undefined && (typeof request.reason !== 'string' || request.reason.length > 500)) throw invalid('The application reason must be a short text.')
+    if (request.startup !== undefined && typeof request.startup !== 'boolean') throw invalid('Invalid cloud publish request.')
     const connectionKey = request.connectionKey
     const epoch = this.epoch
     const assertCurrent = () => {
@@ -1275,12 +1276,15 @@ export class EnterpriseService {
       ? await this.findCloudAppBySlug(epoch, connectionKey, project.manifest.slug, signal ?? new AbortController().signal)
       : undefined
     if (action === 'inspect') {
-      // The confirmation box shows exactly what a trial would execute; resolve it here, before anything runs.
+      // A trial's confirmation box shows exactly what would execute; resolve it here, before anything runs. Only a
+      // trial asks (`startup: true`): resolving runs candidate interpreters, which a publish or status has no use for.
       const cwd = resolvePath(project.path, project.manifest.service)
-      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env, ...(signal ? { signal } : {}) })
-        .then(found => ({ ...found, cwd }))
-        .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), cwd }))
-      return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, startup }
+      const startup = request.startup === true
+        ? await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env, ...(signal ? { signal } : {}) })
+          .then(found => ({ ...found, cwd }))
+          .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), ...(error instanceof CloudPublishError ? { code: error.code } : {}), cwd }))
+        : undefined
+      return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, ...(startup ? { startup } : {}) }
     }
     if (action === 'stopTry') {
       const running = this.cloudDev.forProject(project.path)
