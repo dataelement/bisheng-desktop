@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CONFIRMATION_WAIT_MS, confirmationWaitMs, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
+import { CONFIRMATION_WAIT_MS, confirmationMode, confirmationWaitMs, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
 import { isDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
 
 const roots = []
@@ -215,6 +215,34 @@ describe('bisheng_cloud_workbench tool', () => {
     // A package that was never a local trial is left alone.
     const plain = fixture({ request: async body => body.action === 'status' ? { state: 'online', packageName: 'other' } : {} })
     expect(await plain.tool.execute({ action: 'status', path: root }, plain.exec)).not.toHaveProperty('enterpriseVersion')
+  })
+})
+
+describe('confirmation waits: timed only when the host and the caller support it', () => {
+  it('runs timed with askTimed and a live agent, and untimed (no countdown, no expiry claim) otherwise', async () => {
+    const root = await workspace()
+    const ask = vi.fn(), askTimed = vi.fn()
+    expect(confirmationMode({ ask, askTimed }, { agent: {} })).toBe('timed')
+    expect(confirmationMode({ ask }, { agent: {} })).toBe('untimed')
+    expect(confirmationMode({ ask, askTimed }, {})).toBe('untimed')
+    // An older host without askTimed: a plain ask, no `timed` flag and no window are passed.
+    const old = fixture()
+    expect(await old.tool.execute({ action: 'publish', path: root }, old.exec)).toEqual({ state: 'ok', action: 'publish' })
+    expect(old.ask.mock.calls[0][0].wait).toEqual({ callId: 'call-1' })
+    expect(old.ask.mock.calls[0]).toHaveLength(1)
+    // A call without an agent never takes the timed path, even when the host has it.
+    const agentless = fixture({ askTimed: vi.fn(async () => ({ pending: true, callId: 'call-1' })) })
+    const { agent: _agent, ...withoutAgent } = agentless.exec
+    expect(await agentless.tool.execute({ action: 'status', path: root }, withoutAgent)).toEqual({ state: 'ok', action: 'status' })
+    agentless.ask.mockResolvedValueOnce({ answers: [{ id: 'try', selected: ['试用（推荐）'] }] })
+    await agentless.tool.execute({ action: 'try', path: root }, withoutAgent)
+    expect(agentless.askTimed).not.toHaveBeenCalled()
+    expect(agentless.ask).toHaveBeenCalledTimes(1)
+    // Untimed: the tool call's own limit cancels the wait — that surfaces as a cancellation, never as "expired".
+    const limited = fixture()
+    limited.ask.mockRejectedValue(Object.assign(new Error('ask_user_question was aborted before the user answered'), { code: 'ASK_ABORTED' }))
+    await expect(limited.tool.execute({ action: 'publish', path: root }, limited.exec)).rejects.toThrow('aborted')
+    expect(limited.calls.map(call => call.action)).toEqual(['inspect'])
   })
 })
 

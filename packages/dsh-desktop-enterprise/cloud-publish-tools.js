@@ -100,13 +100,26 @@ export const CONFIRMATION_WAIT_MS = confirmationWaitMs()
  * Known limit: when no Client is attached to answer (no window showing the conversation), the timed wait still
  * runs its whole window before settling as pending, so the employee hears "expired" without having seen a card.
  * On Desktop the conversation is always shown in a window, so this needs a session driven elsewhere.
- * A cancelled tool call (`ASK_ABORTED`) and any other error surface. Hosts without `askTimed` fall back to the
- * indefinite `ask`, where a countdown rejection (`ASK_TIMED_OUT`) means the same thing.
+ * A cancelled tool call (`ASK_ABORTED`) and any other error surface.
+ *
+ * Two modes, and only the first one promises a deadline:
+ * - **Timed** — the host offers `askTimed` and the call comes from a live agent (`exec.agent`): countdown on the
+ *   card, the window above, and the "unanswered" answer when it ends.
+ * - **Untimed (compatibility)** — an older host without `askTimed`, or a call made without an agent: a plain
+ *   `ask` with no countdown. It waits until the employee answers or the tool call itself is cancelled (its own
+ *   30-minute limit included), and that cancellation surfaces as the error it is; nothing here claims the card
+ *   "expired". The one exception is a host that itself rejects with `ASK_TIMED_OUT`: that host closed the card, so
+ *   "unanswered" is still the truth. The Harness version V1.5.0 ships provides `askTimed`, and every call from a
+ *   conversation has an agent, so Desktop always runs timed.
  */
+export function confirmationMode(userQuestions, exec) {
+  return exec.agent && typeof userQuestions.askTimed === 'function' ? 'timed' : 'untimed'
+}
+
 export async function askConfirmation(userQuestions, request, exec) {
   const scoped = { ...request, ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal }
   try {
-    if (exec.agent && typeof userQuestions.askTimed === 'function') {
+    if (confirmationMode(userQuestions, exec) === 'timed') {
       const result = await userQuestions.askTimed({ ...scoped, wait: { callId: exec.callId, timed: true } }, exec.callId, CONFIRMATION_WAIT_MS)
       return result && result.pending === true ? { answers: [] } : result
     }
