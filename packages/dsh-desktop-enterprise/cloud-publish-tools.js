@@ -74,7 +74,9 @@ export const UNANSWERED = Object.freeze({
 
 /**
  * How long the confirmation card waits for the employee. The tool call has 30 minutes in all, and after the card
- * a publish may still spend several minutes uploading and reading status, so the wait stays at or under 15 minutes.
+ * a publish may still spend several minutes uploading and reading status, so the window is at most 15 minutes.
+ * The window is not a hard ceiling on the wall clock: while the employee has the card focused or is editing it, the
+ * Client pauses the countdown and the Host does not time it; an answer given then still returns to this call.
  */
 export function confirmationWaitMs(value = process.env.BISHENG_CONFIRM_WAIT_MS) {
   const number = Number(value)
