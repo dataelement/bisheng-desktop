@@ -147,6 +147,9 @@ it.skipIf(!supported)('opens account settings and keeps repair and phone in the 
     const result = await runElectron(executable, fixture, environment)
     childFinished = true
     const evidence = result.output
+    for (const line of evidence.split('\n')) {
+      if (/ENTERPRISE_REPAIR_DIAGNOSTIC|could not load model catalog/.test(line)) console.log(line)
+    }
     expect(result.spawnError, evidence).toBeUndefined()
     expect(result.timedOut, evidence).toBe(false)
     expect(evidence, evidence).not.toContain(FAILURE)
@@ -287,7 +290,7 @@ async function measureWelcomeDock({ welcome, nativeStyles, ppt }) {
 }
 
 function electronFixture() {
-  const { app } = require('electron')
+  const { app, ipcMain } = require('electron')
   const { join } = require('node:path')
   const { pathToFileURL } = require('node:url')
   const root = __dirname
@@ -299,6 +302,21 @@ function electronFixture() {
   app.setAppLogsPath()
   // Native OS protocol registration is unrelated to this UI regression and must not change the desktop.
   app.setAsDefaultProtocolClient = () => true
+  const trace = (type, fields) => console.log('ENTERPRISE_REPAIR_DIAGNOSTIC ' + JSON.stringify({ type, ...fields }))
+  const originalHandle = ipcMain.handle.bind(ipcMain)
+  ipcMain.handle = (channel, listener) => {
+    if (!channel.startsWith('dsh-desktop:repair-')) return originalHandle(channel, listener)
+    return originalHandle(channel, async (event, ...args) => {
+      try {
+        const result = await listener(event, ...args)
+        trace('ipc', { channel, sessionId: args[0], ok: result?.ok, hasDraft: Boolean(result?.text && result?.token), error: result?.error })
+        return result
+      } catch (error) {
+        trace('ipc error', { channel, error: String(error) })
+        throw error
+      }
+    })
+  }
   let finished = false
   let running = false
   const deadline = setTimeout(() => finish(new Error('Enterprise UI fixture deadline exceeded')), 80_000)
@@ -316,6 +334,9 @@ function electronFixture() {
     app.quit()
   }
   app.on('browser-window-created', (_event, window) => {
+    window.webContents.on('console-message', details => {
+      if (/desktop-repair|slot.*error|Uncaught/.test(details.message)) trace('renderer', { error: details.message.slice(0, 180) })
+    })
     window.webContents.on('did-finish-load', async () => {
       if (finished || running || window.webContents.getURL() !== 'dsh-app://app/') return
       running = true
@@ -404,7 +425,25 @@ function electronFixture() {
           repair.click()
         }.toString() + ')()')
         await repairPageLoaded
-        await window.webContents.executeJavaScript('(' + async function () {
+        const state = ' (' + function () {
+          const text = /请协助排查使用中的问题|Help diagnose a problem during use/
+          return {
+            current: localStorage.getItem('dsh.sessions.current'),
+            repair: localStorage.getItem('dsh.desktop.repair-navigation.v1'),
+            lang: [document.documentElement.lang, navigator.language],
+            panel: Boolean(document.querySelector('#dsh-panel-work')),
+            docks: Array.from(document.querySelectorAll('[data-slot="conversation.input.dock"]')).map(dock => dock.childElementCount),
+            editors: Array.from(document.querySelectorAll('[contenteditable]'), editor => ({
+              editable: editor.getAttribute('contenteditable'),
+              panel: Boolean(editor.closest('#dsh-panel-work')),
+              chars: editor.textContent.length,
+              matches: text.test(editor.textContent),
+              visible: editor.getBoundingClientRect().height > 0
+            }))
+          }
+        }.toString() + ')()'
+        trace('after load', await window.webContents.executeJavaScript(state))
+        try { await window.webContents.executeJavaScript('(' + async function () {
           const hasRepairDraft = () => Array.from(document.querySelectorAll('#dsh-panel-work [contenteditable="true"]')).some(editor =>
             /请协助排查使用中的问题|Help diagnose a problem during use/.test(editor.textContent))
           if (hasRepairDraft()) return
@@ -415,7 +454,9 @@ function electronFixture() {
             const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Repair Agent draft did not appear in the work composer')) }, 15_000)
             observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true })
           })
-        }.toString() + ')()')
+        }.toString() + ')()') } finally {
+          trace('after observation', await window.webContents.executeJavaScript(state))
+        }
         finish(null, { ...result, securePreferences: true, escapeClosed: true, repairDraftOpened: true })
       } catch (error) { finish(error) }
     })

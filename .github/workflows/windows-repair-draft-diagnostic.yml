@@ -1,0 +1,26 @@
+name: Windows repair draft diagnostic
+on:
+  push:
+    branches: [codex/windows-repair-draft-diagnostic]
+permissions:
+  contents: read
+jobs:
+  repair-draft:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Preserve repository bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+          cache: npm
+      - name: Install locked dependencies
+        run: node ops/ci/npm-ci.mjs --prefer-offline --no-audit --no-fund
+      - name: Build native runtime assets
+        run: npm run build
+      - name: Run native Electron repair draft test
+        run: node node_modules/vitest/vitest.mjs run --mode windows-serial --reporter=verbose test/enterprise-desktop-ui-runtime.test.mjs -t 'opens account settings and keeps repair and phone'
