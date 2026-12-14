@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
+import { CONFIRMATION_WAIT_MS, confirmationMode, confirmationWaitMs, installDevelopmentPackage, publishConfirmation, readDecision, registerCloudPublishTool, TOOL_NAME, tryConfirmation } from '../packages/dsh-desktop-enterprise/cloud-publish-tools.js'
 import { isDevPackage, registerDevPackage } from '../packages/dsh-desktop-enterprise/workbench-cloud.js'
 
 const roots = []
@@ -10,7 +10,7 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 
 const summary = { server: 'https://bisheng.example.com', project: { path: '/p', manifest: { name: '客户回访台账', slug: 'customer-visits', kind: 'workbench', package: 'workbench', service: 'service', runtime: 'python3.12', port: 8000 }, packageName: '@acme/customer-visits', packageVersion: '0.1.0', serviceFiles: 3, serviceBytes: 2048, tables: ['visits'] } }
 
-function fixture({ mode = 'workspace-write', connected = true, answer, request, installResult, catalog, installEnterprise } = {}) {
+function fixture({ mode = 'workspace-write', connected = true, answer, request, installResult, catalog, installEnterprise, askTimed } = {}) {
   let tool
   const ask = vi.fn(async () => answer ?? { answers: [{ id: 'publish', selected: ['发布（推荐）'] }, { id: 'try', selected: ['试用（推荐）'] }] })
   const calls = []
@@ -25,11 +25,11 @@ function fixture({ mode = 'workspace-write', connected = true, answer, request, 
   const pluginManager = { installBundle: vi.fn(async () => installResult ?? { application: 'applied', bundle: '@acme/customer-visits', stage: 'enable' }), cancelInstall: vi.fn(async () => {}) }
   const workspaceRoot = roots[roots.length - 1]
   const enterpriseWorkbenchPackages = { open: vi.fn() }
-  const scoped = { tools: { register: value => { tool = value } }, sandboxPolicy: { resolve: () => ({ mode, workspaceRoot }) }, userQuestions: { ask }, pluginManager, enterpriseWorkbenchPackages }
+  const scoped = { tools: { register: value => { tool = value } }, sandboxPolicy: { resolve: () => ({ mode, workspaceRoot }) }, userQuestions: askTimed ? { ask, askTimed } : { ask }, pluginManager, enterpriseWorkbenchPackages }
   const installEnterpriseMock = installEnterprise ?? vi.fn(async (_manager, _packages, id) => ({ status: 200, body: { application: 'restart-required', restartRequired: true, install: { id } } }))
   registerCloudPublishTool({ inject: (_names, callback) => callback(scoped) }, { request: requestMock, account: { state: () => connected ? { connected: true, connectionKey: 'k'.repeat(16) } : { connected: false } }, market: () => ({ catalog: async () => ({ data: catalog ?? [{ id: 'e'.repeat(32), packageName: '@acme/customer-visits', currentVersion: { version: '0.1.0' } }] }) }), installEnterprise: installEnterpriseMock })
   const exec = { signal: new AbortController().signal, callId: 'call-1', agent: { id: 'agent', session: {} } }
-  return { tool, ask, calls, exec, requestMock, pluginManager, installEnterpriseMock, enterpriseWorkbenchPackages }
+  return { tool, ask, askTimed, calls, exec, requestMock, pluginManager, installEnterpriseMock, enterpriseWorkbenchPackages }
 }
 async function workspace() { const root = await mkdtemp(join(tmpdir(), 'cloud-tool-')); roots.push(root); return root }
 
@@ -51,7 +51,8 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(readDecision({ answers: [{ id: 'publish', selected: ['取消'] }] }, 'publish', '发布（推荐）')).toEqual({ approved: false })
     // The employee's own words never count as approval, even next to the approving option.
     expect(readDecision({ answers: [{ id: 'publish', selected: ['发布（推荐）'], custom: '先等等' }] }, 'publish', '发布（推荐）')).toEqual({ approved: false, userNote: '先等等' })
-    expect(readDecision({ answers: [] }, 'publish', '发布（推荐）')).toEqual({ approved: false })
+    expect(readDecision({ answers: [] }, 'publish', '发布（推荐）')).toEqual({ approved: false, unanswered: true })
+    expect(readDecision(undefined, 'publish', '发布（推荐）')).toEqual({ approved: false, unanswered: true })
   })
 
   it('publishes only after the card is approved, with facts from inspect and the model note as text', async () => {
@@ -83,6 +84,53 @@ describe('bisheng_cloud_workbench tool', () => {
     expect(plain.calls.find(call => call.action === 'publish')).not.toHaveProperty('rebaseOnline')
     const { tool, calls, exec } = fixture({ answer: { answers: [{ id: 'publish', selected: [], custom: '下周再发' }] } })
     expect(await tool.execute({ action: 'publish', path: root }, exec)).toEqual({ state: 'cancelled', userNote: '下周再发' })
+    // The card expired without an answer (the employee never clicked): not a cancellation, and nothing was submitted.
+    const expired = fixture({ answer: { answers: [] } })
+    expect(await expired.tool.execute({ action: 'publish', path: root }, expired.exec)).toMatchObject({ state: 'unanswered', message: expect.stringContaining('BISHENG 客户端确认') })
+    expect(expired.calls.map(call => call.action)).toEqual(['inspect'])
+    expect(await expired.tool.execute({ action: 'try', path: root }, expired.exec)).toMatchObject({ state: 'unanswered' })
+    // What the Harness really does when the card's countdown ends: ask() rejects with ASK_TIMED_OUT. Same answer, nothing submitted.
+    const timedOut = fixture()
+    timedOut.ask.mockRejectedValue(Object.assign(new Error('ask_user_question timed out before the user answered'), { code: 'ASK_TIMED_OUT' }))
+    expect(await timedOut.tool.execute({ action: 'publish', path: root }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
+    expect(await timedOut.tool.execute({ action: 'try', path: root }, timedOut.exec)).toMatchObject({ state: 'unanswered' })
+    expect(timedOut.calls.map(call => call.action)).toEqual(['inspect', 'inspect'])
+    // The host's timed API (what a locked Harness really provides): the card gets a countdown, and its expiry settles as
+    // { pending: true } — the unanswered case — while an answer inside the window is used as is. Nothing is submitted on pending.
+    const timed = fixture({ askTimed: vi.fn(async () => ({ pending: true, callId: 'call-1' })) })
+    expect(await timed.tool.execute({ action: 'publish', path: root }, timed.exec)).toMatchObject({ state: 'unanswered' })
+    expect(await timed.tool.execute({ action: 'try', path: root }, timed.exec)).toMatchObject({ state: 'unanswered' })
+    expect(timed.ask).not.toHaveBeenCalled()
+    expect(timed.calls.map(call => call.action)).toEqual(['inspect', 'inspect'])
+    const [timedRequest, timedCallId, timedWindow] = timed.askTimed.mock.calls[0]
+    expect(timedRequest.wait).toEqual({ callId: 'call-1', timed: true }); expect(timedCallId).toBe('call-1')
+    expect(timedWindow).toBe(CONFIRMATION_WAIT_MS); expect(timedWindow).toBeLessThan(30 * 60 * 1000)
+    // The window setting: any positive finite value (rounded down, at least 1 s, at most 15 min); anything else is the 15-minute default.
+    expect(confirmationWaitMs(undefined)).toBe(15 * 60 * 1000); expect(confirmationWaitMs('abc')).toBe(15 * 60 * 1000); expect(confirmationWaitMs('-5')).toBe(15 * 60 * 1000)
+    expect(confirmationWaitMs('0.5')).toBe(1_000); expect(confirmationWaitMs('1.5')).toBe(1_000); expect(confirmationWaitMs('120000.7')).toBe(120_000)
+    expect(confirmationWaitMs('Infinity')).toBe(15 * 60 * 1000); expect(confirmationWaitMs('99999999999')).toBe(15 * 60 * 1000)
+    // The card is gone once it expired: the message asks to have it raised again, not to click it.
+    expect((await timed.tool.execute({ action: 'publish', path: root }, timed.exec)).message).toContain('卡片已过期')
+    const answered = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['发布（推荐）'] }] })) })
+    expect(await answered.tool.execute({ action: 'publish', path: root }, answered.exec)).toEqual({ state: 'ok', action: 'publish' })
+    const declinedTimed = fixture({ askTimed: vi.fn(async () => ({ answers: [{ id: 'publish', selected: ['取消'] }] })) })
+    expect(await declinedTimed.tool.execute({ action: 'publish', path: root }, declinedTimed.exec)).toEqual({ state: 'cancelled' })
+    // The tool call itself cancelled or timed out (ASK_ABORTED): that is not "unanswered", it surfaces as the error it is.
+    const aborted = fixture()
+    aborted.ask.mockRejectedValue(Object.assign(new Error('ask_user_question was aborted before the user answered'), { code: 'ASK_ABORTED' }))
+    await expect(aborted.tool.execute({ action: 'publish', path: root }, aborted.exec)).rejects.toThrow('aborted')
+    expect(aborted.calls.map(call => call.action)).toEqual(['inspect'])
+    // The same on the timed path the real Harness takes: a cancelled call surfaces, nothing is submitted.
+    const abortedTimed = fixture({ askTimed: vi.fn(async () => { throw Object.assign(new Error('aborted'), { code: 'ASK_ABORTED' }) }) })
+    await expect(abortedTimed.tool.execute({ action: 'publish', path: root }, abortedTimed.exec)).rejects.toThrow('aborted')
+    expect(abortedTimed.calls.map(call => call.action)).toEqual(['inspect'])
+    // A countdown rejection while the call itself is being cancelled is the cancellation, not "unanswered".
+    const cancelling = fixture()
+    const controller = new AbortController()
+    cancelling.ask.mockImplementation(async () => { controller.abort(); throw Object.assign(new Error('timed out'), { code: 'ASK_TIMED_OUT' }) })
+    await expect(cancelling.tool.execute({ action: 'publish', path: root }, { ...cancelling.exec, signal: controller.signal })).rejects.toThrow('timed out')
+    expect(cancelling.ask).toHaveBeenCalledTimes(1)
+    expect(cancelling.calls.map(call => call.action)).toEqual(['inspect'])
     expect(calls.map(call => call.action)).toEqual(['inspect'])
   })
 
@@ -167,5 +215,53 @@ describe('bisheng_cloud_workbench tool', () => {
     // A package that was never a local trial is left alone.
     const plain = fixture({ request: async body => body.action === 'status' ? { state: 'online', packageName: 'other' } : {} })
     expect(await plain.tool.execute({ action: 'status', path: root }, plain.exec)).not.toHaveProperty('enterpriseVersion')
+  })
+})
+
+describe('confirmation waits: timed only when the host and the caller support it', () => {
+  it('runs timed with askTimed and a live agent, and untimed (no countdown, no expiry claim) otherwise', async () => {
+    const root = await workspace()
+    const ask = vi.fn(), askTimed = vi.fn()
+    expect(confirmationMode({ ask, askTimed }, { agent: {} })).toBe('timed')
+    expect(confirmationMode({ ask }, { agent: {} })).toBe('untimed')
+    expect(confirmationMode({ ask, askTimed }, {})).toBe('untimed')
+    // An older host without askTimed: a plain ask, no `timed` flag and no window are passed.
+    const old = fixture()
+    expect(await old.tool.execute({ action: 'publish', path: root }, old.exec)).toEqual({ state: 'ok', action: 'publish' })
+    expect(old.ask.mock.calls[0][0].wait).toEqual({ callId: 'call-1' })
+    expect(old.ask.mock.calls[0]).toHaveLength(1)
+    // A call without an agent never takes the timed path, even when the host has it.
+    const agentless = fixture({ askTimed: vi.fn(async () => ({ pending: true, callId: 'call-1' })) })
+    const { agent: _agent, ...withoutAgent } = agentless.exec
+    expect(await agentless.tool.execute({ action: 'status', path: root }, withoutAgent)).toEqual({ state: 'ok', action: 'status' })
+    agentless.ask.mockResolvedValueOnce({ answers: [{ id: 'try', selected: ['试用（推荐）'] }] })
+    await agentless.tool.execute({ action: 'try', path: root }, withoutAgent)
+    expect(agentless.askTimed).not.toHaveBeenCalled()
+    expect(agentless.ask).toHaveBeenCalledTimes(1)
+    // Untimed: the tool call's own limit cancels the wait — that surfaces as a cancellation, never as "expired".
+    const limited = fixture()
+    limited.ask.mockRejectedValue(Object.assign(new Error('ask_user_question was aborted before the user answered'), { code: 'ASK_ABORTED' }))
+    await expect(limited.tool.execute({ action: 'publish', path: root }, limited.exec)).rejects.toThrow('aborted')
+    expect(limited.calls.map(call => call.action)).toEqual(['inspect'])
+  })
+})
+
+describe('confirmation card contract with the Harness question projection', () => {
+  it('never lists this tool\'s card as answerable after its window, while ask_user_question\'s own card is', async () => {
+    // The Harness keeps a question answerable past its window only when its projection tracks the call as
+    // `continued`, and the Client removes every card the projection does not list. If a Harness upgrade starts
+    // tracking other tools' cards, the "expired, raise it again" answer must change: this test is the alarm.
+    const { applyUserQuestionEvent } = await import('@deepseek-ai/dsh-user-questions/src/projection.ts')
+    const question = { id: 'try', header: 'BISHENG 客户端确认 · 本机试用', question: '试用？', options: [{ label: '试用（推荐）', description: '' }, { label: '取消', description: '' }] }
+    const pending = callId => [{ type: 'text', text: JSON.stringify({ pending: true, callId }) }]
+    const events = [
+      { type: 'request/header', data: { header: { tools: [{ name: 'ask_user_question', parameters: { properties: { questions: {}, timeout: {} } } }, { name: TOOL_NAME, parameters: { properties: { action: {} } } }] } } },
+      { type: 'tool/call', data: { name: TOOL_NAME, callId: 'ours', arguments: JSON.stringify({ action: 'try', path: '/p' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'ours', content: pending('ours') } } },
+      { type: 'tool/call', data: { name: 'ask_user_question', callId: 'native', arguments: JSON.stringify({ questions: [question], timeout: 60 }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'native', content: pending('native') } } }
+    ]
+    const fold = events.reduce(applyUserQuestionEvent, { timed: false, questions: { active: [], settled: [] } })
+    expect(fold.questions.active.map(row => [row.callId, row.state])).toEqual([['native', 'continued']])
   })
 })
