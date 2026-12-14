@@ -174,8 +174,17 @@ export function redactCommandWithSecrets(command: string[], secrets: Iterable<st
 }
 
 /** Keep the most recent trial logs only (one file per start would otherwise pile up in `.local/logs`). */
+/**
+ * The name of one service start's log: `service-<UTC time>-<6 hex>.log`. Pruning matches exactly this shape,
+ * so a `service-*.log` the project or the employee keeps in `.local/logs/` is never touched.
+ */
+export function serviceLogName(now: number, random = randomBytes(3).toString('hex')): string {
+  return `service-${new Date(now).toISOString().replace(/[:.]/gu, '-')}-${random}.log`
+}
+const SERVICE_LOG_NAME = /^service-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{6}\.log$/u
+
 export async function pruneServiceLogs(directory: string, keep = 10): Promise<void> {
-  const names = (await readdir(directory).catch(() => [] as string[])).filter(name => /^service-.+\.log$/u.test(name)).sort()
+  const names = (await readdir(directory).catch(() => [] as string[])).filter(name => SERVICE_LOG_NAME.test(name)).sort()
   // Best effort: on Windows a log still held open by a leftover child process cannot be removed (EBUSY / EPERM);
   // that must never stop the next trial from starting.
   await Promise.all(names.slice(0, Math.max(0, names.length - (keep - 1))).map(name => rm(join(directory, name), { force: true }).catch(() => undefined)))
@@ -412,7 +421,7 @@ export class LocalCloudServices {
     await mkdir(join(localRoot, 'logs'), { recursive: true })
     // One log file per start, named by time and a random tag: a previous attempt's output and a concurrent
     // attempt's output (each scrubbed with its own credentials) never end up in this attempt's diagnostics.
-    const logPath = join(localRoot, 'logs', `service-${new Date(this.now()).toISOString().replace(/[:.]/gu, '-')}-${randomBytes(3).toString('hex')}.log`)
+    const logPath = join(localRoot, 'logs', serviceLogName(this.now()))
     await pruneServiceLogs(join(localRoot, 'logs')).catch(() => undefined)
     const log = await open(logPath, 'w')
     const env = serviceEnvironment(project, port, options.credentialEnv, options.env ?? process.env)

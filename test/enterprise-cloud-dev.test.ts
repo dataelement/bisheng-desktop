@@ -336,15 +336,21 @@ describe('local trial of a cloud workbench', () => {
     const pile = join(root, 'pile'); await mkdir(pile)
     for (let i = 0; i < 14; i++) await writeFile(join(pile, `service-2026-12-11T10-00-${String(i).padStart(2, '0')}-000Z-aaaaaa.log`), 'x')
     await writeFile(join(pile, 'other.txt'), 'keep')
+    // service-*.log files the project or the employee keeps there are not the client's: never pruned.
+    const own = ['service-api.log', 'service-2026.log', 'service-2026-12-11T10-00-00-000Z.log', 'service-2026-12-11T10-00-00-000Z-ABCDEF.log', 'service-2026-12-11T10-00-00-000Z-aaaaaa.log.bak']
+    for (const name of own) await writeFile(join(pile, name), 'mine')
     await pruneServiceLogs(pile, 10)
     const left = (await readdir(pile)).sort()
-    expect(left.filter(name => name.startsWith('service-'))).toHaveLength(9)
+    expect(left.filter(name => /^service-.+-[0-9a-f]{6}\.log$/u.test(name))).toHaveLength(9)
+    for (const name of own) expect(left).toContain(name)
     // A log that cannot be removed (held open on Windows; a directory here) never stops the cleanup or the next start.
     const stuck = join(root, 'stuck'); await mkdir(stuck)
-    await mkdir(join(stuck, 'service-0000-held.log'))
+    await mkdir(join(stuck, 'service-2026-12-11T09-00-00-000Z-bbbbbb.log'))
     for (let i = 0; i < 12; i++) await writeFile(join(stuck, `service-2026-12-11T10-00-${String(i).padStart(2, '0')}-000Z-aaaaaa.log`), 'x')
     await expect(pruneServiceLogs(stuck, 10)).resolves.toBeUndefined()
-    expect((await readdir(stuck)).filter(name => name.startsWith('service-2026'))).toHaveLength(9)
+    // The held one is the oldest: it stays, the rest are pruned down as usual.
+    expect((await readdir(stuck)).filter(name => name.startsWith('service-2026'))).toHaveLength(10)
+    expect(await readdir(stuck)).toContain('service-2026-12-11T09-00-00-000Z-bbbbbb.log')
     expect(left).toContain('other.txt'); expect(left).toContain('service-2026-12-11T10-00-13-000Z-aaaaaa.log'); expect(left).not.toContain('service-2026-12-11T10-00-00-000Z-aaaaaa.log')
     // Each start has its own log file; the second attempt's diagnostics never read the first attempt's file.
     expect((await readdir(join(root, '.local', 'logs'))).filter(name => name.startsWith('service-')).length).toBeGreaterThanOrEqual(2)
