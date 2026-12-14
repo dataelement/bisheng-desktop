@@ -20,7 +20,7 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: node ops/ci/npm-ci.mjs --prefer-offline --no-audit --no-fund
-      - name: Build native runtime assets
-        run: npm run build
       - name: Run native Electron repair draft test
-        run: node node_modules/vitest/vitest.mjs run --mode windows-serial --reporter=verbose test/enterprise-desktop-ui-runtime.test.mjs -t 'opens account settings and keeps repair and phone'
+        run: |
+          New-Item -ItemType Directory -Path .build -Force | Out-Null
+          node node_modules/vitest/vitest.mjs run --mode windows-serial --reporter=verbose --disableConsoleIntercept test/enterprise-desktop-ui-runtime.test.mjs -t 'opens account settings and keeps repair and phone'

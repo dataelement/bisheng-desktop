@@ -303,11 +303,27 @@ function electronFixture() {
   // Native OS protocol registration is unrelated to this UI regression and must not change the desktop.
   app.setAsDefaultProtocolClient = () => true
   const trace = (type, fields) => console.log('ENTERPRISE_REPAIR_DIAGNOSTIC ' + JSON.stringify({ type, ...fields }))
+  const selectionKey = 'dsh.sessions.current'
+  const markerKey = 'dsh.desktop.repair-navigation.v1'
+  let repairRequested = false
+  const originalOn = ipcMain.on.bind(ipcMain)
+  ipcMain.on = (channel, listener) => {
+    if (!['dsh:storage-sync', 'dsh:storage-load-sync'].includes(channel)) return originalOn(channel, listener)
+    return originalOn(channel, (event, action) => {
+      const result = listener(event, action)
+      if (repairRequested && channel === 'dsh:storage-load-sync') {
+        trace('snapshot', { current: event.returnValue?.[selectionKey], marker: event.returnValue?.[markerKey] })
+      }
+      if (repairRequested && channel === 'dsh:storage-sync' && [selectionKey, markerKey].includes(action?.key)) trace('write', action)
+      return result
+    })
+  }
   const originalHandle = ipcMain.handle.bind(ipcMain)
   ipcMain.handle = (channel, listener) => {
     if (!channel.startsWith('dsh-desktop:repair-')) return originalHandle(channel, listener)
     return originalHandle(channel, async (event, ...args) => {
       try {
+        if (channel === 'dsh-desktop:repair-open') repairRequested = true
         const result = await listener(event, ...args)
         trace('ipc', { channel, sessionId: args[0], ok: result?.ok, hasDraft: Boolean(result?.text && result?.token), error: result?.error })
         return result
