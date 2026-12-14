@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
 import { AgentRegistry, type AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
-import { SessionStore, SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { LlmRuntime, createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools'
@@ -72,6 +74,7 @@ async function runAgent(protocol: Protocol, terminal: Terminal) {
   try {
     await context.plugin(SessionStore)
     await context.plugin(SessionProjectionRegistry)
+    await context.plugin(PersistedSessionDataService)
     await context.plugin(AgentRegistry)
     await context.plugin(SystemPrompt)
     await context.plugin(ToolRuntime)

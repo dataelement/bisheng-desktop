@@ -3,9 +3,9 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { replaceInstalledPackages } from './ppt/ppt-package-projection.mjs'
+import { WEB_HARNESS_VERSION } from './web-runtime-version.mjs'
 
 const PACKAGE_NAME = 'dsh-desktop-workbenches'
-const HARNESS_VERSION = '0.2.3-alpha.3'
 const project = fileURLToPath(new URL('../', import.meta.url))
 const EXCLUDED = new Set(['node_modules', '.git', '.cache', '.npm-cache', '.pnpm-store', '.vite', '.vitest', '__pycache__', '.pytest_cache', 'coverage', '.DS_Store', 'package-lock.json'])
 
@@ -32,8 +32,8 @@ export async function prepareWorkbenchWebPackage({ projectRoot = project, output
   manifest.main = './web-index.js'
   manifest.exports['.'] = './web-index.js'
   manifest.peerDependencies = { ...manifest.peerDependencies,
-    '@deepseek-ai/dsh-app-boot': HARNESS_VERSION,
-    '@deepseek-ai/dsh-plugin-manager': HARNESS_VERSION
+    '@deepseek-ai/dsh-app-boot': WEB_HARNESS_VERSION,
+    '@deepseek-ai/dsh-plugin-manager': WEB_HARNESS_VERSION
   }
   manifest.dependencies = { ...manifest.dependencies, 'js-yaml': yamlVersion }
   // The product Profile explicitly composes these plugins. Do not add a bundle
