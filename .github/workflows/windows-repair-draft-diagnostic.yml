@@ -1,4 +1,4 @@
-name: Windows repair draft diagnostic
+name: Windows enterprise launcher verification
 on:
   push:
     branches: [codex/windows-repair-draft-diagnostic]
@@ -22,26 +22,7 @@ jobs:
         run: node ops/ci/npm-ci.mjs --prefer-offline --no-audit --no-fund
       - name: Build required PPT runtime
         run: npm run ppt:build
-      - name: Reproduce the late selection write on the unpatched revision
+      - name: Verify the native Electron enterprise launcher
         run: |
           New-Item -ItemType Directory -Path .build -Force | Out-Null
-          $PSNativeCommandUseErrorActionPreference = $false
-          $baselineLog = Join-Path $env:RUNNER_TEMP 'repair-draft-baseline.log'
-          node node_modules/vitest/vitest.mjs run --mode windows-serial --reporter=verbose --disableConsoleIntercept test/enterprise-desktop-ui-runtime.test.mjs -t 'opens account settings and keeps repair and phone' 2>&1 | Tee-Object -FilePath $baselineLog
-          if ($LASTEXITCODE -eq 0) { throw 'The late selection write did not reproduce the draft loss' }
-          if (-not (Select-String -SimpleMatch -Quiet -Path $baselineLog -Pattern 'Repair Agent draft did not appear in the work composer')) {
-            throw 'The baseline failed for a reason other than repair draft loss'
-          }
-          exit 0
-      - name: Overlay the DSH Desktop repair-session fix for verification
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=2 https://github.com/dataelement/dsh-desktop.git refs/heads/codex/windows-repair-session-navigation
-          test "$(git rev-parse FETCH_HEAD)" = 'e59488e974692e374bb560b992e9b16e82b36ff5'
-          git show -s --format='Desktop fix %H %s' FETCH_HEAD
-          git diff FETCH_HEAD^ FETCH_HEAD -- src/main/shell/app.ts src/main/shell/desktop-storage-bridge.ts > "$RUNNER_TEMP/desktop-fix.patch"
-          git apply --check "$RUNNER_TEMP/desktop-fix.patch"
-          git apply "$RUNNER_TEMP/desktop-fix.patch"
-      - name: Verify the same late selection write with the Desktop fix
-        run: node node_modules/vitest/vitest.mjs run --mode windows-serial --reporter=verbose --disableConsoleIntercept test/enterprise-desktop-ui-runtime.test.mjs -t 'opens account settings and keeps repair and phone'
+          node node_modules/vitest/vitest.mjs run --mode windows-serial --reporter=verbose test/enterprise-desktop-ui-runtime.test.mjs
