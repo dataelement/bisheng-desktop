@@ -349,10 +349,14 @@ describe('cloud workbench publishing through the enterprise service', () => {
     expect(await call({ action: 'publish', path: root, rebaseOnline: true })).toMatchObject({ state: 'version_conflict', platformCurrent: newer })
     expect(platform.deploys.length).toBe(uploads)
     expect(await readPublishProgress(root)).toMatchObject({ conflictVersionId: newer })
+    // A trial while merging keeps what the conflict showed: one rebase is still enough.
+    await writePublishProgress(root, { action: 'try', state: 'installed', stage: null, approvers: [], server: platform.origin, slug: 'customer-visits', packageVersion: '1.0.0', application: 'applied', rejectReason: null, failure: null, updatedAt: 'now' })
+    expect(await readPublishProgress(root)).toMatchObject({ action: 'try', conflictVersionId: newer })
     // The way out: the employee merged that version and says so — published on top of it.
     await call({ action: 'publish', path: root, rebaseOnline: true })
     expect(last()).toEqual({ app_id: ids.app, base_version_id: newer })
     expect(await readPublishProgress(root)).toMatchObject({ baseVersionId: newer })
+    expect((await readPublishProgress(root))?.conflictVersionId).toBeUndefined()
     // Nothing online any more (taken offline): not a conflict, and no base, as the platform expects.
     online(null)
     await call({ action: 'publish', path: root })
@@ -361,9 +365,19 @@ describe('cloud workbench publishing through the enterprise service', () => {
     // so the record keeps tracking it (state and deployment unchanged) instead of being replaced by the conflict.
     const inFlight = await readPublishProgress(root)
     expect(inFlight).toMatchObject({ state: 'waiting_approval' })
-    platform.deployAnswer = () => ({ status: 400, body: { status_code: 16102, status_message: 'The published version changed. Fetch source again and merge your changes.' } })
-    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict' })
-    expect(await readPublishProgress(root)).toMatchObject({ state: 'waiting_approval', deploymentId: inFlight!.deploymentId, appId: ids.app })
+    // A colleague's release lands between our look and the upload: the server says 16102, and the version it is now
+    // is looked up once and remembered, so one rebase builds on exactly it.
+    const raced = 'vb'.padEnd(32, 'b')
+    platform.deployAnswer = () => { online(raced); return { status: 400, body: { status_code: 16102, status_message: 'The published version changed. Fetch source again and merge your changes.' } } }
+    expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'version_conflict', platformCurrent: raced })
+    expect(await readPublishProgress(root)).toMatchObject({ state: 'waiting_approval', deploymentId: inFlight!.deploymentId, appId: ids.app, conflictVersionId: raced })
+    // When the lookup cannot tell, what an earlier conflict showed is kept, never replaced by "nothing".
+    platform.appDetail = null; platform.appDetailPlain404 = true
+    platform.deployAnswer = () => ({ status: 400, body: { status_code: 16102, status_message: 'The published version changed.' } })
+    await call({ action: 'publish', path: root })
+    expect(await readPublishProgress(root)).toMatchObject({ conflictVersionId: raced })
+    platform.appDetailPlain404 = false
+    online(null)
     // The online version cannot be determined: "on top of the online version" is refused, nothing recorded or uploaded.
     platform.appDetail = null; platform.appDetailPlain404 = true
     await writePublishProgress(root, { ...(await readPublishProgress(root))!, state: 'failed', deploymentId: undefined as unknown as string })
@@ -389,6 +403,19 @@ describe('cloud workbench publishing through the enterprise service', () => {
     platform.appDetail = null
     await call({ action: 'publish', path: root })
     expect(platform.deploys.at(-1)!.fields).toEqual({})
+  })
+
+  it('looks the employee\'s own application up when the only record belongs to another server', async () => {
+    const { platform, call, service } = await connectedService()
+    const me = service.snapshot().user?.id
+    platform.market = [{ id: 'w1', package_name: '@acme/customer-visits', display_name: '客户回访台账', source: 'cloud', disabled: false, publisher_user_id: me,
+      current_version: { id: 'm'.repeat(32), version: '1.0.0' }, cloud: { app_id: 'f'.repeat(32), slug: 'customer-visits', state: 'online', current_version_id: 'e'.repeat(32) } }]
+    const root = await project()
+    // Published to another server last (with an application and a deployment there): says nothing about this one.
+    await writePublishProgress(root, { action: 'publish', state: 'waiting_approval', stage: null, approvers: [], server: 'https://other.example', slug: 'customer-visits', packageVersion: '1.0.0', appId: 'e'.repeat(32), deploymentId: 'd'.repeat(32), application: null, rejectReason: null, failure: null, updatedAt: 'now' })
+    expect(await call({ action: 'inspect', path: root })).toMatchObject({ existing: { appId: 'f'.repeat(32), mine: true } })
+    await call({ action: 'publish', path: root })
+    expect(platform.deploys.at(-1)!.fields).toEqual({ app_id: 'f'.repeat(32), base_version_id: 'e'.repeat(32) })
   })
 
   it('submits a project without a local record as an update of the employee\'s own application, never of a colleague\'s', async () => {
@@ -452,6 +479,8 @@ describe('cloud workbench publishing through the enterprise service', () => {
     const root = await project()
     await call({ action: 'publish', path: root })
     expect(await readPublishProgress(root)).toMatchObject({ appId: expect.any(String), deploymentId: expect.any(String) })
+    // A real base on record (not the first release's ''), so a leak would show.
+    await writePublishProgress(root, { ...(await readPublishProgress(root))!, baseVersionId: 'b'.repeat(32), versionId: 'c'.repeat(32) })
     platform.appGone = true
     const answers = [
       { status: 403, body: { status_code: 16234, status_message: 'permission' } },
@@ -460,7 +489,8 @@ describe('cloud workbench publishing through the enterprise service', () => {
     ]
     for (const answer of answers) {
       platform.deployAnswer = () => answer
-      await call({ action: 'publish', path: root })
+      const result = await call({ action: 'publish', path: root }) as Record<string, unknown>
+      expect(JSON.stringify(result)).not.toContain('b'.repeat(32))
       const record = await readPublishProgress(root)
       expect(record?.appId).toBeUndefined()
       expect(record?.baseVersionId).toBeUndefined()

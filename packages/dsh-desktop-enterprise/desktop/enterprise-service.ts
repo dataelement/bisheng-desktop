@@ -1227,7 +1227,9 @@ export class EnterpriseService {
     }
     const project = await inspectCloudProject(request.path)
     assertCurrent()
-    const previousRecord = await readPublishProgress(project.path).catch(() => null)
+    // Only a record made against this server says anything about the application here.
+    const storedRecord = await readPublishProgress(project.path).catch(() => null)
+    const previousRecord = storedRecord && storedRecord.server === base ? storedRecord : null
     // F009: a project without a local publish record may still be the employee's own, already
     // published cloud workbench (a fresh checkout, a copy made by the Agent); the platform refuses a
     // second application under the same slug, so publishing must address the existing one.
@@ -1391,9 +1393,10 @@ export class EnterpriseService {
           if (failure.code === '16101') { recordedApp = undefined; forgetIdentity = true; this.note('cloud_publish_record_stale', { code: failure.code }) }
         }
         if (recordedApp && !known && existing?.appId === recordedApp) { known = true; platformCurrent = existing.currentVersionId ?? null }
-        if (recordedApp && !known && validDeploymentIdentity(previous?.deploymentId)) {
+        const recordedDeployment = previous?.deploymentId
+        if (recordedApp && !known && typeof recordedDeployment === 'string' && validDeploymentIdentity(recordedDeployment)) {
           try {
-            const { data } = await readStatus(recordedApp, previous!.deploymentId as string)
+            const { data } = await readStatus(recordedApp, recordedDeployment)
             if (typeof data.version_id === 'string' && (data.status === 'succeeded' || data.stage === 'online')) platformCurrent = data.version_id
           } catch (error) { if (platformError(error).code === 'session_changed') throw error }
         }
@@ -1412,13 +1415,14 @@ export class EnterpriseService {
       }
       const versionConflict = async (found: { localBase: string | null; platformCurrent: string | null }) => {
         const message = '企业里这个工作台已经有更新的版本（可能是同事发布的），本机的内容不是基于它改的，这次没有提交。先在管理后台「构建 → 插件和工作台」看线上版本改了什么、合并进本机项目；合并好后告诉 AI「已合并，按线上最新版本发布」，它会以 rebaseOnline 重新提交（确认卡片会写明）。合并期间线上如果又有新版本，会再提示一次。'
-        // The version shown here is the only one a later rebaseOnline may build on.
-        const conflictVersionId = found.platformCurrent ?? undefined
+        // The version shown here is the only one a later rebaseOnline may build on. When it is not known, what an
+        // earlier conflict showed is kept (carried across records), never replaced by "nothing".
+        const shown = found.platformCurrent ? { conflictVersionId: found.platformCurrent } : {}
         if (previous && !forgetIdentity && isActivePublishState('publish', previous.state)) {
           // Our own earlier release is still in flight: keep tracking it; only remember what was shown.
-          await writePublishProgress(project.path, { ...previous, conflictVersionId, updatedAt: now() })
+          await writePublishProgress(project.path, { ...previous, ...shown, updatedAt: now() })
         } else {
-          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, conflictVersionId, ...forgotten() }))
+          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, ...shown, ...forgotten() }))
         }
         this.note('cloud_publish_refused', { code: 'version_conflict' })
         return { state: 'version_conflict', message, server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, ...found }
@@ -1485,14 +1489,25 @@ export class EnterpriseService {
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
         const failure = platformError(error)
         // The server's own check found the platform moved past the base this content declared.
-        if (failure.code === '16102') return await versionConflict({ localBase: localBase || null, platformCurrent: null })
+        if (failure.code === '16102') {
+          // Look the online version up once, so the next rebaseOnline can build on exactly it.
+          const sentApp = form.get('app_id')
+          let current: string | null = null
+          if (typeof sentApp === 'string' && validDeploymentIdentity(sentApp)) {
+            try {
+              const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${sentApp}`, { method: 'GET' }), 'Application')
+              current = typeof detail.current_version_id === 'string' ? detail.current_version_id : null
+            } catch (lookup) { if (platformError(lookup).code === 'session_changed') throw lookup }
+          }
+          return await versionConflict({ localBase: forgetIdentity ? null : localBase || null, platformCurrent: current })
+        }
         await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message }, ...forgotten() }))
         this.note('cloud_publish_refused', { code: failure.code })
         return { state: 'failed', reason: failure.code, message: failure.message, server: base }
       }
       if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
       const sentBase = form.get('base_version_id')
-      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received', baseVersionId: typeof sentBase === 'string' ? sentBase : '' })
+      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received', baseVersionId: typeof sentBase === 'string' ? sentBase : '', conflictVersionId: undefined })
       await this.recordPublishProgress(project.path, next)
       this.note('cloud_publish_submitted', { status: response.status })
       try {

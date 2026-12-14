@@ -194,12 +194,13 @@ export interface PublishProgress {
 
 /**
  * The project's identity on the platform — which application it is (`appId`), which online version its
- * content is based on (`baseVersionId`) and its own last submitted version (`versionId`) — outlives any single action: a trial, an application, a cancelled
+ * content is based on (`baseVersionId`), its own last submitted version (`versionId`) and the online version a conflict
+ * showed (`conflictVersionId`, the only one a later rebase may build on) — outlives any single action: a trial, an application, a cancelled
  * or failed publish write their own record but keep these two from the previous one, unless the writer
  * sets them explicitly (even to `undefined`, to forget a deleted application).
  */
 export async function writePublishProgress(projectPath: string, progress: PublishProgress): Promise<void> {
-  const carried = ['appId', 'baseVersionId', 'versionId'] as const
+  const carried = ['appId', 'baseVersionId', 'versionId', 'conflictVersionId'] as const
   const previous = carried.some(key => !(key in progress)) ? await readPublishProgress(projectPath) : null
   // Only within the same server: another server knows nothing of this application.
   if (previous && previous.server === progress.server) {

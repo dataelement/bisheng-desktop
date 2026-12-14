@@ -82,6 +82,16 @@ describe('bisheng://workbench links', () => {
     expect(await readPublishProgress(root)).toMatchObject({ action: 'publish', state: 'cancelled', slug: 'customer-visits', packageVersion: '0.1.0', server: 'https://bisheng.example.com' })
   })
 
+  it('answers a conflict with the exact link that publishes on top of the online version', async () => {
+    const root = await project()
+    const { desktop, dialog, boxes } = fixture({ publish: { state: 'version_conflict', approvers: [] } })
+    await handleWorkbenchLink({ url: `bisheng://workbench/publish?path=${encodeURIComponent(root)}`, action: 'publish', path: root }, { desktop, parent, chinese: true, dialog })
+    const detail = String(boxes[1]!.detail)
+    const url = new URL(detail.slice(detail.indexOf('bisheng://')))
+    expect(url.searchParams.get('path')).toBe(root)
+    expect(url.searchParams.get('rebase')).toBe('online')
+  })
+
   it('keeps an earlier release still in flight when this publish box is declined', async () => {
     const root = await project()
     const inFlight = { action: 'publish' as const, state: 'waiting_approval', stage: 'approval_created', approvers: ['王五'], server: 'https://bisheng.example.com', slug: 'customer-visits', packageVersion: '0.1.0', appId: 'a'.repeat(32), deploymentId: 'b'.repeat(32), application: null, rejectReason: null, failure: null, updatedAt: '2026-12-14T00:00:00Z' }
