@@ -97,6 +97,9 @@ export const CONFIRMATION_WAIT_MS = confirmationWaitMs()
  * (`dsh-client-ui-user-questions` `publishContinuedQuestions` → `card.remove()`), so this tool's card is removed when
  * the window ends and a later click cannot reach the agent. Checked on a real Desktop (2026-12-14): after the
  * window the card and its buttons are gone and nothing is installed.
+ * Known limit: when no Client is attached to answer (no window showing the conversation), the timed wait still
+ * runs its whole window before settling as pending, so the employee hears "expired" without having seen a card.
+ * On Desktop the conversation is always shown in a window, so this needs a session driven elsewhere.
  * A cancelled tool call (`ASK_ABORTED`) and any other error surface. Hosts without `askTimed` fall back to the
  * indefinite `ask`, where a countdown rejection (`ASK_TIMED_OUT`) means the same thing.
  */

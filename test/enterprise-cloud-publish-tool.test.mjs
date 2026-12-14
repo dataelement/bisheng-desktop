@@ -120,6 +120,17 @@ describe('bisheng_cloud_workbench tool', () => {
     aborted.ask.mockRejectedValue(Object.assign(new Error('ask_user_question was aborted before the user answered'), { code: 'ASK_ABORTED' }))
     await expect(aborted.tool.execute({ action: 'publish', path: root }, aborted.exec)).rejects.toThrow('aborted')
     expect(aborted.calls.map(call => call.action)).toEqual(['inspect'])
+    // The same on the timed path the real Harness takes: a cancelled call surfaces, nothing is submitted.
+    const abortedTimed = fixture({ askTimed: vi.fn(async () => { throw Object.assign(new Error('aborted'), { code: 'ASK_ABORTED' }) }) })
+    await expect(abortedTimed.tool.execute({ action: 'publish', path: root }, abortedTimed.exec)).rejects.toThrow('aborted')
+    expect(abortedTimed.calls.map(call => call.action)).toEqual(['inspect'])
+    // A countdown rejection while the call itself is being cancelled is the cancellation, not "unanswered".
+    const cancelling = fixture()
+    const controller = new AbortController()
+    cancelling.ask.mockImplementation(async () => { controller.abort(); throw Object.assign(new Error('timed out'), { code: 'ASK_TIMED_OUT' }) })
+    await expect(cancelling.tool.execute({ action: 'publish', path: root }, { ...cancelling.exec, signal: controller.signal })).rejects.toThrow('timed out')
+    expect(cancelling.ask).toHaveBeenCalledTimes(1)
+    expect(cancelling.calls.map(call => call.action)).toEqual(['inspect'])
     expect(calls.map(call => call.action)).toEqual(['inspect'])
   })
 
