@@ -6,7 +6,8 @@
  */
 import { dialog as electronDialog, type BrowserWindow, type MessageBoxOptions, type MessageBoxReturnValue } from 'electron'
 import type { WorkbenchDeepLink } from 'dsh-desktop-enterprise/deep-link'
-import { CloudPublishError, writePublishProgress } from './cloud-publish'
+import { CloudPublishError, readPublishProgress, writePublishProgress } from './cloud-publish'
+import { isActivePublishState } from './publish-tracker'
 
 export interface WorkbenchLinkDesktop {
   snapshot(): { connected: boolean; connectionKey?: string; base?: string }
@@ -260,6 +261,9 @@ export async function handleWorkbenchLink(link: WorkbenchDeepLink, deps: {
     buttons: [copy.cancel, copy.publish], defaultId: 0, cancelId: 0, noLink: true
   })
   if (deps.parent.isDestroyed() || answer.response !== 1) {
+    // Declining this box must not lose track of an earlier release still in flight (its deployment id is in the record).
+    const previous = await readPublishProgress(link.path).catch(() => null)
+    if (previous && previous.action === 'publish' && isActivePublishState('publish', previous.state)) return { outcome: 'cancelled', action: link.action }
     await writePublishProgress(link.path, { action: 'publish', state: 'cancelled', stage: null, approvers: [], server, slug: typeof manifest.slug === 'string' ? manifest.slug : null, packageVersion: typeof project.packageVersion === 'string' ? project.packageVersion : null, application: null, rejectReason: null, failure: null, updatedAt: new Date().toISOString() }).catch(() => undefined)
     return { outcome: 'cancelled', action: link.action }
   }

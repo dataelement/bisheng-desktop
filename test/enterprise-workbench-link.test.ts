@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow, MessageBoxOptions } from 'electron'
 vi.mock('electron', () => ({ dialog: { showMessageBox: vi.fn() } }))
 import { describeResult, handleWorkbenchLink } from '../packages/dsh-desktop-enterprise/desktop/workbench-link'
-import { CloudPublishError, readPublishProgress } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
+import { CloudPublishError, readPublishProgress, writePublishProgress } from '../packages/dsh-desktop-enterprise/desktop/cloud-publish'
 
 const roots: string[] = []
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
@@ -80,6 +80,15 @@ describe('bisheng://workbench links', () => {
     expect(await handleWorkbenchLink({ url: '', action: 'publish', path: root }, { desktop, parent, chinese: true, dialog })).toEqual({ outcome: 'cancelled', action: 'publish' })
     expect(calls.map(call => call.action)).toEqual(['inspect'])
     expect(await readPublishProgress(root)).toMatchObject({ action: 'publish', state: 'cancelled', slug: 'customer-visits', packageVersion: '0.1.0', server: 'https://bisheng.example.com' })
+  })
+
+  it('keeps an earlier release still in flight when this publish box is declined', async () => {
+    const root = await project()
+    const inFlight = { action: 'publish' as const, state: 'waiting_approval', stage: 'approval_created', approvers: ['王五'], server: 'https://bisheng.example.com', slug: 'customer-visits', packageVersion: '0.1.0', appId: 'a'.repeat(32), deploymentId: 'b'.repeat(32), application: null, rejectReason: null, failure: null, updatedAt: '2026-12-14T00:00:00Z' }
+    await writePublishProgress(root, inFlight)
+    const { desktop, dialog } = fixture({ answer: 0 })
+    expect(await handleWorkbenchLink({ url: '', action: 'publish', path: root }, { desktop, parent, chinese: true, dialog })).toEqual({ outcome: 'cancelled', action: 'publish' })
+    expect(await readPublishProgress(root)).toEqual(inFlight)
   })
 
   it('explains and does nothing when signed out, when the directory is not a project or when permission is missing', async () => {

@@ -335,6 +335,10 @@ describe('cloud workbench publishing through the enterprise service', () => {
       await expect(call({ action: 'publish', path: root })).rejects.toMatchObject({ code: 'invalid_response' })
       expect(await readPublishProgress(root)).toEqual(before)
     }
+    // No answer at all after the package went out (the connection dropped): unknown too, not "failed".
+    platform.deployAnswer = () => { throw new TypeError('fetch failed') }
+    await expect(call({ action: 'publish', path: root })).rejects.toMatchObject({ code: 'invalid_response', message: expect.stringContaining('connection lost') })
+    expect(await readPublishProgress(root)).toEqual(before)
     // A judged refusal (not a 5xx) still says need_permission, in both shapes.
     platform.deployAnswer = () => ({ status: 403, body: { error: { code: 'cloud_workbench_permission', message: 'permission' } } })
     expect(await call({ action: 'publish', path: root })).toMatchObject({ state: 'need_permission' })

@@ -1383,14 +1383,25 @@ export class EnterpriseService {
       }
       const accessToken = await this.ensureAccess(epoch)
       assertCurrent()
-      const response = await fetchEnterprise(await endpointOf('/api/v1/dsh/apps/deploy'), {
-        method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
-      })
-      assertCurrent()
-      // Same rule as every other answer here: a cancelled / timed-out read surfaces, and the session is checked
-      // again once the body is in hand — a deploy the server already accepted must not be recorded as failed.
-      const body = await readJson(response)
+      const deployUrl = await endpointOf('/api/v1/dsh/apps/deploy')
+      let response: Response
+      let body: Record<string, unknown>
+      try {
+        response = await fetchEnterprise(deployUrl, {
+          method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
+        })
+        assertCurrent()
+        // Same rule as every other answer here: a cancelled / timed-out read surfaces, and the session is checked
+        // again once the body is in hand — a deploy the server already accepted must not be recorded as failed.
+        body = await readJson(response)
+      } catch (error) {
+        // The employee cancelled, or the account changed: that is what they see. Anything else on the way (the
+        // 5-minute timeout, a dropped connection) leaves the package possibly taken: the outcome is unknown, not "failed".
+        if (signal?.aborted || error instanceof EnterpriseAuthError || error instanceof CloudPublishError) throw error
+        if (error instanceof Error && error.message === 'Enterprise account changed.') throw error
+        throw new CloudPublishError(`No answer arrived for the publish request (${error instanceof Error && error.name === 'TimeoutError' ? 'timed out' : 'connection lost'}); it may have been received — nothing was recorded, check the status before publishing again.`, 'invalid_response', 502)
+      }
       const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
         : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
       // No usable receipt: the client only knows it got no answer it can read, not that the server refused —

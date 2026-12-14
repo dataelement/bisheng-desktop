@@ -132,6 +132,12 @@ describe('bisheng_cloud_workbench tool', () => {
     const unreadable = fixture({ request: async body => { if (body.action === 'inspect') return summary; throw Object.assign(new Error('no usable publish receipt'), { code: 'invalid_response' }) } })
     expect(await unreadable.tool.execute({ action: 'publish', path: root }, exec)).toEqual({ state: 'unknown', reason: 'invalid_response', message: 'no usable publish receipt' })
     expect(unreadable.tool.description).toContain('publish 返回 unknown')
+    // The real path: the main process's CloudPublishError crosses the credential broker as `{ status, errorCode }`
+    // (requestBrokerJson), without `code` — still "unknown".
+    const brokered = fixture({ request: async body => { if (body.action === 'inspect') return summary; throw Object.assign(new Error('The server returned no usable publish receipt (HTTP 502)'), { status: 502, errorCode: 'invalid_response' }) } })
+    expect(await brokered.tool.execute({ action: 'publish', path: root }, exec)).toMatchObject({ state: 'unknown', reason: 'invalid_response' })
+    const refused = fixture({ request: async body => { if (body.action === 'inspect') return summary; throw Object.assign(new Error('boom'), { status: 400, errorCode: 'invalid_request' }) } })
+    expect(await refused.tool.execute({ action: 'publish', path: root }, exec)).toMatchObject({ state: 'failed', reason: 'invalid_request' })
   })
 
 

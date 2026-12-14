@@ -1245,6 +1245,9 @@ describe('desktop workbench client navigation', () => {
     expect(cloudExternal).toContain('https://bisheng.example.com/api/v1/dev-toolkit/cloud-workbench-guide.md')
     expect(cloudExternal).toContain('bisheng://workbench/publish?path=')
     expect(cloudExternal).not.toContain('bisheng_cloud_workbench')
+    // An unknown publish result leaves the record file as it was: the external prompt says to check the status first.
+    expect(cloudExternal).toContain('发布结果未知')
+    expect(externalWorkbenchAgentPrompt(true, { connected: true, runtimeEnabled: true, cloudAllowed: true, base: 'https://bisheng.example.com' })).toContain('publish result is unknown')
     // No permission: it cannot be applied for from a conversation, whatever the role setting; the prompt names who grants it and where.
     for (const canApply of [true, false]) {
       const context = { connected: true, runtimeEnabled: true, cloudAllowed: false, canApply, base: 'https://bisheng.example.com' }

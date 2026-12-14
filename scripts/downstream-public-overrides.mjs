@@ -6,7 +6,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'docs/desktop-deep-links.md', oid: '28d640560366021e4b2f1cca57eb42bc4e114392', reason: 'downstream deep-link contract' },
   { file: 'docs/desktop-product-identity.md', oid: 'd0764cc748db650fca5e3bab674a88f69230c7c9', reason: 'upstream candidate: configurable product deep-link protocol documentation' },
   { file: 'docs/enterprise-workbench-offline-install.md', oid: '6398c7ad1b65465b4817a26985b52da765b2b7ad', reason: 'enterprise workbench install guide' },
-  { file: 'packages/dsh-desktop-workbenches/client.js', oid: '937e22fe4924a8aaabbb202e78930b1970c6bf57', reason: 'downstream workbench UI integration; F009 "make my workbench" opens a conversation with the cloud workbench guide' },
+  { file: 'packages/dsh-desktop-workbenches/client.js', oid: '0e89720ae31bc85c863a170a57c51375fecb3763', reason: 'downstream workbench UI integration; F009 "make my workbench" opens a conversation with the cloud workbench guide' },
   { file: 'src/main/shell/deep-links.ts', oid: '773bac89cc2bb952c2c7098fb2d5ec77eca3d12b', reason: 'enterprise deep-link routing' },
   { file: 'src/main/shell/product-identity.ts', oid: 'cb05239f6d749634d4be2fb74e2a99debdc0cc45', reason: 'upstream candidate: configurable product deep-link protocol scheme' },
   { file: 'test/desktop-client-locales.test.mjs', oid: '5bc5e52caab6b0451105b42d7818a35ab6b1ed5a', reason: 'downstream client UI regression coverage' },
@@ -16,7 +16,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'test/shell/deep-links.test.ts', oid: '804387cceb609ee3d3f5cbdf6afcf5a87e5275ec', reason: 'enterprise deep-link regression coverage' },
   { file: 'test/shell/product-identity.test.ts', oid: '0638a19805e219cbe07d406fe4120ee770c8323a', reason: 'upstream candidate: product protocol scheme regression coverage' },
   { file: 'test/shell/rc4-product-boundaries.test.ts', oid: '176a05676855c1175c4d4b9713031c2c1a7f5ff4', reason: 'BISHENG application update feed regression coverage' },
-  { file: 'test/workbench-client.test.mjs', oid: 'e42a0665f1945f553d901f1cc989b1ac499d9be0', reason: 'downstream workbench regression coverage, incl. the F009 make-my-workbench entry' },
+  { file: 'test/workbench-client.test.mjs', oid: '407fb7ac1d2720f1376a7b8d82a2f25fad368c84', reason: 'downstream workbench regression coverage, incl. the F009 make-my-workbench entry' },
   { file: 'test/workspace-unread-patch.test.ts', oid: 'bf6ca467dd8faa8dbb39b77e631077de87d8ada5', reason: 'downstream workspace regression coverage' }
 ]
 

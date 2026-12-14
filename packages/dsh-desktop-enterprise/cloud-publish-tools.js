@@ -122,7 +122,10 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
   // One confirmation at a time (plan §4.9.4): the conversation card and the link's native box share this lock.
   let confirming = false
   // A publish answer without a usable receipt is not a failure: the server may have taken it, so it reads as unknown.
-  const describe = error => ({ state: error?.code === 'invalid_response' ? 'unknown' : 'failed', reason: error?.code || error?.errorCode || 'request_failed', message: error?.message || String(error) })
+  // The main process's errors reach this plugin through the credential broker, which carries the code as `errorCode`
+  // (`requestBrokerJson`); an in-process error carries it as `code`.
+  const codeOf = error => (typeof error?.code === 'string' && error.code) || (typeof error?.errorCode === 'string' && error.errorCode) || undefined
+  const describe = error => ({ state: codeOf(error) === 'invalid_response' ? 'unknown' : 'failed', reason: codeOf(error) || 'request_failed', message: error?.message || String(error) })
   ctx.inject(['tools', 'sandboxPolicy', 'userQuestions', 'pluginManager', 'enterpriseWorkbenchPackages'], scoped => {
     scoped.tools.register(defineTool({
       name: TOOL_NAME,
