@@ -30,7 +30,7 @@ export interface EnterpriseDesktopRuntime {
   authGateState(): AuthGateState
   subscribeAuthGateState(listener: (state: AuthGateState) => void): () => void
   retryAuthGate(): Promise<AuthGateState>
-  startLogin(base: string): ReturnType<EnterpriseService['startLogin']>
+  startLogin: EnterpriseService['startLogin']
   submitManualTicket(ticket: string): Promise<EnterprisePublicState>
   cancelLogin(): Promise<EnterprisePublicState>
   webSession(connectionKey: string): Promise<EnterpriseWebSession>
@@ -196,9 +196,9 @@ export async function startEnterpriseDesktop(options: {
     authGateState: () => authGate.snapshot(),
     subscribeAuthGateState: listener => authGate.subscribe(listener),
     retryAuthGate: () => authGate.retry(),
-    startLogin(base) {
+    startLogin(...args) {
       authGate.onStateChange({ connected: false, phase: 'authorizing' })
-      return service.startLogin(base)
+      return service.startLogin(...args)
     },
     submitManualTicket: ticket => service.submitManualTicket(ticket),
     cancelLogin() {

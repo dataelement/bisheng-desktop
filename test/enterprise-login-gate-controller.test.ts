@@ -73,6 +73,63 @@ function setup(initialGate: AuthGateState = 'locked') {
 }
 
 describe('LoginGateController', () => {
+  it('requires one explicit confirmation for the normalized HTTP address before starting login', async () => {
+    const f = setup()
+    const base = 'http://192.168.1.20:3006/platform'
+    await f.controller.action('login', '  ' + base + '/  ')
+    const prompt = f.render.mock.lastCall?.[0]
+    expect(prompt).toMatchObject({ base, gateState: 'locked', canRetry: false, confirmationId: expect.any(String) })
+    expect(f.startLogin).not.toHaveBeenCalled()
+    expect(f.openBrowser).not.toHaveBeenCalled()
+    await f.controller.action('confirmHttp', 'wrong')
+    expect(f.startLogin).not.toHaveBeenCalled()
+    const started = f.controller.action('confirmHttp', prompt?.confirmationId)
+    await f.controller.action('confirmHttp', prompt?.confirmationId)
+    await started
+    expect(f.startLogin).toHaveBeenCalledExactlyOnceWith(base, { confirmInsecurePrivateHttp: true })
+    expect(f.openBrowser).toHaveBeenCalledExactlyOnceWith(AUTHORIZATION_URL)
+    expect(f.render.mock.lastCall?.[0].confirmationId).toBeUndefined()
+    await f.controller.action('login', base)
+    expect(f.render.mock.lastCall?.[0].confirmationId).toBeTruthy()
+    expect(f.startLogin).toHaveBeenCalledOnce()
+  })
+
+  it('dismisses locally, preserves the address and rejects stale decisions after an address change', async () => {
+    const f = setup()
+    const base = 'http://enterprise.example'
+    await f.controller.action('login', base)
+    const id = f.render.mock.lastCall?.[0].confirmationId
+    await f.controller.action('dismissHttp', id)
+    expect(f.render.mock.lastCall?.[0]).toMatchObject({ gateState: 'locked', base, error: undefined })
+    expect(f.render.mock.lastCall?.[0].confirmationId).toBeUndefined()
+    expect(f.cancelLogin).not.toHaveBeenCalled()
+    await f.controller.action('confirmHttp', id)
+    await f.controller.action('login', base)
+    const next = f.render.mock.lastCall?.[0].confirmationId
+    expect(next).not.toBe(id)
+    await f.controller.action('confirmHttp', id)
+    f.controller.setBase('http://other.example')
+    await f.controller.action('confirmHttp', next)
+    expect(f.startLogin).not.toHaveBeenCalled()
+    expect(f.openBrowser).not.toHaveBeenCalled()
+  })
+
+  it.each(['https://enterprise.example', 'http://127.0.0.1:8080', 'http://[::1]:8080'])('starts %s without HTTP consent', async base => {
+    const f = setup()
+    await f.controller.action('login', base)
+    expect(f.startLogin).toHaveBeenCalledExactlyOnceWith(base)
+    expect(f.render.mock.calls.some(([state]) => state.confirmationId)).toBe(false)
+  })
+
+  it('does not display credentials or accept a confirmation for an invalid address', async () => {
+    const f = setup()
+    await f.controller.action('login', 'http://private:secret@enterprise.example')
+    expect(f.render.mock.lastCall?.[0].error).toBe('login_action_failed')
+    expect(JSON.stringify(f.render.mock.calls)).not.toContain('secret')
+    await f.controller.action('confirmHttp')
+    expect(f.startLogin).not.toHaveBeenCalled()
+  })
+
   it('clears verification errors on successful access and clean logout', async () => {
     const f = setup()
     f.publishState({ connected: true, phase: 'degraded' })

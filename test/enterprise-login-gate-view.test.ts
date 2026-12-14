@@ -23,9 +23,29 @@ class FakeWindow extends EventEmitter { contentView = { addChildView: vi.fn(), r
 vi.mock('electron', () => ({ BrowserWindow: FakeWindow, WebContentsView: FakeWebContentsView }))
 const { EnterpriseLoginGateView } = await import('../packages/dsh-desktop-enterprise/desktop/login-gate-view')
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
-function setup() { const window = new FakeWindow(); const actions: unknown[] = []; const gate = new EnterpriseLoginGateView(window as unknown as BrowserWindow, (action, payload) => actions.push({ action, payload })); const view = createdViews.at(-1)!; return { window, gate, actions, view, get document() { return view.webContents.document } } }
+function setup(chinese = false) {
+  const window = new FakeWindow()
+  const actions: unknown[] = []
+  const gate = new EnterpriseLoginGateView(window as unknown as BrowserWindow, (action, payload) => actions.push({ action, payload }), { chinese })
+  const view = createdViews.at(-1)
+  if (!view) throw new Error('Login view was not created')
+  return { window, gate, actions, view, get document() { return view.webContents.document } }
+}
 describe('EnterpriseLoginGateView', () => {
   const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
+  it('keeps the theme-aware portal decorative and outside the login tab order', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const portal = f.document.querySelector('svg#portal')
+    expect(f.document.querySelector('#panel + svg')).toBe(portal)
+    expect(f.document.querySelector('canvas')).toBeNull()
+    expect(portal?.getAttribute('aria-hidden')).toBe('true')
+    expect(portal?.querySelector('path[stroke="currentColor"]')).not.toBeNull()
+    expect(portal?.querySelector('a, [tabindex], script')).toBeNull()
+    expect(f.document.activeElement?.id).toBe('server')
+  })
+
   it('keeps labels and keyboard focus on the native inputs inside the DSH wrappers', async () => {
     const f = setup()
     gates.push(f.gate)
@@ -67,6 +87,22 @@ describe('EnterpriseLoginGateView', () => {
     expect(retry.disabled).toBe(true)
   })
 
+  it('replaces login with reopen before cancel only while awaiting authorization', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const actions = () => Array.from(f.document.querySelectorAll('#loginForm > .actions button:not([hidden])'), button => button.id)
+    expect(actions()).toEqual(['login'])
+    f.gate.update({ gateState: 'locked', phase: 'authorizing', canRetry: true })
+    expect(actions()).toEqual(['reopen', 'cancel'])
+    const outline = f.document.getElementById('dismissHttp')!.className
+    for (const id of ['reopen', 'manual']) {
+      expect(f.document.getElementById(id)?.className).toBe(outline)
+    }
+    f.gate.update({ gateState: 'locked', phase: 'idle' })
+    expect(actions()).toEqual(['login'])
+  })
+
   it('allows cancelling the initial authorization request while other controls are busy', async () => {
     const f = setup()
     gates.push(f.gate)
@@ -81,6 +117,44 @@ describe('EnterpriseLoginGateView', () => {
   })
 
   it.each([
+    { chinese: true, warning: '登录信息会明文传输', confirm: '确认为可信来源' },
+    { chinese: false, warning: 'cleartext', confirm: 'Confirm as a trusted source' }
+  ])('shows the destination and supports keyboard cancellation for $confirm', async ({ chinese, warning, confirm }) => {
+    const f = setup(chinese)
+    gates.push(f.gate)
+    await flush()
+    const d = f.document
+    const server = d.querySelector<HTMLInputElement>('#server')
+    const win = d.defaultView
+    if (!server || !win) throw new Error('Missing login field')
+    const base = 'http://enterprise.example:8080/team'
+    server.value = base + '/'
+    server.dispatchEvent(new win.Event('input'))
+    const confirmationId = 'a'.repeat(32)
+    const prompt = { gateState: 'locked', base, confirmationId } as const
+    f.gate.update(prompt)
+    expect(d.getElementById('status')?.textContent).toContain(warning)
+    expect(d.getElementById('confirmHttp')?.textContent).toBe(confirm)
+    const address = d.getElementById('httpBase') as HTMLInputElement
+    expect(address.value).toBe(base)
+    expect(address.readOnly).toBe(true)
+    expect(address.parentElement?.className).toBe(server.parentElement?.className)
+    expect(d.getElementById('loginForm')?.hidden).toBe(true)
+    expect(d.activeElement?.id).toBe('dismissHttp')
+    d.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true }))
+    expect(d.activeElement?.id).toBe('confirmHttp')
+    d.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(f.actions).toEqual([{ action: 'dismissHttp', payload: { confirmationId } }])
+    f.gate.update({ gateState: 'locked', base })
+    expect(d.activeElement).toBe(server)
+    expect(server.value).toBe(base + '/')
+    expect(d.getElementById('httpConfirmation')?.hidden).toBe(true)
+    f.gate.update(prompt)
+    d.getElementById('confirmHttp')?.click()
+    expect(f.actions.at(-1)).toEqual({ action: 'confirmHttp', payload: { confirmationId } })
+  })
+
+  it.each([
     'https://example.com/',
     'login-gate://user@action?action=retry',
     'login-gate://action:123?action=retry',
@@ -88,6 +162,10 @@ describe('EnterpriseLoginGateView', () => {
     'login-gate://action?action=retry&action=login',
     'login-gate://action?action=retry&base=https://example.com',
     'login-gate://action?action=login&base=javascript%3Aalert(1)',
+    'login-gate://action?action=login&base=http://example.com&confirmInsecurePrivateHttp=true',
+    'login-gate://action?action=confirmHttp',
+    'login-gate://action?action=confirmHttp&confirmationId=invalid',
+    'login-gate://action?action=confirmHttp&confirmationId=' + 'a'.repeat(32) + '&base=http://other.example',
     'login-gate://action?action=manual&identityTicket=one&identityTicket=two'
   ])('prevents navigation and rejects unexpected authority or parameters: %s', async url => {
     const f = setup()

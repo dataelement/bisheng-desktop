@@ -323,7 +323,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       }
       mainWindow = window
       loginGateView = new EnterpriseLoginGateView(window, (action, payload) => {
-        void loginGate?.action(action, action === 'login' ? payload?.base : payload?.identityTicket)
+        void loginGate?.action(action, payload?.base ?? payload?.identityTicket ?? payload?.confirmationId)
       }, { chinese: chinese() })
       loginGate = new LoginGateController(enterpriseDesktop, state => {
         if (state.gateState !== 'open') {

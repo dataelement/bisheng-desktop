@@ -3,13 +3,13 @@ import { loginGatePage } from './login-gate-page'
 import { BrowserWindow, WebContentsView, type Event } from 'electron'
 
 export type LoginGateState = 'locked' | 'checking' | 'open'
-export type LoginGateAction = 'login' | 'retry' | 'cancel' | 'manual' | 'reopen'
-export interface LoginGateActionPayload { base?: string; identityTicket?: string }
-export interface LoginGateSnapshot { gateState: LoginGateState; canRetry?: boolean; phase?: string; error?: string; base?: string }
+export type LoginGateAction = 'login' | 'confirmHttp' | 'dismissHttp' | 'retry' | 'cancel' | 'manual' | 'reopen'
+export interface LoginGateActionPayload { base?: string; identityTicket?: string; confirmationId?: string }
+export interface LoginGateSnapshot { gateState: LoginGateState; canRetry?: boolean; phase?: string; error?: string; base?: string; confirmationId?: string }
 export interface LoginGateOptions { chinese?: boolean }
 export type LoginGateActionHandler = (action: LoginGateAction, payload?: LoginGateActionPayload) => void
 
-const ACTIONS = new Set<LoginGateAction>(['login', 'retry', 'cancel', 'manual', 'reopen'])
+const ACTIONS = new Set<LoginGateAction>(['login', 'confirmHttp', 'dismissHttp', 'retry', 'cancel', 'manual', 'reopen'])
 
 function parseAction(url: string): { action: LoginGateAction; payload?: LoginGateActionPayload } | undefined {
   let parsed: URL
@@ -19,9 +19,15 @@ function parseAction(url: string): { action: LoginGateAction; payload?: LoginGat
   const value = parsed.searchParams.get('action')
   if (!value || !ACTIONS.has(value as LoginGateAction)) return undefined
   const action = value as LoginGateAction
-  const expectedKeys = action === 'login' ? ['action', 'base'] : action === 'manual' ? ['action', 'identityTicket'] : ['action']
+  const decision = action === 'confirmHttp' || action === 'dismissHttp'
+  const expectedKeys = decision ? ['action', 'confirmationId']
+    : action === 'login' ? ['action', 'base'] : action === 'manual' ? ['action', 'identityTicket'] : ['action']
   const keys = [...parsed.searchParams.keys()]
   if (keys.length !== expectedKeys.length || new Set(keys).size !== keys.length || keys.some(key => !expectedKeys.includes(key))) return undefined
+  if (decision) {
+    const confirmationId = parsed.searchParams.get('confirmationId')
+    return confirmationId && /^[a-f0-9]{32}$/u.test(confirmationId) ? { action, payload: { confirmationId } } : undefined
+  }
   if (action === 'login') {
     const base = parsed.searchParams.get('base')
     if (!base || base.length > 2048) return undefined
@@ -65,7 +71,13 @@ export class EnterpriseLoginGateView {
 
   update(snapshot: LoginGateSnapshot): void {
     if (this.disposed) return
-    this.snapshot = { gateState: snapshot.gateState, canRetry: snapshot.canRetry === true, ...(snapshot.phase ? { phase: snapshot.phase.slice(0, 32) } : {}), ...(snapshot.error ? { error: snapshot.error.slice(0, 2000) } : {}), ...(snapshot.base ? { base: snapshot.base.slice(0, 2048) } : {}) }
+    this.snapshot = {
+      gateState: snapshot.gateState, canRetry: snapshot.canRetry === true,
+      ...(snapshot.phase ? { phase: snapshot.phase.slice(0, 32) } : {}),
+      ...(snapshot.error ? { error: snapshot.error.slice(0, 2000) } : {}),
+      ...(snapshot.base ? { base: snapshot.base.slice(0, 2048) } : {}),
+      ...(snapshot.confirmationId ? { confirmationId: snapshot.confirmationId } : {})
+    }
     if (snapshot.gateState === 'open') this.detach(); else this.attach()
     try { void this.view.webContents.executeJavaScript('window.__setGateState(' + JSON.stringify(this.snapshot) + ')').catch(() => undefined) } catch { /* renderer may have been destroyed */ }
   }
