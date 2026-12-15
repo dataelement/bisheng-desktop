@@ -2223,8 +2223,8 @@ function installDesktopModes(ctx) {
       navigation.sections = createSidebarSections()
       ctx.effect(() => () => { navigation.deletion.dispose(); navigation.renaming.dispose() })
       ctx.effect(() => ctx.locale.register(MODES_NS, {
-        zh: { ...MODES_COPY.zh, ...UNGROUPED_COPY.zh },
-        en: { ...MODES_COPY.en, ...UNGROUPED_COPY.en }
+        zh: { ...MODES_COPY.zh, ...UNGROUPED_COPY.zh, rename: CLOUD_RENAME_COPY.zh.confirm },
+        en: { ...MODES_COPY.en, ...UNGROUPED_COPY.en, rename: CLOUD_RENAME_COPY.en.confirm }
       }), 'desktop: Chat and Work locale')
       ctx.effect(() => ctx.locale.register(CLOUD_DELETE_NS, CLOUD_DELETE_COPY))
       ctx.effect(() => ctx.locale.register(CLOUD_RENAME_NS, CLOUD_RENAME_COPY))
@@ -2420,10 +2420,14 @@ function installDesktopModes(ctx) {
             position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline;margin:0 12px 12px 0;
             max-width:240px;max-height:min(260px,calc(50dvh - 20px));overflow:auto;overscroll-behavior:contain
           }
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::before,
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::after{content:'';position:absolute;inset-block:0;width:6px}
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::before{right:100%}
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::after{left:100%}
+          /* Keep both hover bridges outside the parent menu's scrollable area. */
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::before,
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::after{
+            content:'';position:fixed;position-anchor:--dsh-chat-project-menu-row;
+            top:anchor(top);height:anchor-size(height);width:6px
+          }
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::before{right:anchor(left)}
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::after{left:anchor(right)}
           .dshCloudHistoryMenu [role=menu]>[role=menuitem]{flex:none}
           /* Menu's submenu accepts only actionable rows. Draw dividers on the
              following row so there is no extra keyboard stop or duplicate line. */
