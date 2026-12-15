@@ -51,7 +51,7 @@ it('uses Work composer dimensions in embedded Chat only', () => {
   expect(chat('.dsh-composer-submit').transform).toBe('translateY(-2px)')
 
   document.documentElement.dataset.bishengSurface = 'desktop'
-  expect(chat('.dsh-chat-welcome-hero').gap).toBe('calc(16px + var(--dsh-hero-stack-gap, 8px) * 2 + var(--dsh-hero-controls-height, 32px))')
+  expect(chat('.dsh-chat-welcome-hero').gap).toBe('60px')
   expect(chat('.dsh-composer-toolbar').minHeight).toBe('44px')
   expect(chat('.dsh-composer-toolbar').padding).toBe('4px 8px 8px')
   expect(chat('.dsh-composer-editor').paddingInlineStart).toBe('14px')

@@ -167,6 +167,19 @@ function renderer() {
         'The inset sidebar grip must remain hittable at the page edge')
       chat.hidden = true
       check(rect(sidebarHandle).x === sidebar.x, 'Work must restore its centered grip')
+      // The native view is measured and revealed while its DOM panel is still hidden.
+      const work = document.querySelector('.dshWorkContent')
+      work.id = 'dsh-panel-work'
+      work.setAttribute('data-keep-landing-layout', '')
+      for (const hidden of [true, false, true]) {
+        chat.hidden = hidden
+        const seat = reserveSidebarResizeBounds(snapshot.center)
+        const actual = await ipcRenderer.invoke('resize:bounds', seat)
+        check(actual.x === painted.x && actual.width === painted.width,
+          'Landing handoff changed native bounds: ' + JSON.stringify({ hidden, actual, painted }))
+      }
+      work.removeAttribute('data-keep-landing-layout')
+      check(rect(sidebarHandle).x === sidebar.x, 'Leaving the landing must restore the Work grip')
     }
     stage = 'unreserved native bounds'
     const initial = await ipcRenderer.invoke('resize:bounds', snapshot.center)

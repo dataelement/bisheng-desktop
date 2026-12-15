@@ -2276,8 +2276,9 @@ function installDesktopModes(ctx) {
           .dshModes button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
           .dshModeStage{flex:1;min-width:0;min-height:0;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr)}
           .dshModeBody{grid-area:1/1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}.dshModeBody[hidden]{display:none}
-          /* Keep the full 8px grip on the sidebar so the native page paints right up to its edge. */
-          :has(.dshModes #dsh-panel-chat:not([hidden])) > [data-side="sidebar"]{margin-left:-8px}
+          /* Chat is measured and revealed before its DOM panel is unhidden. Keep the grip
+             inside the sidebar throughout the shared landing so the native view never resizes at handoff. */
+          :has(.dshModes :is(#dsh-panel-chat:not([hidden]), #dsh-panel-work[data-keep-landing-layout])) > [data-side="sidebar"]{margin-left:-8px}
           #dsh-panel-chat::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-square-chrome-height,0px);background:var(--dsh-square-chrome-fill,transparent);pointer-events:none}
           .dshWorkContent{display:grid;grid-template-rows:minmax(0,1fr);isolation:isolate}.dshWorkContent[hidden]{display:none}
           /* The contributed handle keeps frame coordinates; anchor it to the nested right track. */
