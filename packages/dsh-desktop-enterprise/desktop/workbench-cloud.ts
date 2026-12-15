@@ -173,6 +173,7 @@ export interface WorkbenchCloudContext {
   runtimeEnabled: boolean
   administrator: boolean
   cloudAllowed: boolean
+  /** Still parsed (the server sends it), but the Desktop no longer offers an application (2026-12-11). */
   canApply: boolean
   pendingApplication: { instanceId: number; status: string } | null
 }

@@ -2329,7 +2329,6 @@ function installDesktopModes(ctx) {
           }
           .dshRecentHistory{margin-top:12px;min-width:0}
           .dshRecentHistoryRows{display:flex;flex-direction:column;gap:2px}
-          .dshUngroupedWorkSessions .dshRecentHistoryRows{padding-inline-start:calc(16px + var(--dsh-sidebar-label-gap,6px))}
           .dshUngroupedWorkSessions .dshChatProjectHeading{--bsw-chat-project-title-clearance:8px}
           /* Match the native workspace section's title inset, line height and spacing. */
           .dshHistoryHeading{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;height:36px;margin-block-end:4px;padding-inline-start:4px;color:var(--dsw-alias-label-tertiary);line-height:20px}
