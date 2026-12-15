@@ -82,13 +82,15 @@ it('records first-chunk timeout with response metadata and no payload', async ()
   const report = vi.fn()
   const caller = new AbortController()
   const upstream = new Response(new ReadableStream({}), { headers: { 'content-type': 'text/event-stream', 'x-request-id': 'request-123' } })
-  const response = { headersSent: false, writableEnded: false, writeHead: vi.fn(), destroy: vi.fn(), end: vi.fn() } as unknown as ServerResponse
+  const response = { headersSent: false, writableEnded: false, writeHead: vi.fn(), flushHeaders: vi.fn(), destroy: vi.fn(), end: vi.fn() } as unknown as ServerResponse
   vi.useFakeTimers()
   try {
     const pending = service['pipeSse'](upstream, response, caller.signal, true, report, caller.signal)
     await vi.advanceTimersByTimeAsync(300_000)
     expect(report).toHaveBeenCalledWith('chat_timeout', { code: 'first_chunk', timeoutMs: 300_000, requestId: 'request-123', status: 200, bytes: 0 })
-    expect(response.destroy).toHaveBeenCalledOnce()
+    expect(response.destroy).not.toHaveBeenCalled()
+    expect(response.end).toHaveBeenCalledWith(expect.stringContaining('upstream_timeout'))
+    expect(response.end).toHaveBeenCalledWith(expect.stringContaining('request-123'))
     caller.abort()
     await pending
   } finally {
@@ -115,12 +117,13 @@ it('logs the same client request ID sent to the backend when a caller aborts bef
   const model = service.snapshot().models[0]!.id
   const caller = new AbortController()
   const response = {} as ServerResponse
-  const pending = service.proxyChat({ request: { model, messages: [], stream: true, stream_options: { include_usage: true } }, attribution: { 'x-dsh-conversation-id': 'conversation-123', 'x-dsh-request-purpose': 'chat' } }, response, caller.signal)
+  const clientId = '11111111-1111-4111-8111-111111111111'
+  const pending = service.proxyChat({ request: { model, messages: [], stream: true, stream_options: { include_usage: true } }, attribution: { 'x-dsh-conversation-id': 'conversation-123', 'x-dsh-request-purpose': 'chat' } }, response, caller.signal, clientId)
   const result = expect(pending).rejects.toThrow()
   await waitFor(() => sentId !== '')
   caller.abort()
   await result
-  expect(sentId).toMatch(/^[a-f0-9-]{36}$/)
+  expect(sentId).toBe(clientId)
   expect(entries).toContainEqual(expect.objectContaining({ event: 'chat_caller_aborted', code: 'response_headers', clientRequestId: sentId, conversationId: 'conversation-123', purpose: 'chat' }))
 })
 
