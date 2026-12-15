@@ -14,6 +14,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import {
   enforceEnterpriseRequestSize,
+  enterpriseImageRequestTarget,
   projectEnterpriseOffloadedImages,
   readEnterpriseRequestImages
 } from './request-images.js'
@@ -652,6 +653,10 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
 
   providerRetryPolicy() {
     return { mode: 'normal', maxRetries: 0, retryableCodes: ['TRANSPORT'] }
+  }
+
+  imageRequestTarget(_provider, _model, image) {
+    return enterpriseImageRequestTarget(image)
   }
 
   listModels(provider) {

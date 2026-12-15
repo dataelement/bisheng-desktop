@@ -35,11 +35,11 @@ export function createWorkbenchCard(React, t) {
         h('div', { className: 'bishengWorkbenchPreviewBar', 'aria-hidden': true }, '•••'),
         h('div', { className: 'bishengWorkbenchPreviewCanvas', 'aria-hidden': true }, [t('chat'), item.displayName].map((title, index) => h('div', { key: index }, h('em'), title, h('i'), h('i')))))
     const version = item.currentVersion?.version || item.version
-    const author = typeof item.author === 'string' ? item.author : kind === 'cloud' ? t('hosted') : t(kind === 'market' ? 'market' : 'enterprise')
+    const author = typeof item.author === 'string' ? item.author : t(kind === 'market' ? 'market' : 'enterprise')
     return h('article', { className: 'bishengWorkbenchCard' },
       h('div', { className: 'bishengWorkbenchMedia' }, h('button', { type: 'button', className: 'bishengWorkbenchMediaOpen', 'aria-label': `${t('details')} · ${item.displayName}`, onClick: () => setDetail(true) }, preview)),
       h('div', { className: 'bishengWorkbenchCardBody' },
-        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), kind === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloud'))),
+        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), item.source === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloudTag'))),
         h('div', { className: 'bishengWorkbenchAuthor' }, author, version && h('span', null, ` · v${version}`)),
         h('p', { className: 'bishengWorkbenchDescription', title: description }, description),
         h('div', { className: 'bishengWorkbenchActions' },
@@ -107,6 +107,10 @@ export const collectionStyles = `
 .bishengWorkbenchConfirmIcon{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--dsw-alias-bg-module-platform);margin-bottom:18px}
 .bishengWorkbenchConfirmActions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}.bishengWorkbenchConfirm .bishengWorkbenchDanger{color:var(--dsw-alias-state-error-primary)}
 .bishengWorkbenchCollection .bishengWorkbenchDetail{max-width:880px;width:80%}.bishengWorkbenchDetail img{display:block;max-width:100%;max-height:60vh;object-fit:contain;margin:auto}.bishengWorkbenchDetail>button{float:right}
-@container bisheng-workbenches (max-width:760px){.bishengWorkbenchGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@container bisheng-workbenches (max-width:520px){.bishengWorkbenchGrid{grid-template-columns:minmax(0,1fr)}}
+/* Installed tab: host cards and enterprise cards flow through one grid; notices and the host's empty / "more" blocks span the row. */
+.bishengWorkbenchInstalledGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
+.bishengWorkbenchInstalledGrid>.dshWbGrid,.bishengWorkbenchInstalledGrid>.bishengWorkbenchGrid{display:contents}
+.bishengWorkbenchInstalledGrid>:not(.dshWbGrid):not(.bishengWorkbenchGrid){grid-column:1/-1}
+@container bisheng-workbenches (max-width:760px){.bishengWorkbenchGrid,.bishengWorkbenchInstalledGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container bisheng-workbenches (max-width:520px){.bishengWorkbenchGrid,.bishengWorkbenchInstalledGrid{grid-template-columns:minmax(0,1fr)}}
 `
