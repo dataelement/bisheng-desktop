@@ -25,6 +25,7 @@ export const API_PATHS = Object.freeze({
   models: '/api/v1/dsh/models',
   chat: '/api/v1/dsh/chat/completions',
   responses: '/api/v1/dsh/responses',
+  auditPolicy: '/api/v1/dsh/model-audit/policy',
   auditTitle: '/api/v1/dsh/audit/conversations/title',
   auditFeedback: '/api/v1/dsh/audit/message-feedback',
   usage: '/api/v1/dsh/usage',

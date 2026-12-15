@@ -17,7 +17,7 @@ export declare const AUDIT_CONTEXT_FIELDS: readonly AuditContextField[]
 export declare function parseAuditContextFields(value: unknown): AuditContextField[]
 export declare function normalizeAuditContext(value: unknown, allowedFields?: readonly string[], messageCount?: number): EnterpriseAuditContext | undefined
 export declare const COMPATIBLE_CONTRACT_VERSIONS: readonly ['0.4.0', '0.5.0']
-export declare const API_PATHS: Readonly<Record<'config' | 'authorizations' | 'token' | 'logout' | 'models' | 'chat' | 'responses' | 'usage' | 'usageEvents' | 'auditTitle' | 'auditFeedback', string>>
+export declare const API_PATHS: Readonly<Record<'config' | 'authorizations' | 'token' | 'logout' | 'models' | 'chat' | 'responses' | 'usage' | 'usageEvents' | 'auditPolicy' | 'auditTitle' | 'auditFeedback', string>>
 
 export interface EnterpriseModelReasoning {
   efforts: Array<{ id: string; name: string; description?: string }>
