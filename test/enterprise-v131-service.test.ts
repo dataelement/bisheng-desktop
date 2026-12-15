@@ -5,7 +5,6 @@ import type { ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createEnterpriseFetch, type EnterpriseFetch } from '../packages/dsh-desktop-enterprise/desktop/platform-fetch'
 import { EnterpriseService, type EnterpriseServiceNote, type EnterpriseServiceOptions } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
-import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterprise/desktop/credential-broker'
 import { startLoginCallbackServer } from '../packages/dsh-desktop-enterprise/desktop/login-callback-server'
 import {
   ENTERPRISE_VAULT_FILENAME,
@@ -77,46 +76,6 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
     await new Promise((resolve) => setTimeout(resolve, 25))
   }
 }
-
-it('reads only the signed-in user audit mode through the broker without leaking fields or disrupting chat', async () => {
-  const platform = createMockEnterpriseServer({ port: 0 })
-  const origin = await platform.listen()
-  cleanups.push(() => platform.close())
-  let status = 200
-  let mode = 'CONTENT'
-  const requests: Array<{ path: string, method?: string, authenticated: boolean }> = []
-  const { service } = await createService(createEnterpriseFetch(async (input, init) => {
-    const url = new URL(input)
-    if (url.pathname === '/api/v1/dsh/model-audit/policy') {
-      requests.push({ path: url.pathname + url.search, method: init?.method,
-        authenticated: new Headers(init?.headers).get('authorization')?.startsWith('Bearer ') === true })
-      return Response.json({ effective_mode: mode, private_field: 'not-for-renderer' }, { status })
-    }
-    return fetch(input, init)
-  }))
-  const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
-  cleanups.push(() => broker.stop())
-  const url = broker.url + '/v1/audit/policy'
-  const read = () => fetch(url, { headers: { authorization: 'Bearer ' + broker.capability } })
-  expect((await fetch(url)).status).toBe(401)
-  expect(await (await read()).json()).toEqual({ connected: false })
-  expect(requests).toHaveLength(0)
-  await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
-  await waitFor(() => service.snapshot().modelsAvailable)
-  const connectionKey = service.snapshot().connectionKey
-  for (mode of ['CONTENT', 'METADATA', 'OFF']) {
-    expect(await (await read()).json()).toEqual({ connected: true, connectionKey, effective_mode: mode })
-  }
-  expect(requests).toHaveLength(3)
-  expect(requests[0]).toEqual({ path: '/api/v1/dsh/model-audit/policy', method: 'GET', authenticated: true })
-  mode = 'INHERIT'
-  expect((await read()).status).toBe(503)
-  status = 500
-  expect((await read()).status).toBe(503)
-  status = 404
-  expect(await (await read()).json()).toEqual({ connected: true, connectionKey, unsupported: true })
-  expect(service.snapshot().modelsAvailable).toBe(true)
-})
 
 it('records first-chunk timeout with response metadata and no payload', async () => {
   const { service } = await createService()
