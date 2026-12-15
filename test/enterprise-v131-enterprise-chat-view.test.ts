@@ -771,14 +771,117 @@ it('opens a separate settings document in the same session without navigating or
     expect(f.owner.webContents.send).toHaveBeenLastCalledWith('enterprise-chat:close-settings')
     f.host.present(f.owner, { ...presentation, visible: false })
     await flush()
-    expect(wc.close).toHaveBeenCalledOnce()
-    expect(f.owner.contentView.removeChildView).toHaveBeenCalledWith(view)
+    expect(wc.close).not.toHaveBeenCalled()
+    expect(view.getVisible()).toBe(false)
     f.host.present(f.owner, presentation)
     expect(chat.getVisible()).toBe(true)
     expect(chat.webContents.loadURL).not.toHaveBeenCalled()
     expect(fake.views).toHaveLength(2)
     expect(f.host.snapshot().settingsSection).toBeUndefined()
   } finally { f.host.dispose() }
+})
+
+it.each(['open', 'logout', 'expiry'])('preallocates one blank settings seat without fetching approvals: %s', async action => {
+  vi.useFakeTimers()
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const chat = fake.views[0].webContents
+    const report = { path: '/workspace/', navigation: { entries: [] } }
+    for (let i = 0; i < 2; i++) chat.emit('ipc-message', { senderFrame: chat.mainFrame }, 'enterprise-chat:navigation', report)
+    await elapse(1501)
+    expect(fake.views).toHaveLength(2)
+    const spare = fake.views[1]
+    expect(spare.getVisible()).toBe(false)
+    expect(spare.webContents.loadURL).not.toHaveBeenCalled()
+    if (action === 'open') {
+      f.host.present(f.owner, { ...presentation, settings: 'my-tasks' })
+      await flush()
+      expect(fake.views).toHaveLength(2)
+      expect(spare.webContents.loadURL).toHaveBeenCalledOnce()
+    } else {
+      if (action === 'logout') f.change({ connected: false, connectionKey: 'tenant-a' })
+      else await elapse(60_001)
+      expect(spare.webContents.close).toHaveBeenCalledOnce()
+    }
+  } finally { f.host.dispose(); vi.useRealTimers() }
+})
+
+it('prepares in parallel, routes three sections in one document and expires the hidden view', async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    await f.host.open('new')
+    expect(() => f.host.prepareSettings('../admin')).toThrow()
+    f.host.prepareSettings('my-tasks')
+    await flush()
+    const view = fake.views[1], wc = view.webContents
+    const ready = (section: string) => wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:settings-ready', { path: `/workspace/settings/${section}`, section })
+    ready('my-tasks')
+    expect(fake.views[0].getVisible()).toBe(true)
+    expect(view.getVisible()).toBe(false)
+    expect(f.host.snapshot().settingsReady).toBe(false)
+    f.host.present(f.owner, { ...presentation, settings: 'my-tasks' })
+    expect(view.getVisible()).toBe(true)
+    for (const settings of ['my-requests', 'notifications']) {
+      wc.executeJavaScript.mockResolvedValueOnce(true)
+      f.host.present(f.owner, { ...presentation, settings })
+      expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(`/settings/${settings}?dshSettings=1`))
+      await flush()
+      ready('my-tasks')
+      expect(view.getVisible()).toBe(false)
+      wc.setURL(`https://enterprise.example/workspace/settings/${settings}?dshSettings=1`)
+      ready(settings)
+      expect(view.getVisible()).toBe(true)
+    }
+    expect(wc.loadURL).toHaveBeenCalledOnce()
+    f.host.present(f.owner, presentation)
+    wc.executeJavaScript.mockResolvedValueOnce(true)
+    f.host.present(f.owner, { ...presentation, settings: 'notifications' })
+    await flush()
+    expect(view.getVisible()).toBe(false)
+    expect(wc.loadURL).toHaveBeenCalledOnce()
+    ready('notifications')
+    await elapse(501)
+    expect(view.getVisible()).toBe(true)
+    expect(wc.loadURL).toHaveBeenCalledOnce()
+    f.host.present(f.owner, presentation)
+    wc.executeJavaScript.mockResolvedValueOnce(true)
+    f.host.present(f.owner, { ...presentation, settings: 'notifications' })
+    await elapse(501)
+    expect(wc.loadURL).toHaveBeenCalledTimes(2)
+    ready('notifications')
+    expect(fake.views).toHaveLength(2)
+    f.host.present(f.owner, presentation)
+    await elapse(30_001)
+    expect(wc.close).toHaveBeenCalledOnce()
+    expect(f.owner.contentView.removeChildView).toHaveBeenCalledWith(view)
+  } finally { f.host.dispose(); vi.useRealTimers() }
+})
+
+it.each([false, true])('falls back once if settings navigation is rejected or stalls (accepted=%s)', async accepted => {
+  vi.useFakeTimers()
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    await f.host.open('new')
+    f.host.present(f.owner, { ...presentation, settings: 'my-tasks' })
+    await flush()
+    const wc = fake.views[1].webContents
+    wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:settings-ready', { path: '/workspace/settings/my-tasks', section: 'my-tasks' })
+    wc.executeJavaScript.mockResolvedValueOnce(accepted)
+    f.host.present(f.owner, { ...presentation, settings: 'notifications' })
+    await flush()
+    expect(wc.loadURL).toHaveBeenCalledTimes(accepted ? 1 : 2)
+    await elapse(2501)
+    expect(wc.loadURL).toHaveBeenCalledTimes(2)
+    expect(wc.getURL()).toContain('/workspace/settings/notifications?dshSettings=1')
+    expect(f.host.snapshot().settingsReady).toBe(false)
+  } finally { f.host.dispose(); vi.useRealTimers() }
 })
 
 it('returns from settings to a project draft without requesting a fresh conversation', async () => {

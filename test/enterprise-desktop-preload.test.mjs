@@ -60,6 +60,7 @@ describe('enterprise desktop preload bridge', () => {
   it('maps each named chat method to its IPC channel and argument order', async () => {
     const { chat, enterprise } = await loadPreload()
     const rows = [
+      ['prepareSettings', 'prepare-settings', ['my-tasks']],
       ['focusSettings', 'focus-settings', []], ['present', 'present', [{ visible: true }]],
       ['capture', 'capture', []], ['state', 'state', []], ['retry', 'retry', []], ['usage', 'usage', []],
       ['history', 'history', [2]], ['openPage', 'open-page', ['page']], ['open', 'open', ['conversation', 'project']],

@@ -147,6 +147,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       'enterprise-chat:remove',
       'enterprise-chat:rename',
       'enterprise-chat:open-page',
+      'enterprise-chat:prepare-settings',
       'enterprise-chat:focus-settings',
       'enterprise-chat:projects-state',
       'enterprise-chat:project-action',
@@ -181,6 +182,10 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     ipcMain.handle('enterprise-chat:capture', (event) => {
       const window = assertTrustedMainWindowEvent(event)
       return requireChat().capture(window)
+    })
+    ipcMain.handle('enterprise-chat:prepare-settings', (event, section: unknown) => {
+      assertTrustedMainWindowEvent(event)
+      return requireChat().prepareSettings(section)
     })
     ipcMain.handle('enterprise-chat:focus-settings', (event) => {
       assertTrustedMainWindowEvent(event)

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { app, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
-import { parseEnterpriseNavigation, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
+import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
@@ -194,6 +194,12 @@ export class EnterpriseChatView {
   private settingsReady = false
   private settingsFailure?: 'load' | 'unsupported'
   private settingsTimer?: NodeJS.Timeout
+  private settingsIdle?: NodeJS.Timeout
+  private spareSettingsView?: WebContentsView
+  private spareTimer?: NodeJS.Timeout
+  private settingsRequest = 0
+  private settingsStarted = 0
+  private parkedSection?: EnterpriseSettingsSection
   private appearance?: string
   private landingTextMotionRevision = 0
 
@@ -222,9 +228,9 @@ export class EnterpriseChatView {
       ...this.state,
       settingsProtocolVersion: 1,
       brandPrimary: this.brandPrimary,
-      settingsSection: this.settingsSection,
-      settingsReady: this.isSettingsReady(),
-      settingsFailure: this.settingsFailure,
+      settingsSection: this.presentation?.settings === this.settingsSection ? this.settingsSection : undefined,
+      settingsReady: Boolean(this.presentation?.settings && this.presentation.settings === this.settingsSection && this.isSettingsReady()),
+      settingsFailure: this.presentation?.settings === this.settingsSection ? this.settingsFailure : undefined,
       navigation: this.navigation,
       path: url?.pathname.replace(/^\/workspace/u, ''),
       landing: this.landing,
@@ -259,6 +265,7 @@ export class EnterpriseChatView {
   }
 
   private applyPresentation(window: BrowserWindow, presentation: EnterpriseChatPresentation): EnterpriseChatViewState {
+    const adopting = presentation.settings && !this.presentation?.settings && presentation.settings === this.settingsSection
     this.presentation = presentation
     if (!presentation.visible || presentation.settings) this.preparingLanding = undefined
     if (this.owner !== window) {
@@ -283,6 +290,7 @@ export class EnterpriseChatView {
     this.layout()
     if (this.presentation.visible && this.state.phase !== 'error' && this.enterprise.snapshot().connected && !this.view) void this.connect()
     if (this.view) this.syncSettings()
+    if (adopting) this.notify()
     return this.snapshot()
   }
 
@@ -650,7 +658,30 @@ export class EnterpriseChatView {
     await this.navigate(`/workspace${entry.path}`)
   }
 
+  private releaseSpare(): void {
+    clearTimeout(this.spareTimer)
+    if (this.spareSettingsView) liveWebContents(this.spareSettingsView)?.close()
+    this.spareSettingsView = undefined
+  }
+
+  // Allocate only a blank seat. Loading a real route here could fetch private
+  // data or mark notifications read before the user opens the dialog.
+  private scheduleSettingsSeat(): void {
+    if (this.settingsView || this.spareSettingsView) return
+    this.spareTimer = setTimeout(() => {
+      if (this.settingsView || !this.isolated || !this.base || !this.onWorkspace() ||
+          !this.enterprise.snapshot().connected || !this.owner || this.owner.isDestroyed()) return
+      try {
+        this.spareSettingsView = createWorkspaceView(this.isolated, this.base, this.note)
+        this.spareTimer = setTimeout(() => this.releaseSpare(), 60_000)
+      } catch { this.note('[enterprise-settings] seat_warmup_failed') }
+    }, 1500)
+  }
+
   private closeSettings(): void {
+    this.settingsRequest++
+    clearTimeout(this.settingsIdle)
+    this.parkedSection = undefined
     clearTimeout(this.settingsTimer)
     const view = this.settingsView
     this.settingsView = undefined
@@ -662,26 +693,91 @@ export class EnterpriseChatView {
     liveWebContents(view)?.close()
   }
 
+  /** Start the document during Chat capture, without changing the visible native seat. */
+  prepareSettings(input: unknown): void {
+    const section = parseEnterpriseSettingsSection(input)
+    if (!this.presentation?.visible || this.presentation.settings || this.settingsSection === section) return
+    this.syncSettings(section)
+    if (this.settingsSection === section) this.expireSettings()
+  }
+
+  private expireSettings(): void {
+    clearTimeout(this.settingsIdle)
+    this.settingsIdle = setTimeout(() => {
+      if (!this.presentation?.settings) this.closeSettings()
+    }, 30_000)
+  }
+
   /** Share the authenticated session, never the chat document, history or draft. */
-  private syncSettings(): void {
-    const section = this.presentation?.settings
+  private syncSettings(section = this.presentation?.settings): void {
+    if (section) clearTimeout(this.settingsIdle)
     if (section === this.settingsSection) return
-    this.closeSettings()
-    if (!section) { this.notify(); return }
+    const previous = this.parkedSection ?? (this.isSettingsReady() ? this.settingsSection : undefined)
+    if (!section) {
+      if (previous && this.settingsView && !this.settingsFailure) {
+        this.settingsView.setVisible(false)
+        this.parkedSection = previous
+        this.settingsSection = undefined
+        this.settingsReady = false
+        this.settingsRequest++
+        clearTimeout(this.settingsTimer)
+        this.expireSettings()
+      } else this.closeSettings()
+      this.notify()
+      return
+    }
     const owner = this.owner, base = this.base
-    if (!owner || owner.isDestroyed() || !base || !this.isolated || !this.onWorkspace() || !this.enterprise.snapshot().connected) return
+    if (!owner || owner.isDestroyed() || !base || !this.isolated || !this.onWorkspace() || !this.enterprise.snapshot().connected) { this.closeSettings(); return }
+    if (!previous || !this.settingsView || !liveWebContents(this.settingsView)) this.closeSettings()
+    this.parkedSection = undefined
     this.settingsSection = section
-    const path = `/workspace/settings/${section}`
-    const view = createWorkspaceView(this.isolated, base, this.note)
+    const request = ++this.settingsRequest
+    this.settingsStarted = performance.now()
+    const route = `/settings/${section}?dshSettings=1`
+    const cached = this.settingsView
+    if (cached) {
+      cached.setVisible(false)
+      this.settingsReady = false
+      this.settingsFailure = undefined
+      this.notify()
+      const current = () => request === this.settingsRequest && cached === this.settingsView && !this.settingsReady && !this.settingsFailure
+      let reloading = false
+      const reload = () => {
+        if (!current() || reloading) return
+        reloading = true
+        clearTimeout(this.settingsTimer)
+        this.settingsTimer = setTimeout(() => {
+          if (current()) { this.settingsFailure = 'unsupported'; this.notify() }
+        }, DOCUMENT_LOAD_TIMEOUT_MS)
+        void cached.webContents.loadURL(this.entryURL(`/workspace${route}`, base)).catch(error => {
+          if (!current()) return
+          clearTimeout(this.settingsTimer)
+          this.note(`[enterprise-settings] navigation_failed ${exchangeErrorLabel(error)}`)
+          this.settingsFailure = 'load'; this.notify()
+        })
+      }
+      // Older clients acknowledge identical routes without remounting. Never
+      // reveal the parked pane without a fresh ready report from its main frame.
+      this.settingsTimer = setTimeout(reload, previous === section ? 500 : 2500)
+      void cached.webContents.executeJavaScript(`!window.dispatchEvent(new CustomEvent('dsh:navigate', { detail: { path: ${JSON.stringify(route)}, resetDraft: false }, cancelable: true }))`).then(accepted => {
+        if (accepted !== true) reload()
+      }, reload)
+      return
+    }
+    clearTimeout(this.spareTimer)
+    const spare = this.spareSettingsView
+    this.spareSettingsView = undefined
+    const view = spare && liveWebContents(spare) ? spare : createWorkspaceView(this.isolated, base, this.note)
     this.settingsView = view
     const contents = view.webContents
     const current = () => this.settingsView === view && !owner.isDestroyed() && !contents.isDestroyed()
     const matches = () => {
       const url = this.pageURL(contents.getURL() || 'about:blank')
-      return url.origin === this.origin && url.pathname === path && url.searchParams.get('dshSettings') === '1'
+      return url.origin === this.origin && url.pathname === `/workspace/settings/${this.settingsSection}` && url.searchParams.get('dshSettings') === '1'
     }
     const fail = (reason: string) => {
       if (!current()) return
+      if (!this.settingsSection) { this.closeSettings(); return }
       clearTimeout(this.settingsTimer)
       this.settingsReady = false
       this.settingsFailure = 'load'
@@ -703,8 +799,10 @@ export class EnterpriseChatView {
     contents.on('ipc-message', (event, channel, input: unknown) => {
       if (!current() || event.senderFrame !== contents.mainFrame || !input || typeof input !== 'object') return
       const report = input as Record<string, unknown>
-      if (report.path !== path || !matches()) return
+      const section = this.settingsSection
+      if (!section || report.path !== `/workspace/settings/${section}` || !matches()) return
       if (channel === 'enterprise-chat:settings-ready' && report.section === section) {
+        if (!this.settingsReady) this.note(`[enterprise-settings] pane_ready section=${section} elapsed_ms=${Math.round(performance.now() - this.settingsStarted)}`)
         this.settingsReady = true
         this.settingsFailure = undefined
         clearTimeout(this.settingsTimer)
@@ -719,6 +817,7 @@ export class EnterpriseChatView {
     })
     contents.on('render-process-gone', () => fail('renderer_gone'))
     contents.on('did-start-navigation', (_event, _url, inPlace, main) => {
+      if (main && current() && this.parkedSection) { this.closeSettings(); return }
       if (main && !inPlace && current()) waitForReady()
     })
     contents.on('did-navigate-in-page', (_event, _url, main) => {
@@ -732,7 +831,9 @@ export class EnterpriseChatView {
     })
     owner.contentView.addChildView(view)
     waitForReady()
-    void contents.loadURL(this.entryURL(`${path}?dshSettings=1`, base)).catch(error => fail(`navigation_failed ${exchangeErrorLabel(error)}`))
+    void contents.loadURL(this.entryURL(`/workspace${route}`, base)).catch(error => {
+      if (request === this.settingsRequest) fail(`navigation_failed ${exchangeErrorLabel(error)}`)
+    })
   }
 
   private async navigate(route: string, resetDraft = false): Promise<void> {
@@ -1008,7 +1109,12 @@ export class EnterpriseChatView {
             return
           }
           if (channel === 'enterprise-chat:navigation') {
-            try { this.navigation = parseEnterpriseNavigation(report.navigation); this.notify() }
+            try {
+              const initial = !this.navigation
+              this.navigation = parseEnterpriseNavigation(report.navigation)
+              if (initial) this.scheduleSettingsSeat()
+              this.notify()
+            }
             catch { this.note('[enterprise-chat] invalid_navigation_report') }
             return
           }
@@ -1281,6 +1387,7 @@ export class EnterpriseChatView {
   }
 
   private clear(): void {
+    this.releaseSpare()
     this.connectionError = undefined
     // A new account must not inherit the previous session's focus floor.
     this.profileFocusAt = -Infinity

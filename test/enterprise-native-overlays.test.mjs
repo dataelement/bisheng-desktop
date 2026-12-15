@@ -188,6 +188,40 @@ it('yields only where a workspace hover card overlaps Chat and restores Chat on 
   expect(f.present.mock.lastCall[0].visible).toBe(true)
 })
 
+it.each([['settingsOpen', 'desktop-usage'], ['approvalsOpen', 'my-tasks']])('prepares %s once while capture is pending without presenting early', async (flag, section) => {
+  const bounds = { x: 400, y: 130, width: 360, height: 400 }
+  let finishCapture
+  const capture = vi.fn(() => new Promise(resolve => { finishCapture = resolve }))
+  const f = fixture({ capture })
+  const prepare = window.dshEnterpriseChat.prepareSettings = vi.fn(async () => {})
+  const seat = document.createElement('section')
+  seat.dataset.dshNativeSurface = section
+  document.body.append(seat)
+  await f.change({ settingsSurface: { section, bounds } })
+  expect(prepare).not.toHaveBeenCalled()
+  await f.change({ [flag]: true })
+  await f.change({ settingsSurface: { section, bounds: { ...bounds, width: 390 } } })
+  expect(capture).toHaveBeenCalledOnce()
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(section)
+  expect(f.present.mock.lastCall[0].settings).toBeUndefined()
+  finishCapture(undefined); await flush()
+  expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: section, bounds: { width: 390 } })
+  expect(prepare).toHaveBeenCalledOnce()
+})
+it('prepares late-arriving sections during capture and ignores capture after close', async () => {
+  let finishCapture
+  const f = fixture({ capture: () => new Promise(resolve => { finishCapture = resolve }) })
+  const prepare = window.dshEnterpriseChat.prepareSettings = vi.fn(async () => {})
+  await f.change({ approvalsOpen: true })
+  expect(prepare).not.toHaveBeenCalled()
+  for (const section of ['my-tasks', 'notifications']) {
+    await f.change({ settingsSurface: { section, bounds: { x: 400, y: 130, width: 360, height: 400 } } })
+  }
+  expect(prepare.mock.calls).toEqual([['my-tasks'], ['notifications']])
+  await f.change({ approvalsOpen: false })
+  finishCapture(undefined); await flush()
+  expect(f.present.mock.calls.every(([value]) => value.visible && !value.settings)).toBe(true)
+})
 it.each(['settingsOpen', 'approvalsOpen'])('keeps the original Chat frame and tabs throughout %s', async flag => {
   const bounds = { x: 400, y: 130, width: 360, height: 400 }
   const capture = vi.fn(async () => ({ dataURL: 'data:image/png;base64,YQ==' }))

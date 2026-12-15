@@ -1452,6 +1452,16 @@ function createNativeSurfacePresenter(bridge, target) {
       // A settings view can take the native seat while Chat's backing stays in its
       // original DOM panel. Changing sections must not recapture the foreground.
       const yieldSeat = () => send(latest.foreground ?? { ...latest.value, visible: false })
+      // Start only an opened dialog's remote section while its Chat backing is
+      // in flight. The regular present call still owns visibility and recovery.
+      let preparedSection
+      const prepareForeground = async () => {
+        const section = latest.foreground?.settings
+        if (!section || section === preparedSection || !bridge.prepareSettings) return
+        preparedSection = section
+        try { await bridge.prepareSettings(section) }
+        catch { console.warn('[desktop-native-surface] settings_prepare_failed') }
+      }
       const present = (value, occluded = false, defer, foreground) => {
         if (disposed) return
         const restoring = held || latest?.occluded
@@ -1460,6 +1470,7 @@ function createNativeSurfacePresenter(bridge, target) {
         latest = { value, occluded, foreground }
         const request = ++revision
         if (!value.visible || !occluded) {
+          preparedSection = undefined
           // Restore the real surface before releasing its backing. A late response must
           // not remove a newer overlay's frame or revive a view after mode/account changes.
           if (!value.visible) clear()
@@ -1478,16 +1489,20 @@ function createNativeSurfacePresenter(bridge, target) {
           })
           return
         }
-        if (preparing) return
+        if (preparing) { void prepareForeground(); return }
         preparing = true
         const captureCycle = cycle
         void (async () => {
           let frame
           try {
             const key = frameKey(value)
-            if (warmPending?.key === key) await warmPending.promise
+            if (warmPending?.key === key) {
+              void prepareForeground()
+              await warmPending.promise
+            }
             if (disposed || captureCycle !== cycle || !latest.value.visible || !latest.occluded) return
             const prepared = warmReady?.key === key && Date.now() - warmReady.at < 250 ? warmReady : undefined
+            if (!prepared) void prepareForeground()
             frame = prepared?.frame ?? await captureFrame()
             clearWarm(prepared?.backing)
             if (disposed || captureCycle !== cycle || !latest.value.visible || !latest.occluded) return
