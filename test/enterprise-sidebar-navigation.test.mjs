@@ -11,16 +11,41 @@ const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js
 let root
 let host
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-afterEach(() => { if (root) act(() => root.unmount()); root = undefined; document.body.replaceChildren() })
-function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, activePanelId = 'tools', primitives = {} } = {}) {
+const NAVIGATION_UNPINNED_KEY = 'dsh.sidebar.navigationUnpinned'
+const navigationPinStorage = new Map()
+Object.defineProperty(window, 'localStorage', {
+  configurable: true,
+  value: {
+    getItem: key => navigationPinStorage.has(key) ? navigationPinStorage.get(key) : null,
+    setItem: (key, value) => navigationPinStorage.set(key, String(value)),
+    removeItem: key => navigationPinStorage.delete(key)
+  }
+})
+afterEach(() => {
+  if (root) act(() => root.unmount())
+  root = undefined
+  host = undefined
+  document.body.replaceChildren()
+  window.localStorage.removeItem(NAVIGATION_UNPINNED_KEY)
+})
+function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, activePanelId = 'tools', primitives = {}, t = key => key } = {}) {
+  if (root) act(() => root.unmount())
+  root = undefined
+  host?.remove()
   const state = { mode: 'work', connected, epoch: 1, activePanelId, navigation: { entries } }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
   const context = vm.createContext({ React, window, CustomEvent,
     Tooltip: ({ children }) => children,
     IconPluginPinwheelOutlineRegular: undefined, IconClockOutlineRegular: undefined, IconSparkleRegular: undefined,
-    Menu: ({ anchor, open, items, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
-      open && React.createElement('div', { role: 'menu' }, ...items.map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, disabled: item.disabled, 'aria-current': selectedId === item.id, onClick: () => onSelect(item.id) }, item.label)))),
+    focusWithoutRing: element => element.focus(),
+    // Production MenuItemButton keeps onSelect and replaces any onClick with it.
+    MenuItemButton: ({ onSelect, icon, children, current, ...props }) => React.createElement('button', {
+      type: 'button', role: 'menuitem', ...props, onClick: onSelect
+    }, icon, children),
+    Menu: ({ anchor, open, items, children, onSelect, selectedId }) => React.createElement(React.Fragment, null, anchor,
+      open && React.createElement('div', { role: 'menu', className: 'dshNavigationMenuList' },
+        children ?? (items ?? []).map(item => React.createElement('button', { key: item.id, role: 'menuitem', 'data-id': item.id, disabled: item.disabled, 'aria-current': selectedId === item.id ? 'true' : undefined, onClick: () => onSelect?.(item.id) }, item.label)))),
     ...primitives })
   vm.runInContext(source.slice(source.indexOf('const NAV_ICON_PATHS ='), source.indexOf('function PrimaryNavigation(')), context)
   vm.runInContext(source.slice(source.indexOf('function PrimaryNavigation('), source.indexOf('function installDesktopModes(')), context)
@@ -32,7 +57,7 @@ function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }
     }
     return React.createElement('div', { style: { width } }, React.createElement(context.PrimaryNavigation, {
       wide, panels, navigation, selectPanel, expandSidebar,
-      renderPanelIcon: () => { throw new Error("slot 'sidebar.panellist' is not declared by this entry's children") }, t: key => key,
+      renderPanelIcon: () => { throw new Error("slot 'sidebar.panellist' is not declared by this entry's children") }, t,
       renderAction: props => React.createElement(NavigationRow, props)
     }))
   }
@@ -41,9 +66,19 @@ function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }
   const trigger = () => host.querySelector('[data-navigation-id="more"]')
   const open = () => act(() => trigger().click())
   const select = id => act(() => host.querySelector(`[data-id="${id}"]`).click())
-  return { navigation, selectPanel, expandSidebar, open, select, resize, trigger }
+  return { navigation, selectPanel, expandSidebar, open, select, resize, trigger, pins: context.navigationPins }
 }
 const primary = id => host.querySelector(`[data-navigation-id="${id}"]`)
+function pinCopy(key, params) {
+  const copy = {
+    unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}',
+    pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏',
+    moreNavigation: '更多', plugins: '插件', navigation: '导航'
+  }
+  let value = copy[key] ?? key
+  if (params) for (const [name, replacement] of Object.entries(params)) value = value.replaceAll(`{${name}}`, String(replacement))
+  return value
+}
 it('promotes Plugins and Schedules before More while preserving the remaining routes', () => {
   const { open, select, navigation, selectPanel } = mount({ panels: [
     { id: 'tools', label: 'Tools' }, { id: 'schedules', label: 'Schedules' }, { id: 'market', label: 'Plugin Market' }
@@ -51,21 +86,24 @@ it('promotes Plugins and Schedules before More while preserving the remaining ro
   const listener = vi.fn()
   window.addEventListener('dsh-desktop:open-settings-section', listener)
   try {
-    expect([...host.querySelectorAll('[data-navigation-id]')].map(row => row.dataset.navigationId)).toEqual(['plugins', 'schedules', 'more'])
+    expect([...host.querySelectorAll('[data-navigation-id]')].map(row => row.dataset.navigationId)).toEqual(['plugins', 'tools', 'schedules', 'market', 'more'])
     const button = primary('more')
-    expect(button.getAttribute('aria-current')).toBe('page')
+    expect(primary('tools').getAttribute('aria-current')).toBe('page')
+    expect(button.hasAttribute('aria-current')).toBe(false)
     expect(button.getAttribute('aria-haspopup')).toBe('menu')
     act(() => primary('plugins').click())
     expect(listener.mock.calls[0][0].detail).toEqual({ id: 'plugins' })
     expect(host.querySelector('[role="menu"]')).toBeNull()
     act(() => primary('schedules').click())
     expect(selectPanel).toHaveBeenCalledExactlyOnceWith('schedules')
+    act(() => host.querySelector('[data-navigation-pin="market"]').click())
+    expect(selectPanel).toHaveBeenCalledOnce()
     open()
-    expect([...host.querySelectorAll('[role="menuitem"]')].map(row => row.dataset.id)).toEqual(['web:knowledge', 'local:tools', 'local:market'])
-    expect(host.querySelector('[data-id="local:tools"]').getAttribute('aria-current')).toBe('true')
-    select('local:tools')
+    expect([...host.querySelectorAll('[data-id]')].map(row => row.dataset.id)).toEqual(['web:knowledge', 'local:market'])
+    expect(host.querySelector('[data-id="local:market"]').hasAttribute('aria-current')).toBe(false)
+    select('local:market')
     expect(navigation.select).toHaveBeenCalledWith('work')
-    expect(selectPanel).toHaveBeenCalledWith('tools')
+    expect(selectPanel).toHaveBeenCalledWith('market')
     open(); select('web:knowledge')
     expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
   } finally { window.removeEventListener('dsh-desktop:open-settings-section', listener) }
@@ -79,6 +117,8 @@ it('disables More without hiding it and closes the menu if the last item disappe
   expect(host.querySelector('[role=menu]')).toBeNull()
   const tools = { id: 'tools', label: 'Tools' }
   panels.push(tools); resize(330)
+  expect(trigger().disabled).toBe(true)
+  act(() => host.querySelector('[data-navigation-pin="tools"]').click())
   expect(trigger().disabled).toBe(false)
   open()
   expect(host.querySelector('[role=menuitem]').textContent).toBe('Tools')
@@ -121,10 +161,21 @@ it('retains accessible narrow navigation when disconnected and omits unavailable
   const { open, expandSidebar } = mount({ connected: false, wide: false, panels: [{ id: 'tools', label: 'Tools' }] })
   expect(primary('plugins').getAttribute('aria-label')).toBeTruthy()
   expect(primary('schedules')).toBeNull()
+  expect(primary('tools').getAttribute('aria-label')).toBe('Tools')
+  expect(host.querySelector('[data-navigation-pin]')).toBeNull()
+  expect(primary('more').disabled).toBe(true)
+  open()
+  expect(expandSidebar).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-id="local:tools"]')).toBeNull()
+  expect(host.querySelector('[data-id="web:knowledge"]')).toBeNull()
+})
+it('expands a narrow sidebar from More when another entry is already listed', () => {
+  const { open, expandSidebar } = mount({ wide: false, panels: [{ id: 'tools', label: 'Tools' }] })
+  expect(host.querySelector('[data-navigation-pin]')).toBeNull()
   open()
   expect(expandSidebar).toHaveBeenCalledOnce()
-  expect(host.querySelector('[data-id="local:tools"]')).not.toBeNull()
-  expect(host.querySelector('[data-id="web:knowledge"]')).toBeNull()
+  expect(host.querySelector('[data-id="web:knowledge"]')).not.toBeNull()
+  expect(host.querySelector('[data-id="local:tools"]')).toBeNull()
 })
 it('allows the account settings bridge to open the Plugins section', async () => {
   const client = await readFile('packages/dsh-desktop-enterprise/client.js', 'utf8')
@@ -156,16 +207,91 @@ it.each([false, true])('retains native primary and third-party menu icons (legac
   expect(menuList).not.toBeNull()
   expect(host.contains(menuList)).toBe(false)
   expect(menuList.parentElement).toBe(document.body)
-  const rows = [...document.querySelectorAll('.dshNavigationMenuList [role="menuitem"]')]
-  expect(rows.map(row => row.textContent)).toEqual(['Apps', 'Creator Workspace', 'Research Workspace'])
+  const rows = [...document.querySelectorAll('.dshNavigationMenuList [data-id]')]
+  expect(rows.map(row => row.textContent)).toEqual(['Apps'])
   expect(primary('plugins').querySelector('svg[data-icon] use')?.getAttribute('href')).toBe('#dsw-icon-plugin-pinwheel-outline-regular')
   expect(primary('schedules').querySelector('svg[data-icon] use')?.getAttribute('href')).toBe('#dsw-icon-clock-outline-regular')
+  expect(primary('publisher-studio').querySelector('svg[data-icon] use')?.getAttribute('href')).toBe('#dsw-icon-sparkle-regular')
+  expect(primary('apps').querySelector('svg[data-icon] use')?.getAttribute('href')).toBe('#dsw-icon-sparkle-regular')
   expect(rows[0].querySelector('svg path')).not.toBeNull()
-  expect(rows.map(row => row.querySelector('svg[data-icon] use')?.getAttribute('href'))).toEqual([
+  act(() => primary('more').click())
+  act(() => host.querySelector('[data-navigation-pin="publisher-studio"]').click())
+  act(() => host.querySelector('[data-navigation-pin="apps"]').click())
+  open()
+  const moved = [...document.querySelectorAll('.dshNavigationMenuList [data-id]')]
+  expect(moved.map(row => row.textContent)).toEqual(['Apps', 'Creator Workspace', 'Research Workspace'])
+  expect(moved.map(row => row.querySelector('svg[data-icon] use')?.getAttribute('href'))).toEqual([
     undefined, '#dsw-icon-sparkle-regular', '#dsw-icon-sparkle-regular'
   ])
-  await act(async () => rows[1].click())
+  await act(async () => moved[1].click())
   expect(selectPanel).toHaveBeenCalledExactlyOnceWith('publisher-studio')
+})
+
+it('pins a sidebar panel into More and back without opening it', () => {
+  const { selectPanel, navigation, pins, open } = mount({
+    panels: [{ id: 'tools', label: 'Tools' }, { id: 'schedules', label: 'Schedules' }],
+    activePanelId: 'schedules',
+    t: pinCopy,
+    primitives: {
+      Tooltip: ({ label, children, side, align, delayMs }) => React.createElement('span', {
+        'data-tooltip': label, 'data-side': side, 'data-align': align, 'data-delay': String(delayMs)
+      }, children)
+    }
+  })
+  expect([...host.querySelectorAll('[data-navigation-id]')].map(row => row.dataset.navigationId)).toEqual(['plugins', 'tools', 'schedules', 'more'])
+  expect(host.querySelector('[data-navigation-pin="plugins"]')).toBeNull()
+  act(() => pins.setPinned('tools', true))
+  act(() => pins.setPinned('plugins', false))
+  expect(pins.snapshot()).toEqual([])
+  const unpin = host.querySelector('[data-navigation-pin="schedules"]')
+  expect(unpin.getAttribute('aria-label')).toBe('从侧边栏取消固定Schedules')
+  expect(unpin.closest('[data-tooltip]').dataset).toMatchObject({ tooltip: '从左侧栏取消固定', side: 'bottom', align: 'end', delay: '500' })
+  act(() => unpin.click())
+  expect(selectPanel).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(primary('more'))
+  expect(primary('schedules')).toBeNull()
+  expect(pins.snapshot()).toEqual(['schedules'])
+  act(() => pins.setPinned('schedules', false))
+  expect(pins.snapshot()).toEqual(['schedules'])
+  open()
+  expect([...host.querySelectorAll('[data-id]')].map(row => row.dataset.id)).toEqual(['web:knowledge', 'local:schedules'])
+  expect(host.querySelector('[data-id="web:knowledge"]').parentElement.querySelector('[data-navigation-pin]')).toBeNull()
+  const pin = host.querySelector('[data-navigation-pin="schedules"]')
+  expect(pin.getAttribute('aria-label')).toBe('将Schedules固定到侧边栏')
+  expect(pin.closest('[data-tooltip]').dataset).toMatchObject({ tooltip: '固定到左侧栏', side: 'bottom', align: 'end', delay: '500' })
+  act(() => pin.click())
+  expect(selectPanel).not.toHaveBeenCalled()
+  expect(navigation.openPage).not.toHaveBeenCalled()
+  expect(host.querySelector('[role=menu]')).toBeNull()
+  expect(primary('schedules')).not.toBeNull()
+  expect(pins.snapshot()).toEqual([])
+})
+
+it('restores the same pin placement after reload', () => {
+  const panels = [{ id: 'tools', label: 'Tools' }, { id: 'schedules', label: 'Schedules' }]
+  window.localStorage.setItem(NAVIGATION_UNPINNED_KEY, '{')
+  const broken = mount({ panels })
+  expect(broken.pins.snapshot()).toEqual([])
+  expect(primary('schedules')).not.toBeNull()
+  window.localStorage.setItem(NAVIGATION_UNPINNED_KEY, JSON.stringify(['plugins', 'schedules', 3]))
+  const seeded = mount({ panels })
+  expect(seeded.pins.snapshot()).toEqual(['schedules'])
+  expect([...host.querySelectorAll('[data-navigation-id]')].map(row => row.dataset.navigationId)).toEqual(['plugins', 'tools', 'more'])
+  act(() => host.querySelector('[data-navigation-pin="tools"]').click())
+  expect(window.localStorage.getItem(NAVIGATION_UNPINNED_KEY)).toBe(JSON.stringify(['schedules', 'tools']))
+  const reloaded = mount({ panels })
+  expect(reloaded.pins.snapshot()).toEqual(['schedules', 'tools'])
+  expect(primary('tools')).toBeNull()
+  expect(primary('schedules')).toBeNull()
+  reloaded.open()
+  expect([...host.querySelectorAll('[data-id]')].map(row => row.dataset.id)).toEqual(['web:knowledge', 'local:tools', 'local:schedules'])
+  act(() => host.querySelector('[data-navigation-pin="schedules"]').click())
+  reloaded.open()
+  act(() => host.querySelector('[data-navigation-pin="tools"]').click())
+  const cleared = mount({ panels })
+  expect(cleared.pins.snapshot()).toEqual([])
+  expect(primary('tools')).not.toBeNull()
+  expect(primary('schedules')).not.toBeNull()
 })
 
 it('places the More launcher in the shipped navigation grid seat rather than the gutter', async () => {
