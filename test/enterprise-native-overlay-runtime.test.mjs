@@ -10,10 +10,13 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-overlay-'))
   try {
     const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
+    const enterprise = await readFile('packages/dsh-desktop-enterprise/client.js', 'utf8')
+    const modalCss = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Modal.module.css', 'utf8')
+    const approvalsCss = enterprise.match(/\.dshApprovalsDialog[^{}]*\{[^}]+\}/)[0]
     const helpers = source.slice(source.indexOf('function observeHostOverlays('), source.indexOf('const NAV_ICON_PATHS ='))
     await writeFile(join(directory, 'client.cjs'), helpers + '\ntry { (' + renderer.toString() + ')() } catch (error) { require("electron").ipcRenderer.send("overlay:result", error.stack) }')
     await writeFile(join(directory, 'main.cjs'), '(' + main.toString() + ')()')
-    await writeFile(join(directory, 'page.html'), `<aside id="workspace-sidebar"></aside><div id="root"></div><style>
+    await writeFile(join(directory, 'page.html'), `<head><style id="enterprise-width">${approvalsCss}</style><style>${modalCss}</style></head><aside id="workspace-sidebar"></aside><div id="root"></div><style>
       html,body{margin:0;width:100%;height:100%}
       #root{margin-left:268px;height:100%}
       #workspace-sidebar{position:fixed;left:8px;top:100px;width:260px}
@@ -109,6 +112,19 @@ function renderer() {
   }
   const visible = value => async () => await ipcRenderer.invoke('overlay:visible') === value
   ;(async () => {
+    const container = document.createElement('div')
+    container.style.display = 'flex'
+    container.innerHTML = '<div role="dialog" class="dialog dshApprovalsDialog"></div>'
+    document.body.append(container)
+    for (const width of [1240, 720]) {
+      container.style.width = width + 'px'
+      for (const position of ['prepend', 'append']) {
+        document.head[position](document.getElementById('enterprise-width'))
+        const actual = container.firstElementChild.getBoundingClientRect().width
+        if (actual !== Math.min(1080, width)) throw new Error(`Approvals width ${actual} at ${width} (${position})`)
+      }
+    }
+    container.remove()
     await waitFor('initial Chat', visible(true))
     const modal = document.createElement('div'); modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.textContent = 'Confirmation'
     document.body.append(modal); await waitFor('modal opens', visible(false))
