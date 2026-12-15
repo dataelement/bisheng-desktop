@@ -642,17 +642,21 @@ it('delivers the host palette to module pages, backs the view with it, and rejec
     expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('background: #141416'))
     f.host.present(f.owner, { ...presentation, palette, settings: 'desktop-usage' })
     await flush()
-    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('--bg-page:44 44 46'))
-    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('--text-1:249 250 251'))
-    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('background-color:rgb(48 50 54)'))
+    const settings = fake.views[1]
+    settings.webContents.emit('ipc-message', { senderFrame: settings.webContents.mainFrame }, 'enterprise-chat:settings-ready', { section: 'desktop-usage', path: '/workspace/settings/desktop-usage' })
+    expect(settings.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('--bg-page:44 44 46'))
+    expect(settings.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('.bs-tick-spinner{color:hsl(var(--primary))}'))
+    expect(settings.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('--text-1:249 250 251'))
+    expect(settings.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('background-color:rgb(48 50 54)'))
     // The module page paints the host surface, so the view backs it with the same color.
-    expect(view.setBackgroundColor).toHaveBeenLastCalledWith('#2c2c2e')
+    expect(settings.setBackgroundColor).toHaveBeenLastCalledWith('#2c2c2e')
     // Approvals open in a Modal on the same layer-2 surface; its pages take the same backing.
     for (const section of ['my-tasks', 'my-requests', 'notifications'] as const) {
       f.host.present(f.owner, { ...presentation, palette, settings: section })
       await flush()
-      expect(wc.loadURL).toHaveBeenLastCalledWith(`https://enterprise.example/workspace/settings/${section}?dshSettings=1&embed=dsh&dshTheme=dark`)
-      expect(view.setBackgroundColor).toHaveBeenLastCalledWith('#2c2c2e')
+      const current = fake.views.at(-1)
+      expect(current.webContents.loadURL).toHaveBeenLastCalledWith(`https://enterprise.example/workspace/settings/${section}?dshSettings=1&embed=dsh&dshTheme=dark`)
+      expect(current.setBackgroundColor).toHaveBeenLastCalledWith('#2c2c2e')
     }
     for (const invalid of [{ ...palette, surface: [44, 44] }, { ...palette, surface: [44, 44, 256] }, { ...palette, raised: ['53', 54, 56] }, { ...palette, strong: undefined }, { ...palette, composer: [1, 2] }, { ...palette, composer: [0, 0, 256] }, { ...palette, composer: ['40', 41, 45] }, { ...palette, squareBanner: [48, 50, -1] }, 'dark']) {
       expect(() => f.host.present(f.owner, { ...presentation, palette: invalid })).toThrow('Invalid Chat palette.')
@@ -717,15 +721,30 @@ it('retries a stalled first document load and exposes Reconnect only after the a
   } finally { host.dispose(); f.host.dispose(); vi.useRealTimers() }
 })
 
-it('opens content-only settings, waits for the current main frame and restores the previous page', async () => {
+it('opens a separate settings document in the same session without navigating or resizing chat', async () => {
   const f = fixture()
   try {
     f.host.present(f.owner, presentation)
     await flush()
     await f.host.open('new')
-    const view = fake.views[0], wc = view.webContents
-    f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
+    const chat = fake.views[0]
+    const primary = (value: string) => chat.webContents.emit('ipc-message', { senderFrame: chat.webContents.mainFrame }, 'enterprise-chat:primary', { path: '/workspace/c/new', primary: value })
+    primary('120 60% 40%')
+    expect(f.host.snapshot().brandPrimary).toBe('hsl(120 60% 40%)')
+    primary('0 100% 50%);color:red')
+    expect(f.host.snapshot().brandPrimary).toBeUndefined()
+    primary('280 72% 51%')
+    chat.webContents.emit('ipc-message', { senderFrame: chat.webContents.mainFrame }, 'enterprise-chat:landing', { path: '/workspace/c/new', landing: true })
+    chat.webContents.loadURL.mockClear()
+    const remote = { ...presentation, settings: 'desktop-usage', bounds: { x: 250, y: 150, width: 500, height: 400 } }
+    f.host.present(f.owner, remote)
     await flush()
+    const view = fake.views[1], wc = view.webContents
+    expect(wc.session).toBe(chat.webContents.session)
+    expect(f.host.snapshot().brandPrimary).toBe('hsl(280 72% 51%)')
+    expect(chat.getVisible()).toBe(false)
+    expect(chat.getBounds()).toEqual(presentation.bounds)
+    expect(f.host.snapshot()).toMatchObject({ phase: 'ready', conversationId: 'new', path: '/c/new', landing: true })
     expect(wc.loadURL).toHaveBeenLastCalledWith('https://enterprise.example/workspace/settings/desktop-usage?dshSettings=1&embed=dsh&dshTheme=dark')
     expect(view.setVisible).toHaveBeenLastCalledWith(false)
     const report = (frame: unknown, section: string, path = '/workspace/settings/desktop-usage') => wc.emit('ipc-message', { senderFrame: frame }, 'enterprise-chat:settings-ready', { section, path })
@@ -736,14 +755,28 @@ it('opens content-only settings, waits for the current main frame and restores t
     report(wc.mainFrame, 'desktop-usage')
     expect(f.host.snapshot()).toMatchObject({ settingsSection: 'desktop-usage', settingsReady: true })
     expect(view.setVisible).toHaveBeenLastCalledWith(true)
+    f.host.focusSettings()
+    expect(wc.focus).toHaveBeenCalledOnce()
+    f.host.present(f.owner, { ...remote, visible: false })
+    expect(view.getVisible()).toBe(false)
+    f.host.focusSettings()
+    expect(wc.focus).toHaveBeenCalledOnce()
+    f.host.present(f.owner, remote)
+    expect(view.getVisible()).toBe(true)
+    expect(wc.loadURL).toHaveBeenCalledOnce()
+    expect(wc.close).not.toHaveBeenCalled()
+    wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:settings-focus', { path: '/workspace/settings/desktop-usage', direction: 'previous' })
+    expect(f.owner.webContents.send).toHaveBeenLastCalledWith('enterprise-chat:settings-focus', { section: 'desktop-usage', direction: 'previous' })
     wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:settings-close', { path: '/workspace/settings/desktop-usage' })
     expect(f.owner.webContents.send).toHaveBeenLastCalledWith('enterprise-chat:close-settings')
     f.host.present(f.owner, { ...presentation, visible: false })
     await flush()
-    expect(wc.loadURL).toHaveBeenLastCalledWith('https://enterprise.example/workspace/c/new?embed=dsh&dshTheme=dark')
+    expect(wc.close).toHaveBeenCalledOnce()
+    expect(f.owner.contentView.removeChildView).toHaveBeenCalledWith(view)
     f.host.present(f.owner, presentation)
-    expect(view.setVisible).toHaveBeenLastCalledWith(true)
-    expect(fake.views).toHaveLength(1)
+    expect(chat.getVisible()).toBe(true)
+    expect(chat.webContents.loadURL).not.toHaveBeenCalled()
+    expect(fake.views).toHaveLength(2)
     expect(f.host.snapshot().settingsSection).toBeUndefined()
   } finally { f.host.dispose() }
 })
@@ -755,14 +788,44 @@ it('returns from settings to a project draft without requesting a fresh conversa
     f.host.present(f.owner, presentation)
     await flush()
     await f.host.open('new', projectId)
-    f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
-    await flush()
     const wc = fake.views[0].webContents
     wc.executeJavaScript.mockClear()
-    wc.executeJavaScript.mockResolvedValue(true)
+    wc.loadURL.mockClear()
+    f.host.present(f.owner, { ...presentation, settings: 'notifications' })
+    await flush()
+    expect(f.host.snapshot()).toMatchObject({ draftProjectId: projectId, conversationId: 'new' })
     f.host.present(f.owner, presentation)
     await flush()
-    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(`path: "/c/new?projectId=${projectId}", resetDraft: false`))
+    expect(wc.executeJavaScript).not.toHaveBeenCalledWith(expect.stringContaining('dsh:navigate'))
+    expect(wc.loadURL).not.toHaveBeenCalled()
+    expect(f.host.snapshot()).toMatchObject({ draftProjectId: projectId, conversationId: 'new' })
+  } finally { f.host.dispose() }
+})
+
+it('ignores stale message views and keeps chat streams alive across section changes and crashes', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    await f.host.open('new')
+    const chat = fake.views[0].webContents
+    chat.emit('ipc-message', { senderFrame: chat.mainFrame }, 'enterprise-chat:running', { path: '/workspace/c/new', ids: ['stream-1'] })
+    for (const settings of ['notifications', 'my-tasks', 'notifications']) f.host.present(f.owner, { ...presentation, settings })
+    await flush()
+    const old = fake.views[1].webContents, current = fake.views[3].webContents
+    const report = { section: 'notifications', path: '/workspace/settings/notifications' }
+    expect(old.close).toHaveBeenCalledOnce()
+    old.emit('ipc-message', { senderFrame: old.mainFrame }, 'enterprise-chat:settings-ready', report)
+    old.emit('render-process-gone')
+    expect(f.host.snapshot()).toMatchObject({ settingsReady: false, settingsFailure: undefined })
+    current.emit('ipc-message', { senderFrame: current.mainFrame }, 'enterprise-chat:settings-ready', report)
+    current.emit('ipc-message', { senderFrame: current.mainFrame }, 'enterprise-chat:running', { ...report, ids: [] })
+    expect(f.host.snapshot()).toMatchObject({ settingsReady: true, running: ['stream-1'] })
+    current.emit('render-process-gone')
+    expect(f.host.snapshot()).toMatchObject({ settingsReady: false, settingsFailure: 'load', phase: 'ready', conversationId: 'new', running: ['stream-1'] })
+    f.host.present(f.owner, presentation)
+    expect(fake.views[0].getVisible()).toBe(true)
+    expect(current.close).toHaveBeenCalledOnce()
   } finally { f.host.dispose() }
 })
 
@@ -774,9 +837,10 @@ it('restricts settings navigation and rejects stale readiness after an identity 
   try {
     f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
     await flush()
-    const wc = fake.views[0].webContents
+    const wc = fake.views[1].webContents
     expect(wc.loadURL).toHaveBeenLastCalledWith(expect.stringContaining('/workspace/settings/desktop-usage?dshSettings=1'))
     f.change({ connected: false, connectionKey: 'tenant-a' })
+    expect(wc.close).toHaveBeenCalledOnce()
     wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:settings-ready', { section: 'desktop-usage', path: '/workspace/settings/desktop-usage' })
     expect(f.host.snapshot()).toMatchObject({ connected: false, settingsReady: false })
     expect(f.host.snapshot().settingsSection).toBeUndefined()
@@ -788,7 +852,7 @@ it('hides settings when the ready document navigates away and requires a new rep
   try {
     f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
     await flush()
-    const view = fake.views[0], wc = view.webContents
+    const view = fake.views[1], wc = view.webContents
     wc.focus = vi.fn()
     const ready = () => wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:settings-ready', { section: 'desktop-usage', path: '/workspace/settings/desktop-usage' })
     expect(f.host.snapshot().settingsProtocolVersion).toBe(1)
@@ -817,11 +881,17 @@ it('leaves failed remote settings without blocking the original conversation', a
     await flush()
     await f.host.open('new')
     const view = fake.views[0]
-    view.webContents.loadURL.mockRejectedValueOnce(Object.assign(new Error('Settings unavailable'), { code: 'ERR_CONNECTION_RESET' }))
+    fake.loadFailures = 1
     f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
     await flush()
     expect(f.host.snapshot().settingsFailure).toBe('load')
     expect(view.setVisible).toHaveBeenLastCalledWith(false)
+    f.host.retry()
+    await flush()
+    expect(fake.views[1].webContents.close).toHaveBeenCalledOnce()
+    expect(fake.views[2].webContents.session).toBe(view.webContents.session)
+    expect(view.webContents.close).not.toHaveBeenCalled()
+    expect(f.host.snapshot().settingsFailure).toBeUndefined()
     f.host.present(f.owner, presentation)
     await flush()
     expect(f.host.snapshot().phase).toBe('ready')
@@ -973,7 +1043,7 @@ it('retains host-owned settings bounds when an embedded settings page reports a 
     const region = { x: 380, y: 100, width: 600, height: 600 }
     f.host.present(f.owner, { ...presentation, bounds: region, settings: 'desktop-usage' })
     await flush()
-    const view = fake.views[0], wc = view.webContents
+    const view = fake.views[1], wc = view.webContents
     wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:modal', { open: true, path: '/workspace/settings/desktop-usage' })
     expect(view.setBounds).toHaveBeenLastCalledWith(region)
     expect(view.setBackgroundColor).toHaveBeenLastCalledWith('#141416')

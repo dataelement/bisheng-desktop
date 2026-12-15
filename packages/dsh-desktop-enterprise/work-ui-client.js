@@ -1449,12 +1449,15 @@ function createNativeSurfacePresenter(bridge, target) {
         Object.assign(backing.style, { left: `${bounds.x - rect.x}px`, top: `${bounds.y - rect.y}px`, width: `${bounds.width}px`, height: `${bounds.height}px` })
       }
       const place = bounds => placeBacking(image, bounds)
-      const present = (value, occluded = false, defer) => {
+      // A settings view can take the native seat while Chat's backing stays in its
+      // original DOM panel. Changing sections must not recapture the foreground.
+      const yieldSeat = () => send(latest.foreground ?? { ...latest.value, visible: false })
+      const present = (value, occluded = false, defer, foreground) => {
         if (disposed) return
         const restoring = held || latest?.occluded
         if (latest && frameKey(latest.value) !== frameKey(value)) clearWarm()
         if (!latest || latest.value.visible !== value.visible || latest.occluded !== occluded || latest.value.settings !== value.settings) cycle++
-        latest = { value, occluded }
+        latest = { value, occluded, foreground }
         const request = ++revision
         if (!value.visible || !occluded) {
           // Restore the real surface before releasing its backing. A late response must
@@ -1470,7 +1473,7 @@ function createNativeSurfacePresenter(bridge, target) {
         if (held) {
           place(value.bounds)
           const current = cycle
-          void send({ ...value, visible: false }).then(applied => {
+          void yieldSeat().then(applied => {
             if (!disposed && current === cycle) { yielded = applied; releaseOverlays() }
           })
           return
@@ -1502,11 +1505,11 @@ function createNativeSurfacePresenter(bridge, target) {
             console.warn('[desktop-native-surface] overlay_backing_failed')
           } finally {
             preparing = false
-            if (!disposed && captureCycle !== cycle && latest.value.visible && latest.occluded && !held) present(latest.value, true)
+            if (!disposed && captureCycle !== cycle && latest.value.visible && latest.occluded && !held) present(latest.value, true, undefined, latest.foreground)
           }
           if (disposed || captureCycle !== cycle || !latest.value.visible || !latest.occluded) return
           held = true
-          const applied = await send({ ...latest.value, visible: false })
+          const applied = await yieldSeat()
           if (!disposed && captureCycle === cycle) { yielded = applied; releaseOverlays() }
         })()
       }
@@ -1954,7 +1957,8 @@ const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mo
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
 const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-about-open')
-const bounds = reserveSidebarResizeBounds(remote ? remote.bounds : { x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
+const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
+const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
 const keepChatUntilWorkPaints = morph?.to === 'work' && yieldedWorkMorph.current !== morph
 const chatVisible = ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
@@ -1968,7 +1972,15 @@ const occluded = overlays.intersects(bounds, surface)
 const revealChat = visible && !remote && !occluded && mode === 'chat' &&
   (chatHandoff && landingHandoff === true || !morph && enterChatCases.current)
 if (revealChat) enterChatCases.current = false
-return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), ...(palette ? { palette } : {}), ...composerGeometry, bounds, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }, occluded, () => overlays.defer(bounds, surface))
+const presentation = { ...(palette ? { palette } : {}), ...composerGeometry, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }
+// The modal may mount before its visibility event, and a remote section may
+// arrive before capture finishes. Treat both as one uninterrupted occlusion.
+if (bridge.capture && mode === 'chat' && state.connected && !safeModePageOpen &&
+    (surfaceOpen || overlays.isModal(panel.current)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
+  const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible: visible && !occluded } : undefined
+  return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground)
+}
+return presenter.present({ ...presentation, visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), bounds }, occluded, () => overlays.defer(bounds, surface))
         }
         // The native view follows the host's modal interaction boundary.
         // Onboarding makes #root inert while its dialog lives in a body portal.
@@ -1995,7 +2007,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         if (frame) chromeLayout.observe(frame, { childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed'] })
         const theme = new MutationObserver(present)
         theme.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
-        const overlays = observeHostOverlays(present)
+        const overlays = observeHostOverlays(present, { gateModals: true })
         // Watch the actual seat, including settings portals, without observing streamed content.
         const seatVisibility = new MutationObserver(present)
         const observeSeatVisibility = seat => {
@@ -2020,9 +2032,9 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})
       }, [])
-      const showModePicker = !settingsOpen && (mode === 'chat'
+      const showModePicker = mode === 'chat'
         ? !state.pageId && state.conversationId === 'new' && state.landing !== false
-        : hasWorkLanding(state))
+        : hasWorkLanding(state)
       const chooseMode = (next) => {
         const before = navigation.snapshot()
         const request = ++modeIntent.current
