@@ -840,6 +840,22 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function bindAuditIndicator(ctx) {
+      return ctx.inject?.(['slots', 'locale', 'sessions', 'modelDirectories'], scoped => {
+        let disposed = false, cleanup
+        import('/api/enterprise.workbenches/audit-indicator-client.js').then(module => {
+          if (disposed) return
+          cleanup = module.mountAuditIndicator(scoped, {
+            React, Tooltip, provider: BISHENG_PROVIDER_ROUTE, accountEvent: ACCOUNT_CHANGED_EVENT,
+            readState: signal => api('/api/enterprise.audit.policy', undefined, signal)
+          })
+        }).catch(() => {
+          if (!disposed) console.warn('[enterprise-audit] Indicator module unavailable')
+        })
+        return () => { disposed = true; cleanup?.() }
+      })
+    }
+
     function bindEnterpriseWorkUi(ctx) {
       return ctx.inject?.(['slots', 'locale', 'remote', 'remote.session', 'sessions', 'uiWorkspace', 'layout'], scoped => {
         let disposed = false
@@ -2591,6 +2607,7 @@ window.__ModuleLoader__.load({
       accountTranslate = t
       ctx.effect(() => ctx.locale.register('settings.enterpriseMarket', { zh: marketZh, en: marketEn }), 'enterprise-market: translations')
       marketTranslate = ctx.locale.bind('settings.enterpriseMarket')
+      ctx.effect(() => bindAuditIndicator(ctx), 'enterprise: effective model audit indicator')
       const pricingHints = createPricingHintStore()
       ctx.effect(() => bindEnterpriseModelSync(pricingHints.ingest), 'enterprise: foreground model catalog sync')
       ctx.effect(() => bindModelPricingLabel(ctx.locale, pricingHints), 'enterprise: credit ratio in the Work model picker')

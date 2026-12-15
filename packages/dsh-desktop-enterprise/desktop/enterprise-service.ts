@@ -1606,6 +1606,42 @@ export class EnterpriseService {
     }
   }
 
+  /** Advisory only. Never accept a target account or expose the platform response verbatim. */
+  async readAuditPolicy(signal?: AbortSignal) {
+    const base = this.session?.base
+    if (!base || !this.authState().connected) return { connected: false }
+    const epoch = this.epoch
+    const connectionKey = this.connectionKey()
+    const controller = new AbortController()
+    this.authenticatedControllers.add(controller)
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    const current = () => !combined.aborted && this.epoch === epoch &&
+      this.connectionKey() === connectionKey && this.authState().connected
+    try {
+      const contract = await loadEnterpriseContract()
+      if (!current()) return { connected: false }
+      const accessToken = await this.ensureAccess(epoch)
+      if (!current()) return { connected: false }
+      const { body } = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.auditPolicy, {
+        ...this.platformRequestOptions(), accessToken, timeoutMs: 5000, signal: combined
+      })
+      if (!current()) return { connected: false }
+      const mode = body && typeof body === 'object' && 'effective_mode' in body ? body.effective_mode : undefined
+      if (mode === 'OFF' || mode === 'METADATA' || mode === 'CONTENT') {
+        return { connected: true, connectionKey, effective_mode: mode }
+      }
+    } catch (error) {
+      if (!current()) return { connected: false }
+      // An older platform may not implement this endpoint.
+      if (error instanceof EnterprisePlatformError && (error.status === 404 || error.status === 405)) {
+        return { connected: true, connectionKey, unsupported: true }
+      }
+    } finally {
+      this.authenticatedControllers.delete(controller)
+    }
+    throw Object.assign(new Error('Enterprise audit policy unavailable.'), { status: 503 })
+  }
+
   async reportAuditTitle(input: unknown, signal?: AbortSignal): Promise<unknown> {
     const invalid = () => Object.assign(new Error('Invalid audit title request.'), { status: 400 })
     if (!input || typeof input !== 'object' || Array.isArray(input) ||

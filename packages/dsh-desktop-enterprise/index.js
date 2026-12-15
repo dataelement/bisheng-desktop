@@ -60,6 +60,7 @@ export const BISHENG_PROVIDER_ROUTE = 'bisheng-enterprise'
 
 const LOCAL_PATHS = Object.freeze({
   state: '/api/enterprise.state',
+  auditPolicy: '/api/enterprise.audit.policy',
   refreshProfile: '/api/enterprise.profile.refresh',
   inspectBase: '/api/enterprise.base.inspect',
   start: '/api/enterprise.login.start',
@@ -805,7 +806,7 @@ export function apply(ctx, config) {
     auth,
     authorizationAvailable: Boolean(broker || sessionAuth || process.env.DSH_WEB_RUNTIME === '1')
   })
-  for (const [name, type] of [['work-ui-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
+  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
     connection.fetch.register({ path: `/api/enterprise.workbenches/${name}`, methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL(`./${name}`, import.meta.url)), { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' } }) })
   }
   connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-favorites-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-favorites-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
@@ -924,6 +925,8 @@ export function apply(ctx, config) {
     })
   }
   registerJsonRoute(connection, LOCAL_PATHS.state, ['GET'], async () => readBrokerState())
+  registerJsonRoute(connection, LOCAL_PATHS.auditPolicy, ['GET'], request =>
+    broker ? brokerJson('/v1/audit/policy', undefined, request.signal) : { connected: false })
   registerJsonRoute(connection, LOCAL_PATHS.refreshProfile, ['POST'], async request => {
     const body = await readJson(request)
     if (!body || !['account', 'foreground', 'image'].includes(body.reason) || Object.keys(body).some(key => key !== 'reason')) {

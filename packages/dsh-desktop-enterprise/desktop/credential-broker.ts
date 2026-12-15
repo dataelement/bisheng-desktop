@@ -13,6 +13,7 @@ export const ENTERPRISE_ALLOW_INSECURE_LOOPBACK_ENV = 'DSH_DESKTOP_ENTERPRISE_AL
 
 const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/state', 'GET'],
+  ['/v1/audit/policy', 'GET'],
   ['/v1/profile/refresh', 'POST'],
   ['/v1/workbench-cloud/context', 'POST'],
   ['/v1/cloud-publish', 'POST'],
@@ -110,6 +111,14 @@ export async function startEnterpriseCredentialBroker(
     try {
       if (path === '/v1/state') {
         sendJson(response, 200, await service.readState())
+        return
+      }
+      if (path === '/v1/audit/policy') {
+        const controller = new AbortController()
+        const abort = () => { if (!response.writableFinished) controller.abort() }
+        response.on('close', abort)
+        try { sendJson(response, 200, await service.readAuditPolicy(controller.signal)) }
+        finally { response.off('close', abort) }
         return
       }
       if (path === '/v1/cloud-publish') {
