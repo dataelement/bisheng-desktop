@@ -3,8 +3,8 @@ import { createWorkbenchCard, collectionStyles } from './workbench-card-client.j
 import { readCombinedCatalog, importLegacyFavorites, watchMarketFavoriteTimes } from './workbench-favorites-client.js'
 /** Enterprise-owned UI; the host supplies React and its existing workbench service. */
 export const copy = {
-  zh: { restored: '以下企业工作台的授权已恢复，重新启用后即可使用：', reenable: '重新启用', reenabled: '已重新启用。', reenableRestart: '已重新启用，重启 Harness 后生效。', reenableFailed: '重新启用失败', revoked: '以下企业工作台已被收回授权并停用，文件和会话仍保留：', accessUnknown: '暂时无法确认企业工作台授权，保留上次状态。', installed: '已安装', sourceFailed: '部分来源暂不可用，请刷新重试。', allFavorites: '我的收藏', market: '工作台市场', all: '全部来源', enterprise: '来自企业', cloudTag: '云端', favorites: '企业收藏', enterpriseLoading: '正在读取企业工作台…', loading: '读取中…', refresh: '刷新', empty: '企业还没有可展示的工作台', noFavorites: '还没有收藏工作台。', install: '安装', update: '更新', open: '打开', remove: '卸载', cancel: '取消', confirm: '确认卸载', removeTitle: '卸载「{name}」？', removeHint: '这会从当前 Profile 卸载工作台插件，并移除左侧固定入口。若插件无法立即卸载，重启 Harness 后生效。已有会话、项目文件、工作台笔记和收藏都会保留。', favorite: '收藏工作台', unfavorite: '取消收藏', unavailable: '已下架或你没有使用权限', failed: '操作失败，请重试。', pending: '处理中…', restart: '安装完成，重启 Harness 后生效。', reload: '安装完成，重新加载页面后生效。', applied: '安装完成。', login: '请先登录企业账号。', preview: '界面预览（模拟）', close: '关闭', details: '查看详情', chat: '会话', search: '搜索工作台', noResults: '没有找到匹配的工作台', updated: '更新时间', emptyHint: '试试其他关键词或分类。', recent: '收藏时间', name: '名称', source: '企业', unknown: '操作结果未确认，请刷新检查后再操作。' },
-  en: { restored: 'Access to these workbenches is back; enable them again to use them:', reenable: 'Enable again', reenabled: 'Enabled again.', reenableRestart: 'Enabled again; restart the Harness to apply.', reenableFailed: 'Could not enable again', revoked: 'Access was revoked for these workbenches. They are disabled; files and sessions are retained:', accessUnknown: 'Enterprise access could not be checked. The previous state is retained.', installed: 'Installed', sourceFailed: 'Some sources are unavailable. Refresh to retry.', allFavorites: 'My favorites', market: 'Workbench market', all: 'All sources', enterprise: 'From enterprise', cloudTag: 'Cloud', favorites: 'Enterprise favorites', enterpriseLoading: 'Loading enterprise workbenches…', loading: 'Loading…', refresh: 'Refresh', empty: 'Your enterprise has not published workbenches.', noFavorites: 'No favorites yet.', install: 'Install', update: 'Update', open: 'Open', remove: 'Uninstall', cancel: 'Cancel', confirm: 'Confirm uninstall', removeTitle: 'Uninstall “{name}”?', removeHint: 'This uninstalls the workbench plugin from the current Profile and removes its pinned sidebar entry. If it cannot be unloaded immediately, the change takes effect after restarting Harness. Existing sessions, project files, notes and favorites are retained.', favorite: 'Favorite workbench', unfavorite: 'Remove favorite', unavailable: 'Removed, or you no longer have access', failed: 'Operation failed. Please retry.', pending: 'Working…', restart: 'Installed. Restart Harness to apply.', reload: 'Installed. Reload the page to apply.', applied: 'Installed.', login: 'Sign in to your enterprise account first.', preview: 'Simulated preview', close: 'Close', details: 'View details', chat: 'Chat', search: 'Search workbenches', noResults: 'No matching workbenches', updated: 'Updated', emptyHint: 'Try other keywords or categories.', recent: 'Recently favorited', name: 'Name', source: 'Enterprise', unknown: 'The outcome is unknown. Refresh to inspect before retrying.' }
+  zh: { reloadNow: '重新加载', reloadHint: '已安装，点「重新加载」后即可使用。', appliedReload: '安装完成，点「重新加载」后即可使用。', reenable: '打开', reenabled: '已打开，再点一次「打开」即可进入。', reenabledReload: '已打开，点「重新加载」后即可进入。', reenableRestart: '已打开，重启 Harness 后即可使用。', reenableFailed: '打开失败', accessUnknown: '暂时无法确认企业工作台授权，保留上次状态。', installed: '已安装', sourceFailed: '部分来源暂不可用，请刷新重试。', allFavorites: '我的收藏', market: '工作台市场', all: '全部来源', enterprise: '来自企业', cloudTag: '云端', favorites: '企业收藏', enterpriseLoading: '正在读取企业工作台…', loading: '读取中…', refresh: '刷新', empty: '企业还没有可展示的工作台', noFavorites: '还没有收藏工作台。', install: '安装', update: '更新', open: '打开', remove: '卸载', cancel: '取消', confirm: '确认卸载', removeTitle: '卸载「{name}」？', removeHint: '这会从当前 Profile 卸载工作台插件，并移除左侧固定入口。若插件无法立即卸载，重启 Harness 后生效。已有会话、项目文件、工作台笔记和收藏都会保留。', favorite: '收藏工作台', unfavorite: '取消收藏', unavailable: '已下架或你没有使用权限', failed: '操作失败，请重试。', pending: '处理中…', restart: '安装完成，重启 Harness 后生效。', reload: '安装完成，重新加载页面后生效。', applied: '安装完成。', login: '请先登录企业账号。', preview: '界面预览（模拟）', close: '关闭', details: '查看详情', chat: '会话', search: '搜索工作台', noResults: '没有找到匹配的工作台', updated: '更新时间', emptyHint: '试试其他关键词或分类。', recent: '收藏时间', name: '名称', source: '企业', unknown: '操作结果未确认，请刷新检查后再操作。' },
+  en: { reloadNow: 'Reload', reloadHint: 'Installed. Click Reload to use it.', appliedReload: 'Installed. Click Reload to use it.', reenable: 'Open', reenabled: 'Turned on. Click Open again to enter.', reenabledReload: 'Turned on. Click Reload to enter.', reenableRestart: 'Turned on; restart the Harness to use it.', reenableFailed: 'Could not open', accessUnknown: 'Enterprise access could not be checked. The previous state is retained.', installed: 'Installed', sourceFailed: 'Some sources are unavailable. Refresh to retry.', allFavorites: 'My favorites', market: 'Workbench market', all: 'All sources', enterprise: 'From enterprise', cloudTag: 'Cloud', favorites: 'Enterprise favorites', enterpriseLoading: 'Loading enterprise workbenches…', loading: 'Loading…', refresh: 'Refresh', empty: 'Your enterprise has not published workbenches.', noFavorites: 'No favorites yet.', install: 'Install', update: 'Update', open: 'Open', remove: 'Uninstall', cancel: 'Cancel', confirm: 'Confirm uninstall', removeTitle: 'Uninstall “{name}”?', removeHint: 'This uninstalls the workbench plugin from the current Profile and removes its pinned sidebar entry. If it cannot be unloaded immediately, the change takes effect after restarting Harness. Existing sessions, project files, notes and favorites are retained.', favorite: 'Favorite workbench', unfavorite: 'Remove favorite', unavailable: 'Removed, or you no longer have access', failed: 'Operation failed. Please retry.', pending: 'Working…', restart: 'Installed. Restart Harness to apply.', reload: 'Installed. Reload the page to apply.', applied: 'Installed.', login: 'Sign in to your enterprise account first.', preview: 'Simulated preview', close: 'Close', details: 'View details', chat: 'Chat', search: 'Search workbenches', noResults: 'No matching workbenches', updated: 'Updated', emptyHint: 'Try other keywords or categories.', recent: 'Recently favorited', name: 'Name', source: 'Enterprise', unknown: 'The outcome is unknown. Refresh to inspect before retrying.' }
 }
 const ROOT = '/api/enterprise.workbenches'
 const COUNTS_CHANGED = 'bisheng:workbench-counts-changed'
@@ -49,7 +49,9 @@ export function createCollection(React, ctx, service) {
           const checked = await request('/api/desktop-workbenches/enterprise-access-check', {}, controller.signal)
           if (ticket !== generation.current || controller.signal.aborted) return
           setAccess({ revoked: Array.isArray(checked.revoked) ? checked.revoked : [], restored: Array.isArray(checked.restored) ? checked.restored : [], status: checked.status })
-          if (checked.revoked?.length) await service.refreshNative()
+          // A bundle switched off, or one waiting to be switched back on, needs the host's current
+          // installation state before the cards render.
+          if (checked.revoked?.length || checked.restored?.length) await service.refreshNative()
         } catch (error) {
           if (ticket !== generation.current || controller.signal.aborted) return
           setAccess(previous => ({ ...previous, status: 'unknown' }))
@@ -110,38 +112,79 @@ export function createCollection(React, ctx, service) {
         throw error
       }
     })
+    // Reinstalled after an uninstall in this session: installed and on, its workbench registered again,
+    // but the host keeps it hidden (its own removedWorkbenchIds) until a page reload. The card then
+    // offers 「重新加载」. Read from the host alone, so it holds however the page was left and entered.
+    // Not for a workbench whose client failed to load (nothing registered), nor for one whose latest
+    // operation was an uninstall still pending a restart (Callum 12-16).
+    const needsReload = (host, name) => {
+      const bundle = host.native?.bundles?.[name]
+      return !!bundle && bundle.installed !== false && bundle.enabled !== false && typeof service.reloadPage === 'function' &&
+        !host.catalog?.some(entry => entry.sourcePackage === name) && service.applicationOutcomes?.get?.(name)?.stage !== 'remove' &&
+        service.catalog instanceof Map && (host.removedWorkbenchIds || []).some(id => service.catalog.get(id)?.sourcePackage === name)
+    }
     const install = item => run(async ticket => {
       const result = await request('/api/desktop-workbenches/enterprise-install', { id: item.id })
       if (generation.current !== ticket) return
       if (!['applied', 'restart-required', 'reload-required'].includes(result.application)) throw new Error(result.error || t('unknown'))
       service.recordApplication(item.packageName, result.result, item.workbenchKey || undefined, 'install')
       await service.refreshNative()
-      if (generation.current === ticket) setNotice(t(result.application === 'restart-required' ? 'restart' : result.application === 'reload-required' ? 'reload' : 'applied'))
+      if (generation.current === ticket) setNotice(t(result.application === 'restart-required' ? 'restart' : result.application === 'reload-required' ? 'reload' : needsReload(service.getSnapshot(), item.packageName) ? 'appliedReload' : 'applied'))
     })
+    // V1.6.0: access changes are no longer announced at the top of the page. A workbench switched
+    // off while an account without access was signed in offers 「打开」 on its own card instead: the
+    // former 「重新启用」, which also opens the workbench when the host has already registered it.
+    // There is no waiting for a registration: when it is not there yet (or the page or account
+    // changed meanwhile), the card simply offers the usual 「打开」 next.
+    const reenable = async name => {
+      const ticket = generation.current
+      // Any navigation the employee starts meanwhile is theirs: the workbench service's own (another
+      // workbench, a new one) and the layout's (a new session, another workspace), which replaces its
+      // navigation controller for every navigation. Without that controller, nothing opens by itself.
+      const navigation = service.navigation
+      const layout = ctx.layout
+      const layoutNavigation = layout?.navigation
+      setBusy(true)
+      try {
+        const answer = await request('/api/desktop-workbenches/enterprise-enable', { pluginName: name })
+        setAccess(previous => ({ ...previous, restored: previous.restored.filter(item => item !== name) }))
+        if (answer.restartRequired) setNotice(t('reenableRestart'))
+        await service.refreshNative()
+        if (answer.restartRequired) return
+        // Opened only when the host itself already says it can: a live provider, the bundle on in the
+        // host's own (possibly still refreshing) state, and the workbench shown and added.
+        const host = service.getSnapshot()
+        const provider = generation.current === ticket && service.catalog instanceof Map
+          ? [...service.catalog.values()].find(entry => entry?.sourcePackage === name)
+          : undefined
+        // Only when the host would let the employee open it themselves: ready, nothing pending or
+        // unsaved, no workbench being created, and no navigation started since the click.
+        const openable = provider && host.ready === true && !(host.pending > 0) && !service.blocked && !service.disposed &&
+          !service.workbenchCreation && service.navigation === navigation &&
+          layoutNavigation !== undefined && layout.navigation === layoutNavigation &&
+          host.native?.bundles?.[name]?.enabled === true && host.state?.added?.includes(provider.id) &&
+          host.catalog?.some(entry => entry.id === provider.id && entry.installed !== false && !entry.loadFailure)
+        if (openable) await service.open(provider.id)
+        // Points to the button the card offers next.
+        // Points to what the card offers next: 「重新加载」, 「打开」 (now or once the host catches up with
+        // a registered workbench), or a restart when its workbench did not register at all.
+        else {
+          const registered = host.catalog?.some(entry => entry.sourcePackage === name) ||
+            (service.catalog instanceof Map && [...service.catalog.values()].some(entry => entry?.sourcePackage === name))
+          setNotice(t(needsReload(host, name) ? 'reenabledReload' : registered ? 'reenabled' : 'reenableRestart'))
+        }
+      } catch (error) { setNotice(`${t('reenableFailed')}: ${error.message}`) } finally { setBusy(false) }
+    }
     const entries = favoritesOnly ? snapshot.favorites.filter(item => kind === 'all' || item.kind === kind).map(saved => ({ ...saved, ...(snapshot.items.find(item => item.id === saved.id && (!item.kind || item.kind === saved.kind)) || { displayName: saved.title, unavailable: true, temporarilyUnavailable: snapshot.failedSources?.includes(saved.kind) }) })) : snapshot.items
     if (kind === 'all' && publicMarket) for (const id of native.state?.favorites || []) {
       const item = native.catalog?.find(entry => (entry.catalogId || entry.id) === id)
       entries.push({ ...item, id, kind: 'market', displayName: item?.title || snapshot.market?.[id]?.title || id, at: snapshot.market?.[id]?.at || 0, unavailable: !item || item.unavailable, installed: item?.installed })
     }
-    // Notices name workbenches the way the cards do; the package name is the fallback.
-    const displayOf = name => entries.find(item => item.packageName === name)?.displayName || name
     const searchText = search ?? query
     const rows = entries.filter(item => !installedOnly || item.added).filter(item => (source === 'all' || (item.kind || kind) === source)).filter(item => `${item.displayName} ${item.description || ''} ${typeof item.author === 'string' ? item.author : ''} ${item.category || ''}`.toLowerCase().includes(searchText.trim().toLowerCase())).sort((a, b) => sort === 'name' ? a.displayName.localeCompare(b.displayName) : favoritesOnly ? (b.at || 0) - (a.at || 0) : (Date.parse(b.updatedAt || b.updated_at || b.currentVersion?.publishedAt || '') || 0) - (Date.parse(a.updatedAt || a.updated_at || a.currentVersion?.publishedAt || '') || 0))
     return h('section', { className: 'bishengWorkbenchCollection', 'data-inline-tools': !installedOnly && search !== undefined ? '' : undefined, 'aria-label': t(favoritesOnly ? kind === 'all' ? 'allFavorites' : 'favorites' : 'enterprise') },
       !installedOnly && h('div', { className: 'bishengWorkbenchTools' }, h('button', { className: 'bishengWorkbenchRefresh', title: t(snapshot.loading ? 'loading' : 'refresh'), 'aria-label': t(snapshot.loading ? 'loading' : 'refresh'), 'aria-busy': snapshot.loading, disabled: busy || snapshot.loading, onClick: () => { void reload() } }, h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true }, h('path', { d: 'M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17' }))),  kind === 'all' && h('select', { value: source, 'aria-label': t('all'), onChange: event => setSource(event.target.value) }, ['all', 'enterprise', ...(publicMarket ? ['market'] : [])].map(value => h('option', { key: value, value }, t(value)))), search === undefined && h('input', { value: query, onChange: event => setQuery(event.target.value), placeholder: t('search'), 'aria-label': t('search') }), h('select', { value: sort, 'aria-label': t(favoritesOnly ? 'recent' : 'updated'), onChange: event => setSort(event.target.value) }, h('option', { value: 'recent' }, t(favoritesOnly ? 'recent' : 'updated')), h('option', { value: 'name' }, t('name')))),
       h('div', { className: 'bishengWorkbenchContent' },
-      access.revoked.length > 0 && h('p', { role: 'status' }, t('revoked'), ' ', access.revoked.map(displayOf).join(', ')),
-      access.restored.length > 0 && h('p', { role: 'status', className: 'bishengWorkbenchRestored' }, t('restored'), ' ', ...access.restored.flatMap((name, index) => [
-        index > 0 ? ', ' : null, displayOf(name), ' ', h('button', { type: 'button', className: 'bishengWorkbenchReenable', disabled: busy, onClick: async () => {
-          setBusy(true)
-          try {
-            const answer = await request('/api/desktop-workbenches/enterprise-enable', { pluginName: name })
-            setAccess(previous => ({ ...previous, restored: previous.restored.filter(item => item !== name) }))
-            setNotice(t(answer.restartRequired ? 'reenableRestart' : 'reenabled'))
-            await service.refreshNative()
-          } catch (error) { setNotice(`${t('reenableFailed')}: ${error.message}`) } finally { setBusy(false) }
-        } }, t('reenable'))
-      ])),
       // The installed tab shows the host's own cards and ours in ONE grid, so a partial host row
       // does not leave a hole before our first card (V1.3.1 bug: staircase layout until refresh).
       h(installedOnly ? 'div' : React.Fragment, installedOnly ? { className: 'bishengWorkbenchInstalledGrid' } : null,
@@ -154,12 +197,22 @@ export function createCollection(React, ctx, service) {
         const bundle = native.native?.bundles?.[item.packageName]
         const installed = bundle && bundle.installed !== false
         const provider = native.catalog?.find(entry => entry.sourcePackage === item.packageName)
+        // Installed and off, and this account may use it (the access check read the Manager itself),
+        // even while the host has not read its own installation state yet.
+        const waiting = access.restored.includes(item.packageName) && (bundle ? bundle.enabled === false : native.native?.status !== 'ready')
+        const reloadable = rowKind === 'enterprise' && !item.unavailable && needsReload(native, item.packageName)
         const favorite = snapshot.favorites.some(record => record.kind === rowKind && record.id === item.id) || rowKind === 'market'
         return h(Card, { key: `${rowKind}:${item.id}`, item, kind: rowKind, accountKey: snapshot.accountKey, busy, favorite, installedOnly, onFavorite: () => { void toggle(item) }, description: item.temporarilyUnavailable ? t('sourceFailed') : item.unavailable ? t('unavailable') : item.description },
           rowKind === 'market' && !item.unavailable && h('button', { disabled: busy, onClick: () => { void run(() => item.installed ? service.open(item.id) : service.installFromMarket(item.id)) } }, t(item.installed ? 'open' : 'install')),
           rowKind === 'enterprise' && !item.unavailable && h(React.Fragment, null,
-            installed && provider && h('button', { disabled: busy || bundle.enabled === false, onClick: () => { void run(() => service.open(provider.id)) } }, t('open')),
-            (!installed || bundle.version !== item.currentVersion?.version) && h('button', { className: 'bishengWorkbenchPrimary', disabled: busy, onClick: () => { void install(item) } }, t(installed ? 'update' : 'install')),
+            waiting
+              // Not while the cards refresh: the refresh may find another account signed in.
+              ? h('button', { className: 'bishengWorkbenchPrimary', disabled: busy || snapshot.loading, onClick: () => { void reenable(item.packageName) } }, t('reenable'))
+              : installed && provider && h('button', { disabled: busy || bundle.enabled === false, onClick: () => { void run(() => service.open(provider.id)) } }, t('open')),
+            // Above the button, in the label colour: the description's grey was too easy to miss (Callum 12-16).
+            reloadable && h('p', { className: 'bishengWorkbenchActionHint' }, t('reloadHint')),
+            reloadable && h('button', { disabled: busy, title: t('reload'), onClick: () => service.reloadPage() }, t('reloadNow')),
+            (installed ? bundle.version !== item.currentVersion?.version : !waiting) && h('button', { className: 'bishengWorkbenchPrimary', disabled: busy, onClick: () => { void install(item) } }, t(installed ? 'update' : 'install')),
             installed && bundle.removable === true && h('button', { className: 'bishengWorkbenchUninstall', disabled: busy, onClick: () => setRemoving({ item, provider }) }, t('remove'))))
       }))
       ),
@@ -175,6 +228,7 @@ export function createCollection(React, ctx, service) {
         if (selected.provider) { if (service.state.active === selected.provider.id) await service.leave(); await service.removeWorkbench(selected.provider.id) }
         else { const response = await service.ctx.remote.pluginManager.removeBundle(selected.item.packageName); if (!response.ok || !['applied', 'restart-required', 'reload-required'].includes(response.value?.application)) throw new Error(response.error?.message || t('failed')); service.recordApplication(selected.item.packageName, response.value) }
         await service.refreshNative()
+        setAccess(previous => ({ ...previous, restored: previous.restored.filter(name => name !== selected.item.packageName) }))
       }) } }, t('confirm'))))))
   }
 }

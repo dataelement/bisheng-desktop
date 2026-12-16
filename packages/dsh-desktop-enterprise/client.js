@@ -864,7 +864,8 @@ window.__ModuleLoader__.load({
     }
 
     function bindEnterpriseWorkbenchCollection(ctx) {
-      return ctx.inject?.(['desktopWorkbenches'], scoped => {
+      // ``layout``: a card's 「打开」 opens a workbench only if no navigation started since the click.
+      return ctx.inject?.(['desktopWorkbenches', 'layout'], scoped => {
         let disposed = false, cleanup
         import('/api/enterprise.workbenches/client.js').then(module => {
           if (!disposed) cleanup = module.mountCollections(React, scoped, scoped.desktopWorkbenches)

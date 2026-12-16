@@ -8,7 +8,7 @@ const key = 'a'.repeat(16), id = '1'.repeat(32)
 const item = { id, displayName: 'Finance', packageName: 'finance', description: 'Reports', currentVersion: { version: '1.0.0' } }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 afterEach(async () => { if (root) await act(async () => root.unmount()); dom?.window.close(); vi.unstubAllGlobals() })
-async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, installedOnly = false, defaultContent, revoked = [], kind = 'enterprise', market = [], marketFavorites = [], favoritesOnly = false, data = [item], saved = [], installResult = { application: 'restart-required', result: { application: 'restart-required', bundle: 'finance' } } } = {}) {
+async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, installedOnly = false, defaultContent, revoked = [], restored = [], reloadPage, nativeStatus = 'ready', kind = 'enterprise', market = [], marketFavorites = [], favoritesOnly = false, data = [item], saved = [], installResult = { application: 'restart-required', result: { application: 'restart-required', bundle: 'finance' } } } = {}) {
   dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'http://localhost' })
   vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   if (bridge) dom.window.dshEnterpriseChat = bridge
@@ -16,7 +16,8 @@ async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, i
   const calls = []
   const fetcher = vi.fn(async (path, options) => {
     calls.push([path, options?.body])
-    if (path.endsWith('/enterprise-access-check')) return Response.json({ status: accessStatus, revoked })
+    if (path.endsWith('/enterprise-access-check')) return Response.json({ status: accessStatus, revoked, restored })
+    if (path.endsWith('/enterprise-enable')) return Response.json({ pluginName: JSON.parse(options.body).pluginName, application: 'applied', restartRequired: false })
     if (path.endsWith('/catalog')) return Response.json({ data, accountKey: key })
     if (path.endsWith('/favorites')) return Response.json({ items: saved, accountKey: key, revision })
     if (path.endsWith('/write')) { const body = JSON.parse(options.body); saved = body.items; revision++; return Response.json({ items: saved, accountKey: key, revision }) }
@@ -24,12 +25,19 @@ async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, i
     throw new Error(path)
   })
   vi.stubGlobal('fetch', fetcher)
-  const native = { native: { bundles }, catalog: market, state: { favorites: marketFavorites } }
-  const service = { subscribe: () => () => {}, getSnapshot: () => native, recordApplication: vi.fn(), refreshNative: vi.fn(async () => {}), toggleFavorite: vi.fn(async () => {}) }
-  const Component = createCollection(React, { locale: { bind: () => label => copy.zh[label] } }, service)
+  const native = { native: { bundles, status: nativeStatus }, catalog: market, state: { favorites: marketFavorites } }
+  const service = { subscribe: () => () => {}, getSnapshot: () => native, applicationOutcomes: new Map(), recordApplication: vi.fn((name, result, catalogId, stage) => service.applicationOutcomes.set(name, { ...result, catalogId, stage: stage || result?.stage })), refreshNative: vi.fn(async () => {}), toggleFavorite: vi.fn(async () => {}), open: vi.fn(async () => {}), ...(reloadPage ? { reloadPage } : {}), catalog: new Map() }
+  // The collection's own context injects ``layout`` (navigation guard for 「打开」).
+  const layout = { navigation: {} }
+  const Component = createCollection(React, { locale: { bind: () => label => copy.zh[label] }, layout }, service)
   root = createRoot(document.getElementById('root'))
   await act(async () => { root.render(React.createElement(Component, { favoritesOnly, kind, search, installedOnly, defaultContent })); await tick() })
-  return { calls, service, fetcher, search: async value => act(async () => { root.render(React.createElement(Component, { favoritesOnly, kind, search: value })); await tick() }) }
+  // Leaves the page and comes back: a fresh collection on the same host service.
+  const remount = async () => act(async () => {
+    root.unmount(); root = createRoot(document.getElementById('root'))
+    root.render(React.createElement(Component, { favoritesOnly, kind, search, installedOnly, defaultContent })); await tick()
+  })
+  return { calls, service, fetcher, layout, remount, search: async value => act(async () => { root.render(React.createElement(Component, { favoritesOnly, kind, search: value })); await tick() }) }
 }
 it('removes a revoked favorite using the persisted revision and account, without requiring catalog membership', async () => {
   const { calls } = await mount({ favoritesOnly: true, data: [], saved: [{ kind: 'enterprise', id, title: 'Retired', at: 1 }] })
@@ -66,12 +74,251 @@ it('combines enterprise and market favorites and filters without changing anothe
 })
 
 
-it('explains revoked installed workbenches while retaining their content', async () => {
-  await mount({ revoked: ['finance'] })
-  expect(document.body.textContent).toContain('已被收回授权并停用')
-  expect(document.body.textContent).toContain('文件和会话仍保留')
-  // The notice names the workbench the way its card does, not by package name.
-  expect(document.querySelector('p[role="status"]').textContent).toContain('Finance')
+// V1.6.0 (Callum 12-16): access changes are no longer announced at the top of the page.
+it('shows no notice when the access check switched workbenches off or found them usable again', async () => {
+  const { service } = await mount({ revoked: ['finance'], restored: ['hr'] })
+  expect(service.refreshNative).toHaveBeenCalled()
+  expect(document.body.textContent).not.toContain('收回授权')
+  expect(document.body.textContent).not.toContain('授权已恢复')
+})
+
+it('opens an installed workbench whoever installed it, with no extra step', async () => {
+  const { service } = await mount({ bundles: { finance: { installed: true, enabled: true, removable: true, version: '1.0.0' } }, market: [{ id: 'local:finance', sourcePackage: 'finance' }] })
+  const labels = [...document.querySelectorAll('article button')].map(button => button.textContent)
+  expect(labels).toEqual(expect.arrayContaining(['打开', '卸载']))
+  await act(async () => { [...document.querySelectorAll('article button')].find(button => button.textContent === '打开').click(); await tick() })
+  expect(service.open).toHaveBeenCalledExactlyOnceWith('local:finance')
+})
+
+// Switched off while an account without access was signed in; this account may use it again. Its
+// card offers 「打开」, which switches it back on (no reinstall) and opens it at once when the host
+// has registered it; otherwise the card offers the usual 「打开」 next (Callum 12-16).
+const off = () => ({ finance: { installed: true, enabled: false, removable: true, version: '1.0.0' } })
+// What the host reports once it switched the bundle on and registered its workbench.
+const registered = (service, bundles) => {
+  bundles.finance.enabled = true
+  service.catalog.set('local:finance', { id: 'local:finance', sourcePackage: 'finance' })
+  const host = service.getSnapshot()
+  host.ready = true
+  host.state.added = ['local:finance']
+  host.catalog = [{ id: 'local:finance', sourcePackage: 'finance', installed: true }]
+}
+const waitingOpen = () => [...document.querySelectorAll('article button')].find(button => button.textContent === '打开')
+
+it('switches a workbench switched off for another account back on and opens it with one click', async () => {
+  const bundles = off()
+  const { calls, service } = await mount({ restored: ['finance'], bundles, market: [{ id: 'local:finance', sourcePackage: 'finance' }] })
+  expect([...document.querySelectorAll('article button')].map(button => button.textContent)).not.toContain('安装')
+  service.refreshNative.mockImplementation(async () => { registered(service, bundles) })
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(calls.find(([path]) => path.endsWith('/enterprise-enable'))[1]).toBe(JSON.stringify({ pluginName: 'finance' }))
+  expect(service.open).toHaveBeenCalledExactlyOnceWith('local:finance')
+})
+
+it('asks for a second click when the switched-on workbench has not registered yet', async () => {
+  const bundles = off()
+  const market = [{ id: 'local:finance', sourcePackage: 'finance' }]
+  const { service } = await mount({ restored: ['finance'], bundles, market })
+  service.refreshNative.mockImplementation(async () => { bundles.finance.enabled = true })   // not registered yet
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('已打开，再点一次「打开」即可进入。')
+  // The card now offers the usual 「打开」.
+  await act(async () => { waitingOpen().click(); await tick() })
+  expect(service.open).toHaveBeenCalledExactlyOnceWith('local:finance')
+})
+
+it('does not open a workbench once the account changed while it was being switched on', async () => {
+  const bundles = off()
+  const { fetcher, service } = await mount({ restored: ['finance'], bundles })
+  service.refreshNative.mockImplementation(async () => { registered(service, bundles) })
+  const answer = fetcher.getMockImplementation()
+  let finish
+  fetcher.mockImplementation(async (path, options) => path.endsWith('/enterprise-enable')
+    ? new Promise(resolve => { finish = () => resolve(Response.json({ pluginName: 'finance', application: 'applied', restartRequired: false })) })
+    : answer(path, options))
+  await act(async () => { waitingOpen().click(); await tick() })
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick(); await tick() })
+  await act(async () => { finish(); await tick(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+})
+
+it('asks for a second click instead of reporting a failure when the host still reports the workbench off', async () => {
+  const bundles = off()
+  const { service } = await mount({ restored: ['finance'], bundles })
+  // Registered, but another refresh of the host is still in flight: its own state says off.
+  service.refreshNative.mockImplementation(async () => { service.catalog.set('local:finance', { id: 'local:finance', sourcePackage: 'finance' }) })
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('已打开，再点一次「打开」即可进入。')
+  expect(document.body.textContent).not.toContain('打开失败')
+})
+
+it('shows the restart guidance at once when switching it on needs a restart', async () => {
+  const { fetcher, service } = await mount({ restored: ['finance'], bundles: off() })
+  const answer = fetcher.getMockImplementation()
+  fetcher.mockImplementation(async (path, options) => path.endsWith('/enterprise-enable') ? Response.json({ pluginName: 'finance', application: 'restart-required', restartRequired: true }) : answer(path, options))
+  let release
+  service.refreshNative.mockImplementation(() => new Promise(resolve => { release = resolve }))
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(document.body.textContent).toContain('已打开，重启 Harness 后即可使用。')
+  await act(async () => { release(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+})
+
+it('does not offer 「打开」 on a waiting card while the cards refresh', async () => {
+  const { fetcher } = await mount({ restored: ['finance'], bundles: off() })
+  const answer = fetcher.getMockImplementation()
+  let release
+  fetcher.mockImplementation(async (path, options) => { if (path.endsWith('/favorites')) await new Promise(resolve => { release = resolve }); return answer(path, options) })
+  await act(async () => { document.querySelector('.bishengWorkbenchRefresh').click(); await tick() })
+  expect(waitingOpen().disabled).toBe(true)
+  await act(async () => { release(); await tick(); await tick() })
+})
+
+it('does not open a workbench while the host is still reloading', async () => {
+  const bundles = off()
+  const { service } = await mount({ restored: ['finance'], bundles })
+  service.refreshNative.mockImplementation(async () => { registered(service, bundles); service.getSnapshot().ready = false })
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('已打开，再点一次「打开」即可进入。')
+})
+
+it('clears the favorites cards once the catalog answers for another account', async () => {
+  const { fetcher } = await mount({ kind: 'all', favoritesOnly: true, restored: ['finance'], bundles: off(), saved: [{ kind: 'enterprise', id, title: 'Finance', at: 1 }] })
+  expect(document.querySelector('article')).not.toBeNull()
+  const answer = fetcher.getMockImplementation()
+  fetcher.mockImplementation(async (path, options) => path.endsWith('/catalog') || path.includes('/catalog?')
+    ? Response.json({ data: [item], accountKey: 'b'.repeat(16) })
+    : answer(path, options))
+  await act(async () => { document.querySelector('.bishengWorkbenchRefresh').click(); await tick(); await tick() })
+  expect(document.querySelector('article')).toBeNull()
+})
+
+it.each([
+  ['the employee chose another workbench meanwhile', service => { service.navigation = (service.navigation || 0) + 1 }],
+  ['a workbench is being created', service => { service.workbenchCreation = Promise.resolve() }],
+  ['the host still saves its state', service => { service.getSnapshot().pending = 1 }],
+  ['the employee started a new session or switched workspace', (_, layout) => { layout.navigation = {} }]
+])('does not open a workbench when %s', async (_, meanwhile) => {
+  const bundles = off()
+  const { service, layout } = await mount({ restored: ['finance'], bundles })
+  service.navigation = 0
+  service.refreshNative.mockImplementation(async () => { registered(service, bundles); meanwhile(service, layout) })
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+})
+
+it('still switches the workbench back on without a layout, and asks for a second click', async () => {
+  const bundles = off()
+  const { calls, service, layout } = await mount({ restored: ['finance'], bundles })
+  delete layout.navigation
+  service.refreshNative.mockImplementation(async () => { registered(service, bundles) })
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(calls.some(([path]) => path.endsWith('/enterprise-enable'))).toBe(true)
+  expect(service.open).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
+})
+
+it('offers 「打开」, not 「安装」, while the host has not read its installation state yet', async () => {
+  const { service } = await mount({ restored: ['finance'], nativeStatus: 'loading' })
+  const labels = [...document.querySelectorAll('article button')].map(button => button.textContent)
+  expect(labels).toContain('打开')
+  expect(labels).not.toContain('安装')
+  expect(service.refreshNative).toHaveBeenCalled()
+})
+
+it('offers nothing to switch on for an account without access', async () => {
+  await mount({ bundles: { finance: { installed: true, enabled: false, version: '1.0.0' } }, market: [{ id: 'local:finance', sourcePackage: 'finance' }] })
+  const labels = [...document.querySelectorAll('article button')].map(button => button.textContent)
+  expect([...document.querySelectorAll('article button')].find(button => button.textContent === '打开')?.disabled ?? true).toBe(true)
+})
+
+it('offers 「安装」 again once a workbench waiting to be switched back on was uninstalled', async () => {
+  const bundles = { finance: { installed: true, enabled: false, removable: true, version: '1.0.0' } }
+  const { service } = await mount({ restored: ['finance'], bundles })
+  service.ctx = { remote: { pluginManager: { removeBundle: vi.fn(async () => { delete bundles.finance; return { ok: true, value: { application: 'applied' } } }) } } }
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  await act(async () => { [...document.querySelectorAll('article button')].find(button => button.textContent === '卸载').click(); await tick() })
+  await act(async () => { [...document.querySelectorAll('dialog button')].find(button => button.textContent === '确认卸载').click(); await tick(); await tick() })
+  const labels = [...document.querySelectorAll('article button')].map(button => button.textContent)
+  expect(labels).toContain('安装')
+  expect(labels).not.toContain('打开')
+})
+
+// A workbench the host does not show for another reason (its own client failed to load, or it was
+// uninstalled pending a restart) gets no reload offer: only one just installed here (Callum 12-16).
+it('offers no page reload for an installed workbench the host does not show on its own', async () => {
+  await mount({ reloadPage: vi.fn(), bundles: { finance: { installed: true, enabled: true, removable: true, version: '1.0.0' } } })
+  const labels = [...document.querySelectorAll('article button')].map(button => button.textContent)
+  expect(labels).not.toContain('重新加载')
+  expect(document.querySelector('.bishengWorkbenchActionHint')).toBeNull()
+})
+
+// Reinstalled after an uninstall in this session: on, its workbench registered again, but hidden by
+// the host (its removedWorkbenchIds) until the page reloads.
+const hiddenUntilReload = (service, bundles) => {
+  bundles.finance ||= { installed: true, enabled: true, removable: true, version: '1.0.0' }
+  service.catalog.set('local:finance', { id: 'local:finance', sourcePackage: 'finance' })
+  service.getSnapshot().removedWorkbenchIds = ['local:finance']
+}
+const removedPendingRestart = service => {
+  service.ctx = { remote: { pluginManager: { removeBundle: vi.fn(async () => ({ ok: true, value: { target: 'finance', stage: 'remove', application: 'restart-required' } })) } } }
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+}
+const uninstallCard = async () => {
+  await act(async () => { [...document.querySelectorAll('article button')].find(button => button.textContent === '卸载').click(); await tick() })
+  await act(async () => { [...document.querySelectorAll('button')].find(button => button.textContent === '确认卸载').click(); await tick(); await tick() })
+}
+const cardLabels = () => [...document.querySelectorAll('article button')].map(button => button.textContent)
+
+// The card offers that reload and says why right above it (12-15 自测, Callum 12-16); both go once the
+// workbench is uninstalled again, even pending a restart.
+it('says to reload after reinstalling a workbench the host keeps hidden until a reload', async () => {
+  const bundles = {}
+  const reloadPage = vi.fn()
+  const { service } = await mount({ reloadPage, bundles, installResult: { application: 'applied', result: { application: 'applied', bundle: 'finance' } } })
+  service.refreshNative.mockImplementation(async () => { hiddenUntilReload(service, bundles) })
+  await act(async () => { [...document.querySelectorAll('article button')].find(button => button.textContent === '安装').click(); await tick(); await tick() })
+  expect(document.body.textContent).toContain(copy.zh.appliedReload)
+  expect(cardLabels()).not.toContain('打开')
+  expect(document.querySelector('article .bishengWorkbenchActions .bishengWorkbenchActionHint').textContent).toBe(copy.zh.reloadHint)
+  expect(document.querySelector('article .bishengWorkbenchDescription').textContent).not.toContain(copy.zh.reloadHint)
+  await act(async () => { [...document.querySelectorAll('article button')].find(button => button.textContent === '重新加载').click(); await tick() })
+  expect(reloadPage).toHaveBeenCalledOnce()
+  removedPendingRestart(service)
+  await uninstallCard()
+  expect(service.ctx.remote.pluginManager.removeBundle).toHaveBeenCalledOnce()
+  expect(cardLabels()).not.toContain('重新加载')
+  expect(document.querySelector('.bishengWorkbenchActionHint')).toBeNull()
+})
+
+// Read from the host alone: entering the page again, or an install that finished while the employee
+// was elsewhere, still shows it (Codex 第 27、28 轮).
+it('offers the reload on a fresh page for a workbench the host keeps hidden until a reload', async () => {
+  const bundles = {}
+  const { service, remount } = await mount({ reloadPage: vi.fn(), bundles })
+  hiddenUntilReload(service, bundles)
+  await remount()
+  expect(cardLabels()).toContain('重新加载')
+  expect(document.querySelector('.bishengWorkbenchActionHint').textContent).toBe(copy.zh.reloadHint)
+})
+
+// Switched back on with 「打开」 but not opened at once: the notice points to what the card offers next.
+it.each([
+  ['the host shows it but has not registered it yet', (service, bundles) => { bundles.finance.enabled = true; service.getSnapshot().catalog = [{ id: 'local:finance', sourcePackage: 'finance', installed: true }] }, 'reenabled', '打开'],
+  ['the host keeps it hidden until a reload', (service, bundles) => { bundles.finance.enabled = true; hiddenUntilReload(service, bundles) }, 'reenabledReload', '重新加载'],
+  ['its workbench did not register at all', (service, bundles) => { bundles.finance.enabled = true }, 'reenableRestart', undefined]
+])('points to what the card offers when %s', async (_, after, notice, button) => {
+  const bundles = off()
+  const { service } = await mount({ restored: ['finance'], bundles, reloadPage: vi.fn() })
+  service.refreshNative.mockImplementation(async () => { after(service, bundles) })
+  await act(async () => { waitingOpen().click(); await tick(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain(copy.zh[notice])
+  if (button) expect(cardLabels()).toContain(button)
+  else expect(cardLabels().filter(label => label === '打开' || label === '重新加载')).toEqual([])
 })
 
 it('filters enterprise with the header query and restores rows when cleared', async () => {

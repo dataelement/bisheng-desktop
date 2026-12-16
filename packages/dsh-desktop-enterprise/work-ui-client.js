@@ -578,6 +578,14 @@ function createChatNavigation(ctx) {
       const projects = createChatProjects()
       let openRequest = 0
       let repairSessionId
+      // Whether the main area is on Chat only because signing in put it there: not chosen, and not
+      // used yet (no conversation started in it).
+      let landedOnChat = false
+      // Chat and an open panel (the workbench market) must not coexist: the panel would stay selected
+      // under Chat, and the sidebar's 「工作台」 would select the same panel again and change nothing.
+      const leavePanelForChat = () => {
+        if (value.panelOpen) ctx.layout.selectPanel(null)
+      }
       let active = false, revision = 0, historyRequest = 0, historyDirty = false
       let startupStateRetryTimer, startupStateRetryCount = 0
       // The page can report navigation after the first snapshot. Retry only while the
@@ -604,6 +612,8 @@ function createChatNavigation(ctx) {
           publish({ signInPromptOpen: true })
           return false
         }
+        landedOnChat = false
+        if (mode === 'chat') leavePanelForChat()
         publish({ mode, pageId: undefined, signInPromptOpen: false, landingMorph })
         return true
       }
@@ -669,6 +679,7 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         const signedIn = next.connected && !value.connected
         const conversationChanged = next.conversationId !== value.conversationId
         const becameReady = next.phase === 'ready' && value.phase !== 'ready'
+        const landing = signedIn && !repairSessionId && value.nativeWork !== false && !value.panelOpen
         const clearHistory = identityChanged || !next.connected
 if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; deletion.reset(); renaming.reset() }
         projects.setScope(next.connected ? next.projectScope : undefined, next.epoch)
@@ -679,8 +690,17 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           running: next.connected && Array.isArray(next.running) ? next.running : [],
           signInPromptOpen: next.connected ? false : value.signInPromptOpen,
           pageId: next.navigation?.entries.find(entry => entry.active)?.id,
-          mode: next.connected ? signedIn && !repairSessionId ? 'chat' : value.mode : 'work'
+          // Signing in lands on Chat, except when a workbench or a panel (the workbench market) is
+          // open: the sidebar still shows it, so Chat would hide what the sidebar points at.
+          mode: next.connected ? landing ? 'chat' : value.mode : 'work'
         })
+        // Only an unused Chat (no conversation yet, nothing running) is the landing's to give back: a
+        // reload can keep the Chat view and report a real conversation in the very first state.
+        const unused = (!next.conversationId || next.conversationId === 'new') && !(Array.isArray(next.running) && next.running.length) &&
+          !next.navigation?.entries?.some(entry => entry.active)
+        if (landing && unused) landedOnChat = true
+        // A conversation started (or running) in the Chat signing in landed on is the employee's.
+        else if (landedOnChat && ((conversationChanged && next.conversationId && next.conversationId !== 'new') || (Array.isArray(next.running) && next.running.length))) landedOnChat = false
         if (signedIn) window.dispatchEvent(new CustomEvent('dsh-desktop:close-settings'))
         if (next.connected && next.phase === 'ready' && (refresh || identityChanged || signedIn || conversationChanged || becameReady)) void refreshHistory()
       }
@@ -742,7 +762,14 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         bindWorkbench(service) {
           const sync = () => {
             const snapshot = service.getSnapshot()
-            publish({ nativeWork: snapshot.enabled === false || snapshot.state.active == null })
+            const nativeWork = snapshot.enabled === false || snapshot.state.active == null
+            // After a reload the service restores its active workbench, possibly after signing in
+            // already landed on Chat: the restored workbench takes the main area back. A Chat the
+            // employee chose stays.
+            const unused = (!value.conversationId || value.conversationId === 'new') && !value.running?.length && !value.pageId
+            const reclaim = !nativeWork && value.nativeWork !== false && value.mode === 'chat' && landedOnChat && unused
+            if (reclaim) landedOnChat = false
+            publish({ nativeWork, ...(reclaim ? { mode: 'work', pageId: undefined } : {}) })
           }
           const unsubscribe = service.subscribe(sync)
           sync()
@@ -756,6 +783,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         async openPage(id) {
           if (!value.connected || !value.navigation?.entries.some(entry => entry.id === id)) return
           openRequest++
+          landedOnChat = false
           ctx.layout.selectPanel(null)
           publish({ mode: 'chat', pageId: id })
           const epoch = value.epoch
