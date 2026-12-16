@@ -41,7 +41,10 @@ export function readAuditPolicy(state) {
 export function createAuditStore({ readState, accountEvent, host, page }) {
   const listeners = new Set()
   let snapshot = null
-  let pending
+  const background = Symbol('background')
+  const pending = new Map()
+  let sequence = 0
+  let applied = 0
   let refreshTimer
   // Keep the last acknowledged scope across passive refreshes, even if the
   // shield updates while the user is typing. A reduction takes effect at once.
@@ -49,11 +52,15 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   // A failed read must not erase a confirmed increase that has not been shown.
   let lastKnown
   let connected
+  // A broker can report sign-out before the native account event. A Web host
+  // without a broker, on the other hand, has never supplied an account.
+  let brokerDisconnected = false
   let switching = false
   let revision
   let unsubscribe
   const publish = next => {
-    if (next !== UNKNOWN) lastKnown = next
+    // Clearing an icon for a profile refresh is not evidence of a sign-out.
+    if (next?.account) lastKnown = next
     if (next === snapshot) return
     if (next && snapshot && next.account === snapshot.account && next.mode === snapshot.mode) return
     // A composer can remount between turns. Never restore the old icon, but
@@ -64,38 +71,54 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     snapshot = next
     for (const notify of [...listeners]) notify()
   }
-  const cancel = () => {
+  const cancelAll = () => {
     host.clearTimeout(refreshTimer)
-    pending?.abort()
+    for (const request of pending.values()) request.abort()
+  }
+  const clearAccount = () => {
+    baseline = undefined
+    lastKnown = undefined
   }
   const refresh = () => {
-    if (listeners.size && !switching && connected !== false && page.visibilityState !== 'hidden' && !pending) {
-      return read()
+    if (listeners.size && !switching && connected !== false && page.visibilityState !== 'hidden' && !pending.size) {
+      return read(background)
     }
   }
   const scheduleRefresh = () => {
     host.clearTimeout(refreshTimer)
-    if (listeners.size && !pending && !switching && connected !== false) {
+    if (listeners.size && !pending.size && !switching && connected !== false) {
       refreshTimer = host.setTimeout(refresh, VISIBLE_REFRESH_MS)
     }
   }
-  const read = () => {
+  const read = key => {
     host.clearTimeout(refreshTimer)
     const request = new AbortController()
-    pending = request
+    const order = ++sequence
+    pending.set(key, request)
     return new Promise(resolve => {
       const finish = (policy, disconnected = false) => {
-        if (pending !== request) return
-        pending = undefined
+        if (pending.get(key) !== request) return
+        pending.delete(key)
         host.clearTimeout(timeout)
         if (policy !== undefined) {
-          if (listeners.size) publish(policy)
-          else if (policy !== UNKNOWN) lastKnown = policy
+          // An older session's late reply must not roll back a newer confirmed policy.
+          if (order < applied) {
+            policy = lastKnown ?? UNKNOWN
+          } else {
+            if (disconnected && baseline?.account) {
+              brokerDisconnected = true
+              clearAccount()
+              cancelAll()
+            } else if (policy?.account) {
+              brokerDisconnected = false
+            }
+            if (policy !== UNKNOWN) applied = order
+            if (listeners.size) publish(policy)
+            else if (policy?.account) lastKnown = policy
+          }
           if (policy) scheduleRefresh()
         }
-        // A broker may report an account change before the renderer is notified.
-        // A missing broker on Web and unsupported legacy servers remain advisory.
-        resolve(disconnected && baseline?.account ? undefined : policy)
+        resolve(brokerDisconnected ? undefined : policy)
       }
       const timeout = host.setTimeout(() => {
         finish(UNKNOWN)
@@ -114,13 +137,13 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   }
   // A hover or focus read may have started before the administrator's change.
   // Recheck on submission and never replay the draft automatically.
-  const beforeSubmit = async signal => {
+  const beforeSubmit = async (signal, sessionId = Symbol('submit')) => {
     if (signal.aborted || switching || connected === false) return 'changed'
     const previous = baseline
-    cancel()
-    // The session can submit even while its shield slot is remounting.
-    const result = read()
-    const request = pending
+    pending.get(background)?.abort()
+    pending.get(sessionId)?.abort()
+    const result = read(sessionId)
+    const request = pending.get(sessionId)
     const abort = () => request?.abort()
     signal.addEventListener('abort', abort, { once: true })
     try {
@@ -147,39 +170,52 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
       if (signal.aborted) scheduleRefresh()
     }
   }
-  const invalidate = event => {
-    cancel()
+  const invalidate = ({ actionStarted, actionFinished, signedOut, connectionKey } = {}) => {
+    if (actionStarted) switching = true
+    if (actionFinished) switching = false
+    if (signedOut) {
+      brokerDisconnected = true
+      clearAccount()
+    } else if (connectionKey) {
+      brokerDisconnected = false
+      if (connectionKey !== baseline?.account) clearAccount()
+      // A send already checks this account. A profile update needs no second read.
+      else if (!actionStarted && !actionFinished && pending.size && !pending.has(background)) return
+    }
+    cancelAll()
     publish(null)
-    switching = Boolean(event?.detail?.actionStarted)
     if (!switching) void refresh()
   }
+  // The send hook outlives individual composers. Keep the account action guard
+  // across slot remounts, but poll only while a shield is subscribed.
+  const accountChanged = event => invalidate(event.detail ?? undefined)
+  host.addEventListener(accountEvent, accountChanged)
   const connect = () => {
-    host.addEventListener(accountEvent, invalidate)
     host.addEventListener('focus', refresh)
     page.addEventListener('visibilitychange', refresh)
     unsubscribe = host.dshEnterpriseChat?.subscribe?.(state => {
       const wasConnected = connected
       connected = state?.connected === true
       if (!connected) {
-        baseline = undefined
+        brokerDisconnected = true
+        clearAccount()
         revision = undefined
-        cancel()
+        cancelAll()
         publish(null)
-      } else if (!wasConnected || state.accountRevision !== revision) {
+      } else if (!wasConnected || state.accountRevision !== revision || (state.projectScope && baseline && state.projectScope !== baseline.account)) {
+        brokerDisconnected = false
         revision = state.accountRevision
-        invalidate()
+        invalidate({ connectionKey: state.projectScope })
       }
     })
-    if (!pending) void refresh()
+    if (!pending.size) void refresh()
   }
   const disconnect = () => {
-    cancel()
+    cancelAll()
     unsubscribe?.()
     unsubscribe = undefined
     connected = undefined
-    switching = false
     revision = undefined
-    host.removeEventListener(accountEvent, invalidate)
     host.removeEventListener('focus', refresh)
     page.removeEventListener('visibilitychange', refresh)
     snapshot = null
@@ -197,9 +233,9 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
       }
     },
     dispose() {
+      host.removeEventListener(accountEvent, accountChanged)
       listeners.clear()
-      baseline = undefined
-      lastKnown = undefined
+      clearAccount()
       disconnect()
     }
   }
@@ -254,7 +290,7 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   const unregisterRefresh = ctx.on('conversation/input-before-submit', async ({ sessionId, signal }) => {
     const directory = directoryFor(sessionId)
     if (!directory || !isEnterprise(directory)) return
-    const notice = await store.beforeSubmit(signal)
+    const notice = await store.beforeSubmit(signal, sessionId)
     if (notice) throw new Error(t(notice))
   })
   const unregisterSlot = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({

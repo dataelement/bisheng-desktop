@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import vm from 'node:vm'
+import { shippedFixture } from './enterprise-harness-fixture.mjs'
 import React, { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -45,7 +49,7 @@ it('shares reads, aborts stale work and ignores responses after switching accoun
   expect(pending[0].signal.aborted).toBe(true)
   window.dispatchEvent(new Event('focus'))
   expect(read).toHaveBeenCalledTimes(1)
-  window.dispatchEvent(new Event(accountEvent))
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionFinished: true } }))
   pending[1].resolve(account('METADATA', 'two'))
   await Promise.resolve()
   pending[0].resolve(account('CONTENT'))
@@ -159,6 +163,10 @@ it('renders only on the active enterprise route and updates open sessions withou
   expect(button().getAttribute('aria-label')).toContain('无法获取')
   await act(async () => { await expect(submit(request)).resolves.toBeUndefined() })
   expect(button().dataset.dshEnterpriseAudit).toBe('CONTENT')
+  await act(async () => {
+    const other = { sessionId: 'second', signal: new AbortController().signal }
+    await expect(Promise.all([submit(request), submit(other)])).resolves.toEqual([undefined, undefined])
+  })
   await switchModel('custom')
   const count = readState.mock.calls.length
   await submit(request)
@@ -325,6 +333,7 @@ it('holds a draft when the broker detects logout before the renderer gets the ev
   await Promise.resolve()
   expect(await store.beforeSubmit(new AbortController().signal)).toBe('changed')
   expect(store.getSnapshot()).toBeNull()
+  expect(await store.beforeSubmit(new AbortController().signal)).toBe('changed')
 })
 
 it('keeps the visible refresh running when the user cancels a submit', async () => {
@@ -359,4 +368,147 @@ it('does not revive a superseded policy after a reduction during a remount', asy
   const signal = new AbortController().signal
   expect(await store.beforeSubmit(signal)).toBeUndefined()
   expect(await store.beforeSubmit(signal)).toBeUndefined()
+})
+
+const accountApi = shippedFixture(readFileSync(join(import.meta.dirname,
+  '../packages/dsh-desktop-enterprise/client.js'), 'utf8')).declarations('api')
+function loadApi(fetch) {
+  return vm.runInNewContext(accountApi + '\napi', { fetch, window, CustomEvent })
+}
+
+it.each(['refresh', 'state', 'abort'])('resumes sending without another account event after %s fails', async failure => {
+  const controller = new AbortController()
+  const api = loadApi(async path => {
+    if (failure === 'abort') controller.abort()
+    if (path === '/api/enterprise.' + failure) throw new Error('offline')
+    return { ok: true, json: async () => account('OFF') }
+  })
+  const store = setup(async () => account('OFF'))
+  store.subscribe(vi.fn())
+  await expect(api('/api/enterprise.refresh', {}, controller.signal)).rejects.toThrow()
+  for (let i = 0; i < 2; i++) expect(await store.beforeSubmit(new AbortController().signal)).toBeUndefined()
+})
+
+it('only the latest account action can release a pending switch', async () => {
+  const queue = []
+  const api = loadApi(() => new Promise((_, reject) => queue.push(reject)))
+  const store = setup(async () => account('OFF'))
+  store.subscribe(vi.fn())
+  const first = api('/api/enterprise.refresh', {})
+  const second = api('/api/enterprise.login.manual', {})
+  queue[0](new Error('late'))
+  await expect(first).rejects.toMatchObject({ staleAccountAction: true })
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { retryImage: true } }))
+  expect(await store.beforeSubmit(new AbortController().signal)).toBe('changed')
+  queue[1](new Error('offline'))
+  await expect(second).rejects.toThrow('offline')
+  expect(await store.beforeSubmit(new AbortController().signal)).toBeUndefined()
+})
+
+it.each(['profile', 'revision', 'refresh'])('retains an unacknowledged increase across a same-account %s', async kind => {
+  let notify
+  vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { notify = fn } })
+  const read = vi.fn().mockResolvedValueOnce(account('OFF')).mockResolvedValueOnce(account('CONTENT'))
+    .mockRejectedValue(new Error('offline'))
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  await store.refresh()
+  if (kind === 'profile') window.dispatchEvent(new CustomEvent(accountEvent, { detail: { retryImage: true } }))
+  if (kind === 'revision') notify({ connected: true, accountRevision: 2, projectScope: 'one' })
+  if (kind === 'refresh') await loadApi(async () => ({ ok: true, json: async () => account('CONTENT') }))('/api/enterprise.refresh', {})
+  await Promise.resolve()
+  expect(store.getSnapshot()?.mode).toBe('UNKNOWN')
+  expect(await store.beforeSubmit(new AbortController().signal)).toBe('recentContent')
+  expect(await store.beforeSubmit(new AbortController().signal)).toBeUndefined()
+})
+
+it('checks concurrent sessions independently, including cancellation and late replies', async () => {
+  const queue = []
+  const store = setup(signal => new Promise(resolve => queue.push({ signal, resolve })))
+  store.subscribe(vi.fn())
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  const send = (id, controller = new AbortController()) => store.beforeSubmit(controller.signal, id)
+  const a = send('a'), b = send('b')
+  queue[1].resolve(account('OFF'))
+  queue[0].resolve(account('OFF'))
+  expect(await Promise.all([a, b])).toEqual([undefined, undefined])
+  const controller = new AbortController()
+  const c = send('a', controller), d = send('b')
+  controller.abort()
+  expect(queue[2].signal.aborted).toBe(true)
+  expect(queue[3].signal.aborted).toBe(false)
+  queue[3].resolve(account('CONTENT'))
+  expect(await Promise.all([c, d])).toEqual(['changed', 'moreContent'])
+  queue[2].resolve(account('OFF'))
+  await Promise.resolve()
+  expect(store.getSnapshot()?.mode).toBe('CONTENT')
+})
+
+it('does not carry an unacknowledged increase to another signed-in account', async () => {
+  let notify
+  vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { notify = fn } })
+  const read = vi.fn().mockResolvedValueOnce(account('OFF')).mockResolvedValueOnce(account('CONTENT'))
+    .mockRejectedValue(new Error('offline'))
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  await store.refresh()
+  notify({ connected: true, accountRevision: 2, projectScope: 'two' })
+  await Promise.resolve()
+  expect(await store.beforeSubmit(new AbortController().signal)).toBeUndefined()
+})
+
+it('ignores a late reduction from another session and cancels all checks on account change', async () => {
+  const queue = []
+  const store = setup(signal => new Promise(resolve => queue.push({ signal, resolve })))
+  store.subscribe(vi.fn())
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  const send = id => store.beforeSubmit(new AbortController().signal, id)
+  const a = send('a'), b = send('b')
+  queue[1].resolve(account('CONTENT'))
+  expect(await b).toBe('moreContent')
+  queue[0].resolve(account('OFF'))
+  expect(await a).toBe('moreContent')
+  expect(store.getSnapshot()?.mode).toBe('CONTENT')
+  const c = send('a'), d = send('b')
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionStarted: true } }))
+  expect(await Promise.all([c, d])).toEqual(['changed', 'changed'])
+  expect(queue.slice(2).every(request => request.signal.aborted)).toBe(true)
+})
+
+it('keeps account switching active while the shield is unmounted and remounted', async () => {
+  const store = setup(async () => account('OFF'))
+  const stop = store.subscribe(vi.fn())
+  const send = () => store.beforeSubmit(new AbortController().signal, 'a')
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionStarted: true } }))
+  stop()
+  expect(await send()).toBe('changed')
+  store.subscribe(vi.fn())
+  expect(await send()).toBe('changed')
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionFinished: true } }))
+  expect(await send()).toBeUndefined()
+})
+
+it('leaves active checks alone on a confirmed same-account profile or revision update', async () => {
+  let notify
+  vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { notify = fn } })
+  const read = vi.fn().mockResolvedValueOnce(account('OFF')).mockResolvedValue(account('CONTENT'))
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  const send = store.beforeSubmit(new AbortController().signal, 'a')
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { connectionKey: 'one', retryImage: true } }))
+  notify({ connected: true, projectScope: 'one', accountRevision: 2 })
+  expect(await send).toBe('moreContent')
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('does not share a cancellation key between sends without a session id', async () => {
+  const store = setup(async () => account('OFF'))
+  store.subscribe(vi.fn())
+  const send = () => store.beforeSubmit(new AbortController().signal)
+  expect(await Promise.all([send(), send()])).toEqual([undefined, undefined])
 })
