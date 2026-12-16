@@ -840,6 +840,22 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function bindAuditIndicator(ctx) {
+      return ctx.inject?.(['slots', 'locale', 'sessions', 'modelDirectories'], scoped => {
+        let disposed = false, cleanup
+        import('/api/enterprise.workbenches/audit-indicator-client.js').then(module => {
+          if (disposed) return
+          cleanup = module.mountAuditIndicator(scoped, {
+            React, Tooltip, provider: BISHENG_PROVIDER_ROUTE, accountEvent: ACCOUNT_CHANGED_EVENT,
+            readState: signal => api('/api/enterprise.audit.policy', undefined, signal)
+          })
+        }).catch(() => {
+          if (!disposed) console.warn('[enterprise-audit] Indicator module unavailable')
+        })
+        return () => { disposed = true; cleanup?.() }
+      })
+    }
+
     function bindEnterpriseWorkUi(ctx) {
       return ctx.inject?.(['slots', 'locale', 'remote', 'remote.session', 'sessions', 'uiWorkspace', 'layout'], scoped => {
         let disposed = false
@@ -959,9 +975,20 @@ window.__ModuleLoader__.load({
     }
 
     let accountActionEpoch = 0
+    let pendingAccountEpoch
     const actionOwner = {}
+    function finishAccountAction(epoch, state) {
+      if (epoch !== accountActionEpoch || pendingAccountEpoch !== epoch) return
+      pendingAccountEpoch = undefined
+      window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, {
+        detail: { actionFinished: true, signedOut: state?.connected === false, connectionKey: state?.connectionKey }
+      }))
+    }
     const observeAction = event => {
-      if (event.detail?.actionStarted && event.detail.source !== actionOwner) accountActionEpoch++
+      if (event.detail?.actionStarted && event.detail.source !== actionOwner) {
+        pendingAccountEpoch = undefined
+        accountActionEpoch++
+      }
     }
     const staleAccountAction = () => Object.assign(new Error('Account action superseded.'), { staleAccountAction: true })
     function pricingHintBadge(hint, t) {
@@ -1026,8 +1053,12 @@ window.__ModuleLoader__.load({
     async function api(path, body, signal) {
       const authorization = path === '/api/enterprise.login.start' || path === '/api/enterprise.deep-link.confirm'
       const mutation = authorization || ['/api/enterprise.logout', '/api/enterprise.refresh', '/api/enterprise.login.manual'].includes(path)
-      if (mutation) { accountActionEpoch++; window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { actionStarted: true, source: actionOwner } })) }
-      const actionEpoch = accountActionEpoch
+      const actionEpoch = mutation ? ++accountActionEpoch : accountActionEpoch
+      let latest
+      if (mutation) {
+        pendingAccountEpoch = actionEpoch
+        window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { actionStarted: true, source: actionOwner } }))
+      }
       try {
         const response = await fetch(path, {
           method: body === undefined ? 'GET' : 'POST',
@@ -1049,11 +1080,7 @@ window.__ModuleLoader__.load({
           if (signal?.aborted || actionEpoch !== accountActionEpoch) throw staleAccountAction()
           // Authorization has its own success contract. Notify readers independently;
           // a failed display-state read must never discard a usable login URL.
-          if (authorization) {
-            window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT))
-            return payload
-          }
-          let latest
+          if (authorization) return payload
           try {
             latest = await api('/api/enterprise.state', undefined, signal)
           } catch (cause) {
@@ -1064,7 +1091,6 @@ window.__ModuleLoader__.load({
             latest = payload
           }
           if (signal?.aborted || actionEpoch !== accountActionEpoch) throw staleAccountAction()
-          window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT))
           // Prefer authoritative current state; only confirmed logout has a safe fallback.
           if (typeof payload.connected === 'boolean') return latest
         }
@@ -1072,6 +1098,8 @@ window.__ModuleLoader__.load({
       } catch (cause) {
         if (mutation && actionEpoch !== accountActionEpoch) throw staleAccountAction()
         throw cause
+      } finally {
+        if (mutation) finishAccountAction(actionEpoch, latest)
       }
     }
 
@@ -1302,7 +1330,7 @@ window.__ModuleLoader__.load({
             const retry = retryImage || current.retryAfterProfile || reason === 'account' || reason === 'foreground'
             current.retryAfterProfile = false
             if (retry) { current.failure = null; setImageAttempt(value => value + 1) }
-            if (reason) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: retry } }))
+            if (reason) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: retry, connectionKey: next.connectionKey } }))
             if (next.base) { setBase(next.base); rememberBase(next.base) }
             return next
           } catch (cause) {
@@ -1380,10 +1408,12 @@ window.__ModuleLoader__.load({
           void inspectDeepLink(url)
         })
         return () => {
-          current.alive = false; current.revision++; accountActionEpoch++; current.request?.abort()
+          current.alive = false; current.revision++; current.request?.abort()
           unsubscribeAccount?.()
           unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
           window.removeEventListener(ACCOUNT_CHANGED_EVENT, observeAction)
+          finishAccountAction(accountActionEpoch)
+          accountActionEpoch++
         }
       }, [inspectDeepLink, refreshState, applyAccountState])
 
@@ -2053,7 +2083,7 @@ window.__ModuleLoader__.load({
             if (fresh) setImageAttempt(value => value + 1)
           }
           setAccount(next); setError(false)
-          if (retryImage && fresh) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: true } }))
+          if (retryImage && fresh) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: true, connectionKey: next.connectionKey } }))
         } catch (cause) {
           if (!current.alive || revision !== current.revision || request.signal.aborted) return
           // Profile freshness is best effort; the caller decides whether to fall back to a local read.
@@ -2591,6 +2621,7 @@ window.__ModuleLoader__.load({
       accountTranslate = t
       ctx.effect(() => ctx.locale.register('settings.enterpriseMarket', { zh: marketZh, en: marketEn }), 'enterprise-market: translations')
       marketTranslate = ctx.locale.bind('settings.enterpriseMarket')
+      ctx.effect(() => bindAuditIndicator(ctx), 'enterprise: effective model audit indicator')
       const pricingHints = createPricingHintStore()
       ctx.effect(() => bindEnterpriseModelSync(pricingHints.ingest), 'enterprise: foreground model catalog sync')
       ctx.effect(() => bindModelPricingLabel(ctx.locale, pricingHints), 'enterprise: credit ratio in the Work model picker')
