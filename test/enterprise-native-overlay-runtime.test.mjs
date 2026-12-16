@@ -38,32 +38,40 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
 function main() {
   const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron')
   const { join } = require('node:path')
+  if (process.platform === 'darwin') app.setActivationPolicy('prohibited')
   app.setPath('userData', join(__dirname, 'profile'))
   app.whenReady().then(async () => {
-    // Windows native occlusion can mark even a shown CI window as document.hidden.
-    // This fixture exercises DOM overlay/seat visibility, so keep its renderer active
-    // independently of other desktop windows; retain real layout, capture and native IPC.
-    const host = new BrowserWindow({ width: 1000, height: 700, show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } })
+    // Render real Chromium surfaces without competing for desktop focus or hover.
+    const host = new BrowserWindow({
+      width: 1000, height: 700, show: false, focusable: false, skipTaskbar: true,
+      paintWhenInitiallyHidden: true,
+      webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false }
+    })
+    const failVisible = () => { console.error('Overlay test window was shown or focused'); app.exit(1) }
+    host.on('show', failVisible)
+    host.on('focus', failVisible)
+    if (host.isVisible() || host.isFocused()) return failVisible()
     const native = new WebContentsView({ webPreferences: { backgroundThrottling: false } })
     native.setVisible(false)
     host.contentView.addChildView(native)
     await native.webContents.loadURL('data:text/html,<body style="background:green">Native Chat</body>')
     ipcMain.handle('overlay:present', (_event, value) => { native.setBounds(value.bounds); native.setVisible(value.visible); return {} })
-    // setVisible(true) returns before Chromium presents the restored surface.
-    // Wait for a real frame before opening an overlay that needs a backing.
-    ipcMain.handle('overlay:painted', async () => {
-      const contents = native.webContents
-      if (!native.getVisible()) throw new Error('Expected visible native Chat before capture')
-      let timer
+    // Visibility changes precede the compositor surface. A static page may
+    // already have painted by the time a frame subscription would be installed.
+    ipcMain.handle('overlay:ready', async () => {
+      const { width, height } = native.getBounds()
+      if (!native.getVisible() || width < 2 || height < 2) return false
       try {
-        await new Promise((resolve, reject) => {
-          timer = setTimeout(() => reject(new Error('Native Chat did not paint after showing')), 3000)
-          contents.beginFrameSubscription(image => { if (!image.isEmpty()) resolve() })
-          contents.invalidate()
+        const image = await native.webContents.capturePage({
+          x: Math.floor(width / 2), y: Math.floor(height / 2), width: 1, height: 1
         })
-      } finally {
-        clearTimeout(timer)
-        contents.endFrameSubscription()
+        if (image.isEmpty()) return false
+        // A blank frame is not the green native Chat fixture.
+        const [blue, green, red] = image.toBitmap()
+        return green > red && green > blue
+      } catch (error) {
+        if (error.message === 'UnknownVizError') return false
+        throw error
       }
     })
     ipcMain.handle('overlay:capture', async () => ({ dataURL: (await native.webContents.capturePage()).toDataURL(), bounds: native.getBounds() }))
@@ -76,7 +84,6 @@ function main() {
     })
     ipcMain.on('overlay:result', (_event, error) => { console.log(error ? 'NATIVE_OVERLAY_FAILURE ' + error : 'NATIVE_OVERLAY_SUCCESS'); host.destroy(); app.exit(error ? 1 : 0) })
     await host.loadFile(join(__dirname, 'page.html'))
-    host.showInactive()
     await host.webContents.executeJavaScript(require('node:fs').readFileSync(join(__dirname, 'client.cjs'), 'utf8'))
   }).catch(error => { console.error(error); app.exit(1) })
 }
@@ -127,16 +134,17 @@ function renderer() {
   const visible = value => async () => await ipcRenderer.invoke('overlay:visible') === value
   ;(async () => {
     await waitFor('initial Chat', visible(true))
+    await waitFor('initial native Chat pixels', () => ipcRenderer.invoke('overlay:ready'))
     const modal = document.createElement('div'); modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.textContent = 'Confirmation'
     document.body.append(modal); await waitFor('modal opens', visible(false))
     modal.remove(); await waitFor('modal closes', visible(true))
-    await ipcRenderer.invoke('overlay:painted')
+    await waitFor('native Chat pixels before menu', () => ipcRenderer.invoke('overlay:ready'))
     const menu = document.createElement('div'); menu.setAttribute('role', 'menu'); menu.style.cssText = 'position:fixed;inset:100px auto auto 320px;width:200px;height:100px;background:white'; menu.textContent = 'Menu'
     document.body.append(menu); await waitFor('menu opens', visible(false))
     await waitFor('menu paint gate releases', () => !menu.hasAttribute('data-dsh-native-overlay-pending'))
     if (!document.querySelector('[data-dsh-native-frame]')) throw new Error('Native screenshot backing missing')
     menu.remove(); await waitFor('menu closes', visible(true))
-    await ipcRenderer.invoke('overlay:painted')
+    await waitFor('native Chat pixels before preview', () => ipcRenderer.invoke('overlay:ready'))
     await waitFor('workspace row mounts', () => document.getElementById('workspace-row'))
     await ipcRenderer.invoke('overlay:move-pointer', { x: 100, y: 116 })
     await waitFor('trusted workspace hover', () => trustedPointer)
