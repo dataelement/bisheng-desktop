@@ -255,6 +255,50 @@ it.each(['settingsOpen', 'approvalsOpen'])('keeps the original Chat frame and ta
   expect(frame.isConnected).toBe(false)
   expect(document.querySelector('.dshModesTabs')).toBe(tabs)
 })
+it.each([['settingsOpen', 'ai-access', 'tooltip'], ['approvalsOpen', 'my-tasks', 'menu']])(
+  'backs %s independently of Chat until its overlapping %s surface is restored', async (flag, section, role) => {
+    const bounds = { x: 400, y: 130, width: 360, height: 400 }
+    const chat = { dataURL: 'data:image/png;base64,YQ==' }
+    const settings = { dataURL: 'data:image/png;base64,Yg==' }
+    const capture = vi.fn().mockResolvedValueOnce(chat).mockResolvedValueOnce(settings)
+    const f = fixture({ capture })
+    const create = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tag, ...args) => {
+      const node = create(tag, ...args)
+      if (tag === 'img') node.decode = async () => {}
+      return node
+    })
+    const seat = create('section')
+    seat.dataset.dshNativeSurface = section
+    document.body.append(seat)
+    await f.change({ [flag]: true, settingsSurface: { section, bounds } })
+    await vi.waitFor(() => expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: section }))
+    const background = document.querySelector('#dsh-panel-chat [data-dsh-native-frame]')
+    const overlay = create('div')
+    overlay.setAttribute('role', role)
+    overlay.getBoundingClientRect = () => ({ x: 390, y: 150, width: 90, height: 30 })
+    document.body.append(overlay)
+    await vi.waitFor(() => expect(f.present.mock.lastCall[0]).toMatchObject({ visible: false, settings: section }))
+    expect(seat.querySelector('img').src).toBe(settings.dataURL)
+    expect(background.src).toBe(chat.dataURL)
+    expect(overlay.hasAttribute('data-dsh-native-overlay-pending')).toBe(false)
+    overlay.remove()
+    await vi.waitFor(() => expect(seat.querySelector('img')).toBeNull())
+    expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: section })
+    expect(background.isConnected).toBe(true)
+    expect(capture).toHaveBeenCalledTimes(2)
+
+    let finish
+    capture.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    document.body.append(overlay)
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(3))
+    await f.change({ settingsSurface: undefined })
+    finish(settings)
+    await flush()
+    expect(seat.querySelector('img')).toBeNull()
+    expect(f.present.mock.lastCall[0].settings).toBeUndefined()
+    expect(overlay.hasAttribute('data-dsh-native-overlay-pending')).toBe(false)
+  })
 it.each(['settingsOpen', 'approvalsOpen'])('preserves Work landing and non-landing tab visibility for %s', async flag => {
   const f = fixture({ initialState: { mode: 'work', nativeWork: true, workLanding: true } })
   const tabs = document.querySelector('.dshModesTabs')

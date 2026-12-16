@@ -1451,7 +1451,15 @@ function createNativeSurfacePresenter(bridge, target) {
       const place = bounds => placeBacking(image, bounds)
       // A settings view can take the native seat while Chat's backing stays in its
       // original DOM panel. Changing sections must not recapture the foreground.
-      const yieldSeat = () => send(latest.foreground ?? { ...latest.value, visible: false })
+      let foregroundPresenter
+      const clearForeground = () => {
+        foregroundPresenter?.dispose()
+        foregroundPresenter = undefined
+      }
+      const yieldSeat = () => {
+        const { foreground, covered, value } = latest
+        return send(foreground && !covered ? foreground : { ...(foreground ?? value), visible: false })
+      }
       // Start only an opened dialog's remote section while its Chat backing is
       // in flight. The regular present call still owns visibility and recovery.
       let preparedSection
@@ -1462,12 +1470,13 @@ function createNativeSurfacePresenter(bridge, target) {
         try { await bridge.prepareSettings(section) }
         catch { console.warn('[desktop-native-surface] settings_prepare_failed') }
       }
-      const present = (value, occluded = false, defer, foreground) => {
+      const present = (value, occluded = false, defer, foreground, covered = false) => {
         if (disposed) return
         const restoring = held || latest?.occluded
         if (latest && frameKey(latest.value) !== frameKey(value)) clearWarm()
         if (!latest || latest.value.visible !== value.visible || latest.occluded !== occluded || latest.value.settings !== value.settings) cycle++
-        latest = { value, occluded, foreground }
+        if (!foreground || foreground.settings !== latest?.foreground?.settings) clearForeground()
+        latest = { value, occluded, foreground, covered }
         const request = ++revision
         if (!value.visible || !occluded) {
           preparedSection = undefined
@@ -1479,6 +1488,13 @@ function createNativeSurfacePresenter(bridge, target) {
           if (!value.visible || restoring) cancelPaint?.()
           if (restoring) clearWarm()
           return send(value).then(restored => { if (restored && restoring && !disposed && request === revision) clear() })
+        }
+        // Chat is already backed. A menu over the live settings document needs
+        // its own capture, paint gate and restore without replacing Chat's frame.
+        if (held && foreground) {
+          place(value.bounds)
+          foregroundPresenter ??= createNativeSurfacePresenter(bridge, target)
+          return foregroundPresenter.present(foreground, covered, defer)
         }
         if (!yielded && defer) releases.add(defer())
         if (held) {
@@ -1520,7 +1536,7 @@ function createNativeSurfacePresenter(bridge, target) {
             console.warn('[desktop-native-surface] overlay_backing_failed')
           } finally {
             preparing = false
-            if (!disposed && captureCycle !== cycle && latest.value.visible && latest.occluded && !held) present(latest.value, true, undefined, latest.foreground)
+            if (!disposed && captureCycle !== cycle && latest.value.visible && latest.occluded && !held) present(latest.value, true, undefined, latest.foreground, latest.covered)
           }
           if (disposed || captureCycle !== cycle || !latest.value.visible || !latest.occluded) return
           held = true
@@ -1528,7 +1544,7 @@ function createNativeSurfacePresenter(bridge, target) {
           if (!disposed && captureCycle === cycle) { yielded = applied; releaseOverlays() }
         })()
       }
-      return { present, warm, invalidate: clearWarm, dispose() { disposed = true; revision++; cancelPaint?.(); clear(); releaseOverlays() } }
+      return { present, warm, invalidate: clearWarm, dispose() { disposed = true; revision++; clearForeground(); cancelPaint?.(); clear(); releaseOverlays() } }
     }
 
 function observeNativeSurfaceIntent(warm) {
@@ -1992,8 +2008,8 @@ const presentation = { ...(palette ? { palette } : {}), ...composerGeometry, the
 // arrive before capture finishes. Treat both as one uninterrupted occlusion.
 if (bridge.capture && mode === 'chat' && state.connected && !safeModePageOpen &&
     (surfaceOpen || overlays.isModal(panel.current)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
-  const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible: visible && !occluded } : undefined
-  return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground)
+  const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible } : undefined
+  return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground, occluded)
 }
 return presenter.present({ ...presentation, visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), bounds }, occluded, () => overlays.defer(bounds, surface))
         }
