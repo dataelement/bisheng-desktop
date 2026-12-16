@@ -37,7 +37,9 @@ async function mount({ accessStatus = 'checked', bundles = {}, bridge, search, i
     root.unmount(); root = createRoot(document.getElementById('root'))
     root.render(React.createElement(Component, { favoritesOnly, kind, search, installedOnly, defaultContent })); await tick()
   })
-  return { calls, service, fetcher, layout, remount, search: async value => act(async () => { root.render(React.createElement(Component, { favoritesOnly, kind, search: value })); await tick() }) }
+  // Shows another tab of the same collection (企业 / 已安装 reuse it).
+  const show = async props => act(async () => { root.render(React.createElement(Component, { favoritesOnly, kind, search, installedOnly, defaultContent, ...props })); await tick() })
+  return { calls, service, fetcher, layout, remount, show, search: async value => act(async () => { root.render(React.createElement(Component, { favoritesOnly, kind, search: value })); await tick() }) }
 }
 it('removes a revoked favorite using the persisted revision and account, without requiring catalog membership', async () => {
   const { calls } = await mount({ favoritesOnly: true, data: [], saved: [{ kind: 'enterprise', id, title: 'Retired', at: 1 }] })
@@ -122,7 +124,7 @@ it('asks for a second click when the switched-on workbench has not registered ye
   service.refreshNative.mockImplementation(async () => { bundles.finance.enabled = true })   // not registered yet
   await act(async () => { waitingOpen().click(); await tick(); await tick() })
   expect(service.open).not.toHaveBeenCalled()
-  expect(document.body.textContent).toContain('已打开，再点一次「打开」即可进入。')
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
   // The card now offers the usual 「打开」.
   await act(async () => { waitingOpen().click(); await tick() })
   expect(service.open).toHaveBeenCalledExactlyOnceWith('local:finance')
@@ -141,6 +143,116 @@ it('does not open a workbench once the account changed while it was being switch
   await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick(); await tick() })
   await act(async () => { finish(); await tick(); await tick() })
   expect(service.open).not.toHaveBeenCalled()
+  expect(document.body.textContent).not.toContain(copy.zh.reenabled)
+})
+
+// A previous account's response must not change another operation's progress or notice.
+it('keeps the new account busy while an 「打开」 left from the previous account finishes', async () => {
+  const bundles = off()
+  const { fetcher } = await mount({ restored: ['finance'], bundles })
+  const answer = fetcher.getMockImplementation()
+  const pending = []
+  fetcher.mockImplementation(async (path, options) => path.endsWith('/enterprise-enable')
+    ? new Promise(resolve => { pending.push(() => resolve(Response.json({ pluginName: 'finance', application: 'applied', restartRequired: false }))) })
+    : answer(path, options))
+  await act(async () => { waitingOpen().click(); await tick() })
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick(); await tick() })
+  await act(async () => { waitingOpen().click(); await tick() })
+  await act(async () => { pending[0](); await tick(); await tick() })
+  expect(waitingOpen().disabled).toBe(true)
+  expect(document.body.textContent).not.toContain(copy.zh.reenabled)
+  await act(async () => { pending[1](); await tick(); await tick() })
+  // Its own result: the host still reports it off, so the card keeps a clickable 「打开」.
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
+  expect(waitingOpen().disabled).toBe(false)
+})
+
+it('keeps another operation of the new account busy while an 「打开」 left from the previous account finishes', async () => {
+  const bundles = off()
+  const { fetcher } = await mount({ restored: ['finance'], bundles })
+  const answer = fetcher.getMockImplementation()
+  const pending = {}
+  fetcher.mockImplementation(async (path, options) => path.endsWith('/enterprise-enable') || path.endsWith('/write')
+    ? new Promise(resolve => { pending[path.split('/').pop()] = () => resolve(answer(path, options)) })
+    : answer(path, options))
+  await act(async () => { waitingOpen().click(); await tick() })
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick(); await tick() })
+  await act(async () => { document.querySelector('article [aria-label="收藏工作台"]').click(); await tick() })
+  await act(async () => { pending['enterprise-enable'](); await tick(); await tick() })
+  expect(document.querySelector('article [aria-label="收藏工作台"]').disabled).toBe(true)
+  await act(async () => { pending.write(); await tick(); await tick() })
+  expect(document.querySelector('article [aria-label="收藏工作台"], article [aria-label="取消收藏"]').disabled).toBe(false)
+})
+
+it('unlocks the cards after a favorite write that refreshed the collection fails', async () => {
+  const { fetcher } = await mount()
+  const answer = fetcher.getMockImplementation()
+  fetcher.mockImplementation(async (path, options) => path.endsWith('/write') ? new Response('{}', { status: 409 }) : answer(path, options))
+  await act(async () => { document.querySelector('article [aria-label="收藏工作台"]').click(); await tick(); await tick() })
+  expect(document.body.textContent).toContain('HTTP 409')
+  expect(document.querySelector('article [aria-label="收藏工作台"], article [aria-label="取消收藏"]').disabled).toBe(false)
+})
+
+it('ignores a previous account’s rejected favorite write while the new account is opening a workbench', async () => {
+  const bundles = off()
+  const { fetcher, service, calls } = await mount({ restored: ['finance'], bundles })
+  const answer = fetcher.getMockImplementation()
+  let rejectWrite, enable
+  fetcher.mockImplementation(async (path, options) => {
+    if (path.endsWith('/write')) return new Promise(resolve => { rejectWrite = () => resolve(Response.json({ error: 'old account' }, { status: 409 })) })
+    if (path.endsWith('/enterprise-enable')) return new Promise(resolve => { enable = () => resolve(answer(path, options)) })
+    return answer(path, options)
+  })
+  await act(async () => { document.querySelector('article [aria-label="收藏工作台"]').click(); await tick() })
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick() })
+  service.refreshNative.mockImplementation(async () => { registered(service, bundles) })
+  await act(async () => { waitingOpen().click(); await tick() })
+  await act(async () => { rejectWrite(); await tick() })
+  expect(calls.filter(([path]) => path.endsWith('/favorites'))).toHaveLength(2)
+  expect(document.body.textContent).not.toContain('old account')
+  expect(waitingOpen().disabled).toBe(true)
+  await act(async () => { enable(); await tick() })
+  expect(service.open).toHaveBeenCalledExactlyOnceWith('local:finance')
+})
+
+// The 「已安装」 tab reuses this collection: an 「打开」 started on 「来自企业」 neither opens the
+// workbench nor reports there once the employee switched tabs.
+it('drops an 「打开」 started on another tab of the same collection', async () => {
+  const bundles = off()
+  const { fetcher, service, show } = await mount({ restored: ['finance'], bundles })
+  service.refreshNative.mockImplementation(async () => { registered(service, bundles) })
+  const answer = fetcher.getMockImplementation()
+  let finish
+  fetcher.mockImplementation(async (path, options) => path.endsWith('/enterprise-enable')
+    ? new Promise(resolve => { finish = () => resolve(answer(path, options)) })
+    : answer(path, options))
+  await act(async () => { waitingOpen().click(); await tick() })
+  await show({ installedOnly: true })
+  await act(async () => { finish(); await tick(); await tick() })
+  expect(service.open).not.toHaveBeenCalled()
+  expect(document.body.textContent).not.toContain(copy.zh.reenabled)
+})
+
+it('clears the previous tab’s guidance even when returning to the same card', async () => {
+  const { show } = await mount({ restored: ['finance'], bundles: off() })
+  await act(async () => { waitingOpen().click(); await tick() })
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
+  await show({ installedOnly: true })
+  expect(waitingOpen()).toBeUndefined()
+  expect(document.body.textContent).not.toContain(copy.zh.reenabled)
+  await show({})
+  expect(document.body.textContent).not.toContain(copy.zh.reenabled)
+})
+
+it('drops a failure from an old account even after its enable request reached the host refresh', async () => {
+  const { service } = await mount({ restored: ['finance'], bundles: off() })
+  let fail
+  service.refreshNative.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+  await act(async () => { waitingOpen().click(); await tick() })
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick() })
+  await act(async () => { fail(new Error('old account')); await tick() })
+  expect(document.body.textContent).not.toContain('old account')
+  expect(waitingOpen().disabled).toBe(false)
 })
 
 it('asks for a second click instead of reporting a failure when the host still reports the workbench off', async () => {
@@ -150,8 +262,9 @@ it('asks for a second click instead of reporting a failure when the host still r
   service.refreshNative.mockImplementation(async () => { service.catalog.set('local:finance', { id: 'local:finance', sourcePackage: 'finance' }) })
   await act(async () => { waitingOpen().click(); await tick(); await tick() })
   expect(service.open).not.toHaveBeenCalled()
-  expect(document.body.textContent).toContain('已打开，再点一次「打开」即可进入。')
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
   expect(document.body.textContent).not.toContain('打开失败')
+  expect([...document.querySelectorAll('button')].some(button => button.textContent === '打开' && !button.disabled)).toBe(true)
 })
 
 it('shows the restart guidance at once when switching it on needs a restart', async () => {
@@ -161,7 +274,7 @@ it('shows the restart guidance at once when switching it on needs a restart', as
   let release
   service.refreshNative.mockImplementation(() => new Promise(resolve => { release = resolve }))
   await act(async () => { waitingOpen().click(); await tick(); await tick() })
-  expect(document.body.textContent).toContain('已打开，重启 Harness 后即可使用。')
+  expect(document.body.textContent).toContain(copy.zh.reenableRestart)
   await act(async () => { release(); await tick() })
   expect(service.open).not.toHaveBeenCalled()
 })
@@ -182,7 +295,7 @@ it('does not open a workbench while the host is still reloading', async () => {
   service.refreshNative.mockImplementation(async () => { registered(service, bundles); service.getSnapshot().ready = false })
   await act(async () => { waitingOpen().click(); await tick(); await tick() })
   expect(service.open).not.toHaveBeenCalled()
-  expect(document.body.textContent).toContain('已打开，再点一次「打开」即可进入。')
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
 })
 
 it('clears the favorites cards once the catalog answers for another account', async () => {
@@ -273,6 +386,35 @@ const uninstallCard = async () => {
 }
 const cardLabels = () => [...document.querySelectorAll('article button')].map(button => button.textContent)
 
+it('keeps reload available after the host reports that another uninstall failed', async () => {
+  const bundles = {}
+  const { service, show } = await mount({ reloadPage: vi.fn(), bundles })
+  hiddenUntilReload(service, bundles)
+  service.recordApplication('finance', { stage: 'remove', application: 'failed' })
+  await show({})
+  expect(cardLabels()).toContain('重新加载')
+  expect(document.querySelector('.bishengWorkbenchActionHint').textContent).toBe(copy.zh.reloadHint)
+})
+
+it('derives the guidance from the current visible card when the host state or search changes', async () => {
+  const bundles = off()
+  const { service, show } = await mount({ restored: ['finance'], bundles, reloadPage: vi.fn() })
+  await act(async () => { waitingOpen().click(); await tick() })
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
+  await show({ search: 'missing' })
+  expect(document.body.textContent).not.toContain(copy.zh.reenabled)
+  bundles.finance.enabled = true
+  hiddenUntilReload(service, bundles)
+  await show({ search: '' })
+  expect(document.body.textContent).toContain(copy.zh.reenabledReload)
+  expect(cardLabels()).toContain('重新加载')
+  registered(service, bundles)
+  await show({})
+  expect(document.body.textContent).not.toContain(copy.zh.reenabledReload)
+  expect(document.body.textContent).toContain(copy.zh.reenabled)
+  expect(waitingOpen().disabled).toBe(false)
+})
+
 // The card offers that reload and says why right above it (12-15 自测, Callum 12-16); both go once the
 // workbench is uninstalled again, even pending a restart.
 it('says to reload after reinstalling a workbench the host keeps hidden until a reload', async () => {
@@ -317,7 +459,9 @@ it.each([
   await act(async () => { waitingOpen().click(); await tick(); await tick() })
   expect(service.open).not.toHaveBeenCalled()
   expect(document.body.textContent).toContain(copy.zh[notice])
-  if (button) expect(cardLabels()).toContain(button)
+  // Whatever the notice points to is there and clickable.
+  const clickable = [...document.querySelectorAll('article button')].filter(item => !item.disabled).map(item => item.textContent)
+  if (button) expect(clickable).toContain(button)
   else expect(cardLabels().filter(label => label === '打开' || label === '重新加载')).toEqual([])
 })
 
