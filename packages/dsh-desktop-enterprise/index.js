@@ -1,3 +1,4 @@
+import { brokerChat } from './model-transport.js'
 import { parseDisplayProfile } from './display-profile.js'
 import { enterpriseProductName } from './product-name.js'
 import { createAuditFeedbackSync } from './audit-feedback.js'
@@ -60,6 +61,7 @@ export const BISHENG_PROVIDER_ROUTE = 'bisheng-enterprise'
 
 const LOCAL_PATHS = Object.freeze({
   state: '/api/enterprise.state',
+  auditPolicy: '/api/enterprise.audit.policy',
   refreshProfile: '/api/enterprise.profile.refresh',
   inspectBase: '/api/enterprise.base.inspect',
   start: '/api/enterprise.login.start',
@@ -196,27 +198,6 @@ function unavailable() {
   throw Object.assign(new Error('Enterprise login is not available yet.'), { status: 503 })
 }
 
-async function brokerChat(broker, body, signal, attribution, connectionKey) {
-  if (!broker) unavailable()
-  let response
-  try {
-    response = await fetch(new URL(connectionKey === undefined ? '/v1/chat' : '/v1/responses', `${broker.origin}/`), {
-      method: 'POST',
-      redirect: 'error',
-      signal,
-      headers: {
-        authorization: `Bearer ${broker.capability}`,
-        'content-type': 'application/json'
-      },
-      body: JSON.stringify({ request: body, attribution, ...(connectionKey === undefined ? {} : { connectionKey }) })
-    })
-  } catch (error) {
-    if (signal?.aborted) throw error
-    console.warn('[enterprise] broker model request failed', error)
-    unavailable()
-  }
-  return response
-}
 
 async function requestBrokerJson(broker, path, body, signal) {
   if (!broker) unavailable()
@@ -805,7 +786,7 @@ export function apply(ctx, config) {
     auth,
     authorizationAvailable: Boolean(broker || sessionAuth || process.env.DSH_WEB_RUNTIME === '1')
   })
-  for (const [name, type] of [['work-ui-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
+  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
     connection.fetch.register({ path: `/api/enterprise.workbenches/${name}`, methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL(`./${name}`, import.meta.url)), { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' } }) })
   }
   connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-favorites-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-favorites-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
@@ -924,6 +905,8 @@ export function apply(ctx, config) {
     })
   }
   registerJsonRoute(connection, LOCAL_PATHS.state, ['GET'], async () => readBrokerState())
+  registerJsonRoute(connection, LOCAL_PATHS.auditPolicy, ['GET'], request =>
+    broker ? brokerJson('/v1/audit/policy', undefined, request.signal) : { connected: false })
   registerJsonRoute(connection, LOCAL_PATHS.refreshProfile, ['POST'], async request => {
     const body = await readJson(request)
     if (!body || !['account', 'foreground', 'image'].includes(body.reason) || Object.keys(body).some(key => key !== 'reason')) {

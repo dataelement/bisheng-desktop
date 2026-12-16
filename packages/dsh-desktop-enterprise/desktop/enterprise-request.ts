@@ -148,9 +148,9 @@ export async function requestEnterpriseStream(
     })
   } catch (error) {
     if (options.signal?.aborted) throw error
-    console.warn('[enterprise] platform request failed', { path, requestId }, error)
+    console.warn('[enterprise] platform request failed', { path, requestId, phase: 'response_headers' })
     throw new EnterprisePlatformError('Could not reach the BiSheng platform.', {
-      code: 'network_error'
+      code: 'network_error', status: 502, requestId
     })
   }
 }

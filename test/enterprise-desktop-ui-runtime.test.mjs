@@ -39,7 +39,10 @@ function terminateOwnedTree(child) {
 }
 
 async function runElectron(executable, fixture, environment) {
-  const child = spawn(executable, [fixture], {
+  // Use Electron's isolated test keychain for this macOS UI fixture. The
+  // developer's login keychain may be locked or inaccessible in CI.
+  const args = process.platform === 'darwin' ? [fixture, '--use-mock-keychain'] : [fixture]
+  const child = spawn(executable, args, {
     cwd: fixture, env: environment, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe']
   })
   let output = ''
