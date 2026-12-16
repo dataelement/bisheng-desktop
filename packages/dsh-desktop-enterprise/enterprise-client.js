@@ -160,7 +160,7 @@ export class EnterpriseClient {
         throw new EnterpriseHttpError(`Enterprise request failed: ${err.message}`, { status: 502, code: 'NETWORK_ERROR', cause: err })
       }
 
-      if (response.status === 401 && !isRetry) {
+      if (response.status === 401 && !isRetry && options.retryUnauthorized !== false) {
         let freshAuth
         try {
           freshAuth = await this.refreshAfter401(sessionAuth)

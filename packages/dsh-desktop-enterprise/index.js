@@ -42,6 +42,7 @@ import {
   unavailableUsage
 } from './contract.js'
 import { createAuditTitleSync } from './audit-title.js'
+import { createEnterpriseDefaultModel, DEFAULT_MODEL_CONFLICT, DEFAULT_MODEL_PATH, acceptsDefaultModel, parseDefaultModelCommand, parseDefaultModelResponse, parseDefaultModelState } from './default-model.js'
 import { createUsageTelemetry, createUsageHttpSender } from './usage-telemetry.js'
 import {
   isInsecurePrivateHttpOrigin,
@@ -72,7 +73,8 @@ const LOCAL_PATHS = Object.freeze({
   refreshModels: '/api/enterprise.models.refresh',
   logout: '/api/enterprise.logout',
   chatHistory: '/api/enterprise.chat.history',
-  chatDelete: '/api/enterprise.chat.delete'
+  chatDelete: '/api/enterprise.chat.delete',
+  defaultModel: '/api/enterprise.default-model'
 })
 
 const MAX_JSON_BYTES = 64 * 1024
@@ -323,6 +325,14 @@ export function apply(ctx, config) {
   }
   let sessionAuth = broker ? null : loadSessionFromDisk()
   let sessionPending = null
+  // Web login generation: +1 when a sign-in starts and when signing out. Default model saves carry
+  // the generation of the state the settings page rendered and run only if it is still current.
+  let loginGeneration = 0
+  // From a sign-in's start until its new account is committed (or a sign-out): the account is in
+  // transition and must not be written. Stays set if the sign-in fails midway.
+  let accountHandover = false
+  // The token exchange of a sign-in is running: sessionAuth may already be the next account.
+  let completingLogin = false
   let account = sessionAuth && !broker
     ? {
         connected: true,
@@ -346,26 +356,126 @@ export function apply(ctx, config) {
   let ingestLlmState = () => undefined
   let usageTelemetry
   let refreshUsageConnection = () => undefined
+  const defaultModel = createEnterpriseDefaultModel({
+    storePath: join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'enterprise-default-model.json'),
+    ...(typeof ctx.llm?.isModelInCatalog === 'function' ? { isModelInCatalog: (provider, model) => ctx.llm.isModelInCatalog(provider, model) } : {}),
+    warn: (reason, error) => console.warn('[enterprise-default-model]', reason, errorMessage(error))
+  })
+  // Bumped by every Web-mode save; a catalog read started before it keeps the saved default.
+  let defaultModelGeneration = 0
+  // Web-mode default model requests in flight; cancelled by sign-in, sign-out and unload.
+  const defaultModelRequests = new Set()
+  // One save queue per login generation: a stuck save of a previous login never delays the next.
+  let defaultModelSaves = { generation: -1, tail: Promise.resolve() }
+  const cancelDefaultModelRequests = () => {
+    for (const controller of defaultModelRequests) controller.abort()
+    defaultModelRequests.clear()
+  }
+  /** Who a Web-mode request speaks for: the login (connectionKey + session) and its platform account. */
+  const webOwner = () => sessionAuth && account.connected
+    ? JSON.stringify([account.connectionKey, sessionAuth.tokens?.session_id, sessionAuth.base, sessionAuth.user?.id, sessionAuth.tenant?.id, account.base, account.user?.id, account.tenant?.id])
+    : ''
+  const withDefaultModelView = (state) => {
+    const view = defaultModel.view()
+    // Web: the login generation a save from this state must carry (desktop sends defaultModelEpoch).
+    const generation = broker || !state?.defaultModel ? {} : { defaultModelEpoch: loginGeneration }
+    return view ? { ...state, ...generation, defaultModelView: view } : { ...state, ...generation }
+  }
+  // Revisions keep increasing across logins: a late snapshot reaches no consumer (default model,
+  // LLM adapter, telemetry) once a newer one was ingested.
+  let ingestedRevision = -1
   const ingestEnterpriseState = (state) => {
+    if (Number.isSafeInteger(state?.revision)) {
+      if (state.revision < ingestedRevision) return
+      ingestedRevision = state.revision
+    }
+    defaultModel.ingest(state)
     ingestLlmState(state)
     usageTelemetry?.ingest(state)
     refreshUsageConnection(state)
   }
 
+  // Platform config per address and login generation, shared by the usage and default-model
+  // capability checks. A supported answer is kept until a reply lacks default_model (then re-read);
+  // an unsupported one for ten minutes, so a server upgraded meanwhile is noticed.
+  const platformConfigs = new Map()
+  const readPlatformConfig = (base) => {
+    const key = `${loginGeneration}|${base}`
+    const cached = platformConfigs.get(key)
+    if (cached && (cached.supported !== false || Date.now() - cached.at < 600_000)) return cached.promise
+    const entry = { at: Date.now(), supported: undefined, promise: undefined }
+    entry.promise = (async () => {
+      try {
+        const response = await fetch(`${base}${API_PATHS.config}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5_000), redirect: 'error', cache: 'no-store' })
+        if (!response.ok) { await response.body?.cancel(); throw new Error(`Platform config unavailable (${response.status}).`) }
+        const config = parseConfig(await response.json())
+        entry.supported = config.enabled && config.default_model?.version === 1
+        return config
+      } catch (error) {
+        if (platformConfigs.get(key) === entry) platformConfigs.delete(key)
+        throw error
+      }
+    })()
+    platformConfigs.set(key, entry)
+    return entry.promise
+  }
+  const forgetPlatformConfig = (base) => { platformConfigs.delete(`${loginGeneration}|${base}`) }
+  // The last capability answer per login generation and address (the sign-in's own config
+  // included): a failed re-read keeps it, only a config that says otherwise withdraws it. Only a
+  // newer request of the current generation may change it: a late reply of an earlier login cannot.
+  const capabilityAnswers = new Map()
+  const advanceLoginGeneration = () => {
+    platformConfigs.clear()
+    capabilityAnswers.clear()
+    return ++loginGeneration
+  }
+  let capabilityRequests = 0
+  const rememberCapability = (generation, base, seq, config) => {
+    const supported = config.enabled && config.default_model?.version === 1
+    const key = `${generation}|${base}`
+    if (generation !== loginGeneration || (capabilityAnswers.get(key)?.seq ?? -1) > seq) return supported
+    capabilityAnswers.set(key, { seq, supported })
+    return supported
+  }
+  const readDefaultModelCapability = async (base) => {
+    const generation = loginGeneration
+    const seq = ++capabilityRequests
+    try {
+      return rememberCapability(generation, base, seq, await readPlatformConfig(base))
+    } catch (error) {
+      // Optional capability: with no answer for this login, keep the previous "last model" behavior.
+      console.warn('[enterprise] default model capability unavailable', errorMessage(error))
+      return capabilityAnswers.get(`${generation}|${base}`)?.supported === true
+    }
+  }
+
   const fetchSessionData = async (base, accessToken) => {
     let models = []
     let usage = unavailableUsage()
+    let defaultModelState
+    // The capability is declared but this reply carried no default_model (a server-side fallback).
+    let defaultModelMissing = false
+    let supported = false
     try {
-      const [modelsRes, usageRes] = await Promise.all([
+      const [modelsRes, usageRes, declared] = await Promise.all([
         fetch(`${base}${API_PATHS.models}`, {
           headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' }
         }),
         fetch(`${base}${API_PATHS.usage}`, {
           headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' }
-        })
+        }),
+        readDefaultModelCapability(base)
       ])
+      supported = declared
       if (modelsRes.ok) {
-        models = parseModelsLenient(await modelsRes.json())
+        const modelsBody = await modelsRes.json()
+        models = parseModelsLenient(modelsBody)
+        if (supported) {
+          defaultModelState = parseDefaultModelState(modelsBody?.default_model)
+          defaultModelMissing = !defaultModelState
+          // Missing may be a server fallback or a withdrawn capability: ask the config again next time.
+          if (defaultModelMissing) forgetPlatformConfig(base)
+        }
       } else {
         console.warn(`[enterprise] models request failed: ${modelsRes.status}`)
       }
@@ -379,7 +489,7 @@ export function apply(ctx, config) {
     } catch (err) {
       console.warn('[enterprise] failed to fetch models or usage', err)
     }
-    return { models, usage }
+    return { models, usage, defaultModelState, defaultModelMissing, defaultModelSupported: supported }
   }
 
   let disposed = false
@@ -507,12 +617,26 @@ export function apply(ctx, config) {
       try {
         await ensureValidSessionAuth()
         if (!sessionAuth) return account
-        const { models, usage } = await fetchSessionData(sessionAuth.base, sessionAuth.tokens.access_token)
+        // During a token exchange sessionAuth may already be the next account: publish nothing mixed.
+        if (completingLogin) return account
+        const owner = webOwner()
+        const login = loginGeneration
+        const generation = defaultModelGeneration
+        const { models, usage, defaultModelState, defaultModelMissing, defaultModelSupported } = await fetchSessionData(sessionAuth.base, sessionAuth.tokens.access_token)
+        // The login changed while reading (sign-out, re-login, another platform): drop the result.
+        if (!owner || webOwner() !== owner || login !== loginGeneration || completingLogin) return account
+        const { defaultModel: previousDefault, defaultModelSupported: _supported, ...rest } = account
+        // Ordered by the setting version when both carry one, otherwise a save after this read began
+        // wins; a reply that only lacks the field keeps the last default.
+        const nextDefault = !defaultModelMissing && acceptsDefaultModel(defaultModelState, previousDefault, { inOrder: generation === defaultModelGeneration })
+          ? defaultModelState : previousDefault
         account = {
-          ...account,
+          ...rest,
           models,
           modelsAvailable: models.length > 0,
           usage,
+          ...(nextDefault ? { defaultModel: nextDefault } : {}),
+          ...(defaultModelSupported ? { defaultModelSupported: true } : {}),
           revision: (account.revision || 0) + 1
         }
         ingestEnterpriseState(account)
@@ -563,7 +687,7 @@ export function apply(ctx, config) {
       await refreshFallbackPolicy(state.connectionKey)
     }
     ingestEnterpriseState(state)
-    return { ...state, ...thirdPartyFlags() }
+    return withDefaultModelView({ ...state, ...thirdPartyFlags() })
   }
   const marketRequest = async (path, body, binary = false, screenshot = null) => {
     if (!broker) {
@@ -929,17 +1053,18 @@ export function apply(ctx, config) {
 
   const completeSessionLoginWithTicket = async (ticket) => {
     if (!ticket) throw Object.assign(new Error('A one-time login code is required.'), { status: 400 })
-    if (!sessionPending || Date.now() > sessionPending.expiresAt) {
+    const pending = sessionPending
+    if (!pending || Date.now() > pending.expiresAt) {
       throw Object.assign(new Error('No enterprise login is waiting for a code.'), { status: 409 })
     }
-    const tokenRes = await fetch(`${sessionPending.base}${API_PATHS.token}`, {
+    const tokenRes = await fetch(`${pending.base}${API_PATHS.token}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({
         grant_type: 'identity_ticket',
         identity_ticket: ticket,
-        auth_id: sessionPending.authId,
-        code_verifier: sessionPending.codeVerifier
+        auth_id: pending.authId,
+        code_verifier: pending.codeVerifier
       })
     })
     if (!tokenRes.ok) {
@@ -948,16 +1073,34 @@ export function apply(ctx, config) {
       console.warn('[enterprise] token exchange failed', { status: tokenRes.status, payload })
       throw Object.assign(new Error(errorMsg), { status: tokenRes.status })
     }
-    const tokens = parseToken(await tokenRes.json(), sessionPending.base)
-    const { models, usage } = await fetchSessionData(sessionPending.base, tokens.access_token)
+    const tokens = parseToken(await tokenRes.json(), pending.base)
+    assertLoginPending(pending)
+    completingLogin = pending
+    try {
+      return await finishSessionLogin(pending, tokens)
+    } finally {
+      // The account stays in handover (not writable) unless finishSessionLogin committed it.
+      if (completingLogin === pending) completingLogin = false
+    }
+  }
+  // Every step of a login works on the attempt it started with; a newer sign-in replaces
+  // sessionPending and the older attempt must not commit its tokens under the newer base.
+  const assertLoginPending = (pending) => {
+    if (sessionPending !== pending) {
+      throw Object.assign(new Error('This enterprise login was replaced by a newer one.'), { status: 409 })
+    }
+  }
+  const finishSessionLogin = async (pending, tokens) => {
+    const { models, usage, defaultModelState, defaultModelSupported } = await fetchSessionData(pending.base, tokens.access_token)
+    assertLoginPending(pending)
     sessionAuth = {
-      base: sessionPending.base,
+      base: pending.base,
       tokens,
       user: tokens.user,
       tenant: tokens.tenant
     }
     saveSessionToDisk(sessionAuth)
-    sessionPending.callbackServer?.close?.()
+    pending.callbackServer?.close?.()
     sessionPending = null
     const state = {
       connected: true,
@@ -972,6 +1115,8 @@ export function apply(ctx, config) {
       models,
       modelsAvailable: models.length > 0,
       usage,
+      ...(defaultModelState ? { defaultModel: defaultModelState } : {}),
+      ...(defaultModelSupported ? { defaultModelSupported: true } : {}),
       desktopVersion: process.env.DSH_DESKTOP_VERSION || '1.0.1',
       ...(account.navigation ? { navigation: account.navigation } : {})
     }
@@ -985,7 +1130,12 @@ export function apply(ctx, config) {
     if ((!state.connected && account.connected) || account.connectionKey !== state.connectionKey) {
       workResources?.clear(); workSkills?.clear(); workCapabilities?.clear()
     }
+    // The revision is taken at commit, after the asynchronous cleanup: anything published in
+    // between must not outrank the new account.
+    state.revision = (account.revision || 0) + 1
     account = state
+    // A sign-in started during the cleanup above keeps the handover open.
+    if (loginGeneration === pending.generation) accountHandover = false
     ingestEnterpriseState(state)
     if (state.connected) {
       if (capabilityPolicy) await capabilityPolicy.refresh(state.connectionKey).catch(() => undefined)
@@ -995,6 +1145,10 @@ export function apply(ctx, config) {
   }
 
   const startSessionLogin = async (base) => {
+    // A new sign-in revokes saves bound to the current login at once.
+    const generation = advanceLoginGeneration()
+    accountHandover = true
+    cancelDefaultModelRequests()
     const configRes = await fetch(`${base}${API_PATHS.config}`, {
       headers: { accept: 'application/json' }
     })
@@ -1003,6 +1157,13 @@ export function apply(ctx, config) {
     }
     const config = parseConfig(await configRes.json())
     if (!config.enabled) throw Object.assign(new Error('Enterprise login is disabled on this platform.'), { status: 503 })
+    // A sign-in started after this one owns the pending login (and its callback server).
+    const assertNewest = () => {
+      if (generation !== loginGeneration) throw Object.assign(new Error('This enterprise login was replaced by a newer one.'), { status: 409 })
+    }
+    assertNewest()
+    rememberCapability(generation, base, ++capabilityRequests, config)
+
 
     sessionPending?.callbackServer?.close?.()
     const pkce = createPkceTransaction()
@@ -1045,9 +1206,12 @@ export function apply(ctx, config) {
       throw Object.assign(new Error(`Enterprise authorization failed (${authRes.status}).`), { status: authRes.status })
     }
     const authData = parseAuthorization(await authRes.json(), base)
+    if (generation !== loginGeneration) callbackServer?.close?.()
+    assertNewest()
     const expiresAt = Date.now() + authData.expires_in * 1000
     sessionPending = {
       base,
+      generation,
       codeVerifier: pkce.codeVerifier,
       state: pkce.state,
       authId: authData.auth_id,
@@ -1124,10 +1288,10 @@ export function apply(ctx, config) {
     if (broker) {
       const state = await brokerJson('/v1/models/refresh', {})
       ingestEnterpriseState(state)
-      return state
+      return withDefaultModelView(state)
     }
     if (sessionAuth) {
-      return refreshSessionState()
+      return withDefaultModelView(await refreshSessionState())
     }
     return account
   })
@@ -1136,17 +1300,106 @@ export function apply(ctx, config) {
     if (broker) {
       const state = await brokerJson('/v1/refresh', {})
       ingestEnterpriseState(state)
-      return state
+      return withDefaultModelView(state)
     }
     if (sessionAuth) {
-      return refreshSessionState()
+      return withDefaultModelView(await refreshSessionState())
     }
     return account
+  })
+  registerJsonRoute(connection, LOCAL_PATHS.defaultModel, ['POST'], async (request) => {
+    const command = parseDefaultModelCommand(await readJson(request))
+    if (!command) throw Object.assign(new Error('Invalid default model request.'), { status: 400 })
+    let state
+    if (broker) {
+      try {
+        state = await brokerJson('/v1/default-model', command)
+      } catch (error) {
+        // Keep the platform's business code (for example 26177) for the settings page.
+        throw Object.assign(error, typeof error?.errorCode === 'string' ? { code: error.errorCode } : {})
+      }
+    } else {
+      // Bound to the login generation the settings page rendered: refused during any account
+      // handover, sent with that login's credentials through the shared client, and applied only if
+      // the same login is still current after the reply has been read.
+      const generation = command.epoch
+      const owner = webOwner()
+      const writable = () => generation === loginGeneration && !accountHandover && !completingLogin && !sessionPending &&
+        account.phase !== 'authorizing' && owner !== '' && webOwner() === owner
+      if (!writable() || account.connectionKey !== command.connectionKey || !account.defaultModel ||
+          sessionAuth.base !== account.base || sessionAuth.user?.id !== account.user?.id || sessionAuth.tenant?.id !== account.tenant?.id) {
+        throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+      }
+      const assertOwner = () => {
+        if (!writable()) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+      }
+      const run = async () => {
+        assertOwner()
+        const controller = new AbortController()
+        defaultModelRequests.add(controller)
+        // One deadline for the whole save, including the client's cookie exchange.
+        const timer = setTimeout(() => controller.abort(), 65_000)
+        const aborted = new Promise((_resolve, reject) => controller.signal.addEventListener('abort', () => reject(Object.assign(new Error('Enterprise account changed.'), { status: 409 })), { once: true }))
+        aborted.catch(() => undefined)
+        defaultModelGeneration += 1
+        let reply
+        try {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const token = sessionAuth.tokens?.access_token
+            // One token refresh per save in total: the retry runs without the client's own 401 retry.
+            const payload = await Promise.race([enterpriseClient.requestJson(DEFAULT_MODEL_PATH, {
+              method: 'PUT', body: command.request, signal: controller.signal, ...(attempt > 0 ? { retryUnauthorized: false } : {})
+            }), aborted])
+            assertOwner()
+            reply = parseDefaultModelResponse(payload)
+            if (reply.failure?.status !== 401 || attempt > 0 || sessionAuth.tokens?.access_token !== token) break
+            await Promise.race([refreshWebSession(token, command.connectionKey), aborted])
+            assertOwner()
+          }
+          if (reply.failure?.code === DEFAULT_MODEL_CONFLICT) {
+            // Changed elsewhere: read the setting again now, so the page cannot be handed a
+            // catalog read that was already in flight with the older setting.
+            const current = await Promise.race([
+              enterpriseClient.requestJson(DEFAULT_MODEL_PATH, { signal: controller.signal, retryUnauthorized: false }).then(parseDefaultModelResponse, () => ({})),
+              aborted
+            ])
+            assertOwner()
+            if (current.state && acceptsDefaultModel(current.state, account.defaultModel)) {
+              defaultModelGeneration += 1
+              account = { ...account, defaultModel: current.state, revision: (account.revision || 0) + 1 }
+              ingestEnterpriseState(account)
+            }
+          }
+        } catch (error) {
+          if (controller.signal.aborted) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+          throw error
+        } finally {
+          clearTimeout(timer)
+          defaultModelRequests.delete(controller)
+        }
+        if (reply.failure) throw Object.assign(new Error('Default model could not be saved.'), reply.failure)
+        assertOwner()
+        // Only a newer setting replaces what is shown: a read that already saw this version is at
+        // least as new, company default included.
+        if (!acceptsDefaultModel(reply.state, account.defaultModel, { save: true })) return account
+        defaultModelGeneration += 1
+        account = { ...account, defaultModel: reply.state, revision: (account.revision || 0) + 1 }
+        return account
+      }
+      // Saves of one login run one after another (the last one chosen is the last one applied).
+      if (defaultModelSaves.generation !== generation) defaultModelSaves = { generation, tail: Promise.resolve() }
+      const saving = defaultModelSaves.tail.then(run, run)
+      defaultModelSaves.tail = saving.catch(() => undefined)
+      state = await saving
+    }
+    ingestEnterpriseState(state)
+    return withDefaultModelView(state)
   })
   registerJsonRoute(connection, LOCAL_PATHS.logout, ['POST'], async (request) => {
     await readJson(request)
     let state
     if (broker) {
+      // A failed sign-out leaves the account (and its "last" model) as it was.
       state = await brokerJson('/v1/logout', {})
     } else {
       webAuth?.invalidate()
@@ -1154,8 +1407,14 @@ export function apply(ctx, config) {
       sessionPending?.callbackServer?.close?.()
       sessionPending = null
       saveSessionToDisk(null)
-      state = disabledState()
+      advanceLoginGeneration()
+      accountHandover = false
+      cancelDefaultModelRequests()
+      // Keep revisions increasing across logins so late snapshots of this login lose.
+      state = { ...disabledState(), revision: (account.revision || 0) + 1 }
     }
+    // Spec 4.3: the next account must not start from this account's enterprise model.
+    defaultModel.forgetAccountSelection()
     await market?.stop()
     await workbenches?.stop()
     capabilityPolicy?.reset()
@@ -1223,14 +1482,8 @@ export function apply(ctx, config) {
       } else if (account.connected && sessionAuth && usageCapabilityConnection !== connectionKey) {
         const auth = await ensureValidSessionAuth()
         if (!auth?.base) return
-        const response = await fetch(new URL(API_PATHS.config, auth.base), {
-          headers: { accept: 'application/json' }, signal: controller.signal, redirect: 'error', cache: 'no-store'
-        })
-        if (!response.ok) {
-          await response.body?.cancel()
-          throw new Error('Optional usage capability unavailable.')
-        }
-        const config = parseConfig(await response.json())
+        // Shared with the default-model capability check: one config read per platform and login.
+        const config = await readPlatformConfig(auth.base)
         if (!usageStopped && account.connectionKey === connectionKey && sessionAuth?.base === auth.base) {
           const supported = config.enabled && config.usage_telemetry?.version === 1
           account = { ...account, usage_telemetry: supported ? { version: 1 } : undefined,
@@ -1273,7 +1526,7 @@ export function apply(ctx, config) {
   void pollUsage()
   const llm = ctx.llm
   if (llm) {
-    const handle = startEnterpriseLlm(ctx, llm, broker, ensureValidSessionAuth)
+    const handle = startEnterpriseLlm(ctx, llm, broker, ensureValidSessionAuth, state => defaultModel.ingest(state))
     ingestLlmState = handle.ingest
     if (typeof ctx.effect === 'function' && broker) {
       ctx.effect(() => handle.dispose, 'dsh-desktop-enterprise: poll broker state')
@@ -1286,6 +1539,24 @@ export function apply(ctx, config) {
     })
   }
   if (typeof ctx.inject === 'function') {
+    // "Last used" is read only; the default is recorded on each new conversation (spec 4.3).
+    ctx.inject(['agentDefaultModel'], (modelCtx) => {
+      modelCtx.effect(() => defaultModel.useLastModel(modelCtx.agentDefaultModel), 'dsh-desktop-enterprise: last used model')
+    })
+    if (typeof ctx.on === 'function') {
+      // Returned to the Harness, which awaits creation listeners before taking input (bounded).
+      ctx.effect(() => ctx.on('agent/created', payload => defaultModel.observeSession(payload)), 'dsh-desktop-enterprise: default model for new sessions')
+      ctx.effect(() => () => { defaultModel.dispose(); cancelDefaultModelRequests() }, 'dsh-desktop-enterprise: default model unload')
+      ctx.effect(() => ctx.on('agent/disposed', payload => { defaultModel.forgetSession(payload) }), 'dsh-desktop-enterprise: default model session release')
+      ctx.effect(() => ctx.on('session/event', (session, event) => { defaultModel.observeEvent(session, event) }), 'dsh-desktop-enterprise: default model session events')
+      for (const name of ['llm/adapters-updated', 'llm/models-updated']) {
+        ctx.effect(() => ctx.on(name, () => { defaultModel.catalogChanged() }), `dsh-desktop-enterprise: default model ${name}`)
+      }
+      ctx.inject(['agents'], (agentsCtx) => {
+        agentsCtx.effect(() => defaultModel.useAgents(agentsCtx.agents), 'dsh-desktop-enterprise: default model turn boundaries')
+        try { void defaultModel.adoptSessions(agentsCtx.agents?.list?.()) } catch (error) { console.warn('[enterprise-default-model] live sessions unavailable', errorMessage(error)) }
+      })
+    }
     ctx.inject(['webServer'], (webCtx) => {
       const proxyHandler = createEnterpriseProxyHandler({
         enterpriseClient
@@ -1329,7 +1600,7 @@ function contentSafetyLocale(request) {
   }
 }
 
-function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
+function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState = () => {}) {
   const safetyLocale = new AsyncLocalStorage()
   const disposeSafetyLocale = typeof ctx.on === 'function'
     ? ctx.on('connection/request', (request, _response, next) =>
@@ -1432,6 +1703,8 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
   })
 
   const ingest = (state) => {
+    // Revisions keep increasing across logins: an older snapshot must not replace the catalog.
+    if (Number.isSafeInteger(state?.revision) && state.revision < revision) return
     latest = state
     titles.ingest(state)
     feedback.ingest(state)
@@ -1451,7 +1724,9 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth) {
   const poll = async () => {
     if (stopped || !broker) return
     try {
-      ingest(await requestBrokerJson(broker, '/v1/state'))
+      const state = await requestBrokerJson(broker, '/v1/state')
+      observePolledState(state)
+      ingest(state)
     } catch {
       // Keep the last published catalog until the next local snapshot.
     }

@@ -29,6 +29,7 @@ import { LocalCloudServices, packWorkbenchPackage, resolveStartupCommand } from 
 import { join, resolve as resolvePath } from 'node:path'
 import type { ServerResponse } from 'node:http'
 import type { AuditContextField } from 'dsh-desktop-enterprise/contract'
+import type { DefaultModelState } from 'dsh-desktop-enterprise/default-model'
 import {
   CHAT_HEADER_TIMEOUT_MS,
   CHAT_FIRST_CHUNK_TIMEOUT_MS,
@@ -141,6 +142,12 @@ export interface EnterprisePublicState {
   auditFeedbackEpoch?: number
   usage_telemetry?: { version: 1 }
   usageTelemetryEpoch?: number
+  /** Present only when the server declares default_model and /dsh/models carries a valid state. */
+  defaultModel?: DefaultModelState
+  /** Login epoch a default-model save must be bound to. */
+  defaultModelEpoch?: number
+  /** The platform declares default_model, even while this account's state has not arrived. */
+  defaultModelSupported?: true
 }
 
 export interface EnterpriseLoginStartResult {
@@ -189,10 +196,16 @@ interface PendingLogin {
   authId?: string
   expiresAt: number
   callback: EnterpriseLoginCallbackServer
+  /** default_model as declared by the config this sign-in started with. */
+  defaultModelSupported: boolean
 }
 
 // The permission cannot be applied for from the client (plan change 2026-12-11): the employee asks an administrator.
 const NEED_PERMISSION_MESSAGE = '当前账号没有「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存；开通后再试。'
+
+class SupersededCatalogRead extends Error {}
+
+const hasDefaultModelField = (body: unknown): boolean => Boolean(body && typeof body === 'object' && 'default_model' in body)
 
 export class EnterpriseService {
   private mutation: Promise<unknown> = Promise.resolve()
@@ -243,6 +256,19 @@ export class EnterpriseService {
   private auditFeedbackInFlight = false
   private usageTelemetryAvailable = false
   private usageTelemetryInFlight = false
+  private defaultModelAvailable = false
+  // Whether defaultModelAvailable is a config answer for this login (false = not known yet, for
+  // example a failed config read at start-up): catalog reads ask again until it is.
+  private defaultModelKnown = false
+  private defaultModel: DefaultModelState | undefined
+  // Bumped by every save; a catalog read started before it must not overwrite the saved default.
+  private defaultModelGeneration = 0
+  // The account the default belongs to; a snapshot never shows one account's default for another.
+  private defaultModelKey = ''
+  private defaultModelSaves: Promise<unknown> = Promise.resolve()
+  // syncCatalog and tickModels may overlap: only the newest read that answered is published.
+  private catalogRequestSeq = 0
+  private catalogAppliedSeq = 0
 
   constructor(private readonly options: EnterpriseServiceOptions) {
     this.phase = options.vault.available ? 'idle' : 'disabled'
@@ -375,6 +401,9 @@ export class EnterpriseService {
         ...(model.pricing_hint === undefined ? {} : { pricing_hint: { ...model.pricing_hint } })
       })),
       modelsAvailable: this.modelsAvailable && (this.phase === 'connected' || this.phase === 'refreshing'),
+      ...(connected && this.defaultModelAvailable && this.defaultModel && this.defaultModelKey === this.connectionKey()
+        ? { defaultModel: structuredClone(this.defaultModel), defaultModelEpoch: this.epoch } : {}),
+      ...(connected && this.defaultModelAvailable ? { defaultModelSupported: true as const } : {}),
       ...(this.session?.base ? { base: this.session.base } : {}),
       ...(publicIdentity(this.profile.user ?? this.session?.user) ? { user: publicIdentity(this.profile.user ?? this.session?.user) } : {}),
       ...(publicIdentity(this.session?.tenant) ? { tenant: publicIdentity(this.session?.tenant) } : {}),
@@ -518,7 +547,8 @@ export class EnterpriseService {
           state: pkce.state,
           authId: authorization.auth_id,
           expiresAt,
-          callback
+          callback,
+          defaultModelSupported: config.default_model?.version === 1
         }
         this.scheduleLoginExpiry(loginEpoch)
         this.phase = 'authorizing'
@@ -568,6 +598,19 @@ export class EnterpriseService {
       this.refreshInFlight = undefined
     })
     return this.refreshInFlight
+  }
+
+  /**
+   * Token refresh on behalf of a catalog read or a default-model save: the refresh is queued behind
+   * any sign-in, so it only runs if that request's login is still the current one when its turn comes.
+   * @returns whether the refresh ran.
+   */
+  private async refreshFor(owner: string): Promise<boolean> {
+    return this.enqueueMutation(async () => {
+      if (this.catalogOwner() !== owner) return false
+      await this.refreshLocked()
+      return true
+    })
   }
 
   /** Synchronize catalog metadata using the current account's host-held credentials. */
@@ -713,7 +756,13 @@ export class EnterpriseService {
       )
       if (this.epoch !== expectedEpoch) return
       await this.commitSession(token as EnterpriseCredentialSession, expectedEpoch)
-      if (this.authEpoch === pending.authEpoch && this.session?.access_token) this.authEnabled = true
+      if (this.authEpoch === pending.authEpoch && this.session?.access_token) {
+        this.authEnabled = true
+        // The capability this sign-in already read holds for it; a later config read that fails
+        // keeps it, only a config that says otherwise withdraws it.
+        this.defaultModelAvailable = pending.defaultModelSupported
+        this.defaultModelKnown = true
+      }
       await this.syncCatalog(expectedEpoch, { includeUsage: true })
       void this.refreshProfile()
       this.note('login_committed', { originHash: hashEnterpriseOrigin(pending.base) })
@@ -809,6 +858,9 @@ export class EnterpriseService {
       this.allowPrivateHttpForSession = false
       this.models = []
       this.modelsAvailable = false
+      this.defaultModelAvailable = false
+      this.defaultModelKnown = false
+      this.defaultModel = undefined
       this.usage = undefined
       this.modelUsage = {}
       this.phase = 'reauthRequired'
@@ -829,6 +881,10 @@ export class EnterpriseService {
     const contract = await loadEnterpriseContract()
     await this.refreshAuditCapability()
     if (this.epoch !== expectedEpoch) return
+    const defaultModelGeneration = this.defaultModelGeneration
+    const owner = this.catalogOwner()
+    const ownerKey = this.connectionKey()
+    const seq = ++this.catalogRequestSeq
     try {
       const modelsResult = await requestEnterpriseJson(
         this.options.fetchImpl,
@@ -840,6 +896,10 @@ export class EnterpriseService {
         }
       )
       if (this.epoch !== expectedEpoch) return
+      // A reply overtaken by a newer read or another login commits no catalog data, but the
+      // usage refresh and the refreshing -> connected step below still run.
+      if (this.catalogOwner() !== owner || seq < this.catalogAppliedSeq) throw new SupersededCatalogRead()
+      this.catalogAppliedSeq = seq
       const parsedModels = contract.parseModelsLenient(modelsResult.body)
       this.models = parsedModels.map((model) => ({
         id: model.id,
@@ -854,6 +914,7 @@ export class EnterpriseService {
         ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
       }))
       this.modelsAvailable = this.models.length > 0
+      this.applyCatalogDefault(this.nextDefaultModel(contract, modelsResult.body, ownerKey), ownerKey, defaultModelGeneration)
       const seededUsage: Record<string, EnterprisePublicUsage> = {}
       for (const model of parsedModels) {
         if (model.usage) seededUsage[model.id] = model.usage
@@ -865,9 +926,11 @@ export class EnterpriseService {
       this.rememberRequest(undefined, modelsResult.requestId)
     } catch (error) {
       if (this.epoch !== expectedEpoch) return
-      this.modelsAvailable = false
-      this.rememberRequest(error)
-      if (isTransientPlatformError(error)) this.phase = 'degraded'
+      if (!(error instanceof SupersededCatalogRead) && this.catalogOwner() === owner && seq >= this.catalogAppliedSeq) {
+        this.modelsAvailable = false
+        this.rememberRequest(error)
+        if (isTransientPlatformError(error)) this.phase = 'degraded'
+      }
     }
     if (options.includeUsage) await this.refreshUsageCatalog(expectedEpoch)
     if (this.epoch !== expectedEpoch) return
@@ -877,15 +940,29 @@ export class EnterpriseService {
 
   private async tickModels(accessRetried = false): Promise<void> {
     if (!this.session?.base || !this.session.access_token) return
+    // During a re-authorization session.base may already name the next platform while the
+    // credentials are still the previous one's: never read the catalog with that mix.
+    if (this.phase === 'authorizing' || this.pendingLogin) return
     const epoch = this.epoch
+    // Every outcome of this read, success or failure, applies only to the login it was made for.
+    const owner = this.catalogOwner()
+    const ownerKey = this.connectionKey()
+    let seq = Number.MAX_SAFE_INTEGER
     try {
       const contract = await loadEnterpriseContract()
       let accessToken = this.session.access_token
       if (contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now())) {
-        await this.refresh()
-        if (this.epoch !== epoch || !this.session?.access_token) return
+        if (!await this.refreshFor(owner)) return
+        if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
         accessToken = this.session.access_token
       }
+      // The capability is not known for this login yet (its config read failed): ask again.
+      if (!this.defaultModelKnown) {
+        await this.refreshAuditCapability()
+        if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
+      }
+      const defaultModelGeneration = this.defaultModelGeneration
+      seq = ++this.catalogRequestSeq
       const modelsResult = await requestEnterpriseJson(
         this.options.fetchImpl,
         this.session.base,
@@ -895,7 +972,14 @@ export class EnterpriseService {
           ...this.platformRequestOptions()
         }
       )
-      if (this.epoch !== epoch) return
+      // A reply without default_model while the capability is declared: it may have been withdrawn,
+      // so confirm before keeping the last default.
+      if (this.defaultModelAvailable && this.epoch === epoch && this.catalogOwner() === owner && !hasDefaultModelField(modelsResult.body)) {
+        await this.refreshAuditCapability()
+      }
+      // Applied only for the login and credentials it was read with.
+      if (this.epoch !== epoch || this.catalogOwner() !== owner || seq < this.catalogAppliedSeq) return
+      this.catalogAppliedSeq = seq
       const parsedModels = contract.parseModelsLenient(modelsResult.body)
       this.models = parsedModels.map((model) => ({
         id: model.id,
@@ -910,23 +994,27 @@ export class EnterpriseService {
         ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
       }))
       this.modelsAvailable = this.models.length > 0
+      this.applyCatalogDefault(this.nextDefaultModel(contract, modelsResult.body, ownerKey), ownerKey, defaultModelGeneration)
       if (this.phase === 'degraded') this.phase = 'connected'
       this.clearError()
       this.publish()
     } catch (error) {
-      if (this.epoch !== epoch) return
+      if (this.epoch !== epoch || this.catalogOwner() !== owner || seq < this.catalogAppliedSeq) return
       if (!accessRetried && error instanceof EnterprisePlatformError && error.code === 'invalid_access_token') {
         try {
-          await this.refresh()
+          if (!await this.refreshFor(owner)) return
         } catch {
           return
         }
-        if (this.epoch !== epoch || !this.session?.access_token) return
+        if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
         await this.tickModels(true)
         return
       }
       if (isInvalidRefreshError(error)) {
-        await this.enqueueMutation(async () => this.endSessionKeepingError('idle', error))
+        await this.enqueueMutation(async () => {
+          // The queue may have switched accounts meanwhile: never sign out the next one.
+          if (this.epoch === epoch && this.catalogOwner() === owner) await this.endSessionKeepingError('idle', error)
+        })
         return
       }
       this.modelsAvailable = false
@@ -1864,6 +1952,96 @@ export class EnterpriseService {
     }
   }
 
+  /**
+   * Save the employee's default model (PUT /dsh/me/default-model) for the account the settings
+   * page showed (connectionKey and login epoch), re-checked before sending and after the reply.
+   */
+  async setDefaultModel(input: unknown): Promise<EnterprisePublicState> {
+    // Saves run one after another, so the last one chosen is the last one applied.
+    const saving = this.defaultModelSaves.then(() => this.saveDefaultModel(input), () => this.saveDefaultModel(input))
+    this.defaultModelSaves = saving.catch(() => undefined)
+    return saving
+  }
+
+  private async saveDefaultModel(input: unknown): Promise<EnterprisePublicState> {
+    const contract = await loadEnterpriseContract()
+    const command = contract.parseDefaultModelCommand(input)
+    if (!command) throw Object.assign(new Error('Invalid default model request.'), { status: 400 })
+    const epoch = this.epoch
+    const controller = new AbortController()
+    const owner = this.catalogOwner()
+    const ownerKey = this.connectionKey()
+    const assertConnection = () => {
+      if (!this.session?.base || !this.authState().connected || !this.defaultModelAvailable || epoch !== this.epoch || this.catalogOwner() !== owner ||
+          command.epoch !== epoch || command.connectionKey !== this.connectionKey() || controller.signal.aborted) {
+        throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+      }
+    }
+    assertConnection()
+    this.authenticatedControllers.add(controller)
+    this.defaultModelGeneration += 1
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const accessToken = await this.ensureAccess(epoch)
+        assertConnection()
+        const base = this.session?.base
+        if (!base) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+        try {
+          const result = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.defaultModel, {
+            ...this.platformRequestOptions(), method: 'PUT', body: command.request, accessToken, timeoutMs: 10_000, signal: controller.signal
+          })
+          assertConnection()
+          const reply = contract.parseDefaultModelResponse(result.body)
+          if (reply.failure) {
+            // The envelope reports token failures with HTTP 200; refresh once like an HTTP 401.
+            throw new EnterprisePlatformError('Default model could not be saved.', { status: reply.failure.status, code: reply.failure.code })
+          }
+          this.defaultModelGeneration += 1
+          this.setDefaultModelState(reply.state, ownerKey, true)
+          this.publish()
+          return this.snapshot()
+        } catch (error) {
+          assertConnection()
+          if (error instanceof EnterprisePlatformError && error.status === 401 && attempt === 0) {
+            if (!await this.refreshFor(owner)) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+            assertConnection()
+            continue
+          }
+          this.note('default_model_save_failed', noteFromError(error))
+          if (error instanceof EnterprisePlatformError && error.code === contract.DEFAULT_MODEL_CONFLICT) {
+            // Changed elsewhere: read the setting again now, so the page cannot be handed a
+            // catalog read that was already in flight with the older setting.
+            await this.reloadDefaultModel(contract, base, accessToken, controller.signal, assertConnection, ownerKey)
+          }
+          if (error instanceof EnterprisePlatformError) {
+            throw Object.assign(new Error('Default model could not be saved.'), { status: error.status ?? 503, ...(error.code ? { code: error.code } : {}) })
+          }
+          throw error
+        }
+      }
+      throw Object.assign(new Error('Default model could not be saved.'), { status: 503 })
+    } finally {
+      this.authenticatedControllers.delete(controller)
+    }
+  }
+
+  private async reloadDefaultModel(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, base: string, accessToken: string,
+    signal: AbortSignal, assertConnection: () => void, ownerKey: string): Promise<void> {
+    try {
+      const result = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.defaultModel, {
+        ...this.platformRequestOptions(), accessToken, timeoutMs: 10_000, signal
+      })
+      assertConnection()
+      const reply = contract.parseDefaultModelResponse(result.body)
+      if (!reply.state) return
+      this.defaultModelGeneration += 1
+      this.setDefaultModelState(reply.state, ownerKey)
+      this.publish()
+    } catch {
+      // The conflict is still reported; the next catalog read brings the setting.
+    }
+  }
+
   async marketRequest(input: unknown): Promise<{ bytes: Buffer, binary: boolean }> {
     const request = parseMarketRequest(input)
     const epoch = this.epoch
@@ -2386,6 +2564,9 @@ export class EnterpriseService {
     this.allowPrivateHttpForSession = false
     this.models = []
     this.modelsAvailable = false
+    this.defaultModelAvailable = false
+    this.defaultModelKnown = false
+    this.defaultModel = undefined
     this.usage = undefined
     this.modelUsage = {}
     this.phase = this.options.vault.available ? phase : 'disabled'
@@ -2410,8 +2591,55 @@ export class EnterpriseService {
     }
   }
 
+  /** The account the state was requested for: a late reply is marked with that account, not the current one. */
+  /**
+   * Catalog reads, setting reads and save replies of one account may arrive out of order; with a
+   * setting version on both sides it decides (personal.version only grows): a read is taken unless
+   * strictly older, a save reply only when strictly newer (a read that saw the same version is at
+   * least as new, company default included). Without versions the callers' request order decides.
+   */
+  private setDefaultModelState(state: DefaultModelState | undefined, ownerKey = this.connectionKey(), save = false): void {
+    const order = state ? this.settingOrder(state, ownerKey) : undefined
+    if (order !== undefined && (save ? order <= 0 : order < 0)) return
+    this.defaultModel = state
+    this.defaultModelKey = state ? ownerKey : ''
+  }
+
+  /** -1 / 0 / 1 for an older / same / newer setting than the one shown for this account, if both carry a version. */
+  private settingOrder(state: DefaultModelState | undefined, ownerKey: string): number | undefined {
+    const next = state?.personal.version
+    const current = this.defaultModelKey === ownerKey ? this.defaultModel?.personal.version : undefined
+    return next === undefined || current === undefined ? undefined : Math.sign(next - current)
+  }
+
+  /** Apply a catalog read's default: in version order when known, else only if no save happened since the read began. */
+  private applyCatalogDefault(next: DefaultModelState | undefined, ownerKey: string, generation: number): void {
+    if (generation === this.defaultModelGeneration || this.settingOrder(next, ownerKey) !== undefined) this.setDefaultModelState(next, ownerKey)
+  }
+
+  /**
+   * The default carried by a catalog reply. A reply of the same account that simply lacks the
+   * field (the server's fallback when it cannot read the setting) keeps the last valid default.
+   */
+  private nextDefaultModel(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, body: unknown, ownerKey: string): DefaultModelState | undefined {
+    const parsed = readDefaultModel(contract, body)
+    if (parsed) return parsed
+    const missing = !hasDefaultModelField(body)
+    return missing && this.defaultModelAvailable && this.defaultModelKey === ownerKey ? this.defaultModel : undefined
+  }
+
+  /** Login generation, credential session and platform account a catalog or default request speaks for. */
+  private catalogOwner(): string {
+    return JSON.stringify([this.epoch, this.authEpoch, this.phase === 'authorizing', this.session?.base, this.session?.user?.id, this.session?.tenant?.id, this.session?.session_id])
+  }
+
   private pauseSessionForRelogin(): void {
     this.revokeAuditCapability()
+    // Re-authorization may land on another account: its default comes from its own catalog.
+    this.defaultModelAvailable = false
+    this.defaultModelKnown = false
+    this.setDefaultModelState(undefined)
+    this.defaultModelGeneration += 1
     this.modelsAvailable = false
     this.publish()
   }
@@ -2461,6 +2689,9 @@ export class EnterpriseService {
       this.auditTitleAvailable = config.enabled && config.audit_conversation_title?.version === 1
       this.auditFeedbackAvailable = config.enabled && config.audit_message_feedback?.version === 1
       this.usageTelemetryAvailable = config.enabled && config.usage_telemetry?.version === 1
+      // Unlike audit, a transient config failure keeps the last answer: new sessions must not flip rules.
+      this.defaultModelAvailable = config.enabled && config.default_model?.version === 1
+      this.defaultModelKnown = true
     } catch {
       // Only optional audit capability is lost; do not replay or reject model calls.
       if (!this.auditRefreshStillCurrent(generation, epoch, base, connectionKey)) return
@@ -2601,6 +2832,13 @@ function publicIdentity(value?: EnterprisePublicIdentity): EnterprisePublicIdent
   return Object.keys(identity).length > 0 ? identity : undefined
 }
 
+function readDefaultModel(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, body: unknown): DefaultModelState | undefined {
+  // The state rides next to `data`; older servers omit it and keep the previous behavior.
+  return body && typeof body === 'object' && 'default_model' in body
+    ? contract.parseDefaultModelState((body as { default_model?: unknown }).default_model)
+    : undefined
+}
+
 function publicStateSignature(state: EnterprisePublicState): string {
   return JSON.stringify({
     connected: state.connected,
@@ -2615,6 +2853,7 @@ function publicStateSignature(state: EnterprisePublicState): string {
     auditFeedbackEpoch: state.auditFeedbackEpoch,
     usage_telemetry: state.usage_telemetry,
     usageTelemetryEpoch: state.usageTelemetryEpoch,
+    defaultModel: state.defaultModel,
     base: state.base,
     user: state.user,
     tenant: state.tenant,

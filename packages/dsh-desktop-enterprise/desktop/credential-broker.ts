@@ -21,6 +21,7 @@ const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/login/manual', 'POST'],
   ['/v1/refresh', 'POST'],
   ['/v1/models/refresh', 'POST'],
+  ['/v1/default-model', 'POST'],
   ['/v1/logout', 'POST'],
   ['/v1/chat', 'POST'],
   ['/v1/responses', 'POST'],
@@ -278,6 +279,14 @@ export async function startEnterpriseCredentialBroker(
           return
         }
         sendJson(response, 200, path === '/v1/models/refresh' ? await service.refreshModels(includeUsage) : await service.refresh())
+        return
+      }
+      if (path === '/v1/default-model') {
+        if (!refreshLimit.allow()) {
+          sendJson(response, 429, { error: 'Too many default model changes.' })
+          return
+        }
+        sendJson(response, 200, await service.setDefaultModel(body))
         return
       }
       if (path === '/v1/logout') {
