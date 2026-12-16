@@ -475,6 +475,7 @@ window.__ModuleLoader__.load({
         }
         .dshEnterprisePendingSpinner {
           display: inline-block;
+          color: var(--dsh-enterprise-loading-color,var(--dsw-alias-state-business-primary));
           font: 18px/1 system-ui;
           animation: dshEnterprisePendingSpin .8s linear infinite;
         }
@@ -1705,9 +1706,18 @@ window.__ModuleLoader__.load({
       select(next); refs.current[next]?.focus()
     }
 
+    // BiSheng BrandTickSpinner, expressed as twelve rotations of its rounded tick.
+    function remoteLoading(label) {
+      return h('div', { className: 'dshRemoteLoading', role: 'status', 'aria-label': label },
+        h('svg', { viewBox: '0 0 400 400', width: 80, height: 80, fill: 'currentColor', 'aria-hidden': 'true' },
+          ...Array.from({ length: 12 }, (_, i) => h('rect', {
+            key: i, x: 189.868, y: 90, width: 20.264, height: 46.315, rx: 10.132, transform: `rotate(${i * 30} 200 200)`
+          }))))
+    }
+
     function RemoteSettings({ section, t, close, focusShell }) {
       const target = useRef(null)
-      const [state, setState] = useState({ phase: 'idle', connected: false })
+      const [state, setState] = useState({ phase: 'idle', connected: window.dshEnterpriseChat ? undefined : false })
       const [failed, setFailed] = useState(false)
       const alive = useRef(true)
       useEffect(() => {
@@ -1759,13 +1769,14 @@ window.__ModuleLoader__.load({
       const failure = failed || state.settingsFailure || state.phase === 'error'
       const supported = state.settingsProtocolVersion === 1
       const ready = supported && state.settingsSection === section && state.settingsReady
-      return h('div', { ref: target, className: 'dshSettingsRemote', tabIndex: ready ? 0 : -1, role: 'group', 'aria-label': t('openContent'), onFocus: () => { if (ready) void window.dshEnterpriseChat.focusSettings().catch(() => { if (alive.current) setFailed(true) }) }, 'aria-busy': state.connected && supported && !ready && !failure },
-        !state.connected ? h('div', { className: 'dshSettingsStatus' },
+      const loading = !failure && !ready && (state.connected === undefined || (state.connected && supported))
+      return h('div', { ref: target, className: 'dshSettingsRemote', 'data-dsh-native-surface': section, tabIndex: ready ? 0 : -1, role: 'group', 'aria-label': t('openContent'), onFocus: () => { if (ready) void window.dshEnterpriseChat.focusSettings().catch(() => { if (alive.current) setFailed(true) }) }, 'aria-busy': loading },
+        loading ? remoteLoading(t('loading')) : !state.connected ? h('div', { className: 'dshSettingsStatus' },
           h('p', null, t('signIn')), h('p', { className: 'dshSettingsHint' }, t('localHint')),
           h('button', { type: 'button', onClick: openAccount }, t('openAccount')))
           : !supported ? h('div', { className: 'dshSettingsStatus', role: 'status' }, h('p', null, t('restart')))
-          : !ready && h('div', { className: 'dshSettingsStatus', role: failure ? 'alert' : 'status' },
-            h('p', null, t(state.settingsFailure === 'unsupported' ? 'unsupported' : failure ? 'error' : 'loading')),
+          : !ready && h('div', { className: 'dshSettingsStatus', role: 'alert' },
+            h('p', null, t(state.settingsFailure === 'unsupported' ? 'unsupported' : 'error')),
             failure && h('button', { type: 'button', onClick: () => { setFailed(false); setState(previous => ({ ...previous, phase: 'loading', settingsFailure: undefined, settingsReady: false })); void window.dshEnterpriseChat.retry().catch(() => { if (alive.current) setFailed(true) }) } }, t('retry'))))
     }
 
@@ -2302,6 +2313,11 @@ window.__ModuleLoader__.load({
       .dshUsageModel{margin-top:28px}.dshUsageHeader{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px}.dshUsageHeader h3{margin:0;font-size:16px;font-weight:600}.dshUsageCalendarScroll{overflow-x:auto;padding-bottom:4px}.dshUsageMonths{display:grid;min-width:440px;gap:3px;margin-bottom:8px;color:var(--dsw-alias-label-secondary);font-size:12px}.dshUsageMonths span{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:clip}.dshUsageMonths span:last-child{text-align:right}.dshUsageGrid{display:grid;grid-template-rows:repeat(7,1fr);min-width:440px;gap:3px}.dshUsageDay{aspect-ratio:1;border-radius:2px;background:var(--dsw-alias-interactive-bg-hover)}.dshUsageDay[data-level='1']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 25%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='2']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='3']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='4']{background:var(--dsw-alias-state-business-primary)}.dshUsageDay[data-level='unknown']{outline:1px dashed var(--dsw-alias-border-l2);outline-offset:-1px;background:transparent}.dshUsageTotals{margin:26px 0 12px}.dshUsageTotals dt{font-size:14px;color:var(--dsw-alias-label-secondary)}.dshUsageTotals dd{margin:8px 0 0;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}.dshUsage .dshSettingsHint{font-size:12px;line-height:1.6}
       .dshUsageOverview{display:flex;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:14px 0;gap:0}.dshUsageOverview>div{flex:1;min-width:0;text-align:center;padding:0 10px;display:flex;flex-direction:column-reverse;gap:6px}.dshUsageOverview>div+div{border-left:1px solid var(--dsw-alias-border-l2)}.dshUsageOverview dt{font-size:12px;color:var(--dsw-alias-label-secondary)}.dshUsageOverview dd{margin:0;font-size:18px;font-weight:500;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.dshUsagePeriod{margin:10px 0 0}.dshUsageCalendarScroll{display:flex;flex-direction:column}.dshUsageMonths{order:1;margin:8px 0 0}.dshUsageFooter{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin-top:10px}.dshUsageFooter>.dshSettingsHint{margin:0}.dshUsageLegend{display:flex;align-items:center;justify-content:flex-end;flex:none;margin-left:auto;gap:4px;font-size:11px;color:var(--dsw-alias-label-secondary)}.dshUsageLegend .dshUsageDay{width:9px;height:9px}.dshUsageStorage{margin-top:24px;padding-top:20px;border-top:1px solid var(--dsw-alias-border-l2)}
       .dshSettingsSection{color:var(--dsw-alias-label-primary)}.dshSettingsSection h2{font-size:18px;font-weight:600;margin:0 0 20px}.dshSettingsRemote{height:max(360px,calc(min(800px,100vh - 80px) - 220px));position:relative;min-width:0}
+      .dshRemoteLoading{position:absolute;inset:0;display:grid;place-items:center;color:var(--dsh-enterprise-loading-color,var(--dsw-alias-state-business-primary));pointer-events:none}
+      .dshRemoteLoading svg{transform-origin:center;mask-image:conic-gradient(from 90deg,transparent,currentColor);animation:dshRemoteSpin 1.1s linear infinite,dshRemoteBreathe .72s ease-in-out infinite}
+      @keyframes dshRemoteSpin{to{transform:rotate(360deg)}}
+      @keyframes dshRemoteBreathe{0%,100%{opacity:.74}50%{opacity:1}}
+      @media(prefers-reduced-motion:reduce){.dshRemoteLoading svg{animation:none}}
       .dshSettingsStatus{padding:24px 0;font-size:14px}.dshSettingsTabs{display:flex;gap:8px;border-bottom:1px solid var(--dsw-alias-border-l2);padding-bottom:12px;margin-bottom:8px}
       .dshSettingsSection button:not([role=tab]),.dshSettingsStatus button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 12px;cursor:pointer}
       .dshSettingsSection button:not([role=tab]):hover,.dshSettingsStatus button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshSettingsSection button:not([role=tab])[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}.dshSettingsSection button:not([role=tab]):disabled{opacity:.5;cursor:default}
@@ -2312,7 +2328,7 @@ window.__ModuleLoader__.load({
       .dshAccountMenu{min-width:248px;max-width:min(320px,calc(100vw - 24px))}.dshAccountMenuWide{position-anchor:--dsh-desktop-account-trigger;box-sizing:border-box;width:anchor-size(width);min-width:0;max-width:none;left:anchor(left)!important}.dshAccountMenuIdentity{display:flex;align-items:center;gap:12px;padding:10px 10px 14px;margin-bottom:4px;border-bottom:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}.dshAccountMenuIdentity>div{display:flex;flex-direction:column;gap:4px;min-width:0}.dshAccountMenuIdentity strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountMenuError{font-size:12px;line-height:1.5;padding:4px 10px;color:var(--dsw-alias-label-secondary)}
       .dshAccountMenuIdentity>.dshAccountMenuCredits{flex:none;margin-left:auto;text-align:right;max-width:48%}.dshAccountMenuCredits strong{font-variant-numeric:tabular-nums}.dshAccountMenuIdentity>div:not(.dshAccountMenuCredits){flex:1;min-width:0}
       .dshAccountDialog{width:min(420px,100%)}.dshAccountDialogActions{display:flex;justify-content:flex-end;gap:8px}.dshAccountDialogActions button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 14px;cursor:pointer}.dshAccountDialogActions button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountDialogActions button:disabled{opacity:.5;cursor:default}.dshAccountDialogActions .dshAccountDialogDanger{border-color:transparent;background:var(--dsw-alias-state-error-primary);color:#fff}.dshAccountDialogActions .dshAccountDialogDanger:hover{background:var(--dsw-alias-state-error-primary);opacity:.9}.dshAccountDialogError{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
-      .dshApprovalsDialog{width:min(1080px,100%);height:min(800px,100%);max-height:100%;padding:0;gap:0}.dshApprovalsPanel{display:flex;flex:1;min-height:0;min-width:0}
+      .dshApprovalsDialog[role="dialog"]{width:min(1080px,100%);height:min(800px,100%);max-height:100%;padding:0;gap:0}.dshApprovalsPanel{display:flex;flex:1;min-height:0;min-width:0}
       .dshApprovalsNav{box-sizing:border-box;display:flex;flex-direction:column;flex:none;gap:18px;width:188px;min-height:0;padding:22px 12px;overflow-y:auto}.dshApprovalsNavTitle{padding:0 12px;color:var(--dsw-alias-label-primary);font-size:16px;font-weight:500;line-height:24px}.dshApprovalsNavList{display:flex;flex-direction:column;gap:4px;overflow-y:auto}
       .dshApprovalsNavCell{box-sizing:border-box;display:flex;align-items:center;gap:8px;height:40px;padding:9px 16px 9px 12px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:400;line-height:22px;text-align:left;cursor:pointer}.dshApprovalsNavCell:hover{background:var(--dsw-specific-sidebar-nav-item-hover)}.dshApprovalsNavCell[aria-current=true]{background:var(--dsw-specific-sidebar-nav-item-active)}.dshApprovalsNavIcon{flex:none}.dshApprovalsNavLabel{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .dshApprovalsContent{display:flex;flex-direction:column;flex:1;min-width:0}.dshApprovalsHeader{box-sizing:border-box;display:flex;flex:none;align-items:flex-start;justify-content:flex-end;gap:8px;height:54px;padding:20px 14px 8px 10px}.dshApprovalsClose{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer}.dshApprovalsClose:hover{background:var(--dsw-alias-interactive-bg-hover)}
@@ -2706,6 +2722,9 @@ window.__ModuleLoader__.load({
         let disposed = false, disposeEntry, revision = 0
         const sync = (state) => {
           revision++
+          const style = document.documentElement?.style
+          if (state?.connected && state.brandPrimary) style?.setProperty('--dsh-enterprise-loading-color', state.brandPrimary)
+          else style?.removeProperty('--dsh-enterprise-loading-color')
           const allowed = state?.connected && state?.navigation?.settings?.aiAccess === true
           if (allowed && !disposeEntry) {
             disposeEntry = registerSlot(ctx, 'settings.section', 'desktop-ai-access', AiAccess, {
@@ -2727,6 +2746,7 @@ window.__ModuleLoader__.load({
           disposed = true
           unsubscribe?.()
           disposeEntry?.()
+          document.documentElement?.style?.removeProperty('--dsh-enterprise-loading-color')
         }
       }, 'enterprise: account capabilities')
 

@@ -37,8 +37,15 @@ function verifyNativeViewport(viewport, layoutCss) {
     owner.showInactive()
     const html = `<!doctype html><html data-bisheng-surface="desktop"><style>
       body { margin: 0 }
-      .dsh-chat-welcome-grid { display: grid; grid-template-columns: minmax(0, 1fr) }
-      .dsh-chat-welcome-hero { box-sizing: border-box; width: 100%; padding-inline: 16px; margin-inline: auto }
+      .dsh-chat-landing { --dsh-hero-stack-gap: 8px; --dsh-hero-controls-height: 32px }
+      .dsh-chat-welcome-grid { display: grid; grid-template-columns: minmax(0, 1fr); height: 100vh; align-items: center }
+      .dsh-chat-welcome-hero {
+        box-sizing: border-box; width: 100%; padding-inline: 16px; margin-inline: auto;
+        display: flex; flex-direction: column;
+        gap: calc(12px + var(--dsh-hero-stack-gap) * 2 + var(--dsh-hero-controls-height));
+      }
+      .dsh-chat-headline { height: 34px }
+      #composer { height: 116px }
       button { float: right }
       .nav-mask.active { opacity: 0 }
       @media (max-width: 767px) {
@@ -46,7 +53,9 @@ function verifyNativeViewport(viewport, layoutCss) {
         .nav-mask.active { opacity: 1 }
       }
       </style><div id="root"><div class="dsh-web-chat"><div class="dsh-chat-surface"><div class="dsh-chat-landing">
-      <div class="dsh-chat-welcome-grid"><div class="dsh-chat-welcome-hero"><div id="composer"><button>Send</button></div></div></div>
+      <div class="dsh-chat-welcome-grid"><div class="dsh-chat-welcome-hero">
+        <div class="dsh-chat-headline">Welcome</div><div id="composer"><button>Send</button></div>
+      </div></div>
       </div></div><button class="nav-mask active"></button></div></div><div id="portal" role="dialog">Dialog</div></html>`
     const content = view.webContents
     await content.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(html))
@@ -60,6 +69,7 @@ function verifyNativeViewport(viewport, layoutCss) {
           const { x, y, width, height } = box('#root')
           return { viewport: [innerWidth, innerHeight], root: [x, y, width, height],
             composer: [box('#composer').left, box('#composer').right],
+            anchors: [box('.dsh-chat-headline').top, box('#composer').top],
             send: box('button').right, portal: getComputedStyle(document.querySelector('#portal')).opacity }
         })()`)
         if (result.viewport[0] === width && result.viewport[1] === height) return result
@@ -79,11 +89,20 @@ function verifyNativeViewport(viewport, layoutCss) {
     assert.notEqual(await maskDisplay(), 'none', 'the mobile web mask remains available')
     await content.executeJavaScript('document.documentElement.dataset.bishengSurface = "desktop"')
     await content.executeJavaScript(viewport)
-    assert.deepEqual((await sample(720, 602)).composer, [40, 700])
+    // Work reserves a 12px shell gap, two 8px gaps and a 28px row with a 4px top margin.
+    const workAnchors = height => {
+      const gap = 12 + 8 + 4 + 28 + 8
+      const titleTop = (height - 34 - gap - 116) / 2
+      return [titleTop, titleTop + 34 + gap]
+    }
+    const regular = await sample(720, 602)
+    assert.deepEqual(regular.composer, [40, 700])
+    assert.deepEqual(regular.anchors, workAnchors(602))
 
     const narrowed = await resize(180, 48, 520, 480)
     assert.deepEqual(narrowed.root, [0, 0, 520, 480])
     assert.deepEqual(narrowed.composer, [16, 504])
+    assert.deepEqual(narrowed.anchors, workAnchors(480))
     assert.ok(narrowed.send <= 520)
 
     await content.executeJavaScript('document.documentElement.dataset.dshModalOpen = ""')
