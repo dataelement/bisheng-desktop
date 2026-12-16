@@ -33,6 +33,11 @@ describe('enterprise workbench catalog parsing', () => {
     const third = result.data[2]
     expect(third?.description).toBe('')
     expect(parseWorkbenchListItem({ ...repositoryItem(), workbench_key: 'owner/repo/extra' })).toBeNull()
+    // F009: a cloud workbench made in the Desktop is identified by its npm package name alone.
+    const packaged = parseWorkbenchListItem({ ...repositoryItem(), identity_kind: 'package', workbench_key: null, legacy_id: null, package_name: 'bisheng-team-notes-workbench', source: 'cloud' })
+    expect(packaged).toMatchObject({ identityKind: 'package', workbenchKey: null, legacyId: null, packageName: 'bisheng-team-notes-workbench', source: 'cloud' })
+    expect(parseWorkbenchListItem({ ...repositoryItem(), identity_kind: 'package', legacy_id: null })).toBeNull()
+    expect(parseWorkbenchListItem({ ...repositoryItem(), identity_kind: 'other', workbench_key: null, legacy_id: null })).toBeNull()
   })
 
   it('fails the whole read when pages do not reach total and maps 404 to unavailable', async () => {

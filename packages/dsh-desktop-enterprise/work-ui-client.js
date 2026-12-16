@@ -2,8 +2,8 @@
 export function createWorkUi(React, primitives = {}) {
   const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, Tooltip, HoverCard, StateDot, relativeTime,
     IconCheckOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
-    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
-    IconTrashOutlineRegular, IconTriangleRightFillRegular } = primitives
+    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
+    IconTrashOutlineRegular, IconTriangleRightFillRegular, focusWithoutRing } = primitives
     // Paths are copied from build/bisheng-logo-mark.svg. Keeping the browser
     // occupant self-contained makes it replayable when Harness loads plugins
     // from an installed Profile rather than the repository.
@@ -513,8 +513,8 @@ const MODES_NS = 'desktop.chatWork';
 const UNGROUPED_COPY = { zh: { ungrouped: '未分组' }, en: { ungrouped: 'Ungrouped' } }
 
 const MODES_COPY = {
-      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
-      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
+      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
+      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
     };
 
 const PALETTE_TOKENS = {
@@ -2142,8 +2142,63 @@ function PanelNavigationIcon({ id }) {
       return Icon ? React.createElement(Icon, { size: 16 }) : React.createElement(NavigationIcon, { id })
     }
 
+// Same rules as the upstream sidebar's createPanelPins: plugins stays put, and a repeated target is ignored.
+// The unpinned list is also stored locally so a reload keeps the same placement.
+const NAVIGATION_UNPINNED_KEY = 'dsh.sidebar.navigationUnpinned'
+function readNavigationUnpinned() {
+      try {
+        const raw = window.localStorage.getItem(NAVIGATION_UNPINNED_KEY)
+        const parsed = raw ? JSON.parse(raw) : []
+        if (!Array.isArray(parsed)) return []
+        const ids = []
+        for (const id of parsed) {
+          if (typeof id === 'string' && id && id !== 'plugins' && !ids.includes(id)) ids.push(id)
+        }
+        return ids
+      } catch {
+        return [] // Storage restrictions or corrupt JSON must not block navigation.
+      }
+    }
+function writeNavigationUnpinned(ids) {
+      try { window.localStorage.setItem(NAVIGATION_UNPINNED_KEY, JSON.stringify(ids)) }
+      catch { /* Keep the in-memory preference when storage is unavailable. */ }
+    }
+function createNavigationPins() {
+      let unpinned = readNavigationUnpinned()
+      const listeners = new Set()
+      return {
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        snapshot: () => unpinned,
+        setPinned(id, pinned) {
+          if (id === 'plugins' || pinned !== unpinned.includes(id)) return
+          unpinned = pinned ? unpinned.filter(entry => entry !== id) : [...unpinned, id]
+          writeNavigationUnpinned(unpinned)
+          for (const listener of listeners) listener()
+        }
+      }
+    }
+
+var navigationPins = createNavigationPins()
+
+function NavigationMenuButton(props, icon, label) {
+      if (typeof MenuItemButton === 'function') return React.createElement(MenuItemButton, { ...props, icon }, label)
+      const { onSelect, ...rest } = props
+      return React.createElement('button', { type: 'button', role: 'menuitem', ...rest, onClick: onSelect }, icon, label)
+    }
+
+function NavigationPinIcon(filled) {
+      const Icon = filled
+        ? typeof IconPinFillRegular === 'function' ? IconPinFillRegular : undefined
+        : typeof IconPinOutlineRegular === 'function' ? IconPinOutlineRegular : undefined
+      return typeof Icon === 'function' ? React.createElement(Icon, { size: 14 }) : null
+    }
+
 function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigation, t }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
+      const unpinned = React.useSyncExternalStore(navigationPins.subscribe, navigationPins.snapshot)
       const [menuOpen, setMenuOpen] = React.useState(false)
       React.useEffect(() => { setMenuOpen(false) }, [state.epoch])
       React.useEffect(() => { if (!wide) setMenuOpen(false) }, [wide])
@@ -2157,34 +2212,83 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
-      const active = Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId))
       const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
-      const hasPluginPanel = panels.some(panel => panel.id === 'plugins')
-      const items = [
-        ...entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) })),
-        ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(PanelNavigationIcon, { id: 'plugins' }) }] : []),
-        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
-      ]
+      const pluginPanel = panels.find(panel => panel.id === 'plugins')
+      const pluginRow = pluginPanel || { id: 'plugins', label: t('plugins') }
+      const pinnedPanels = panels.filter(panel => panel.id !== 'plugins' && !unpinned.includes(panel.id))
+      const unpinnedPanels = panels.filter(panel => panel.id !== 'plugins' && unpinned.includes(panel.id))
+      const activePanel = state.mode === 'work' && !state.settingsOpen ? state.activePanelId : undefined
+      const webItems = entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) }))
+      const localItems = unpinnedPanels.map(panel => ({ id: `local:${panel.id}`, panelId: panel.id, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }), pinnable: true }))
+      const menuItems = [...webItems, ...localItems]
+      const hasMore = menuItems.length > 0
+      React.useEffect(() => { if (!hasMore) setMenuOpen(false) }, [hasMore])
+      const selectedId = state.settingsOpen ? undefined : activeId ? `web:${activeId}` : activePanel ? `local:${activePanel}` : undefined
+      const openPanel = id => { navigation.select('work'); selectPanel(id) }
+      const sidebarPanels = [pluginRow, ...pinnedPanels]
+      const trigger = (id, label, onClick) => React.createElement(Tooltip, { label, delayMs: 500, side: 'right', disabled: wide },
+        React.createElement('button', {
+          type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': id, 'aria-label': label,
+          'aria-current': activePanel === id || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
+          onClick
+        }, React.createElement(PanelNavigationIcon, { id }), wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
-        items.length > 0 && React.createElement(Menu, {
-          open: menuOpen, onClose: () => setMenuOpen(false), items, autoFocus: true, dense: true,
-          className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
-          selectedId: activeId ? `web:${activeId}` : state.mode === 'work' && state.activePanelId ? `local:${state.activePanelId}` : undefined,
-          onSelect: id => {
+        sidebarPanels.map(({ id, label }) => {
+          const onClick = () => {
             setMenuOpen(false)
-            if (id === 'settings:plugins') window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id: 'plugins' } }))
-            else if (id.startsWith('web:')) void navigation.openPage(id.slice(4))
-            else { navigation.select('work'); selectPanel(id.slice(6)) }
-          },
+            if (id === 'plugins' && !pluginPanel) window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id } }))
+            else openPanel(id)
+          }
+          const row = trigger(id, label, onClick)
+          // Upstream PanelRow only offers the filled pin while the sidebar is wide, and never for plugins.
+          if (!wide || id === 'plugins') return React.createElement(React.Fragment, { key: id }, row)
+          return React.createElement('div', { key: id, className: 'dshNavigationEntry' },
+            row,
+            React.createElement(Tooltip, { label: t('unpinFromSidebar'), side: 'bottom', align: 'end', delayMs: 500, portal: true },
+              React.createElement('button', {
+                type: 'button', className: 'dshNavigationUnpin', 'aria-label': t('unpinFromSidebarName', { name: label }), 'data-navigation-pin': id,
+                onClick: event => {
+                  const more = event.currentTarget.closest('nav')?.querySelector('button[aria-haspopup="menu"]')
+                  if (more) {
+                    if (typeof focusWithoutRing === 'function') focusWithoutRing(more)
+                    else more.focus()
+                  }
+                  navigationPins.setPinned(id, false)
+                }
+              }, NavigationPinIcon(true))))
+        }),
+        React.createElement(Menu, {
+          open: hasMore && menuOpen, onClose: () => setMenuOpen(false), portal: true, minWidthFromAnchor: true, autoFocus: true, dense: true,
+          className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
           // The sidebar's renderAction recreates its row component on every resize. Keep this anchor mounted.
           anchor: React.createElement(Tooltip, { label: moreLabel, delayMs: 500, side: 'right', disabled: wide },
             React.createElement('button', {
               type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': 'more',
-              'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-current': active ? 'page' : undefined,
+              disabled: !hasMore, 'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': hasMore && menuOpen, 'aria-current': menuItems.some(item => item.id === selectedId) ? 'page' : undefined,
               onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) }
             }, React.createElement(NavigationIcon, { id: 'more' }),
-            wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel)))
+            wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel))),
+          children: menuItems.map(item => React.createElement('div', { key: item.id, className: 'dshNavigationMenuEntry' },
+            NavigationMenuButton({
+              'data-id': item.id, current: item.id === selectedId, 'aria-current': item.id === selectedId ? 'page' : undefined,
+              onSelect: () => {
+                setMenuOpen(false)
+                if (item.id.startsWith('web:')) void navigation.openPage(item.id.slice(4))
+                else openPanel(item.panelId)
+              }
+            }, item.icon, item.label),
+            item.pinnable && React.createElement('span', { className: 'dshNavigationPinAnchor' },
+              React.createElement(Tooltip, { label: t('pinToSidebar'), side: 'bottom', align: 'end', delayMs: 500, portal: true },
+                React.createElement(typeof Button === 'function' ? Button : 'button', {
+                  type: 'button', size: 'sm', role: 'menuitem', className: 'dshNavigationPinButton',
+                  'aria-label': t('pinToSidebarName', { name: item.label }), 'data-navigation-pin': item.panelId,
+                  onClick: event => {
+                    event.stopPropagation()
+                    setMenuOpen(false)
+                    navigationPins.setPinned(item.panelId, true)
+                  }
+                }, NavigationPinIcon(false))))))
         }))
     }
 
@@ -2214,7 +2318,7 @@ function installDesktopModes(ctx) {
           /* Match the native sidebar panel list's grid seat. */
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
-          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenuList{box-sizing:border-box}
           .dshNavigationTrigger{
             display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap,6px);box-sizing:border-box;min-height:32px;margin:0;
             padding:5px calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));
@@ -2228,9 +2332,32 @@ function installDesktopModes(ctx) {
             @keyframes dshNavigationLabelIn{from{opacity:0}}
           }
           .dshPrimaryNavigation[data-wide=false] .dshNavigationTrigger{width:36px;height:36px;justify-content:center;padding:0;border-inline:0;background-clip:border-box}
-          .dshNavigationTrigger[aria-expanded=true]{background-color:var(--dsw-alias-interactive-bg-hover)}
+          .dshNavigationTrigger[aria-expanded=true],.dshNavigationTrigger[aria-current=page]{background-color:var(--dsw-alias-interactive-bg-hover)}
           .dshNavigationTrigger:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
-          @media(hover:hover){.dshNavigationTrigger:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
+          .dshNavigationTrigger:disabled{color:var(--dsw-alias-label-tertiary);cursor:default}
+          @media(hover:hover){.dshNavigationTrigger:enabled:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
+          .dshNavigationEntry{position:relative;display:flex;border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;border-radius:var(--dsw-radius-md);background-clip:padding-box}
+          .dshNavigationEntry>.dshNavigationTrigger{flex:1;min-width:0;width:100%;border-inline:0;background:transparent;padding-inline-end:38px}
+          .dshNavigationUnpin{border-radius:var(--dsw-radius-sm);width:28px;height:28px;color:var(--dsw-alias-label-caption);cursor:pointer;background:transparent;border:0;justify-content:center;align-items:center;padding:0;display:inline-flex;position:absolute;top:2px;inset-inline-end:0}
+          .dshNavigationUnpin:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          .dshNavigationMenuEntry{position:relative}
+          .dshNavigationMenuEntry>button[role=menuitem],.dshNavigationMenuEntry>div>button{padding-inline-end:34px}
+          .dshNavigationPinAnchor{align-items:center;display:flex;position:absolute;top:0;bottom:0;inset-inline-end:6px}
+          .dshNavigationMenuEntry .dshNavigationPinButton{appearance:none;box-sizing:border-box;width:22px;height:22px;min-width:22px;margin:0;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;box-shadow:none;outline:none;color:var(--dsw-alias-label-tertiary)}
+          .dshNavigationMenuEntry .dshNavigationPinButton:is(:hover,:active,:focus):not(:disabled){border:0;background:transparent;box-shadow:none}
+          .dshNavigationMenuEntry .dshNavigationPinButton:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          @media(hover:hover){
+            .dshNavigationUnpin{opacity:0}
+            .dshNavigationEntry:hover{background-color:var(--dsw-alias-interactive-bg-hover)}
+            .dshNavigationEntry>.dshNavigationTrigger:hover{background:transparent}
+            .dshNavigationEntry>.dshNavigationTrigger{padding-inline-end:7px}
+            .dshNavigationUnpin:hover{color:var(--dsw-alias-label-primary)}
+            .dshNavigationEntry:hover .dshNavigationUnpin,.dshNavigationEntry:has(:focus-visible) .dshNavigationUnpin{opacity:1}
+            .dshNavigationPinAnchor{opacity:0}
+            .dshNavigationMenuEntry:hover .dshNavigationPinAnchor,html[data-input-modality=keyboard] .dshNavigationMenuEntry:focus-within .dshNavigationPinAnchor{opacity:1}
+            .dshNavigationMenuEntry:hover>div>button,.dshNavigationMenuEntry:hover>button[role=menuitem]{background-color:var(--dsw-alias-interactive-bg-hover)}
+            .dshNavigationMenuEntry .dshNavigationPinButton:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:transparent;border:0;box-shadow:none}
+          }
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
@@ -2329,7 +2456,6 @@ function installDesktopModes(ctx) {
           }
           .dshRecentHistory{margin-top:12px;min-width:0}
           .dshRecentHistoryRows{display:flex;flex-direction:column;gap:2px}
-          .dshUngroupedWorkSessions .dshRecentHistoryRows{padding-inline-start:calc(16px + var(--dsh-sidebar-label-gap,6px))}
           .dshUngroupedWorkSessions .dshChatProjectHeading{--bsw-chat-project-title-clearance:8px}
           /* Match the native workspace section's title inset, line height and spacing. */
           .dshHistoryHeading{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;height:36px;margin-block-end:4px;padding-inline-start:4px;color:var(--dsw-alias-label-tertiary);line-height:20px}
