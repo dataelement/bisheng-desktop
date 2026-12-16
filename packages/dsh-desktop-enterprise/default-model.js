@@ -336,26 +336,29 @@ export function createEnterpriseDefaultModel({
     return { resolved: usable }
   }
 
-  /** Ask the real catalog about a device model once; wait at most checkTimeoutMs for it. */
+  /** Share one bounded wait per route. A timeout allows the next caller to retry. */
   async function checkCatalog(selection) {
     if (!selection || selection.provider === DEFAULT_MODEL_PROVIDER || typeof isModelInCatalog !== 'function') return
     const key = routeKey(selection)
     if (catalog.has(key)) return
-    let answer = checking.get(key)
-    if (!answer) {
-      answer = Promise.resolve().then(() => isModelInCatalog(selection.provider, selection.model)).then(Boolean, () => undefined)
-        .then(value => {
-          if (checking.get(key) !== answer || disposed) return
-          checking.delete(key)
-          // A failed question is not an answer: it stays unknown and is asked again next time.
-          if (value === undefined) return
-          catalog.set(key, value)
-          // A late answer only helps sessions that have still not started.
-          void updateBlankSessions()
-        })
-      checking.set(key, answer)
-    }
-    await Promise.race([answer, delay(checkTimeoutMs)])
+    const current = checking.get(key)
+    if (current && !current.timedOut) return current.wait
+
+    const request = { timedOut: false }
+    const answer = Promise.resolve().then(() => isModelInCatalog(selection.provider, selection.model)).then(Boolean, () => undefined)
+      .then(value => {
+        if (checking.get(key) !== request || disposed) return
+        checking.delete(key)
+        if (value === undefined) return
+        catalog.set(key, value)
+        void updateBlankSessions()
+      })
+    request.wait = Promise.race([answer, delay(checkTimeoutMs)]).then(() => {
+      // Keep a late reply useful for blank sessions until a newer request takes over.
+      if (checking.get(key) === request) request.timedOut = true
+    })
+    checking.set(key, request)
+    return request.wait
   }
 
   // The employee chose or used this model in Work: an earlier "not in the catalog" is stale.

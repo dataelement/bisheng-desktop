@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createEnterpriseFetch, type EnterpriseFetch } from '../packages/dsh-desktop-enterprise/desktop/platform-fetch'
-import { EnterpriseService } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
+import { EnterpriseService, type EnterpriseServiceOptions } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
 import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterprise/desktop/credential-broker'
 import {
   ENTERPRISE_VAULT_FILENAME,
@@ -67,7 +67,7 @@ function save(service: EnterpriseService, request: unknown, binding: { connectio
   })
 }
 
-async function connectedService(shape: ServerShape) {
+async function connectedService(shape: ServerShape, onStateChange?: EnterpriseServiceOptions['onStateChange']) {
   const platform = createMockEnterpriseServer({ port: 0, ...(shape.scenario ? { defaultModel: shape.scenario } : {}) })
   const origin = await platform.listen()
   cleanups.push(async () => platform.close())
@@ -117,6 +117,7 @@ async function connectedService(shape: ServerShape) {
   }
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-default-model-'))
   const service = new EnterpriseService({
+    onStateChange,
     vault: new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage()),
     fetchImpl: createEnterpriseFetch(fetchImpl),
     allowInsecureLoopback: true
@@ -153,6 +154,44 @@ async function connectedService(shape: ServerShape) {
   }
   return { service, puts, gets, requests, origin, login, restart }
 }
+
+it.each([false, true])('publishes a capability-only change from %s without a default model', async initial => {
+  const shape: ServerShape = { capability: initial }
+  const changed = vi.fn()
+  const { service } = await connectedService(shape, changed)
+  // The first models refresh clears the sign-in request ID, which can trigger its own notification.
+  await service.refreshModels()
+  const before = service.snapshot()
+  expect(before.defaultModel).toBeUndefined()
+  expect(Boolean(before.defaultModelSupported)).toBe(initial)
+  changed.mockClear()
+
+  shape.capability = !initial
+  // A missing model field prompts a config check on a previously capable server.
+  if (initial) await service.refreshModels()
+  else await service.refreshAuditCapability()
+  const after = service.snapshot()
+  expect(after).toEqual({ ...before, defaultModelSupported: initial ? undefined : true, revision: before.revision + 1 })
+  expect(changed).toHaveBeenCalledExactlyOnceWith(after)
+  await service.refreshAuditCapability()
+  expect(service.snapshot().revision).toBe(after.revision)
+  expect(changed).toHaveBeenCalledTimes(1)
+})
+
+it('publishes the new epoch on same-account login and refuses saves from the previous login', async () => {
+  const changed = vi.fn()
+  const { service, login, puts } = await connectedService({ capability: true, modelsState: TENANT_DEFAULT }, changed)
+  const before = service.snapshot()
+  changed.mockClear()
+  await login()
+  const after = service.snapshot()
+  expect(after.connectionKey).toBe(before.connectionKey)
+  expect(after.defaultModel).toEqual(TENANT_DEFAULT)
+  expect(after.defaultModelEpoch).toBeGreaterThan(before.defaultModelEpoch!)
+  expect(changed).toHaveBeenCalledWith(expect.objectContaining({ defaultModelEpoch: after.defaultModelEpoch }))
+  await expect(save(service, { mode: 'last' }, { epoch: before.defaultModelEpoch })).rejects.toMatchObject({ status: 409 })
+  expect(puts).toEqual([])
+})
 
 it('publishes the default model only when the server declares the capability', async () => {
   const current = await connectedService({ capability: true, modelsState: TENANT_DEFAULT })

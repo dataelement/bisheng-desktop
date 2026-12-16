@@ -1083,7 +1083,7 @@ window.__ModuleLoader__.load({
     const defaultModelStore = createDefaultModelStore()
     const enterpriseModelRoute = id => `bisheng:${id}`
 
-    /** PUT body for one choice. Choosing the company default follows the company (no record is kept). */
+    /** PUT body for one choice. Choosing the current company default follows future company changes (mode: null). */
     function defaultModelRequest(choice, defaultModel) {
       if (choice === DEFAULT_MODEL_LAST) return { mode: 'last' }
       const match = /^bisheng:([1-9][0-9]*)$/u.exec(choice)

@@ -2854,6 +2854,8 @@ function publicStateSignature(state: EnterprisePublicState): string {
     usage_telemetry: state.usage_telemetry,
     usageTelemetryEpoch: state.usageTelemetryEpoch,
     defaultModel: state.defaultModel,
+    defaultModelSupported: state.defaultModelSupported,
+    defaultModelEpoch: state.defaultModelEpoch,
     base: state.base,
     user: state.user,
     tenant: state.tenant,
