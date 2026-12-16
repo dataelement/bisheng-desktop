@@ -1,6 +1,7 @@
 export interface AuthGateRefreshResult {
   connected: boolean
   phase: string
+  loginAttempt?: number
 }
 
 export type AuthGateState = 'locked' | 'checking' | 'open'

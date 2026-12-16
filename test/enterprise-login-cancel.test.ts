@@ -108,8 +108,10 @@ it('keeps the original vault session and rejects an in-flight token exchange imm
   await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
   await vi.waitFor(() => expect(release).toBeTypeOf('function'))
   const epoch = service['epoch']
+  const generation = service['loginGeneration']
   const cancelling = service.cancelLogin()
-  expect(service['epoch']).toBeGreaterThan(epoch)
+  expect(service['loginGeneration']).toBeGreaterThan(generation)
+  expect(service['epoch']).toBe(epoch)
   expect(service.authState().connected).toBe(false)
   release?.()
   expect(await cancelling).toMatchObject({ phase: 'idle', connected: false, modelsAvailable: false })

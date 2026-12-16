@@ -209,6 +209,11 @@ export class EnterpriseChatView {
     })
   }
 
+  /** Login opens this view after the connected publish, so the shell needs that snapshot immediately. */
+  publishAccount(): void {
+    this.notify()
+  }
+
   snapshot(): EnterpriseChatViewState {
     const account = this.enterprise.snapshot()
     const url = this.view ? this.pageURL(this.view.webContents.getURL() || 'about:blank') : undefined

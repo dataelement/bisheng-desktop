@@ -271,6 +271,36 @@ describe('enterprise client desktop bridge behavior', () => {
     await tick()
   })
 
+  it('reads the account again when a repeated connected snapshot still shows signed out', async () => {
+    const listeners = new Set()
+    const client = loadClient({ dshEnterpriseChat: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, state: async () => ({ connected: false }) } })
+    let signedIn = false
+    client.fetch.mockImplementation(async () => ({
+      ok: true,
+      json: async () => signedIn
+        ? { connected: true, user: { id: '7', username: 'alice', display_name: 'Alice' } }
+        : { connected: false }
+    }))
+    const Launcher = client.component('desktop-account-menu')
+    const props = { wide: true, openSettings: vi.fn() }
+    const view = () => render(client, Launcher, props)
+    view()
+    await tick()
+    expect(text(view())).toContain('signedOut')
+    const snapshot = { epoch: 0, connected: true, accountRevision: 3 }
+    for (const listener of listeners) listener(snapshot)
+    await tick()
+    expect(text(view())).toContain('signedOut')
+    signedIn = true
+    for (const listener of listeners) listener(snapshot)
+    await tick()
+    expect(text(view())).toContain('Alice')
+    client.fetch.mockImplementation(async () => { throw new Error('offline') })
+    for (const listener of listeners) listener({ epoch: 0, connected: false, accountRevision: 4 })
+    expect(text(view())).toContain('signedOut')
+    client.hooks.dispose()
+  })
+
   it('opens general settings on older shells without a section callback and publishes actual visibility', async () => {
     const client = loadClient()
     const Launcher = client.component('desktop-account-menu')

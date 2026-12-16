@@ -95,6 +95,7 @@ export declare function parseToken(value: unknown, base: string, receivedAt?: nu
   access_token: string
   refresh_token: string
   session_id: string
+  access_lifetime_seconds: number
 }
 export declare function parseModels(value: unknown): EnterpriseModel[]
 export declare function parseModelsLenient(value: unknown): EnterpriseModel[]

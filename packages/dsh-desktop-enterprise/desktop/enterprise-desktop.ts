@@ -31,6 +31,11 @@ export interface EnterpriseDesktopRuntime {
   subscribeAuthGateState(listener: (state: AuthGateState) => void): () => void
   retryAuthGate(): Promise<AuthGateState>
   startLogin: EnterpriseService['startLogin']
+  passwordLogin: EnterpriseService['passwordLogin']
+  loadCaptcha: EnterpriseService['loadCaptcha']
+  invalidateCaptcha(): void
+  abandonLoginAttempt(): void
+  refreshIfExpiring(): Promise<EnterprisePublicState>
   submitManualTicket(ticket: string): Promise<EnterprisePublicState>
   cancelLogin(): Promise<EnterprisePublicState>
   webSession(connectionKey: string): Promise<EnterpriseWebSession>
@@ -45,6 +50,7 @@ export interface EnterpriseDesktopRuntime {
 export function createEnterpriseDesktopAuthGate(refresh: () => Promise<AuthGateRefreshResult>) {
   const gate = new AuthGate(refresh)
   let loginPending = false
+  let loginAttempt: number | undefined
   let stopped = false
   const retry = async (): Promise<AuthGateState> => {
     if (stopped) return gate.snapshot()
@@ -56,11 +62,13 @@ export function createEnterpriseDesktopAuthGate(refresh: () => Promise<AuthGateR
     retry,
     onStateChange(state: AuthGateRefreshResult) {
       if (stopped) return
-      if (state.phase === 'authorizing') {
+      if (state.phase === 'authorizing' || state.phase === 'signingIn') {
+        loginAttempt = state.loginAttempt
         loginPending = true
         gate.lock()
       } else if (state.phase === 'connected' && state.connected) {
-        const completedLogin = loginPending
+        const sameAttempt = state.loginAttempt === undefined || state.loginAttempt === loginAttempt
+        const completedLogin = loginPending && sameAttempt
         loginPending = false
         // Consume the login transition before refresh publishes connected again.
         if (completedLogin) void retry()
@@ -69,7 +77,9 @@ export function createEnterpriseDesktopAuthGate(refresh: () => Promise<AuthGateR
         // Its final auth validity check decides access; do not invalidate that retry.
         if (!state.connected && gate.snapshot() === 'open') gate.lock()
       } else {
-        loginPending = false
+        const ownsAttempt = state.loginAttempt !== undefined && state.loginAttempt === loginAttempt
+        const legacy = state.loginAttempt === undefined && loginAttempt === undefined
+        if (ownsAttempt || legacy) loginPending = false
         gate.lock()
       }
     },
@@ -199,6 +209,21 @@ export async function startEnterpriseDesktop(options: {
     startLogin(...args) {
       authGate.onStateChange({ connected: false, phase: 'authorizing' })
       return service.startLogin(...args)
+    },
+    passwordLogin(input) {
+      return service.passwordLogin(input)
+    },
+    loadCaptcha(base, options) {
+      return service.loadCaptcha(base, options)
+    },
+    invalidateCaptcha() {
+      service.invalidateCaptcha()
+    },
+    abandonLoginAttempt() {
+      service.abandonLoginAttempt()
+    },
+    refreshIfExpiring() {
+      return service.refreshIfExpiring()
     },
     submitManualTicket: ticket => service.submitManualTicket(ticket),
     cancelLogin() {

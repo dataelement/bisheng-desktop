@@ -1,7 +1,7 @@
 import { createEnterpriseMobileExtension } from './mobile/mobile-extension'
 import { join } from 'node:path'
 import { adoptLegacyCloudState } from '../legacy-cloud-state.js'
-import { app, ipcMain, net, Notification, safeStorage, screen, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, ipcMain, net, Notification, powerMonitor, safeStorage, screen, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { LoginGateController } from './login-gate-controller'
 import { EnterpriseLoginGateView } from './login-gate-view'
 import { PublishTracker, type TrackerEvent } from './publish-tracker'
@@ -57,6 +57,18 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     await enterpriseDesktop.stop()
     context.signal.throwIfAborted()
   }
+  const recoverSession = (): void => {
+    if (disposed) return
+    const gate = enterpriseDesktop.authGateState()
+    if (loginGate?.blocksRecovery() && gate === 'locked') return
+    if (gate === 'open') {
+      void enterpriseDesktop.refreshIfExpiring()
+      return
+    }
+    const state = enterpriseDesktop.snapshot()
+    if (gate === 'locked' && state.phase === 'degraded' && state.connected) void enterpriseDesktop.retryAuthGate()
+  }
+  powerMonitor.on('resume', recoverSession)
   // F009 F1: follow in-flight publishes and applications; notify on change; hand "online" to the Harness for the version swap.
   const chinese = () => app.getLocale().startsWith('zh')
   const pendingOnline: Array<{ path: string; packageName: string }> = []
@@ -263,6 +275,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     window.removeListener('closed', closeWindow)
     if (window.isDestroyed()) return
     window.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
+    window.removeListener('focus', recoverSession)
   }
   try {
     registerEnterpriseChatHandlers()
@@ -323,7 +336,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       }
       mainWindow = window
       loginGateView = new EnterpriseLoginGateView(window, (action, payload) => {
-        void loginGate?.action(action, payload?.base ?? payload?.identityTicket ?? payload?.confirmationId)
+        void loginGate?.action(action, payload)
       }, { chinese: chinese() })
       loginGate = new LoginGateController(enterpriseDesktop, state => {
         if (state.gateState !== 'open') {
@@ -333,11 +346,16 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
           enterpriseChat = undefined
         } else if (!enterpriseChat) {
           enterpriseChat = new EnterpriseChatView(enterpriseDesktop, line => console.info(line), () => mainWindow)
+          enterpriseChat.publishAccount()
           if (lastChatPresentation !== undefined) enterpriseChat.present(window, lastChatPresentation)
         }
         loginGateView?.update(state)
         if (state.gateState === 'open') deliverPendingEnterpriseLogin()
-      }, url => shell.openExternal(url))
+      }, url => shell.openExternal(url), {
+        takePasswordSubmission: id => loginGateView?.takePasswordSubmission(id) ?? Promise.resolve(undefined),
+        clearPasswordSubmissions: () => loginGateView?.clearPasswordSubmissions()
+      })
+      window.on('focus', recoverSession)
       // Work mode may never create the Chat view. Watch the host window itself.
       layoutProbe = startWindowLayoutProbe({
         window,
@@ -351,6 +369,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
+      powerMonitor.removeListener('resume', recoverSession)
       loginListeners.delete(onLogin)
       for (const channel of channels) ipcMain.removeHandler(channel)
       releaseMainWindow(mainWindow)

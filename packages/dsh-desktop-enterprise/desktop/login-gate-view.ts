@@ -3,13 +3,13 @@ import { loginGatePage } from './login-gate-page'
 import { BrowserWindow, WebContentsView, type Event } from 'electron'
 
 export type LoginGateState = 'locked' | 'checking' | 'open'
-export type LoginGateAction = 'login' | 'confirmHttp' | 'dismissHttp' | 'retry' | 'cancel' | 'manual' | 'reopen'
-export interface LoginGateActionPayload { base?: string; identityTicket?: string; confirmationId?: string }
-export interface LoginGateSnapshot { gateState: LoginGateState; canRetry?: boolean; phase?: string; error?: string; base?: string; confirmationId?: string }
+export type LoginGateAction = 'login' | 'confirmHttp' | 'dismissHttp' | 'retry' | 'cancel' | 'manual' | 'reopen' | 'passwordLogin' | 'mode' | 'captcha'
+export interface LoginGateActionPayload { base?: string; identityTicket?: string; confirmationId?: string; submissionId?: string; mode?: string }
+export interface LoginGateSnapshot { gateState: LoginGateState; canRetry?: boolean; phase?: string; error?: string; errorCode?: string; base?: string; confirmationId?: string; mode?: string; captchaImage?: string }
 export interface LoginGateOptions { chinese?: boolean }
 export type LoginGateActionHandler = (action: LoginGateAction, payload?: LoginGateActionPayload) => void
 
-const ACTIONS = new Set<LoginGateAction>(['login', 'confirmHttp', 'dismissHttp', 'retry', 'cancel', 'manual', 'reopen'])
+const ACTIONS = new Set<LoginGateAction>(['login', 'confirmHttp', 'dismissHttp', 'retry', 'cancel', 'manual', 'reopen', 'passwordLogin', 'mode', 'captcha'])
 
 function parseAction(url: string): { action: LoginGateAction; payload?: LoginGateActionPayload } | undefined {
   let parsed: URL
@@ -21,14 +21,18 @@ function parseAction(url: string): { action: LoginGateAction; payload?: LoginGat
   const action = value as LoginGateAction
   const decision = action === 'confirmHttp' || action === 'dismissHttp'
   const expectedKeys = decision ? ['action', 'confirmationId']
-    : action === 'login' ? ['action', 'base'] : action === 'manual' ? ['action', 'identityTicket'] : ['action']
+    : action === 'login' || action === 'captcha' ? ['action', 'base']
+    : action === 'manual' ? ['action', 'identityTicket']
+    : action === 'passwordLogin' ? ['action', 'submissionId', 'base']
+    : action === 'mode' ? ['action', 'mode']
+    : ['action']
   const keys = [...parsed.searchParams.keys()]
   if (keys.length !== expectedKeys.length || new Set(keys).size !== keys.length || keys.some(key => !expectedKeys.includes(key))) return undefined
   if (decision) {
     const confirmationId = parsed.searchParams.get('confirmationId')
     return confirmationId && /^[a-f0-9]{32}$/u.test(confirmationId) ? { action, payload: { confirmationId } } : undefined
   }
-  if (action === 'login') {
+  if (action === 'login' || action === 'captcha') {
     const base = parsed.searchParams.get('base')
     if (!base || base.length > 2048) return undefined
     try { const baseUrl = new URL(base); if (baseUrl.protocol !== 'https:' && baseUrl.protocol !== 'http:') return undefined } catch { return undefined }
@@ -37,6 +41,16 @@ function parseAction(url: string): { action: LoginGateAction; payload?: LoginGat
   if (action === 'manual') {
     const identityTicket = parsed.searchParams.get('identityTicket')
     return identityTicket && identityTicket.length <= 32768 ? { action, payload: { identityTicket } } : undefined
+  }
+  if (action === 'passwordLogin') {
+    const submissionId = parsed.searchParams.get('submissionId')
+    const base = parsed.searchParams.get('base')
+    if (!submissionId || !/^[a-f0-9]{32}$/u.test(submissionId) || !base || base.length > 2048) return undefined
+    return { action, payload: { submissionId, base } }
+  }
+  if (action === 'mode') {
+    const mode = parsed.searchParams.get('mode')
+    return mode === 'browser' || mode === 'password' ? { action, payload: { mode } } : undefined
   }
   return { action }
 }
@@ -76,10 +90,25 @@ export class EnterpriseLoginGateView {
       ...(snapshot.phase ? { phase: snapshot.phase.slice(0, 32) } : {}),
       ...(snapshot.error ? { error: snapshot.error.slice(0, 2000) } : {}),
       ...(snapshot.base ? { base: snapshot.base.slice(0, 2048) } : {}),
-      ...(snapshot.confirmationId ? { confirmationId: snapshot.confirmationId } : {})
+      ...(snapshot.confirmationId ? { confirmationId: snapshot.confirmationId } : {}),
+      ...(snapshot.errorCode && /^[a-z0-9_]{1,64}$/u.test(snapshot.errorCode) ? { errorCode: snapshot.errorCode } : {}),
+      ...(snapshot.mode === 'password' || snapshot.mode === 'browser' ? { mode: snapshot.mode } : {}),
+      ...(snapshot.captchaImage && snapshot.captchaImage.startsWith('data:image/') ? { captchaImage: snapshot.captchaImage.slice(0, 400000) } : {})
     }
     if (snapshot.gateState === 'open') this.detach(); else this.attach()
     try { void this.view.webContents.executeJavaScript('window.__setGateState(' + JSON.stringify(this.snapshot) + ')').catch(() => undefined) } catch { /* renderer may have been destroyed */ }
+  }
+
+  takePasswordSubmission(id: string): Promise<unknown> {
+    if (!/^[a-f0-9]{32}$/u.test(id) || this.disposed) return Promise.resolve(undefined)
+    return this.view.webContents.executeJavaScript(
+      'window.__takePasswordSubmission && window.__takePasswordSubmission(' + JSON.stringify(id) + ')'
+    ).catch(() => undefined)
+  }
+
+  clearPasswordSubmissions(): void {
+    if (this.disposed) return
+    void this.view.webContents.executeJavaScript('window.__clearPasswordSubmissions && window.__clearPasswordSubmissions()').catch(() => undefined)
   }
 
   dispose(): void {

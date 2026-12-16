@@ -10,6 +10,9 @@ export interface LoginGatePresentation {
   base?: string
   confirmationId?: string
   error?: string
+  errorCode?: string
+  mode?: 'browser' | 'password'
+  captchaImage?: string
 }
 
 /** Owns login actions independently of the Harness document and its reloads. */
@@ -18,17 +21,24 @@ export class LoginGateController {
   private generation = 0
   private authorizationUrl: string | undefined
   private base: string | undefined
-  private httpConfirmation: { id: string; base: string } | undefined
+  private httpConfirmation: { id: string; base: string; purpose: 'browser' | 'captcha' | 'password' } | undefined
   private error: string | undefined
   private busyAction: string | undefined
   private hadSession = false
+  private mode: 'browser' | 'password' = 'browser'
+  private captchaImage: string | undefined
+  private pendingPassword: { submissionId: string, base: string } | undefined
   private readonly unsubscribe: Array<() => void>
   private readonly waiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
 
   constructor(
     private readonly desktop: EnterpriseDesktopRuntime,
     private readonly render: (state: LoginGatePresentation) => void,
-    private readonly openBrowser: (url: string) => Promise<void>
+    private readonly openBrowser: (url: string) => Promise<void>,
+    private readonly passwordBridge: {
+      takePasswordSubmission?: (id: string) => Promise<unknown>
+      clearPasswordSubmissions?: () => void
+    } = {}
   ) {
     this.unsubscribe = [desktop.subscribe(() => this.publish()), desktop.subscribeAuthGateState(() => this.publish())]
     this.publish()
@@ -36,8 +46,17 @@ export class LoginGateController {
 
   setBase(base: string): void {
     this.httpConfirmation = undefined
+    this.pendingPassword = undefined
+    this.captchaImage = undefined
     this.base = base
+    this.passwordBridge.clearPasswordSubmissions?.()
+    this.desktop.invalidateCaptcha()
+    this.desktop.abandonLoginAttempt()
     this.publish()
+  }
+
+  blocksRecovery(): boolean {
+    return this.mode === 'password' || this.httpConfirmation !== undefined || this.busyAction !== undefined || this.pendingPassword !== undefined
   }
 
   waitForAccess(signal?: AbortSignal): Promise<void> {
@@ -59,12 +78,16 @@ export class LoginGateController {
     })
   }
 
-  async action(action: string, value?: string): Promise<void> {
+  async action(action: string, value?: string | { base?: string, identityTicket?: string, confirmationId?: string, submissionId?: string, mode?: string }): Promise<void> {
     if (this.disposed) return
+    const field = (key: 'base' | 'identityTicket' | 'confirmationId' | 'submissionId' | 'mode'): string | undefined => {
+      if (typeof value === 'string') return key === 'mode' || key === 'submissionId' ? undefined : value
+      return value?.[key]
+    }
     if (action === 'retry' && (this.busyAction || this.desktop.authGateState() === 'checking')) return
     // Only the current prompt can approve its displayed address, once.
     const pending = this.httpConfirmation
-    if ((action === 'confirmHttp' || action === 'dismissHttp') && (!pending || value !== pending.id)) return
+    if ((action === 'confirmHttp' || action === 'dismissHttp') && (!pending || field('confirmationId') !== pending.id)) return
     this.httpConfirmation = undefined
     const generation = ++this.generation
     this.error = undefined
@@ -73,15 +96,27 @@ export class LoginGateController {
     try {
       switch (action) {
         case 'dismissHttp':
+          this.pendingPassword = undefined
+          this.passwordBridge.clearPasswordSubmissions?.()
           break
         case 'confirmHttp':
         case 'login': {
+          if (action === 'confirmHttp' && pending?.purpose === 'password' && this.pendingPassword) {
+            const queued = this.pendingPassword
+            this.pendingPassword = undefined
+            await this.submitPassword(queued.submissionId, queued.base, true, generation)
+            break
+          }
+          if (action === 'confirmHttp' && pending?.purpose === 'captcha') {
+            await this.refreshCaptcha(pending.base, true, generation)
+            break
+          }
           const confirmed = action === 'confirmHttp' ? pending : undefined
-          const base = confirmed?.base ?? previewLoginBase(value)
+          const base = confirmed?.base ?? previewLoginBase(field('base'))
           this.base = base
           this.authorizationUrl = undefined
           if (!confirmed && isInsecurePrivateHttpOrigin(base)) {
-            this.httpConfirmation = { id: randomBytes(16).toString('hex'), base }
+            this.httpConfirmation = { id: randomBytes(16).toString('hex'), base, purpose: 'browser' }
             break
           }
           this.busyAction = 'login'
@@ -113,10 +148,51 @@ export class LoginGateController {
           if (result !== 'open') this.error = this.hasRetrySession() ? 'login_verification_failed' : 'login_required'
           break
         }
-        case 'manual':
-          if (typeof value !== 'string' || !value.trim() || value.length > 32768) throw new Error('Invalid one-time login code.')
-          await this.desktop.submitManualTicket(value.trim())
+        case 'manual': {
+          const ticket = field('identityTicket')
+          if (!ticket || !ticket.trim() || ticket.length > 32768) throw new Error('Invalid one-time login code.')
+          await this.desktop.submitManualTicket(ticket.trim())
           break
+        }
+        case 'mode': {
+          const next = field('mode')
+          if (next !== 'browser' && next !== 'password') break
+          if (next === this.mode || this.desktop.snapshot().phase === 'signingIn') break
+          this.mode = next
+          this.pendingPassword = undefined
+          this.captchaImage = undefined
+          this.passwordBridge.clearPasswordSubmissions?.()
+          this.desktop.invalidateCaptcha()
+          this.desktop.abandonLoginAttempt()
+          if (next === 'password' && this.base && !isInsecurePrivateHttpOrigin(this.base)) {
+            await this.refreshCaptcha(this.base, false, generation)
+          }
+          break
+        }
+        case 'captcha': {
+          const base = previewLoginBase(field('base'))
+          this.base = base
+          if (isInsecurePrivateHttpOrigin(base)) {
+            this.httpConfirmation = { id: randomBytes(16).toString('hex'), base, purpose: 'captcha' }
+            break
+          }
+          await this.refreshCaptcha(base, false, generation)
+          break
+        }
+        case 'passwordLogin': {
+          const submissionId = field('submissionId')
+          const base = previewLoginBase(field('base'))
+          if (!submissionId || !/^[a-f0-9]{32}$/u.test(submissionId)) break
+          this.base = base
+          this.mode = 'password'
+          if (isInsecurePrivateHttpOrigin(base)) {
+            this.pendingPassword = { submissionId, base }
+            this.httpConfirmation = { id: randomBytes(16).toString('hex'), base, purpose: 'password' }
+            break
+          }
+          await this.submitPassword(submissionId, base, false, generation)
+          break
+        }
         default: throw new Error('Unknown login action.')
       }
     } catch {
@@ -175,8 +251,63 @@ export class LoginGateController {
       canRetry: !this.httpConfirmation && this.hasRetrySession(),
       base: this.base ?? state.base,
       ...(this.httpConfirmation ? { confirmationId: this.httpConfirmation.id } : {}),
-      error: this.httpConfirmation ? undefined : this.error ?? state.error
+      error: this.httpConfirmation ? undefined : this.error ?? state.errorCode ?? state.error,
+      ...(this.mode ? { mode: this.mode } : {}),
+      ...(this.captchaImage ? { captchaImage: this.captchaImage } : {})
     })
+  }
+
+  private async refreshCaptcha(base: string, confirmed: boolean, generation: number): Promise<void> {
+    try {
+      const captcha = await this.desktop.loadCaptcha(base, { confirmInsecurePrivateHttp: confirmed })
+      if (this.disposed || generation !== this.generation) return
+      this.captchaImage = captcha.image
+    } catch {
+      if (!this.disposed && generation === this.generation) this.error = 'network'
+    }
+  }
+
+  private async submitPassword(submissionId: string, base: string, confirmed: boolean, generation: number): Promise<void> {
+    const taken = await this.passwordBridge.takePasswordSubmission?.(submissionId)
+    if (this.disposed || generation !== this.generation) return
+    if (!taken || typeof taken !== 'object') {
+      this.error = 'login_action_failed'
+      return
+    }
+    const submission = taken as { submissionId?: unknown, base?: unknown, username?: unknown, password?: unknown, captcha?: unknown }
+    let submittedBase = ''
+    try {
+      submittedBase = typeof submission.base === 'string'
+        ? normalizeEnterpriseServerUrl(submission.base, { allowInsecurePrivateHttp: true })
+        : ''
+    } catch {
+      submittedBase = ''
+    }
+    if (submission.submissionId !== submissionId || submittedBase !== base) {
+      this.error = 'login_action_failed'
+      return
+    }
+    if (typeof submission.username !== 'string' || typeof submission.password !== 'string') {
+      this.error = 'password_invalid'
+      return
+    }
+    this.busyAction = 'password'
+    this.publish()
+    const state = await this.desktop.passwordLogin({
+      base,
+      username: submission.username,
+      password: submission.password,
+      ...(typeof submission.captcha === 'string' && submission.captcha ? { captcha: submission.captcha } : {}),
+      ...(confirmed ? { confirmInsecurePrivateHttp: true } : {})
+    })
+    if (this.disposed || generation !== this.generation) return
+    const failed = state.phase !== 'connected' && state.phase !== 'refreshing'
+    if (failed && state.errorCode) this.error = state.errorCode
+    if (failed && (this.captchaImage || (typeof submission.captcha === 'string' && submission.captcha))) {
+      this.captchaImage = undefined
+      this.desktop.invalidateCaptcha()
+      await this.refreshCaptcha(base, confirmed, generation)
+    }
   }
 }
 

@@ -80,6 +80,8 @@ describe('EnterpriseLoginGateView', () => {
     expect(retry.hidden).toBe(true)
     expect(retry.disabled).toBe(true)
     expect(f.document.getElementById('error')?.textContent).toContain('Sign in in your browser')
+    f.gate.update({ gateState: 'locked', phase: 'idle', error: 'password_invalid' })
+    expect(f.document.getElementById('error')?.textContent).toContain('account or password')
     retry.click()
     expect(f.actions).toEqual([])
     f.gate.update({ gateState: 'locked', phase: 'authorizing', canRetry: true })
@@ -117,7 +119,7 @@ describe('EnterpriseLoginGateView', () => {
   })
 
   it.each([
-    { chinese: true, warning: '登录信息会明文传输', confirm: '确认为可信来源' },
+    { chinese: true, warning: 'RSA 加密不能替代 HTTPS', confirm: '确认风险并继续' },
     { chinese: false, warning: 'cleartext', confirm: 'Confirm as a trusted source' }
   ])('shows the destination and supports keyboard cancellation for $confirm', async ({ chinese, warning, confirm }) => {
     const f = setup(chinese)

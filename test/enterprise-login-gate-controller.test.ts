@@ -18,7 +18,13 @@ function deferred<T>() {
 const controllers: LoginGateController[] = []
 afterEach(() => { for (const controller of controllers.splice(0)) controller.dispose() })
 
-function setup(initialGate: AuthGateState = 'locked') {
+function setup(
+  initialGate: AuthGateState = 'locked',
+  passwordBridge: {
+    takePasswordSubmission?: (id: string) => Promise<unknown>
+    clearPasswordSubmissions?: () => void
+  } = {}
+) {
   let gate = initialGate
   let state: EnterprisePublicState = {
     connected: false, secureStorageAvailable: true, phase: 'idle', revision: 0,
@@ -34,6 +40,10 @@ function setup(initialGate: AuthGateState = 'locked') {
   const cancelLogin = vi.fn<EnterpriseDesktopRuntime['cancelLogin']>().mockImplementation(async () => state)
   const submitManualTicket = vi.fn<EnterpriseDesktopRuntime['submitManualTicket']>().mockImplementation(async () => state)
   const retryAuthGate = vi.fn<EnterpriseDesktopRuntime['retryAuthGate']>().mockImplementation(async () => gate)
+  const passwordLogin = vi.fn<EnterpriseDesktopRuntime['passwordLogin']>(async () => state)
+  const loadCaptcha = vi.fn<EnterpriseDesktopRuntime['loadCaptcha']>(async () => ({ required: false }))
+  const invalidateCaptcha = vi.fn()
+  const abandonLoginAttempt = vi.fn()
   const desktop: EnterpriseDesktopRuntime = {
     snapshot: () => state, authGateState: () => gate, startLogin, cancelLogin, submitManualTicket, retryAuthGate,
     subscribe(listener) {
@@ -44,16 +54,20 @@ function setup(initialGate: AuthGateState = 'locked') {
       gateListeners.add(listener)
       return () => { unsubscribeGate(); gateListeners.delete(listener) }
     },
+    passwordLogin, loadCaptcha,
+    invalidateCaptcha, abandonLoginAttempt,
+    refreshIfExpiring: unused,
     readMobileAccessAccount: unused, subscribeMobileAccessAccount: unused, cloudPublish: unused,
     workbenchCloudContext: unused, onCloudPublish: unused, profileUpdated: unused, profileWindowFocused: unused,
     webSession: unused, readThirdPartyPolicy: unused, harnessEnvironment: unused, rotateCapability: unused, stop: unused
   }
   const render = vi.fn<(state: LoginGatePresentation) => void>()
   const openBrowser = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
-  const controller = new LoginGateController(desktop, render, openBrowser)
+  const controller = new LoginGateController(desktop, render, openBrowser, passwordBridge)
   controllers.push(controller)
   return {
     controller, render, openBrowser, startLogin, cancelLogin, submitManualTicket, retryAuthGate,
+    passwordLogin, loadCaptcha, invalidateCaptcha, abandonLoginAttempt,
     unsubscribeState, unsubscribeGate, stateListeners, gateListeners,
     publishState(patch: Partial<EnterprisePublicState>) {
       state = { ...state, ...patch }
@@ -242,7 +256,7 @@ describe('LoginGateController', () => {
 
   it('renders the initial state and immediately grants access when already open', async () => {
     const { controller, render } = setup('open')
-    expect(render).toHaveBeenCalledExactlyOnceWith({ gateState: 'open', phase: 'idle', canRetry: false, base: BASE, error: undefined })
+    expect(render).toHaveBeenCalledExactlyOnceWith({ gateState: 'open', phase: 'idle', canRetry: false, base: BASE, error: undefined, mode: 'browser' })
     await expect(controller.waitForAccess()).resolves.toBeUndefined()
   })
 
@@ -455,5 +469,52 @@ describe('LoginGateController', () => {
     expect(fixture.submitManualTicket).not.toHaveBeenCalled()
     expect(fixture.openBrowser).not.toHaveBeenCalled()
     expect(fixture.render).toHaveBeenLastCalledWith(expect.objectContaining({ gateState: 'locked', error: 'login_action_failed' }))
+  })
+
+  it('accepts a password whose stashed address only differs by slash and host case', async () => {
+    const submissionId = 'a'.repeat(32)
+    const fixture = setup('locked', {
+      takePasswordSubmission: async () => ({
+        submissionId, base: 'https://Enterprise.Example/', username: 'alice', password: 'secret'
+      })
+    })
+    await fixture.controller.action('passwordLogin', { submissionId, base: 'https://Enterprise.Example/' })
+    expect(fixture.passwordLogin).toHaveBeenCalledWith(expect.objectContaining({
+      base: 'https://enterprise.example', username: 'alice', password: 'secret'
+    }))
+  })
+
+  it('loads a captcha after HTTP confirmation instead of starting browser login', async () => {
+    const fixture = setup()
+    const base = 'http://192.168.1.20:3006/platform'
+    await fixture.controller.action('captcha', { base })
+    const confirmationId = fixture.render.mock.lastCall?.[0].confirmationId
+    await fixture.controller.action('confirmHttp', { confirmationId })
+    expect(fixture.startLogin).not.toHaveBeenCalled()
+    expect(fixture.loadCaptcha).toHaveBeenCalledWith(base, { confirmInsecurePrivateHttp: true })
+  })
+
+  it('drops the used captcha after a failed password login', async () => {
+    const submissionId = 'b'.repeat(32)
+    const fixture = setup('locked', {
+      takePasswordSubmission: async () => ({
+        submissionId, base: BASE, username: 'alice', password: 'secret', captcha: 'abcd'
+      })
+    })
+    fixture.passwordLogin.mockResolvedValue({
+      connected: false, secureStorageAvailable: true, phase: 'idle', revision: 0,
+      models: [], modelsAvailable: false, errorCode: 'password_invalid'
+    })
+    await fixture.controller.action('passwordLogin', { submissionId, base: BASE })
+    expect(fixture.invalidateCaptcha).toHaveBeenCalled()
+    expect(fixture.loadCaptcha).toHaveBeenCalledWith(BASE, { confirmInsecurePrivateHttp: false })
+    expect(fixture.render).toHaveBeenLastCalledWith(expect.objectContaining({ error: 'password_invalid' }))
+  })
+
+  it('does not abandon a password attempt while it is signing in', async () => {
+    const fixture = setup()
+    fixture.publishState({ phase: 'signingIn' })
+    await fixture.controller.action('mode', { mode: 'browser' })
+    expect(fixture.abandonLoginAttempt).not.toHaveBeenCalled()
   })
 })
