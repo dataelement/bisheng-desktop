@@ -96,7 +96,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     const order = ++sequence
     pending.set(key, request)
     return new Promise(resolve => {
-      const finish = (policy, disconnected = false) => {
+      const finish = (policy, state) => {
         if (pending.get(key) !== request) return
         pending.delete(key)
         host.clearTimeout(timeout)
@@ -105,18 +105,24 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
           if (order < applied) {
             policy = lastKnown ?? UNKNOWN
           } else {
-            if (disconnected && baseline?.account) {
-              brokerDisconnected = true
+            // Even a 404/405 response carries the broker's current account.
+            const switched = state?.unsupported === true && state.connectionKey && state.connectionKey !== baseline?.account
+            if (baseline?.account && (state?.connected === false || switched)) {
+              brokerDisconnected = state.connected === false
               clearAccount()
               cancelAll()
-            } else if (policy?.account) {
-              brokerDisconnected = false
+              publish(null)
+              resolve(undefined)
+              return
             }
-            if (policy !== UNKNOWN) applied = order
+            if (policy?.account) {
+              brokerDisconnected = false
+              applied = order
+            }
             if (listeners.size) publish(policy)
             else if (policy?.account) lastKnown = policy
           }
-          if (policy) scheduleRefresh()
+          if (policy || baseline) scheduleRefresh()
         }
         resolve(brokerDisconnected ? undefined : policy)
       }
@@ -127,7 +133,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
       request.signal.addEventListener('abort', () => finish(undefined), { once: true })
       try {
         Promise.resolve(readState(request.signal)).then(
-          state => finish(readAuditPolicy(state), state?.connected === false),
+          state => finish(readAuditPolicy(state), state),
           () => finish(UNKNOWN)
         )
       } catch {
@@ -153,8 +159,9 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
         baseline = policy
         return 'changed'
       }
-      if (!policy) return
-      if (policy === UNKNOWN) {
+      // An unsupported endpoint cannot revoke a confirmed, unacknowledged increase.
+      // Legacy platforms have no baseline and continue to send without a notice.
+      if (!policy || policy === UNKNOWN) {
         if (previous && lastKnown?.account === previous.account && SCOPE[lastKnown.mode] > SCOPE[previous.mode]) {
           baseline = lastKnown
           return lastKnown.mode === 'CONTENT' ? 'recentContent' : 'recentMetadata'

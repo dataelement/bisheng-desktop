@@ -183,6 +183,16 @@ it('renders only on the active enterprise route and updates open sessions withou
   state = account('CONTENT')
   await act(async () => window.dispatchEvent(new Event(accountEvent)))
   expect(button().dataset.dshEnterpriseAudit).toBe('CONTENT')
+  state = { connected: true, connectionKey: 'one', unsupported: true }
+  const dispatch = vi.fn()
+  const send = () => submit(request).then(dispatch)
+  await act(async () => { await expect(send()).rejects.toThrow(copy.recentContent) })
+  expect(dispatch).not.toHaveBeenCalled()
+  await act(async () => { await send() })
+  expect(dispatch).toHaveBeenCalledOnce()
+  state = account('CONTENT')
+  await act(async () => window.dispatchEvent(new Event('focus')))
+  expect(button().dataset.dshEnterpriseAudit).toBe('CONTENT')
   await act(async () => native({ connected: false }))
   expect(button()).toBeNull()
   await act(async () => root.render(null))
@@ -325,6 +335,71 @@ it.each([
   expect(await store.beforeSubmit(signal)).toBe(notice)
   expect(store.getSnapshot().mode).toBe('UNKNOWN')
   expect(await store.beforeSubmit(signal)).toBeUndefined()
+})
+
+it.each([
+  ['OFF', 'CONTENT', 'recentContent'],
+  ['OFF', 'METADATA', 'recentMetadata'],
+  ['METADATA', 'CONTENT', 'recentContent']
+])('warns once for a pending %s to %s change even when the endpoint becomes unsupported', async (from, to, notice) => {
+  const read = vi.fn().mockResolvedValueOnce(account(from)).mockResolvedValueOnce(account(to))
+    .mockResolvedValue({ connected: true, connectionKey: 'one', unsupported: true })
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  await store.refresh()
+  const send = () => store.beforeSubmit(new AbortController().signal, 'session')
+  expect(await send()).toBe(notice)
+  expect(await send()).toBeUndefined()
+})
+
+it('allows a legacy platform that never supplied a policy', async () => {
+  const store = setup(async () => ({ connected: true, connectionKey: 'one', unsupported: true }))
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  expect(await store.beforeSubmit(new AbortController().signal)).toBeUndefined()
+  expect(store.getSnapshot()).toBeNull()
+})
+
+it('does not let a concurrent unsupported result supersede a valid policy response', async () => {
+  let resolvePolicy
+  const read = vi.fn().mockResolvedValueOnce(account('OFF'))
+    .mockImplementationOnce(() => new Promise(resolve => { resolvePolicy = resolve }))
+    .mockResolvedValue({ connected: true, connectionKey: 'one', unsupported: true })
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  const first = store.beforeSubmit(new AbortController().signal, 'a')
+  expect(await store.beforeSubmit(new AbortController().signal, 'b')).toBeUndefined()
+  resolvePolicy(account('CONTENT'))
+  expect(await first).toBe('moreContent')
+  expect(store.getSnapshot()?.mode).toBe('CONTENT')
+})
+
+it('keeps polling after a temporary 404 and uses the latest confirmed scope', async () => {
+  vi.useFakeTimers()
+  const read = vi.fn().mockResolvedValueOnce(account('OFF')).mockResolvedValueOnce(account('CONTENT'))
+    .mockResolvedValueOnce({ connected: true, connectionKey: 'one', unsupported: true })
+    .mockResolvedValueOnce(account('OFF')).mockResolvedValue({ connected: true, connectionKey: 'one', unsupported: true })
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await vi.advanceTimersByTimeAsync(0)
+  await store.refresh()
+  await store.refresh()
+  await vi.advanceTimersByTimeAsync(30_001)
+  expect(store.getSnapshot()?.mode).toBe('OFF')
+  expect(await store.beforeSubmit(new AbortController().signal)).toBeUndefined()
+})
+
+it('holds a send when an unsupported response reveals an account switch and clears the old notice', async () => {
+  const read = vi.fn().mockResolvedValueOnce(account('OFF')).mockResolvedValueOnce(account('CONTENT'))
+    .mockResolvedValue({ connected: true, connectionKey: 'two', unsupported: true })
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  await store.refresh()
+  expect(await store.beforeSubmit(new AbortController().signal)).toBe('changed')
+  expect(await store.beforeSubmit(new AbortController().signal)).toBeUndefined()
 })
 
 it('holds a draft when the broker detects logout before the renderer gets the event', async () => {

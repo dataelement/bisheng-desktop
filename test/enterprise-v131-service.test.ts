@@ -113,8 +113,9 @@ it('reads only the signed-in user audit mode through the broker without leaking 
   expect((await read()).status).toBe(503)
   status = 500
   expect((await read()).status).toBe(503)
-  status = 404
-  expect(await (await read()).json()).toEqual({ connected: true, connectionKey, unsupported: true })
+  for (status of [404, 405]) {
+    expect(await (await read()).json()).toEqual({ connected: true, connectionKey, unsupported: true })
+  }
   expect(service.snapshot().modelsAvailable).toBe(true)
 })
 
