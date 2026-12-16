@@ -185,13 +185,15 @@ it.each([...(process.platform === 'darwin' ? [['darwin', 'arm64'], ['darwin', 'x
     expect(requirements.files.some(file => file.path.endsWith('/dsoffice.wasm'))).toBe(true)
   }
   if (platform === 'win32') {
+    for (const asset of ['dsoffice.cjs', 'dsoffice.wasm', 'dsoffice.data', 'dsoffice.data.js.metadata']) {
+      expect(requirements.files).toContainEqual({ path: 'office-wasm/' + asset + '.zst' })
+    }
     expect(Object.keys(requirements.requiredPackages).some(name => name.includes('node-addon-system-win32'))).toBe(false)
-    for (const name of ['dsh-cua-windows.exe', 'dsh-cua-windows.dll', 'dsh-cua-windows.deps.json',
-      'dsh-cua-windows.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
-      'LICENSE.deepseek.txt', 'desktop-cua-build.json']) {
+    const { officialWindowsPayloadFiles } = require('../scripts/cua-windows/official-payload.cjs')
+    for (const name of officialWindowsPayloadFiles) {
       expect(requirements.files).toContainEqual({
         path: 'app.asar/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/' + name,
-        unpacked: true, executable: false
+        unpacked: true, executable: name.endsWith('.exe')
       })
     }
   }
