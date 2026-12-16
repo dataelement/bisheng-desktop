@@ -125,6 +125,37 @@ describe('enterprise Chat host boundary', () => {
     } finally { f.host.dispose() }
   })
 
+  it('refreshes both workspace documents on profile changes, including parked settings, but skips foreign pages', async () => {
+    const f = fixture()
+    const session = { connected: true, connectionKey: 'tenant-a' }
+    const user = { id: '7', display_name: 'Before' }
+    const signal = 'enterprise-chat:profile-changed'
+    try {
+      f.change({ ...session, user })
+      f.host.present(f.owner, presentation)
+      await flush()
+      await f.host.open('new')
+      f.host.present(f.owner, { ...presentation, settings: 'ai-access' })
+      await flush()
+      const chat = fake.views[0].webContents
+      const settings = fake.views[1].webContents
+      settings.emit('ipc-message', { senderFrame: settings.mainFrame }, 'enterprise-chat:settings-ready', { section: 'ai-access', path: '/workspace/settings/ai-access' })
+      expect(fake.views[1].getVisible()).toBe(true)
+      const renamed = { ...user, display_name: 'After' }
+      f.change({ ...session, user: renamed })
+      expect(chat.send).toHaveBeenCalledWith(signal)
+      expect(settings.send).toHaveBeenCalledWith(signal)
+      f.host.present(f.owner, presentation)
+      settings.send.mockClear()
+      f.change({ ...session, user: { ...renamed, avatar: 'new.png' } })
+      expect(settings.send).toHaveBeenCalledWith(signal)
+      settings.send.mockClear()
+      settings.setURL('https://unrelated.example/workspace/settings/ai-access')
+      f.change({ ...session, user })
+      expect(settings.send).not.toHaveBeenCalledWith(signal)
+    } finally { f.host.dispose() }
+  })
+
   it('refreshes the active embedded profile only when its display data changes', async () => {
     const f = fixture()
     const session = { connected: true, connectionKey: 'tenant-a' }

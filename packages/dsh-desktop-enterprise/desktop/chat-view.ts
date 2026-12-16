@@ -252,12 +252,14 @@ export class EnterpriseChatView {
   }
 
   private notifyWorkspaceProfileChanged(): void {
-    const contents = this.view?.webContents
-    if (!contents || contents.isDestroyed()) return
-    const url = this.pageURL(contents.getURL() || 'about:blank')
-    if (url.origin !== this.origin || !/^\/workspace(?:\/|$)/u.test(url.pathname)) return
-    // The embedded page refreshes its own profile with its existing web session.
-    contents.send('enterprise-chat:profile-changed')
+    // Each document owns its query cache, including settings parked for reuse.
+    for (const view of [this.view, this.settingsView]) {
+      const contents = view?.webContents
+      if (!contents || contents.isDestroyed()) continue
+      const url = this.pageURL(contents.getURL() || 'about:blank')
+      if (url.origin !== this.origin || !/^\/workspace(?:\/|$)/u.test(url.pathname)) continue
+      contents.send('enterprise-chat:profile-changed')
+    }
   }
 
   present(window: BrowserWindow, input: unknown): EnterpriseChatViewState {
