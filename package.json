@@ -343,6 +343,9 @@
   "overrides": {
     "@deepseek-ai/libreoffice-kit": "0.2.3",
     "@earendil-works/pi-ai": "1.8.0",
+    "dsh-desktop-enterprise": {
+      "@earendil-works/pi-ai": "0.87.1"
+    },
     "koffi": "3.1.5"
   },
   "build": {
