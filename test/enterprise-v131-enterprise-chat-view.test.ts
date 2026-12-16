@@ -1008,6 +1008,102 @@ it('hides settings when the ready document navigates away and requires a new rep
   } finally { f.host.dispose() }
 })
 
+it('renews a settings login redirect once without navigating the ready chat', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    await f.host.open('new')
+    const chat = fake.views[0].webContents
+    const loads = chat.loadURL.mock.calls.length
+    chat.emit('ipc-message', { senderFrame: chat.mainFrame }, 'enterprise-chat:running', { path: '/workspace/c/new', ids: ['stream-1'] })
+    f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
+    await flush()
+    const pane = fake.views[1].webContents
+    const target = pane.getURL()
+    await pane.loadURL('https://enterprise.example/?return_to=' + encodeURIComponent(target))
+    pane.emit('did-navigate-in-page', {}, pane.getURL(), true)
+    await flush()
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    expect(chat.session.cookies.set).toHaveBeenCalledTimes(2)
+    expect(pane.getURL()).toBe(target)
+    pane.emit('ipc-message', { senderFrame: pane.mainFrame }, 'enterprise-chat:settings-ready', { section: 'desktop-usage', path: '/workspace/settings/desktop-usage' })
+    expect(f.host.snapshot()).toMatchObject({ phase: 'ready', settingsReady: true, conversationId: 'new', running: ['stream-1'] })
+    expect(chat.loadURL).toHaveBeenCalledTimes(loads)
+    expect(chat.close).not.toHaveBeenCalled()
+  } finally { f.host.dispose() }
+})
+
+it('stops repeated settings login redirects and lets the user retry a failed exchange', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    fake.loadLanding = 'https://enterprise.example/login'
+    f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
+    await flush()
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    expect(f.host.snapshot()).toMatchObject({ phase: 'ready', settingsFailure: 'load' })
+    f.enterprise.webSession.mockRejectedValueOnce(new Error('session unavailable'))
+    f.host.retry()
+    await flush()
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(3)
+    expect(f.host.snapshot()).toMatchObject({ phase: 'ready', settingsFailure: 'load' })
+    fake.loadLanding = undefined
+    f.host.retry()
+    await flush()
+    expect(f.host.snapshot().settingsFailure).toBeUndefined()
+    expect(fake.views[0].webContents.close).not.toHaveBeenCalled()
+  } finally { fake.loadLanding = undefined; f.host.dispose() }
+})
+
+it('keeps scheduled chat renewal alive when it overlaps a failed settings exchange', async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    await elapse(269_000)
+    let reject!: (reason: Error) => void
+    f.enterprise.webSession.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
+    await flush()
+    await fake.views[1].webContents.loadURL('https://enterprise.example/login')
+    await elapse(1000)
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    reject(networkError())
+    await flush()
+    await elapse(2400)
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(3)
+    expect(f.host.snapshot()).toMatchObject({ phase: 'ready', settingsFailure: 'load' })
+    expect(fake.views[0].webContents.loadURL).toHaveBeenCalledOnce()
+  } finally { f.host.dispose(); vi.useRealTimers() }
+})
+
+it('does not reopen a settings pane closed during session renewal', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const initial = f.enterprise.webSession.mock.results[0]!.value
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    f.enterprise.webSession.mockImplementationOnce(async () => { await gate; return initial })
+    f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
+    await flush()
+    const pane = fake.views[1].webContents
+    pane.setURL('https://enterprise.example/login')
+    pane.emit('did-navigate-in-page', {}, pane.getURL(), true)
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    f.host.present(f.owner, presentation)
+    release()
+    await flush()
+    expect(pane.loadURL).toHaveBeenCalledOnce()
+    expect(f.host.snapshot().settingsSection).toBeUndefined()
+    expect(fake.views[0].getVisible()).toBe(true)
+  } finally { f.host.dispose() }
+})
+
 it('leaves failed remote settings without blocking the original conversation', async () => {
   const f = fixture()
   try {
@@ -1022,6 +1118,7 @@ it('leaves failed remote settings without blocking the original conversation', a
     expect(view.setVisible).toHaveBeenLastCalledWith(false)
     f.host.retry()
     await flush()
+    expect(f.enterprise.webSession).toHaveBeenCalledOnce()
     expect(fake.views[1].webContents.close).toHaveBeenCalledOnce()
     expect(fake.views[2].webContents.session).toBe(view.webContents.session)
     expect(view.webContents.close).not.toHaveBeenCalled()

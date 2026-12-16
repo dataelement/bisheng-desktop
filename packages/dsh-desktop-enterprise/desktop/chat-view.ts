@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { app, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
+import type { EnterpriseWebSession } from './web-session'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
@@ -710,6 +711,22 @@ export class EnterpriseChatView {
     }, 30_000)
   }
 
+  private setSessionCookie(target: Session, credential: EnterpriseWebSession): Promise<void> {
+    return target.cookies.set({ url: credential.base, name: credential.cookieName, value: credential.cookie, path: '/', httpOnly: true, secure: new URL(credential.base).protocol === 'https:', sameSite: 'lax', expirationDate: credential.expiresAt / 1000 })
+  }
+
+  // A settings-only exchange must never tear down a healthy chat on failure.
+  private async renewSettingsSession(): Promise<void> {
+    const key = this.key, isolated = this.isolated
+    if (!key || !isolated) throw new Error('Enterprise login required.')
+    const credential = await this.enterprise.webSession(key)
+    if (this.isolated !== isolated || this.key !== key) return
+    await this.setSessionCookie(isolated, credential)
+    if (this.isolated === isolated && this.key === key && this.onWorkspace()) {
+      this.armTimer(Math.max(1000, credential.expiresAt - Date.now() - 30_000), key, false)
+    }
+  }
+
   /** Share the authenticated session, never the chat document, history or draft. */
   private syncSettings(section = this.presentation?.settings): void {
     if (section) clearTimeout(this.settingsIdle)
@@ -798,6 +815,46 @@ export class EnterpriseChatView {
       }, DOCUMENT_LOAD_TIMEOUT_MS)
       this.layout(); this.notify()
     }
+    // One automatic attempt per pane request, even if the app reports ready before redirecting.
+    let renewal: 'pending' | 'attempted' | undefined
+    let renewalRequest = this.settingsRequest
+    const unexpectedPath = async () => {
+      const url = this.pageURL(contents.getURL() || 'about:blank')
+      const login = url.origin === this.origin && (url.pathname === '/login' ||
+        (url.pathname === '/' && url.searchParams.has('return_to')))
+      if (!login || !this.settingsSection) { fail('unexpected_path'); return }
+      if (renewalRequest !== this.settingsRequest) {
+        renewalRequest = this.settingsRequest
+        renewal = undefined
+      }
+      if (renewal === 'attempted') { fail('login_redirect_after_renewal'); return }
+      if (renewal === 'pending') return
+      renewal = 'pending'
+      const id = this.settingsRequest
+      const section = this.settingsSection
+      const active = () => current() && id === this.settingsRequest && !this.settingsFailure && !this.settingsReady
+      waitForReady()
+      try {
+        // Initial chat load can still be finishing when the pane first redirects.
+        if (this.pending) await this.pending
+        if (!active()) return
+        const operation = this.renewSettingsSession()
+        // Other chat callers wait for the cookie write, but only this pane handles its error.
+        const pending = operation.catch(() => {
+          // A scheduled chat renewal may have joined this operation and consumed its timer.
+          if (this.pending === pending && !this.timer && this.key && this.onWorkspace()) {
+            this.armTimer(backoffDelay(backoffStep(RENEWAL_BACKOFF_MS, this.renewalAttempt)), this.key, true)
+          }
+        })
+        this.pending = pending
+        try { await operation } finally { if (this.pending === pending) this.pending = undefined }
+        if (!active()) return
+        renewal = 'attempted'
+        await contents.loadURL(this.entryURL(`/workspace/settings/${section}?dshSettings=1`, base))
+      } catch (error) {
+        if (id === this.settingsRequest) fail(`session_recovery_failed ${exchangeErrorLabel(error)}`)
+      }
+    }
     contents.on('ipc-message', (event, channel, input: unknown) => {
       if (!current() || event.senderFrame !== contents.mainFrame || !input || typeof input !== 'object') return
       const report = input as Record<string, unknown>
@@ -823,11 +880,11 @@ export class EnterpriseChatView {
       if (main && !inPlace && current()) waitForReady()
     })
     contents.on('did-navigate-in-page', (_event, _url, main) => {
-      if (main && current() && !matches()) fail('unexpected_path')
+      if (main && current() && !matches()) void unexpectedPath()
     })
     contents.on('did-finish-load', () => {
       if (!current()) return
-      if (!matches()) { fail('unexpected_path'); return }
+      if (!matches()) { void unexpectedPath(); return }
       void contents.insertCSS(`${MODULE_THEME_CSS}\n${chatLayoutCss(process.platform)}`).catch(() => this.note('[enterprise-settings] module_style_failed'))
       this.layout(); this.notify()
     })
@@ -1194,7 +1251,7 @@ export class EnterpriseChatView {
       const view = this.view
       if (!view) throw new Error('Enterprise page unavailable.')
       stage = 'cookie'
-      await view.webContents.session.cookies.set({ url: credential.base, name: credential.cookieName, value: credential.cookie, path: '/', httpOnly: true, secure: new URL(credential.base).protocol === 'https:', sameSite: 'lax', expirationDate: credential.expiresAt / 1000 })
+      await this.setSessionCookie(view.webContents.session, credential)
       if (generation !== this.generation) return
       if (!this.projects && this.isolated && this.origin) {
         const isolated = this.isolated, origin = this.origin
