@@ -44,11 +44,28 @@ function main() {
     // This fixture exercises DOM overlay/seat visibility, so keep its renderer active
     // independently of other desktop windows; retain real layout, capture and native IPC.
     const host = new BrowserWindow({ width: 1000, height: 700, show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } })
-    const native = new WebContentsView()
+    const native = new WebContentsView({ webPreferences: { backgroundThrottling: false } })
     native.setVisible(false)
     host.contentView.addChildView(native)
     await native.webContents.loadURL('data:text/html,<body style="background:green">Native Chat</body>')
     ipcMain.handle('overlay:present', (_event, value) => { native.setBounds(value.bounds); native.setVisible(value.visible); return {} })
+    // setVisible(true) returns before Chromium presents the restored surface.
+    // Wait for a real frame before opening an overlay that needs a backing.
+    ipcMain.handle('overlay:painted', async () => {
+      const contents = native.webContents
+      if (!native.getVisible()) throw new Error('Expected visible native Chat before capture')
+      let timer
+      try {
+        await new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('Native Chat did not paint after showing')), 3000)
+          contents.beginFrameSubscription(image => { if (!image.isEmpty()) resolve() })
+          contents.invalidate()
+        })
+      } finally {
+        clearTimeout(timer)
+        contents.endFrameSubscription()
+      }
+    })
     ipcMain.handle('overlay:capture', async () => ({ dataURL: (await native.webContents.capturePage()).toDataURL(), bounds: native.getBounds() }))
     ipcMain.handle('overlay:visible', () => native.getVisible())
     ipcMain.handle('overlay:bounds', () => native.getBounds())
@@ -113,11 +130,13 @@ function renderer() {
     const modal = document.createElement('div'); modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.textContent = 'Confirmation'
     document.body.append(modal); await waitFor('modal opens', visible(false))
     modal.remove(); await waitFor('modal closes', visible(true))
+    await ipcRenderer.invoke('overlay:painted')
     const menu = document.createElement('div'); menu.setAttribute('role', 'menu'); menu.style.cssText = 'position:fixed;inset:100px auto auto 320px;width:200px;height:100px;background:white'; menu.textContent = 'Menu'
     document.body.append(menu); await waitFor('menu opens', visible(false))
     await waitFor('menu paint gate releases', () => !menu.hasAttribute('data-dsh-native-overlay-pending'))
     if (!document.querySelector('[data-dsh-native-frame]')) throw new Error('Native screenshot backing missing')
     menu.remove(); await waitFor('menu closes', visible(true))
+    await ipcRenderer.invoke('overlay:painted')
     await waitFor('workspace row mounts', () => document.getElementById('workspace-row'))
     await ipcRenderer.invoke('overlay:move-pointer', { x: 100, y: 116 })
     await waitFor('trusted workspace hover', () => trustedPointer)
