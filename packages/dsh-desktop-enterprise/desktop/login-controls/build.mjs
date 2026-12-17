@@ -31,6 +31,7 @@ const css = await Promise.all(['base.css', 'design-platform.css', 'gradient-shad
   readFile(join(theme, 'src/styles', name), 'utf8')
 ))
 css.push(await readFile(new URL('controls.css', output), 'utf8'))
+const checkingGif = await readFile(new URL('../../../../build/bisheng-startup.gif', import.meta.url), 'base64')
 await writeFile(new URL('markup.json', output), JSON.stringify({
-  ...controls.markup, brand, css: css.join('\n'),
+  ...controls.markup, brand, checkingGif, css: css.join('\n'),
 }))

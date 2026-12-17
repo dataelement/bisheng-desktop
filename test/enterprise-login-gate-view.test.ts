@@ -48,6 +48,18 @@ describe('EnterpriseLoginGateView', () => {
     expect(f.document.activeElement?.id).toBe('server')
   })
 
+  it('keeps the decorative wave independent of login mode and outside keyboard navigation', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const wave = f.document.querySelector('.side-wave[aria-hidden="true"][inert]')
+    expect(wave?.children.length).toBe(30)
+    f.gate.update({ gateState: 'locked', mode: 'browser' })
+    await flush()
+    expect(f.document.querySelector('.side-wave')).toBe(wave)
+    expect(f.document.activeElement?.id).toBe('server')
+  })
+
   it('keeps labels and keyboard focus on the native inputs inside the DSH wrappers', async () => {
     const f = setup()
     gates.push(f.gate)
@@ -78,6 +90,10 @@ describe('EnterpriseLoginGateView', () => {
     expect(password.getAttribute('aria-selected')).toBe('true')
     expect(d.querySelector<HTMLInputElement>('#account')?.placeholder).toBe('请输入账号')
     expect(d.querySelector<HTMLInputElement>('#password')?.placeholder).toBe('请输入密码')
+    expect(d.querySelector<HTMLInputElement>('#captcha')?.placeholder).toBe('请输入右侧验证码')
+    expect(d.querySelector<HTMLInputElement>('#code')?.placeholder).toBe('可在授权成功页面中复制')
+    expect(d.getElementById('codeLabel')?.textContent).toBe('一次性授权码')
+    expect(d.getElementById('manual')?.textContent).toBe('提交授权码')
     expect(password.textContent).toBe('账号密码')
     password.dispatchEvent(new d.defaultView!.KeyboardEvent('keydown', { key: 'ArrowRight' }))
     expect(d.activeElement).toBe(browser)
@@ -139,22 +155,32 @@ describe('EnterpriseLoginGateView', () => {
     expect(actions()).toEqual(['passwordLogin'])
     f.gate.update({ gateState: 'locked', phase: 'authorizing', canRetry: true })
     expect(actions()).toEqual(['reopen', 'cancel'])
+    const status = f.document.getElementById('status')
+    expect(status?.previousElementSibling?.id).toBe('loginFields')
+    expect(status?.nextElementSibling?.id).toBe('error')
+    expect(status?.nextElementSibling?.nextElementSibling?.querySelector('#reopen')).toBeTruthy()
+    expect(status?.textContent).toContain('Complete authorization')
     const outline = f.document.getElementById('dismissHttp')!.className
     for (const id of ['reopen', 'manual']) {
       expect(f.document.getElementById(id)?.className).toBe(outline)
     }
     f.gate.update({ gateState: 'locked', phase: 'idle', mode: 'browser' })
     expect(actions()).toEqual(['login'])
+    expect(f.document.querySelector('.content > #status.quiet')).toBe(status)
   })
 
   it('allows cancelling the initial authorization request while other controls are busy', async () => {
     const f = setup()
     gates.push(f.gate)
     await flush()
-    f.gate.update({ gateState: 'checking', phase: 'starting' })
+    f.gate.update({ gateState: 'checking', phase: 'starting', canRetry: true })
+    expect(f.document.getElementById('verification')?.hidden).toBe(true)
+    expect(f.document.getElementById('retry')?.hidden).toBe(true)
     expect((f.document.getElementById('login') as HTMLButtonElement).disabled).toBe(true)
     const cancel = f.document.getElementById('cancel') as HTMLButtonElement
     expect(cancel.hidden).toBe(false)
+    expect(cancel.closest('[hidden],[inert]')).toBeNull()
+    expect(f.document.activeElement).toBe(cancel)
     expect(cancel.disabled).toBe(false)
     cancel.click()
     expect(f.actions).toEqual([{ action: 'cancel', payload: undefined }])
@@ -178,6 +204,10 @@ describe('EnterpriseLoginGateView', () => {
     const prompt = { gateState: 'locked', base, confirmationId } as const
     f.gate.update(prompt)
     expect(d.getElementById('status')?.textContent).toContain(warning)
+    expect(d.querySelector('#status.quiet')).not.toBeNull()
+    expect(d.querySelector('#title:not(.quiet)')?.textContent).toContain('HTTP')
+    expect(d.querySelector('#modeSwitch[inert]')).not.toBeNull()
+    expect(d.querySelector('label[for="httpBase"]')?.textContent).toBe(d.getElementById('serverLabel')?.textContent)
     expect(d.getElementById('confirmHttp')?.textContent).toBe(confirm)
     const address = d.getElementById('httpBase') as HTMLInputElement
     expect(address.value).toBe(base)
@@ -191,6 +221,7 @@ describe('EnterpriseLoginGateView', () => {
     expect(f.actions).toEqual([{ action: 'dismissHttp', payload: { confirmationId } }])
     f.gate.update({ gateState: 'locked', base })
     expect(d.activeElement).toBe(server)
+    expect(d.querySelector('#modeSwitch[inert]')).toBeNull()
     expect(server.value).toBe(base + '/')
     expect(d.getElementById('httpConfirmation')?.hidden).toBe(true)
     f.gate.update(prompt)
@@ -219,6 +250,35 @@ describe('EnterpriseLoginGateView', () => {
     f.view.webContents.emit('will-navigate', { preventDefault }, url)
     expect(preventDefault).toHaveBeenCalledOnce()
     expect(f.actions).toEqual([])
+  })
+
+  it('replaces all login controls with the GIF and status until verification ends', async () => {
+    const f = setup(true)
+    gates.push(f.gate)
+    await flush()
+    const d = f.document
+    f.gate.update({ gateState: 'locked', phase: 'authorizing' })
+    for (const canRetry of [false, true]) {
+      f.gate.update({ gateState: 'locked', phase: 'refreshing', mode: 'browser', canRetry })
+      expect(d.getElementById('panel')?.hidden).toBe(true)
+      expect(d.getElementById('verification')?.hidden).toBe(false)
+    }
+    f.gate.update({ gateState: 'checking', mode: 'browser' })
+    const verification = d.getElementById('verification')
+    expect(d.getElementById('panel')?.hidden).toBe(true)
+    expect(verification?.hidden).toBe(false)
+    expect(verification?.querySelector('img')?.src).toMatch(/^data:image\/gif;base64,R0lGOD/)
+    expect(verification?.textContent).toBe('正在验证登录状态…')
+    expect(d.activeElement).toBe(verification)
+    f.gate.update({ gateState: 'locked', error: 'verify_network', mode: 'browser' })
+    expect(verification?.hidden).toBe(true)
+    expect(d.getElementById('panel')?.hidden).toBe(false)
+    expect(d.activeElement?.id).toBe('server')
+    expect(d.getElementById('error')?.textContent).toContain('网络')
+    f.gate.update({ gateState: 'checking', mode: 'browser' })
+    f.gate.update({ gateState: 'open', phase: 'connected', mode: 'browser', canRetry: true })
+    expect(d.getElementById('panel')?.hidden).toBe(true)
+    expect(verification?.hidden).toBe(true)
   })
 
   it('renders data URL and covers input, prefill, checking and tab behavior', async () => {

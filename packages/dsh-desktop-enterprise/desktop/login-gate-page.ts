@@ -1,5 +1,9 @@
 import controls from '../../../.build/login-controls/markup.json'
 
+const waveRows = Array.from({ length: 30 }, (_, row) =>
+  `<i style="--row: ${row}"></i>`
+).join('')
+
 const gateStyle = `
   :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
   * { box-sizing: border-box; }
@@ -9,10 +13,49 @@ const gateStyle = `
     background: var(--dsw-alias-bg-base);
     color: var(--dsw-alias-label-primary);
   }
-  main { position: relative; width: min(100%, 320px); min-width: 0; padding-top: 70px; }
+  /* Center the resting form; let multiline feedback grow down without moving the address. */
+  main {
+    position: relative; width: min(100%, 320px); min-width: 0; padding-top: 70px;
+    align-self: start; margin-top: max(0px, 50vh - 48px - (70px + 42px + 24px + 306px) / 2);
+  }
+  #verification { display: grid; justify-items: center; gap: 8px; outline: none; color: var(--dsw-alias-label-secondary); }
+  /* Blend away the GIF's opaque off-white canvas on both themes. */
+  #verification img { width: 120px; filter: contrast(1.15); mix-blend-mode: multiply; }
+  @media (prefers-color-scheme: dark) {
+    #verification img { filter: contrast(1.15) invert(1) brightness(1.7); mix-blend-mode: screen; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #verification img { display: none; }
+    #verification::before { content: ''; width: 52px; height: 7px; border-radius: 4px;
+      box-shadow: 0 15px, 0 30px, 0 45px; background: currentColor; margin-bottom: 45px; }
+  }
   .brand { position: absolute; inset: 0; pointer-events: none; }
   .brand svg { display: block; margin: auto; width: 176px; height: 34px; scale: .85; }
+  .side-wave { display: none; }
+  @media (min-width: 760px) and (min-height: 480px) {
+    .side-wave {
+      position: fixed; left: 0; top: 7vh; width: min(19vw, 320px); height: 86vh;
+      display: flex; flex-direction: column; justify-content: space-between;
+      pointer-events: none; opacity: .14;
+      mask-image: linear-gradient(transparent, currentColor 18%, currentColor 82%, transparent);
+    }
+    .side-wave i {
+      width: 76%; height: min(1.45vh, 1vw, 14px); background: currentColor;
+      clip-path: inset(0 0 0 0 round 999px);
+    }
+    .side-wave i:nth-child(4n+2) { width: 57%; }
+    .side-wave i:nth-child(4n+3) { width: 67%; }
+  }
   @media (prefers-reduced-motion: no-preference) {
+    .side-wave i {
+      --pulse: linePulse 4800ms ease-in-out calc(-240ms * var(--row)) infinite;
+      animation: var(--pulse);
+    }
+    .intro .side-wave i {
+      transform-origin: left center;
+      animation: var(--pulse), rollIn 380ms cubic-bezier(.22,.75,.25,1)
+        calc(var(--form-at) + var(--row) * 36ms) backwards;
+    }
     .intro .brand::before {
       content: ''; position: absolute; left: calc(50% - 7px); top: 10px;
       width: 14px; height: 14px; border-radius: 50%; background: currentColor;
@@ -30,11 +73,23 @@ const gateStyle = `
     .intro .mark path:nth-child(5) { --row-delay: 180ms; }
     .intro .mark path:nth-child(6) { --row-delay: 240ms; }
     .intro .mark path:nth-child(n+7) { --row-delay: 300ms; }
-    .intro { --expand-at: 1680ms; --lift-at: calc(var(--expand-at) + 480ms); }
+    .intro {
+      --expand-at: 1680ms; --lift-at: calc(var(--expand-at) + 480ms);
+      --form-at: calc(var(--lift-at) + 560ms);
+    }
     .intro .brand svg { animation: spread 480ms cubic-bezier(.65,0,.2,1) var(--expand-at) backwards; }
     .intro .letters { animation: unveil 480ms cubic-bezier(.65,0,.2,1) var(--expand-at) backwards; }
     .intro .brand { animation: lift 500ms cubic-bezier(.65,0,.2,1) var(--lift-at) backwards; }
-    .intro .content { animation: arrive 450ms cubic-bezier(.2,.8,.2,1) calc(var(--lift-at) + 560ms) backwards; }
+    .intro .content { animation: arrive 450ms cubic-bezier(.2,.8,.2,1) var(--form-at) backwards; }
+  }
+  @keyframes rollIn {
+    from { transform: translateY(-10px) scaleX(0); }
+    to { transform: translateY(0) scaleX(1); }
+  }
+  /* Clip only the right edge so the left ends stay aligned and the caps stay round. */
+  @keyframes linePulse {
+    0%, 100% { clip-path: inset(0 0 0 0 round 999px); }
+    50% { clip-path: inset(0 36% 0 0 round 999px); }
   }
   @keyframes bounce {
     0% { transform: translateY(0); animation-timing-function: ease-out; }
@@ -60,16 +115,24 @@ const gateStyle = `
   .quiet {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
-  h1 { margin: 0; font-size: 28px; line-height: 1.25; font-weight: 650; }
+  h1 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; }
   #status { margin: 16px 0 24px; color: var(--dsw-alias-label-secondary); white-space: pre-line; }
-  #error { margin: 0 0 24px; color: var(--dsw-alias-state-error-primary); }
+  #error { margin: 8px 0 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-state-error-primary); }
   #error:empty, [hidden] { display: none !important; }
   label { display: block; font: var(--dsw-font-xxs-12); text-align: left; margin-bottom: 12px; }
   .field { width: 100%; height: 36px; }
   .field input { font: var(--dsw-font-xs-13); text-align: left; }
-  #modeSwitch { margin-bottom: 24px; }
+  /* Reserve the same header and field slots when confirming an HTTP address. */
+  .content { display: grid; grid-template-columns: minmax(0, 1fr); }
+  #modeSwitch, h1:not(.quiet) { grid-area: 3 / 1; margin-bottom: 24px; }
+  #modeSwitch[inert] { visibility: hidden; }
+  h1:not(.quiet) { align-self: center; }
+  .content > #status:not(.quiet) { grid-row: 1; }
+  #loginForm > #status { margin: 8px 0 0; font-size: 13px; line-height: 20px; }
+  #loginForm > #status ~ .actions, #error:not(:empty) + .actions { margin-top: 12px; }
   /* Reserve space below the actions, not between the last input and its button. */
-  #loginForm {
+  #loginForm, #httpConfirmation {
+    grid-area: 4 / 1;
     --fields-height: calc(3 * (18px + 12px + 36px) + 2 * 24px);
     min-height: calc(var(--fields-height) + 24px + 36px);
   }
@@ -121,14 +184,14 @@ const HTTP_COPY = {
     confirmHttp: '确认风险并继续', dismissHttp: '取消'
   },
   en: {
-    trustTitle: 'Make sure the service URL is trusted',
+    trustTitle: 'This HTTP connection is not secure',
     trustLead: 'HTTP sends your sign-in details in cleartext. Make sure this service URL comes from a trusted source.',
     confirmHttp: 'Confirm as a trusted source', dismissHttp: 'Cancel'
   }
 }
 
 export function loginGatePage(nonce: string, chinese: boolean): string {
-  const copy = chinese ? { title: '登录 BISHENG', checking: '正在验证登录状态…', locked: '请登录企业账号后继续使用', waiting: '请在浏览器中完成授权，完成后将自动进入。', serverLabel: '企业服务地址', codeLabel: '一次性登录码', login: '在浏览器中登录', retry: '重新验证', cancel: '取消本次授权', manual: '提交登录码', reopen: '重新打开浏览器', required: '当前没有可验证的登录状态，请点击“在浏览器中登录”。', verificationFailed: '登录状态验证未通过，请检查网络后重试，或在浏览器中重新登录。', failed: '操作未完成，请检查网络或重新登录。' } : { title: 'Sign in to BISHENG', checking: 'Verifying your session…', locked: 'Sign in with your enterprise account to continue', waiting: 'Complete authorization in your browser. This window will continue automatically.', serverLabel: 'Enterprise server URL', codeLabel: 'One-time login code', login: 'Sign in in browser', retry: 'Verify again', cancel: 'Cancel authorization', manual: 'Submit code', reopen: 'Reopen browser', required: 'No saved session is available to verify. Sign in in your browser.', verificationFailed: 'Session verification failed. Check your connection and retry, or sign in again in your browser.', failed: 'The action could not complete. Check your connection or sign in again.' }
+  const copy = chinese ? { title: '登录 BISHENG', checking: '正在验证登录状态…', locked: '请登录企业账号后继续使用', waiting: '请在浏览器中完成授权，完成后将自动进入。', serverLabel: '企业服务地址', codeLabel: '一次性授权码', codeHint: '可在授权成功页面中复制', captchaHint: '请输入右侧验证码', login: '在浏览器中登录', retry: '重新验证', cancel: '取消本次授权', manual: '提交授权码', reopen: '重新打开浏览器', required: '当前没有可验证的登录状态，请点击“在浏览器中登录”。', verificationFailed: '登录状态验证未通过，请检查网络后重试，或在浏览器中重新登录。', failed: '操作未完成，请检查网络或重新登录。' } : { title: 'Sign in to BISHENG', checking: 'Verifying your session…', locked: 'Sign in with your enterprise account to continue', waiting: 'Complete authorization in your browser. This window will continue automatically.', serverLabel: 'Enterprise server URL', codeLabel: 'One-time authorization code', codeHint: 'Copy from the authorization success page', captchaHint: 'Enter code at right', login: 'Sign in in browser', retry: 'Verify again', cancel: 'Cancel authorization', manual: 'Submit authorization code', reopen: 'Reopen browser', required: 'No saved session is available to verify. Sign in in your browser.', verificationFailed: 'Session verification failed. Check your connection and retry, or sign in again in your browser.', failed: 'The action could not complete. Check your connection or sign in again.' }
   const lang = chinese ? 'zh' : 'en'
   const script = 'window.__copy=' + JSON.stringify({ ...copy, ...PASSWORD_COPY[lang], ...HTTP_COPY[lang], errors: ERROR_COPY[lang] }) + ';' + [
     "(function gateClient() {",
@@ -142,6 +205,8 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "  const tabs = [$('modePassword'), $('modeBrowser')];",
     "  $('account').placeholder = document.documentElement.lang === 'zh-CN' ? '请输入账号' : 'Enter your account';",
     "  $('password').placeholder = document.documentElement.lang === 'zh-CN' ? '请输入密码' : 'Enter your password';",
+    "  $('captcha').placeholder = C.captchaHint;",
+    "  $('code').placeholder = C.codeHint;",
     "  const indicator = $('modeSwitch').querySelector('[aria-hidden=true]');",
     "  let dirty = false;",
     "  let confirmationId;",
@@ -157,18 +222,27 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "  window.__takePasswordSubmission = (id) => { const value = submissions.get(id); submissions.delete(id); return value || null; };",
     "  const ERRORS = C.errors;",
     "  window.__setGateState = (s) => {",
-    "    const checking = s.gateState === \"checking\", waiting = s.phase === \"authorizing\";",
+    "    const waiting = s.phase === 'authorizing', starting = s.phase === 'starting';",
+    // The browser callback exchanges the ticket before the gate starts its own check.
+    "    const checking = s.gateState === 'checking' || (s.gateState === 'locked' && s.phase === 'refreshing' && !s.error && !s.confirmationId);",
+    "    const verifying = checking && !starting;",
+    "    $('panel').hidden = verifying || s.gateState === 'open';",
+    "    $('verification').hidden = !verifying;",
     "    const previous = confirmationId;",
     "    confirmationId = s.gateState === 'locked' && s.base && !waiting ? s.confirmationId : undefined;",
     "    $(\"title\").textContent = confirmationId ? C.trustTitle : C.title;",
     "    $('title').classList.toggle('quiet', !confirmationId);",
-    "    $('status').classList.toggle('quiet', !confirmationId && !checking && !waiting);",
-    "    if (confirmationId || waiting || s.error) skipIntro();",
+    "    if (waiting && !checking) {",
+    "      if ($('status').parentElement !== $('loginForm')) $('loginFields').after($('status'));",
+    "    } else if ($('status').parentElement === $('loginForm')) $('modeSwitch').before($('status'));",
+    "    $('status').classList.toggle('quiet', !waiting || checking);",
+    "    if (checking || confirmationId || waiting || s.error) skipIntro();",
     "    $(\"status\").textContent = confirmationId ? C.trustLead : checking ? C.checking : waiting ? C.waiting : C.locked;",
     "    $('loginForm').hidden = !!confirmationId;",
-    "    $('modeSwitch').hidden = !!confirmationId;",
+    "    $('modeSwitch').toggleAttribute('inert', !!confirmationId);",
     "    $('httpConfirmation').hidden = !confirmationId;",
     "    $('httpBase').value = confirmationId ? s.base : '';",
+    "    $('httpBaseLabel').textContent = C.serverLabel;",
     "    const passwordMode = s.mode !== 'browser' && !waiting && s.phase !== 'starting';",
     "    $('passwordFields').toggleAttribute('inert', !passwordMode || !!confirmationId);",
     "    $('passwordLogin').hidden = !passwordMode || waiting;",
@@ -197,7 +271,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    $(\"server\").disabled = checking || waiting || !!confirmationId;",
     "    $(\"login\").hidden = passwordMode || waiting;",
     "    $(\"login\").disabled = checking || waiting || !!confirmationId;",
-    "    $(\"retry\").hidden = s.canRetry !== true || waiting;",
+    "    $(\"retry\").hidden = s.canRetry !== true || waiting || starting;",
     "    $(\"retry\").disabled = s.canRetry !== true || checking || waiting;",
     "    for (const id of [\"cancel\", \"reopen\", \"manualGroup\"]) $(id).hidden = !waiting;",
     "    $(\"cancel\").hidden = !waiting && s.phase !== \"starting\";",
@@ -205,7 +279,9 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    $(\"reopen\").disabled = checking;",
     "    if (!waiting) $(\"code\").value = \"\";",
     "    if (confirmationId && previous !== confirmationId) $('dismissHttp').focus();",
-    "    if (previous && !confirmationId && !checking && !waiting) $('server').focus();",
+    "    if ((previous || document.activeElement === $('verification')) && !confirmationId && !checking && !waiting) $('server').focus();",
+    "    if (starting) $('cancel').focus();",
+    "    if (verifying) $('verification').focus();",
     "  };",
     "  for (const action of ['confirmHttp', 'dismissHttp']) {",
     "    $(action).onclick = () => { if (confirmationId) send(action, { confirmationId }); };",
@@ -254,6 +330,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "      e.preventDefault(); $('dismissHttp').click(); return;",
     "    }",
     "    if (e.key !== \"Tab\") return;",
+    "    if ($('panel').hidden) { e.preventDefault(); $('verification').focus(); return; }",
     "    const list = Array.from(document.querySelectorAll(\"input,button\")).filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest(\"[hidden],[inert]\"));",
     "    e.preventDefault();",
     "    if (!list.length) {",
@@ -272,13 +349,15 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;nonce-' + nonce + '&#39;">',
     '<style>' + controls.css + gateStyle + '</style></head>',
     '<body><main id="panel" class="intro" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title">',
+    '<div class="side-wave" aria-hidden="true" inert>', waveRows, '</div>',
     '<div class="brand">', controls.brand, '</div>',
-    '<div class="content"><h1 id="title"></h1><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>',
+    '<div class="content"><h1 id="title"></h1><p id="status" role="status" aria-live="polite"></p>',
     '<div id="modeSwitch">', controls.tabs[lang], '</div>',
     '<div id="loginForm" role="tabpanel" aria-labelledby="modePassword">', controls.server,
     controls.manual, '</div>',
     controls.confirmation,
     '</div></main>',
+    '<div id="verification" role="status" tabindex="-1" hidden><img alt="" src="data:image/gif;base64,' + controls.checkingGif + '"><span>' + copy.checking + '</span></div>',
     '<script nonce="' + nonce + '">' + script + '</script></body></html>'
   ].join('\n')
 }

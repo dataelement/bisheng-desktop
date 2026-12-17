@@ -33,6 +33,7 @@ export const markup = {
         </div>
       </div>
     </div>
+    <p id="error" role="alert" />
     <div className="actions">
       <Button id="login" variant="primary" hidden />
       <Button id="passwordLogin" variant="primary" />
@@ -42,7 +43,8 @@ export const markup = {
     </div>
   </>),
   confirmation: renderToStaticMarkup(<div id="httpConfirmation" hidden>
-    <Input className="field" id="httpBase" type="url" dir="ltr" readOnly aria-labelledby="serverLabel" />
+    <label id="httpBaseLabel" htmlFor="httpBase" />
+    <Input className="field" id="httpBase" type="url" dir="ltr" readOnly />
     <div className="actions">
       <Button id="confirmHttp" variant="primary" aria-describedby="status httpBase" />
       <Button id="dismissHttp" variant="outline" aria-describedby="status httpBase" />
