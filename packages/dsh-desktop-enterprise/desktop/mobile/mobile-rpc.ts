@@ -474,6 +474,16 @@ private async forwardPermissionSelect(
     if (sessionId.length === 0 || itemId.length === 0 || action === undefined) {
       return { ok: false, error: 'Queue update was not valid.' }
     }
+    if (action.kind === 'edit') {
+      // Host replaces all content. Recheck the current row rather than trusting the phone's snapshot.
+      const state = await this.forwardSessionState({ sessionId })
+      if (!state.ok) return state
+      const queue = isRecord(state.value) ? state.value.queue : undefined
+      const item = Array.isArray(queue) ? queue.find(row => isRecord(row) && row.id === itemId) : undefined
+      if (!isRecord(item) || item.editable !== true) {
+        return { ok: false, error: 'Only pending text-only messages can be edited.' }
+      }
+    }
     const result = await this.invokeCoded('session/updateQueue', {
       request: { sessionId, itemId, action }
     })

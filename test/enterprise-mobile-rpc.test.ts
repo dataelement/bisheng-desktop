@@ -38,6 +38,29 @@ it('reads session state and forwards a queue edit', async () => {
   adapter.dispose()
 })
 
+it.each([
+  { reason: 'file', queue: [{ id: 'q1', placement: 'queued', content: [{ type: 'text', text: '原文' }, { type: 'file', attachment: { name: '原件.pdf' } }] }] },
+  { reason: 'unnamed image', queue: [{ id: 'q1', placement: 'queued', content: [{ type: 'image' }] }] },
+  { reason: 'steering', queue: [{ id: 'q1', placement: 'steering', content: [{ type: 'text', text: '原文' }] }] },
+  { reason: 'missing item', queue: [{ id: 'other', placement: 'queued', content: [{ type: 'text', text: '其他' }] }] },
+  { reason: 'inactive session', queue: null },
+  { reason: 'read failure', queue: undefined }
+])('does not forward an unsafe queue edit: $reason', async ({ queue }) => {
+  const invoke = vi.fn(async () => queue === undefined
+    ? { ok: false, error: 'State unavailable.' }
+    : { ok: true, value: { queue } })
+  const request = vi.fn()
+  const adapter = new EnterpriseMobileRpc({ port: () => 0, channelToken: () => '', request, forward: vi.fn(), invoke })
+  const result = await adapter.dispatch({
+    method: 'session.updateQueue',
+    payload: { sessionId: 's', itemId: 'q1', editable: true, action: { kind: 'edit', content: [{ type: 'text', text: '改过' }] } }
+  })
+  expect(invoke).toHaveBeenCalledWith('session/state', { request: { sessionId: 's' } })
+  expect(result?.ok).toBe(false)
+  expect(request).not.toHaveBeenCalled()
+  adapter.dispose()
+})
+
 it('treats a steer that lost the race as accepted', async () => {
   const request = vi.fn(async (_path: string, init?: RequestInit) => {
     const sent = JSON.parse(String(init?.body)) as { rpcId: string }
