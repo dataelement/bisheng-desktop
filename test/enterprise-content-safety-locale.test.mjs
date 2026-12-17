@@ -10,7 +10,9 @@ import { Loader } from '@deepseek-ai/cordis-plugin-loader'
 import * as connectionPlugin from '@deepseek-ai/dsh-client-connection'
 import * as tokenPlugin from '@deepseek-ai/dsh-host-authentication-token'
 import { CookieJar, JSDOM } from 'jsdom'
-import { SessionStore, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
@@ -135,7 +137,7 @@ async function createFixture({ queueProtocol } = {}) {
   await context.plugin(connectionPlugin)
   await context.plugin(tokenPlugin)
   if (queueProtocol) {
-    for (const plugin of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) {
+    for (const plugin of [SessionStore, SessionProjectionRegistry, PersistedSessionDataService, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) {
       await context.plugin(plugin)
     }
     context.on('session/event', (_session, event) => { if (event.type === 'turn/end') turnEnds.push(event.data) })
@@ -164,7 +166,7 @@ async function createFixture({ queueProtocol } = {}) {
     await context.plugin(TypertRegistry)
     await context.plugin(TypertGatewayService)
     context.provide('workspaceRegistry', { archivedSessionIds: [] })
-    await context.plugin(SessionController, { nativeOpen: false })
+    await context.plugin(SessionController)
     context.connection.fetch.register({
       path: '/api/synthetic-queued-content-safety', methods: ['POST'], requestBody: 'buffered',
       fetch: async request => {

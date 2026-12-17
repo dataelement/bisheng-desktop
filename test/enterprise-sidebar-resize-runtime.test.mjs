@@ -116,7 +116,7 @@ function renderer() {
       if (name !== 'desktop.mode.content' || process.env.RESIZE_CONTRIBUTION === 'fallback') return options?.fallback ?? null
       return React.createElement('div', { className: 'dshModes' }, React.createElement('div', { className: 'dshModeStage' }, React.createElement('section', { className: 'dshModeBody dshWorkContent', style: { gridTemplateColumns: props.columns } }, props.work, props.resizeHandle)))
     }
-    root.render(React.createElement(window.ResizeAppFrame, { useStore, actions, renderSlot, usePanelInfo: fn => fn({ activePanelId: null }), useSessions: fn => fn({ byId: {} }), useFoldedLandscape: fn => fn(false), t: key => key }))
+    root.render(React.createElement(window.ResizeAppFrame, { useStore, actions, renderSlot, usePanelInfo: fn => fn({ activePanelId: null }), useSessions: fn => fn({ byId: {} }), useFoldedLandscape: fn => fn(false), useSidebarOccupied: fn => fn(true), t: key => key }))
     const waitFor = async (label, predicate) => {
       stage = label
       const deadline = Date.now() + 5000
