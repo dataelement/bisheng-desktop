@@ -341,3 +341,33 @@ it('places the More launcher in the shipped navigation grid seat rather than the
   expect(enterpriseRule).toContain(`grid-area:${nativeSeat};`)
   expect(enterpriseRule).toContain('min-width:0;')
 })
+
+it('keeps the workbench switcher on the same gap as the navigation rows', async () => {
+  const workbenches = await readFile('packages/dsh-desktop-workbenches/client.js', 'utf8')
+  const switcherRule = workbenches.match(/\.dshWbSidebarSwitcher\{([^}]+)\}/)[1]
+  expect(switcherRule).toContain('margin:0 2px 8px')
+  const navigationRule = source.match(/\.dshPrimaryNavigation\{([^}]+)\}/)[1]
+  const navigationGap = navigationRule.match(/gap:([^;]+)/)[1]
+  const alignRule = source.match(/\[data-dsh-sidebar-quick-switcher\] \.dshWbSidebarSwitcher\{([^}]+)\}/)[1]
+  expect(alignRule).toBe(`margin-bottom:${navigationGap}`)
+  const style = document.createElement('style')
+  style.textContent = `.dshWbSidebarSwitcher{${switcherRule}}.dshPrimaryNavigation{${navigationRule}}[data-dsh-sidebar-quick-switcher] .dshWbSidebarSwitcher{${alignRule}}`
+  document.head.append(style)
+  const switcher = document.createElement('nav')
+  switcher.className = 'dshWbSidebarSwitcher'
+  const seat = document.createElement('div')
+  seat.dataset.dshSidebarQuickSwitcher = ''
+  const anchor = document.createElement('div')
+  anchor.dataset.slot = 'sidebar.quickSwitcher'
+  anchor.style.display = 'contents'
+  anchor.append(switcher)
+  seat.append(anchor)
+  const navigation = document.createElement('nav')
+  navigation.className = 'dshPrimaryNavigation'
+  document.body.append(seat, navigation)
+  expect(getComputedStyle(switcher).marginBottom).toBe(navigationGap)
+  expect(getComputedStyle(switcher).marginLeft).toBe('2px')
+  style.remove()
+  seat.remove()
+  navigation.remove()
+})

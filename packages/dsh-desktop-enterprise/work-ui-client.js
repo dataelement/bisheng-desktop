@@ -2418,6 +2418,9 @@ function installDesktopModes(ctx) {
         style.textContent = `
           /* Match the native sidebar panel list's grid seat. */
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
+          /* The quick-switcher slot anchor is display:contents and sits between the seat and the row.
+             Upstream switcher margin follows the native 2px panel gap. These rows are 4px apart. */
+          [data-dsh-sidebar-quick-switcher] .dshWbSidebarSwitcher{margin-bottom:4px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
           .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}
           .dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%}
@@ -2450,6 +2453,7 @@ function installDesktopModes(ctx) {
           .dshNavigationMenuEntry .dshNavigationPinButton{appearance:none;box-sizing:border-box;width:22px;height:22px;min-width:22px;margin:0;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;box-shadow:none;outline:none;color:var(--dsw-alias-label-tertiary)}
           .dshNavigationMenuEntry .dshNavigationPinButton:is(:hover,:active,:focus):not(:disabled){border:0;background:transparent;box-shadow:none}
           .dshNavigationMenuEntry .dshNavigationPinButton:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          .dshNavigationEntry:has(>.dshNavigationTrigger[aria-current=page]){background-color:var(--dsw-alias-interactive-bg-hover)}
           @media(hover:hover){
             .dshNavigationUnpin{opacity:0}
             .dshNavigationEntry:hover{background-color:var(--dsw-alias-interactive-bg-hover)}
