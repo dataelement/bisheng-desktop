@@ -18,13 +18,19 @@ await build({
   external: ['react', 'react-dom/server'], minify: true,
 })
 const { default: controls } = await import(new URL('controls.cjs', output))
-const portal = (await readFile(new URL('portal.svg', import.meta.url), 'utf8'))
-  .replace(/stroke-width="([\d.]+)"/g, (_, width) => `stroke-width="${Math.round(Number(width) * 1500) / 1000}"`)
+// The horizontal lockup contains ISHENG followed by eight strokes of the B.
+// Keep only paths so the app icon's background never enters the login page.
+const logo = await readFile(new URL('../../../../build/bisheng-logo-horizontal.svg', import.meta.url), 'utf8')
+const [letters, ...strokes] = Array.from(logo.matchAll(/<path d="([^"]+)"/g), match => `<path d="${match[1]}"/>`)
+if (strokes.length !== 8) throw new Error('Unexpected BISHENG horizontal logo geometry')
+const brand = `<svg viewBox="688 531 6748 1298" fill="currentColor" aria-hidden="true">
+  <g class="mark">${strokes.join('')}</g><g class="letters">${letters}</g>
+</svg>`
 const theme = dirname(require.resolve('@deepseek-ai/dsh-client-ui-theme/package.json'))
 const css = await Promise.all(['base.css', 'design-platform.css', 'gradient-shadow-text.css'].map(name =>
   readFile(join(theme, 'src/styles', name), 'utf8')
 ))
 css.push(await readFile(new URL('controls.css', output), 'utf8'))
 await writeFile(new URL('markup.json', output), JSON.stringify({
-  ...controls.markup, portal, css: css.join('\n'),
+  ...controls.markup, brand, css: css.join('\n'),
 }))

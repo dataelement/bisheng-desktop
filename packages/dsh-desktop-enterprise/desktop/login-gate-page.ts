@@ -9,15 +9,56 @@ const gateStyle = `
     background: var(--dsw-alias-bg-base);
     color: var(--dsw-alias-label-primary);
   }
-  .layout {
-    width: min(100%, 1040px); display: grid; align-items: center;
-    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px;
+  main { position: relative; width: min(100%, 320px); min-width: 0; padding-top: 70px; }
+  .brand { position: absolute; inset: 0; pointer-events: none; }
+  .brand svg { display: block; margin: auto; width: 176px; height: 34px; scale: .85; }
+  @media (prefers-reduced-motion: no-preference) {
+    .intro .brand::before {
+      content: ''; position: absolute; left: calc(50% - 7px); top: 10px;
+      width: 14px; height: 14px; border-radius: 50%; background: currentColor;
+      animation: bounce 460ms ease-in-out both;
+    }
+    .intro .mark path {
+      --row-delay: 0ms;
+      transform-box: fill-box; transform-origin: center;
+      animation: strokeIn 300ms ease-out calc(360ms + var(--row-delay)) backwards,
+        strokeWave 400ms ease-in-out calc(960ms + var(--row-delay)) 1;
+    }
+    /* The first and last rows each contain a dot and a bar. */
+    .intro .mark path:nth-child(3) { --row-delay: 60ms; }
+    .intro .mark path:nth-child(4) { --row-delay: 120ms; }
+    .intro .mark path:nth-child(5) { --row-delay: 180ms; }
+    .intro .mark path:nth-child(6) { --row-delay: 240ms; }
+    .intro .mark path:nth-child(n+7) { --row-delay: 300ms; }
+    .intro { --expand-at: 1680ms; --lift-at: calc(var(--expand-at) + 480ms); }
+    .intro .brand svg { animation: spread 480ms cubic-bezier(.65,0,.2,1) var(--expand-at) backwards; }
+    .intro .letters { animation: unveil 480ms cubic-bezier(.65,0,.2,1) var(--expand-at) backwards; }
+    .intro .brand { animation: lift 500ms cubic-bezier(.65,0,.2,1) var(--lift-at) backwards; }
+    .intro .content { animation: arrive 450ms cubic-bezier(.2,.8,.2,1) calc(var(--lift-at) + 560ms) backwards; }
   }
-  main { justify-self: center; width: min(100%, 320px); min-width: 0; text-align: left; }
-  #portal { width: 100%; height: auto; max-height: 76vh; pointer-events: none; opacity: .26; }
-  @media (max-width: 600px) {
-    .layout { grid-template-columns: minmax(0, 1fr); max-width: 360px; }
-    #portal { max-height: 32vh; }
+  @keyframes bounce {
+    0% { transform: translateY(0); animation-timing-function: ease-out; }
+    43% { transform: translateY(-24px); animation-timing-function: ease-in; }
+    78% { transform: scale(1.15,.85); opacity: 1; }
+    100% { transform: scale(.35); opacity: 0; }
+  }
+  @keyframes strokeIn {
+    from { opacity: 0; transform: translateY(6px) scaleX(.1); }
+    65% { opacity: 1; transform: scaleX(1.06); }
+  }
+  @keyframes strokeWave {
+    0%, 100% { transform: scaleX(1); }
+    50% { transform: scaleX(.52); }
+  }
+  @keyframes spread { from { transform: translateX(73.3px); } }
+  @keyframes unveil { from { clip-path: inset(0 100% 0 0) fill-box; } to { clip-path: inset(0) fill-box; } }
+  @keyframes lift { from { transform: translateY(calc(50% - 17px)); } }
+  @keyframes arrive {
+    from { opacity: 0; transform: translateY(38px); }
+    75% { opacity: 1; transform: translateY(-2px); }
+  }
+  .quiet {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
   h1 { margin: 0; font-size: 28px; line-height: 1.25; font-weight: 650; }
   #status { margin: 16px 0 24px; color: var(--dsw-alias-label-secondary); white-space: pre-line; }
@@ -53,7 +94,8 @@ const gateStyle = `
   #captchaImage { width: 100%; height: 36px; object-fit: contain; }
   #login, #passwordLogin { min-width: 126px; }
   :lang(en):is(#login, #passwordLogin) { min-width: 160px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+  .actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+  .actions > button { flex: 1 0 auto; }
   button:not([role=tab]):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 3px; }
   #manualGroup { margin-top: 32px; }
 `
@@ -95,6 +137,8 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "  syncTheme(); theme?.addEventListener('change', syncTheme);",
     "  const C = window.__copy;",
     "  const $ = (id) => document.getElementById(id);",
+    "  const skipIntro = () => $('panel').classList.remove('intro');",
+    "  for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, skipIntro, { once: true });",
     "  const tabs = [$('modePassword'), $('modeBrowser')];",
     "  $('account').placeholder = document.documentElement.lang === 'zh-CN' ? '请输入账号' : 'Enter your account';",
     "  $('password').placeholder = document.documentElement.lang === 'zh-CN' ? '请输入密码' : 'Enter your password';",
@@ -117,6 +161,9 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    const previous = confirmationId;",
     "    confirmationId = s.gateState === 'locked' && s.base && !waiting ? s.confirmationId : undefined;",
     "    $(\"title\").textContent = confirmationId ? C.trustTitle : C.title;",
+    "    $('title').classList.toggle('quiet', !confirmationId);",
+    "    $('status').classList.toggle('quiet', !confirmationId && !checking && !waiting);",
+    "    if (confirmationId || waiting || s.error) skipIntro();",
     "    $(\"status\").textContent = confirmationId ? C.trustLead : checking ? C.checking : waiting ? C.waiting : C.locked;",
     "    $('loginForm').hidden = !!confirmationId;",
     "    $('modeSwitch').hidden = !!confirmationId;",
@@ -224,13 +271,14 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     '<!doctype html><html lang="' + (chinese ? 'zh-CN' : 'en') + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;nonce-' + nonce + '&#39;">',
     '<style>' + controls.css + gateStyle + '</style></head>',
-    '<body><div class="layout">',
-    '<main id="panel" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title"><h1 id="title"></h1><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>',
+    '<body><main id="panel" class="intro" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title">',
+    '<div class="brand">', controls.brand, '</div>',
+    '<div class="content"><h1 id="title"></h1><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>',
     '<div id="modeSwitch">', controls.tabs[lang], '</div>',
     '<div id="loginForm" role="tabpanel" aria-labelledby="modePassword">', controls.server,
     controls.manual, '</div>',
     controls.confirmation,
-    '</main>', controls.portal, '</div>',
+    '</div></main>',
     '<script nonce="' + nonce + '">' + script + '</script></body></html>'
   ].join('\n')
 }

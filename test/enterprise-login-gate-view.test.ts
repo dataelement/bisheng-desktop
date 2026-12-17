@@ -33,16 +33,18 @@ function setup(chinese = false) {
 }
 describe('EnterpriseLoginGateView', () => {
   const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
-  it('keeps the theme-aware portal decorative and outside the login tab order', async () => {
+  it('shows a frameless brand instead of the portal and skips the intro on input', async () => {
     const f = setup()
     gates.push(f.gate)
     await flush()
-    const portal = f.document.querySelector('svg#portal')
-    expect(f.document.querySelector('#panel + svg')).toBe(portal)
-    expect(f.document.querySelector('canvas')).toBeNull()
-    expect(portal?.getAttribute('aria-hidden')).toBe('true')
-    expect(portal?.querySelector('path[stroke="currentColor"]')).not.toBeNull()
-    expect(portal?.querySelector('a, [tabindex], script')).toBeNull()
+    const brand = f.document.querySelector('#panel.intro .brand svg')
+    expect(f.document.querySelector('#portal')).toBeNull()
+    expect(brand?.getAttribute('aria-hidden')).toBe('true')
+    expect(brand?.querySelectorAll('.mark path')).toHaveLength(8)
+    expect(brand?.querySelector('.letters path')).not.toBeNull()
+    expect(brand?.querySelector('rect, a, [tabindex], script')).toBeNull()
+    f.document.dispatchEvent(new f.document.defaultView!.Event('pointerdown'))
+    expect(f.document.querySelector('#panel.intro')).toBeNull()
     expect(f.document.activeElement?.id).toBe('server')
   })
 
