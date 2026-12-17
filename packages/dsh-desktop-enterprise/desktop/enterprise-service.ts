@@ -233,6 +233,7 @@ export class EnterpriseService {
   private candidateBase: string | undefined
   private passwordAbort: AbortController | undefined
   private captchaGeneration = 0
+  private captchaAbort: AbortController | undefined
   private captchaKey: { base: string, key: string } | undefined
   private keepaliveRefreshedAt = 0
   private keepaliveCooldownUntil = 0
@@ -513,9 +514,15 @@ export class EnterpriseService {
     }
   }
 
+  private stopCaptchaRequest(): void {
+    this.captchaAbort?.abort()
+    this.captchaAbort = undefined
+  }
+
   invalidateCaptcha(): void {
     this.captchaGeneration += 1
     this.captchaKey = undefined
+    this.stopCaptchaRequest()
   }
 
   async loadCaptcha(
@@ -523,25 +530,36 @@ export class EnterpriseService {
     options: { confirmInsecurePrivateHttp?: boolean } = {}
   ): Promise<{ required: boolean, image?: string }> {
     const generation = ++this.captchaGeneration
-    const inspected = await this.inspectBase(baseValue)
-    if (inspected.insecurePrivateHttp && options.confirmInsecurePrivateHttp !== true) {
-      throw Object.assign(new Error('HTTP addresses require explicit confirmation.'), { status: 400 })
+    this.stopCaptchaRequest()
+    const abort = new AbortController()
+    this.captchaAbort = abort
+    try {
+      const inspected = await this.inspectBase(baseValue)
+      if (abort.signal.aborted || this.captchaGeneration !== generation) return { required: false }
+      if (inspected.insecurePrivateHttp && options.confirmInsecurePrivateHttp !== true) {
+        throw Object.assign(new Error('HTTP addresses require explicit confirmation.'), { status: 400 })
+      }
+      const endpoint = await resolveEnterpriseEndpoint(
+        inspected.base, '/api/v1/user/get_captcha', this.options.allowInsecureLoopback,
+        options.confirmInsecurePrivateHttp === true
+      )
+      const response = await fetchCredentialFree(this.options.fetchImpl, endpoint.endpoint.toString(), { signal: abort.signal })
+      if (abort.signal.aborted || this.captchaGeneration !== generation) return { required: false }
+      if (response.httpStatus < 200 || response.httpStatus >= 300) throw new PasswordLoginError('network')
+      const captcha = readCaptcha(response.body)
+      if (captcha.state === 'invalid') throw new PasswordLoginError('network')
+      if (captcha.state === 'off') {
+        this.captchaKey = undefined
+        return { required: false }
+      }
+      this.captchaKey = { base: inspected.base, key: captcha.key }
+      return { required: true, image: captcha.image }
+    } catch (error) {
+      if (abort.signal.aborted || this.captchaGeneration !== generation) return { required: false }
+      throw error
+    } finally {
+      if (this.captchaAbort === abort) this.captchaAbort = undefined
     }
-    const endpoint = await resolveEnterpriseEndpoint(
-      inspected.base, '/api/v1/user/get_captcha', this.options.allowInsecureLoopback,
-      options.confirmInsecurePrivateHttp === true
-    )
-    const response = await fetchCredentialFree(this.options.fetchImpl, endpoint.endpoint.toString())
-    if (this.captchaGeneration !== generation) return { required: false }
-    if (response.httpStatus < 200 || response.httpStatus >= 300) throw new PasswordLoginError('network')
-    const captcha = readCaptcha(response.body)
-    if (captcha.state === 'invalid') throw new PasswordLoginError('network')
-    if (captcha.state === 'off') {
-      this.captchaKey = undefined
-      return { required: false }
-    }
-    this.captchaKey = { base: inspected.base, key: captcha.key }
-    return { required: true, image: captcha.image }
   }
 
   async passwordLogin(input: {
@@ -866,6 +884,7 @@ export class EnterpriseService {
     this.loginGeneration += 1
     this.passwordAbort?.abort()
     this.passwordAbort = undefined
+    this.stopCaptchaRequest()
     this.activeLoginAttempt = undefined
     this.finishStalePasswordAttempt()
   }
@@ -876,6 +895,7 @@ export class EnterpriseService {
     // server must still be stored.
     this.loginGeneration += 1
     this.passwordAbort?.abort()
+    this.stopCaptchaRequest()
     this.invalidateAuthSession()
     return this.enqueueMutation(async () => {
       await this.cancelPendingLogin()

@@ -511,6 +511,67 @@ describe('LoginGateController', () => {
     expect(fixture.render).toHaveBeenLastCalledWith(expect.objectContaining({ error: 'password_invalid' }))
   })
 
+  it('loads a captcha when the first password attempt is rejected for a missing code', async () => {
+    const submissionId = 'c'.repeat(32)
+    const image = 'data:image/png;base64,AAAA'
+    const fixture = setup('locked', {
+      takePasswordSubmission: async () => ({
+        submissionId, base: BASE, username: 'alice', password: 'secret'
+      })
+    })
+    fixture.passwordLogin.mockResolvedValue({
+      connected: false, secureStorageAvailable: true, phase: 'idle', revision: 0,
+      models: [], modelsAvailable: false, errorCode: 'captcha_invalid'
+    })
+    fixture.loadCaptcha.mockResolvedValue({ required: true, image })
+    await fixture.controller.action('passwordLogin', { submissionId, base: BASE })
+    expect(fixture.invalidateCaptcha).toHaveBeenCalled()
+    expect(fixture.loadCaptcha).toHaveBeenCalledWith(BASE, { confirmInsecurePrivateHttp: false })
+    expect(fixture.render).toHaveBeenLastCalledWith(expect.objectContaining({
+      error: 'captcha_invalid', captchaImage: image
+    }))
+  })
+
+  it('reloads a captcha after the server turns it on', async () => {
+    const submissionId = 'd'.repeat(32)
+    const image = 'data:image/png;base64,BBBB'
+    const fixture = setup('locked', {
+      takePasswordSubmission: async () => ({
+        submissionId, base: BASE, username: 'alice', password: 'secret'
+      })
+    })
+    fixture.loadCaptcha.mockResolvedValueOnce({ required: false })
+    await fixture.controller.action('captcha', { base: BASE })
+    expect(fixture.render.mock.lastCall?.[0].captchaImage).toBeUndefined()
+    fixture.passwordLogin.mockResolvedValue({
+      connected: false, secureStorageAvailable: true, phase: 'idle', revision: 0,
+      models: [], modelsAvailable: false, errorCode: 'captcha_invalid'
+    })
+    fixture.loadCaptcha.mockResolvedValueOnce({ required: true, image })
+    await fixture.controller.action('passwordLogin', { submissionId, base: BASE })
+    expect(fixture.loadCaptcha).toHaveBeenCalledTimes(2)
+    expect(fixture.render).toHaveBeenLastCalledWith(expect.objectContaining({
+      error: 'captcha_invalid', captchaImage: image
+    }))
+  })
+
+  it('does not fetch a captcha after a password failure that did not ask for one', async () => {
+    const submissionId = 'e'.repeat(32)
+    const fixture = setup('locked', {
+      takePasswordSubmission: async () => ({
+        submissionId, base: BASE, username: 'alice', password: 'secret'
+      })
+    })
+    fixture.passwordLogin.mockResolvedValue({
+      connected: false, secureStorageAvailable: true, phase: 'idle', revision: 0,
+      models: [], modelsAvailable: false, errorCode: 'password_invalid'
+    })
+    await fixture.controller.action('passwordLogin', { submissionId, base: BASE })
+    expect(fixture.loadCaptcha).not.toHaveBeenCalled()
+    expect(fixture.invalidateCaptcha).not.toHaveBeenCalled()
+    expect(fixture.render).toHaveBeenLastCalledWith(expect.objectContaining({ error: 'password_invalid' }))
+  })
+
   it('does not abandon a password attempt while it is signing in', async () => {
     const fixture = setup()
     fixture.publishState({ phase: 'signingIn' })

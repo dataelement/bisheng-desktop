@@ -307,7 +307,9 @@ export class LoginGateController {
     if (this.disposed || generation !== this.generation) return
     const failed = state.phase !== 'connected' && state.phase !== 'refreshing'
     if (failed && state.errorCode) this.error = state.errorCode
-    if (failed && (this.captchaImage || (typeof submission.captcha === 'string' && submission.captcha))) {
+    const submittedCaptcha = typeof submission.captcha === 'string' && submission.captcha
+    // captcha_invalid also means the server started requiring a code the form never loaded.
+    if (failed && (this.captchaImage || submittedCaptcha || state.errorCode === 'captcha_invalid')) {
       this.captchaImage = undefined
       this.desktop.invalidateCaptcha()
       await this.refreshCaptcha(base, confirmed, generation)

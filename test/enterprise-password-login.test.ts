@@ -224,3 +224,74 @@ it('keeps a password login that was abandoned after the session write started', 
   expect(state.user).toMatchObject({ id: '7', username: 'alice' })
   expect(service['activeLoginAttempt']).toBeUndefined()
 })
+
+function hangUntilAborted(init?: RequestInit): Promise<Response> {
+  const signal = init?.signal
+  return new Promise((_resolve, reject) => {
+    if (!signal) return
+    const fail = (): void => {
+      const reason = signal.reason
+      reject(reason instanceof Error ? reason : Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))
+    }
+    if (signal.aborted) fail()
+    else signal.addEventListener('abort', fail, { once: true })
+  })
+}
+
+function armImmediateCredentialTimeout(): ReturnType<typeof vi.spyOn> {
+  return vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    expect(ms).toBe(15_000)
+    return AbortSignal.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+  })
+}
+
+it('returns to idle when a credential-free login request hits the 15s timeout', async () => {
+  const timeout = armImmediateCredentialTimeout()
+  try {
+    const { service } = await createService((_input, init) => hangUntilAborted(init))
+    await expect(service.passwordLogin({
+      base: 'https://platform.example', username: 'alice', password: 'secret'
+    })).resolves.toMatchObject({ phase: 'idle', errorCode: 'network' })
+    expect(timeout).toHaveBeenCalledWith(15_000)
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
+it('stops a silent captcha request at the same 15s timeout', async () => {
+  const timeout = armImmediateCredentialTimeout()
+  try {
+    const { service } = await createService((_input, init) => hangUntilAborted(init))
+    await expect(service.loadCaptcha('https://platform.example')).rejects.toMatchObject({ code: 'network' })
+    expect(timeout).toHaveBeenCalledWith(15_000)
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
+it('cancels a silent password request without treating it as a timeout', async () => {
+  let signal: AbortSignal | null | undefined
+  const { service } = await createService((_input, init) => {
+    signal = init?.signal
+    return hangUntilAborted(init)
+  })
+  const pending = service.passwordLogin({ base: 'https://platform.example', username: 'alice', password: 'secret' })
+  await vi.waitFor(() => expect(service.snapshot().phase).toBe('signingIn'))
+  service.abandonLoginAttempt()
+  await expect(pending).resolves.toMatchObject({ phase: 'idle' })
+  expect(signal?.aborted).toBe(true)
+  expect(service.snapshot().errorCode).toBeUndefined()
+})
+
+it('cancels an in-flight captcha request when the password attempt is abandoned', async () => {
+  let signal: AbortSignal | null | undefined
+  const { service } = await createService((_input, init) => {
+    signal = init?.signal
+    return hangUntilAborted(init)
+  })
+  const pending = service.loadCaptcha('https://platform.example')
+  await vi.waitFor(() => expect(signal).toBeInstanceOf(AbortSignal))
+  service.abandonLoginAttempt()
+  await expect(pending).resolves.toEqual({ required: false })
+  expect(signal?.aborted).toBe(true)
+})

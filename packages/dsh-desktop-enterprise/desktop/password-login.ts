@@ -128,24 +128,33 @@ export async function fetchCredentialFree(
   url: string,
   init: { method?: string, body?: unknown, signal?: AbortSignal } = {}
 ): Promise<{ httpStatus: number, body: unknown }> {
-  const response = await fetchImpl(url, {
-    method: init.method ?? 'GET',
-    redirect: 'error',
-    cache: 'no-store',
-    credentials: 'omit',
-    signal: init.signal,
-    headers: {
-      accept: 'application/json',
-      ...(init.body === undefined ? {} : { 'content-type': 'application/json' })
-    },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) })
-  })
-  const textBody = await response.text()
-  if (textBody.length > 2 * 1024 * 1024) throw new PasswordLoginError('auth_unavailable')
-  let body: unknown = {}
-  if (textBody) {
-    try { body = JSON.parse(textBody) }
-    catch { throw new PasswordLoginError('auth_unavailable') }
+  // Same 15s ceiling as requestEnterpriseJson. A server that accepts and stays silent must not leave sign-in stuck.
+  const timeout = AbortSignal.timeout(15_000)
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  try {
+    const response = await fetchImpl(url, {
+      method: init.method ?? 'GET',
+      redirect: 'error',
+      cache: 'no-store',
+      credentials: 'omit',
+      signal,
+      headers: {
+        accept: 'application/json',
+        ...(init.body === undefined ? {} : { 'content-type': 'application/json' })
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) })
+    })
+    const textBody = await response.text()
+    if (textBody.length > 2 * 1024 * 1024) throw new PasswordLoginError('auth_unavailable')
+    let body: unknown = {}
+    if (textBody) {
+      try { body = JSON.parse(textBody) }
+      catch { throw new PasswordLoginError('auth_unavailable') }
+    }
+    return { httpStatus: response.status, body }
+  } catch (error) {
+    if (init.signal?.aborted) throw error
+    if (timeout.aborted) throw new PasswordLoginError('network')
+    throw error
   }
-  return { httpStatus: response.status, body }
 }
