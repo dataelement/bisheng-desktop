@@ -38,7 +38,7 @@ async function fixture() {
   const manager = Object.assign(Object.create(PluginManager.prototype), {
     profile: { dir: root, name: 'web', startedBundles: [], installAnchor: resolve('node_modules/@deepseek-ai/dsh/package.json') },
     ownerContext: { get: name => name === 'profileManagedBundleSource' ? source : undefined, emit: (...args) => events.push(args), parallel: vi.fn(async () => {}) },
-    abort: new AbortController(), installs: new Map(), installedFrom: new Map(), packageOperations: new Set(), lockWaitMs: 2000,
+    abort: new AbortController(), installs: new Map(), installedFrom: new Map(), packageOperations: new Set(), metas: new Map(), lockWaitMs: 2000,
     managementBundles: new Set(), protectsManager: () => false,
     declaredRows: () => ({ rows: [], overrides: [] })
   })
