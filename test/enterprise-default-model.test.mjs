@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -31,6 +31,49 @@ const delayFor = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()()
+})
+
+describe('default model store recovery', () => {
+  it.each(['{"lastAccount":', 'null', '{}', '{"owners":{},"lastAccount":42}'])('isolates an unowned enterprise pick after reading %s', async raw => {
+    const { storePath } = await harness()
+    await writeFile(storePath, raw)
+    const warn = vi.fn()
+    const runtime = createEnterpriseDefaultModel({ storePath, warn })
+    runtime.ingest(account('bob', state({ mode: 'last' })))
+    runtime.useLastModel({ currentSelection: () => ({ ...route(2), reasoningEffort: 'high' }) })
+    expect(warn).toHaveBeenCalledWith('read_failed', expect.any(Error))
+    expect(runtime.view().selection).toEqual(route(1))
+    const saved = JSON.parse(await readFile(storePath, 'utf8'))
+    expect(saved.clearedSelection).toEqual(route(2))
+    expect(saved.clearedEffort.reasoningEffort).toBe('high')
+  })
+
+  it('keeps first-install behavior and replaces rather than truncates the store', async () => {
+    const { storePath, directory } = await harness()
+    const warn = vi.fn()
+    const runtime = createEnterpriseDefaultModel({ storePath, warn })
+    runtime.useLastModel({ currentSelection: () => route(2) })
+    runtime.ingest(account('alice', state({ mode: 'last' })))
+    expect(runtime.view().selection).toEqual(route(2))
+    const before = await stat(storePath)
+    runtime.forgetAccountSelection()
+    expect((await stat(storePath)).ino).not.toBe(before.ino)
+    expect(await readdir(directory)).toEqual(['enterprise-default-model.json'])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('keeps isolation in memory and cleans up after a failed rename', async () => {
+    const { storePath, directory } = await harness()
+    const warn = vi.fn()
+    const runtime = createEnterpriseDefaultModel({ storePath, warn })
+    await mkdir(storePath)
+    runtime.useLastModel({ currentSelection: () => route(2) })
+    runtime.ingest(account('alice', state()))
+    runtime.ingest(account('bob', state()))
+    expect(runtime.view().selection).toEqual(route(1))
+    expect(warn).toHaveBeenCalledWith('write_failed', expect.anything())
+    expect(await readdir(directory)).toEqual(['enterprise-default-model.json'])
+  })
 })
 
 describe('parsing', () => {
@@ -623,6 +666,64 @@ describe('new Work sessions (agent/created)', () => {
     await h.open(next)
     expect(check).toHaveBeenCalledTimes(3)
     expect(next.selections()).toEqual([route(1)])
+  })
+
+  it('throttles state reads and caps outstanding lookups even across catalog invalidation', async () => {
+    const answers = []
+    const check = vi.fn(() => new Promise(resolve => answers.push(resolve)))
+    const h = await harness({ isModelInCatalog: check, checkTimeoutMs: 20 })
+    await h.defaults.saveSelection({ provider: 'local', model: 'mine' })
+    await h.ingest(account('alice', state({}, {}, {})))
+    vi.useFakeTimers()
+    cleanups.push(() => vi.useRealTimers())
+    const first = h.runtime.prepareView()
+    await vi.advanceTimersByTimeAsync(20)
+    await first
+    for (let i = 0; i < 10; i++) await h.runtime.prepareView()
+    expect(check).toHaveBeenCalledTimes(1)
+    const blank = h.newAgent()
+    const opening = h.open(blank)
+    await vi.advanceTimersByTimeAsync(20)
+    await opening
+    expect(check).toHaveBeenCalledTimes(2)
+    for (let i = 0; i < 10; i++) {
+      h.runtime.catalogChanged()
+      await vi.advanceTimersByTimeAsync(50)
+    }
+    expect(check).toHaveBeenCalledTimes(3)
+    answers[0](true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.runtime.view().pending).toBe(true)
+    const retry = h.runtime.prepareView()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(check).toHaveBeenCalledTimes(4)
+    answers[3](false)
+    await retry
+    expect(blank.selections()).toEqual([route(1)])
+  })
+
+  it('backs off a rejected recheck without persisting the missing fallback and recovers on demand', async () => {
+    const check = vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(true)
+    const h = await harness({ isModelInCatalog: check, checkTimeoutMs: 20 })
+    const local = { provider: 'local', model: 'mine' }
+    await h.defaults.saveSelection(local)
+    await h.ingest(account('alice', state({}, {}, {})))
+    const blank = h.newAgent()
+    await h.open(blank)
+    expect(blank.selections()).toEqual([route(1)])
+    vi.useFakeTimers()
+    cleanups.push(() => vi.useRealTimers())
+    h.runtime.catalogChanged()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(blank.selections().at(-1)).toEqual(local)
+    expect(h.runtime.view().pending).toBe(true)
+    await h.open(h.newAgent())
+    await h.runtime.prepareView()
+    expect(check).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(20)
+    await h.runtime.prepareView()
+    expect(check).toHaveBeenCalledTimes(3)
+    expect(h.runtime.view().selection).toEqual(local)
   })
 
   it('ignores a late device reply once a newer check owns the route', async () => {

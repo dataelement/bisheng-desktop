@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 // BiSheng default model (desktop 1.6.0, server 3.2.0): the server resolves the employee and
@@ -255,6 +256,8 @@ export function createEnterpriseDefaultModel({
   // Device model availability from the real catalog: true / false; absent = unknown.
   const catalog = new Map()
   const checking = new Map()
+  // The host lookup has no cancellation signal. Count even stale calls until they settle.
+  const catalogInFlight = new Map()
   // A refresh invalidates the cached answer. It does not make a missing device model usable.
   let recheckingMissing
 
@@ -263,7 +266,10 @@ export function createEnterpriseDefaultModel({
     if (!storePath) return empty
     try {
       const value = JSON.parse(readFileSync(storePath, 'utf8'))
-      if (!isObject(value)) return empty
+      if (!isObject(value) || !isObject(value.owners) ||
+          (value.lastAccount !== undefined && (typeof value.lastAccount !== 'string' || !value.lastAccount))) {
+        throw new Error('Invalid default model store')
+      }
       const cleared = isObject(value.clearedSelection) && typeof value.clearedSelection.provider === 'string' && typeof value.clearedSelection.model === 'string'
         ? { provider: value.clearedSelection.provider, model: value.clearedSelection.model } : undefined
       const effort = value.clearedEffort
@@ -287,19 +293,26 @@ export function createEnterpriseDefaultModel({
         ...(notice ? { notice } : {})
       }
     } catch (error) {
-      if (error?.code !== 'ENOENT') warn('read_failed', error)
-      return empty
+      if (error?.code === 'ENOENT') return empty
+      warn('read_failed', error)
+      // Unknown ownership is not a first install. Quarantine the persisted enterprise pick.
+      return { owners: {}, clearOnAttach: true }
     }
   }
 
   function writeStore() {
     if (!storePath || disposed) return
+    const temporary = `${storePath}.${randomUUID()}.tmp`
     try {
       mkdirSync(dirname(storePath), { recursive: true })
-      writeFileSync(storePath, JSON.stringify(store), { encoding: 'utf8', mode: 0o600 })
+      writeFileSync(temporary, JSON.stringify(store), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+      renameSync(temporary, storePath)
     } catch (error) {
       // The in-memory state still protects this run.
       warn('write_failed', error)
+      if (error?.code !== 'EEXIST') {
+        try { rmSync(temporary, { force: true }) } catch (cleanupError) { warn('cleanup_failed', cleanupError) }
+      }
     }
   }
 
@@ -408,27 +421,49 @@ export function createEnterpriseDefaultModel({
     if (active() && value && routeKey(value) === recheckingMissing) return { resolved: resolveAssuming(value, false) }
   }
 
-  /** Share one bounded wait per route. A timeout allows the next caller to retry. */
-  async function checkCatalog(selection) {
+  /** A new conversation may retry a timeout immediately; state reads share a cooldown. */
+  async function checkCatalog(selection, newSession = false) {
     if (!selection || selection.provider === DEFAULT_MODEL_PROVIDER || typeof isModelInCatalog !== 'function') return
     const key = routeKey(selection)
     if (catalog.has(key)) return
     const current = checking.get(key)
-    if (current && !current.timedOut) return current.wait
+    if (current) {
+      const retryTimeout = newSession && current.timedOut
+      if (!retryTimeout && Date.now() < current.retryAt) return current.wait
+    }
+    const pending = catalogInFlight.get(key) ?? 0
+    // Allow two retries even if both earlier calls are stuck, but never an unbounded queue.
+    if (pending >= 3) return
+    catalogInFlight.set(key, pending + 1)
 
-    const request = { timedOut: false }
-    const answer = Promise.resolve().then(() => isModelInCatalog(selection.provider, selection.model)).then(Boolean, () => undefined)
-      .then(value => {
-        if (checking.get(key) !== request || disposed) return
-        checking.delete(key)
-        if (value === undefined) return
-        if (recheckingMissing === key) recheckingMissing = undefined
-        catalog.set(key, value)
+    const request = { timedOut: false, retryAt: Infinity }
+    const answer = Promise.resolve().then(() => isModelInCatalog(selection.provider, selection.model)).then(value => {
+      if (checking.get(key) !== request || disposed) return
+      checking.delete(key)
+      if (recheckingMissing === key) recheckingMissing = undefined
+      catalog.set(key, Boolean(value))
+      void updateBlankSessions()
+    }, error => {
+      if (checking.get(key) !== request || disposed) return
+      // A failed recheck is unknown, not proof the model is still missing.
+      request.timedOut = false
+      request.retryAt = Date.now() + checkTimeoutMs
+      warn('catalog_failed', error)
+      if (recheckingMissing === key) {
+        recheckingMissing = undefined
         void updateBlankSessions()
-      })
+      }
+    }).finally(() => {
+      const remaining = catalogInFlight.get(key) - 1
+      if (remaining) catalogInFlight.set(key, remaining)
+      else catalogInFlight.delete(key)
+    })
     request.wait = Promise.race([answer, delay(checkTimeoutMs)]).then(() => {
       // Keep a late reply useful for blank sessions until a newer request takes over.
-      if (checking.get(key) === request) request.timedOut = true
+      if (checking.get(key) === request && request.retryAt === Infinity) {
+        request.timedOut = true
+        request.retryAt = Date.now() + checkTimeoutMs
+      }
     })
     checking.set(key, request)
     return request.wait
@@ -734,7 +769,7 @@ export function createEnterpriseDefaultModel({
           return undefined
         }
         return (async () => {
-          await checkCatalog(value)
+          await checkCatalog(value, source === 'startup')
           // Decide with the "last" model as it is now: it may have changed while waiting.
           const current = last()
           const late = decide(current) ?? fallbackWhileChecking(current)
@@ -858,11 +893,13 @@ export function createEnterpriseDefaultModel({
       if (!active()) return undefined
       const value = last()
       const decision = decide(value) ?? fallbackWhileChecking(value)
-      if (!decision) return { source: 'last', pending: true }
+      const noticeDone = store.notice === 'done' ? { noticeDone: true } : {}
+      if (!decision) return { source: 'last', pending: true, ...noticeDone }
       const { resolved } = decision
       const selection = resolved?.selection
       return {
         source: resolved?.source ?? 'last',
+        ...noticeDone,
         ...(selection ? { selection: { provider: selection.provider, model: selection.model } } : {}),
         ...(isObject(store.notice) ? { notice: { session: store.notice.session, model: store.notice.model } } : {})
       }

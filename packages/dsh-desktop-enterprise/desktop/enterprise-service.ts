@@ -205,6 +205,7 @@ interface PendingLogin {
 const NEED_PERMISSION_MESSAGE = '当前账号没有「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存；开通后再试。'
 
 const hasDefaultModelField = (body: unknown): boolean => Boolean(body && typeof body === 'object' && 'default_model' in body)
+const DEFAULT_MODEL_RECHECK_MS = 2 * 60_000
 
 export class EnterpriseService {
   private mutation: Promise<unknown> = Promise.resolve()
@@ -260,6 +261,7 @@ export class EnterpriseService {
   // Whether defaultModelAvailable is a config answer for this login (false = not known yet, for
   // example a failed config read at start-up): catalog reads ask again until it is.
   private defaultModelKnown = false
+  private defaultModelProbe: { owner: string, present: boolean, retryAt: number } | undefined
   private defaultModel: DefaultModelState | undefined
   // Bumped by every save; a catalog read started before it must not overwrite the saved default.
   private defaultModelGeneration = 0
@@ -989,11 +991,6 @@ export class EnterpriseService {
         if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
         accessToken = this.session.access_token
       }
-      // The capability is not known for this login yet (its config read failed): ask again.
-      if (!this.defaultModelKnown) {
-        await this.refreshAuditCapability()
-        if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
-      }
       const defaultModelGeneration = this.defaultModelGeneration
       seq = ++this.catalogRequestSeq
       const modelsResult = await requestEnterpriseJson(
@@ -1005,11 +1002,8 @@ export class EnterpriseService {
           ...this.platformRequestOptions()
         }
       )
-      // A reply whose default_model presence disagrees with the known capability: it may have been
-      // withdrawn or re-enabled on the platform, so confirm before keeping or dropping the default.
-      if (this.epoch === epoch && this.catalogOwner() === owner && this.defaultModelAvailable !== hasDefaultModelField(modelsResult.body)) {
-        await this.refreshAuditCapability()
-      }
+      if (this.catalogOwner() !== owner) return
+      if (seq >= this.catalogAppliedSeq) await this.checkDefaultModelCapability(contract, owner, hasDefaultModelField(modelsResult.body))
       // Applied only for the login and credentials it was read with.
       if (this.epoch !== epoch || this.catalogOwner() !== owner) return
       if (this.applyCatalog(contract, modelsResult.body, ownerKey, seq, defaultModelGeneration, false)) {
@@ -2649,6 +2643,38 @@ export class EnterpriseService {
     if (parsed) return parsed
     const missing = !hasDefaultModelField(body)
     return missing && this.defaultModelAvailable && this.defaultModelKey === ownerKey ? this.defaultModel : undefined
+  }
+
+  // An optional field may be missing for many consecutive reads. Probe once per mismatch,
+  // then occasionally retry so a real withdrawal or re-enable cannot go unnoticed forever.
+  private async checkDefaultModelCapability(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, owner: string, present: boolean): Promise<void> {
+    const base = this.session?.base
+    if (!base) return
+    if (this.defaultModelKnown && this.defaultModelAvailable === present) {
+      this.defaultModelProbe = undefined
+      return
+    }
+    const probe = this.defaultModelProbe
+    if (probe?.owner === owner && probe.present === present && this.now() < probe.retryAt) return
+    // A failed startup config left *all* capabilities unknown, not just default_model.
+    if (!this.defaultModelKnown) {
+      await this.refreshAuditCapability()
+      return
+    }
+    this.defaultModelProbe = { owner, present, retryAt: this.now() + DEFAULT_MODEL_RECHECK_MS }
+    // Never supersede a real audit refresh or change its grants on a model-only probe.
+    const generation = this.auditRefreshGeneration
+    try {
+      const config = contract.parseConfig((await requestEnterpriseJson(
+        this.options.fetchImpl, base, contract.API_PATHS.config, { ...this.platformRequestOptions(), timeoutMs: 3_000 }
+      )).body)
+      if (this.catalogOwner() !== owner || this.auditRefreshGeneration !== generation) return
+      this.defaultModelAvailable = config.enabled && config.default_model?.version === 1
+      this.defaultModelKnown = true
+      if (this.defaultModelAvailable === present) this.defaultModelProbe = undefined
+    } catch {
+      this.note('default_model_capability_unavailable')
+    }
   }
 
   /** Login generation, credential session and platform account a catalog or default request speaks for. */

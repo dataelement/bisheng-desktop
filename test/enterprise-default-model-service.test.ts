@@ -50,6 +50,7 @@ function memorySafeStorage(): SafeStorageCryptoAdapter {
 
 interface ServerShape {
   capability: boolean
+  now?: () => number
   scenario?: 'tenant' | 'personal' | 'last' | 'unavailable' | 'tenant-hidden' | 'none'
   modelsState?: unknown
   put?: (body: unknown) => Response | Promise<Response>
@@ -126,6 +127,7 @@ async function connectedService(shape: ServerShape, onStateChange?: EnterpriseSe
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-default-model-'))
   const service = new EnterpriseService({
     onStateChange,
+    now: shape.now,
     vault: new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage()),
     fetchImpl: createEnterpriseFetch(fetchImpl),
     allowInsecureLoopback: true
@@ -170,7 +172,8 @@ async function connectedService(shape: ServerShape, onStateChange?: EnterpriseSe
 }
 
 it.each([false, true])('publishes a capability-only change from %s without a default model', async initial => {
-  const shape: ServerShape = { capability: initial }
+  let now = Date.now()
+  const shape: ServerShape = { capability: initial, now: () => now }
   const changed = vi.fn()
   const { service } = await connectedService(shape, changed)
   // The first models refresh clears the sign-in request ID, which can trigger its own notification.
@@ -181,7 +184,8 @@ it.each([false, true])('publishes a capability-only change from %s without a def
   changed.mockClear()
 
   shape.capability = !initial
-  // A missing model field prompts a config check on a previously capable server.
+  // A persistent mismatch must still discover withdrawal after the cooldown.
+  now += 2 * 60_000
   if (initial) await service.refreshModels()
   else await service.refreshAuditCapability()
   const after = service.snapshot()
@@ -190,6 +194,45 @@ it.each([false, true])('publishes a capability-only change from %s without a def
   await service.refreshAuditCapability()
   expect(service.snapshot().revision).toBe(after.revision)
   expect(changed).toHaveBeenCalledTimes(1)
+})
+
+it.each([true, false])('bounds repeated config probes when catalog presence disagrees with support (%s)', async capability => {
+  const shape: ServerShape = { capability, modelsState: capability ? undefined : TENANT_DEFAULT }
+  const { service, requests } = await connectedService(shape)
+  const configs = () => requests.filter(request => request.url.endsWith('/dsh/config')).length
+  const before = configs()
+  for (let i = 0; i < 5; i++) await service.refreshModels()
+  expect(configs()).toBe(before + 1)
+  expect(Boolean(service.snapshot().defaultModelSupported)).toBe(capability)
+  shape.modelsState = capability ? TENANT_DEFAULT : undefined
+  await service.refreshModels()
+  shape.capability = !capability
+  shape.modelsState = capability ? undefined : TENANT_DEFAULT
+  await service.refreshModels()
+  expect(configs()).toBe(before + 2)
+  expect(Boolean(service.snapshot().defaultModelSupported)).toBe(!capability)
+})
+
+it('keeps audit grants on failed model probes but still honors an explicit audit refresh', async () => {
+  const grants = {
+    audit_context: { fields: ['conversation_id'] }, audit_conversation_title: { version: 1 },
+    audit_message_feedback: { version: 1 }, usage_telemetry: { version: 1 }
+  }
+  const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
+  const { service } = await connectedService(shape)
+  shape.configReply = () => Response.json({
+    enabled: true, client_id: 'dsh-desktop', contract_version: '0.5.0', default_model: { version: 1 }, ...grants
+  })
+  await service.refreshAuditCapability()
+  expect(service.snapshot()).toMatchObject(grants)
+  shape.modelsState = undefined
+  shape.configReply = vi.fn(() => new Response(null, { status: 503 }))
+  await service.refreshModels()
+  await service.refreshModels()
+  expect(shape.configReply).toHaveBeenCalledTimes(1)
+  expect(service.snapshot()).toMatchObject({ ...grants, defaultModel: TENANT_DEFAULT })
+  await service.refreshAuditCapability()
+  for (const key of Object.keys(grants)) expect(service.snapshot()).not.toHaveProperty(key)
 })
 
 it('publishes the new epoch on same-account login and refuses saves from the previous login', async () => {

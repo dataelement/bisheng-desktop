@@ -1348,8 +1348,13 @@ window.__ModuleLoader__.load({
             seen = key
             // Only an unused session can still show it: the first message ends the notice.
             currentSession = row?.blank === true ? row.id : undefined
-            // Older servers (no default model state) cost no extra read.
-            if (store.get() && !defaultModelNoticeSeen()) void api('/api/enterprise.state').then(state => store.ingest(state)).catch(() => {})
+            // A missing notice can still be undecided. Only an explicit host decision ends the reads.
+            const snapshot = store.get()
+            if (snapshot && snapshot.view?.noticeDone !== true && !defaultModelNoticeSeen()) {
+              void api('/api/enterprise.state').then(state => store.ingest(state)).catch(() => {
+                // Keep the last snapshot and retry on the next session change.
+              })
+            }
             update()
           }
           const unsubscribe = scoped.sessions.list.subscribe(read)

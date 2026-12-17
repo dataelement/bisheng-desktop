@@ -370,6 +370,22 @@ it('does not show the notice when the default equals the last model', async () =
   expect(page.page.querySelector('.dshDefaultModelNotice')).toBeNull()
 })
 
+it.each([{ selection: route(2) }, { pending: true }])('stops session reads once the host decides against a notice (%j)', async view => {
+  const initial = account(dm({}, {}, {}), { source: 'last', ...view })
+  const page = await mount(initial)
+  const reads = () => page.requests.filter(item => item.path === '/api/enterprise.state').length
+  const before = reads()
+  await page.view('session-1')
+  expect(reads()).toBe(before + 1)
+  await page.deliver({ ...initial, revision: 2, defaultModelView: { ...initial.defaultModelView, noticeDone: true } })
+  const after = reads()
+  await page.view('session-1', false)
+  await page.view('session-2')
+  await page.view('session-3')
+  expect(reads()).toBe(after)
+  expect(page.page.defaultView.localStorage.getItem('dshDesktopEnterprise.defaultModelNotice.v1')).toBeNull()
+})
+
 it('keeps the notice hidden while the Work composer is not on screen', async () => {
   const page = await mount(account(dm({}, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 }), { source: 'tenant', selection: route(2), notice: { session: 'session-1', model: 'bisheng:2' } }))
   let visible = false

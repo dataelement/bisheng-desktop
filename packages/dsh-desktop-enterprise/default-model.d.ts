@@ -45,6 +45,7 @@ export interface EnterpriseDefaultModelView {
   selection?: { provider: string; model: string }
   /** The upgrade notice is due for the first new Work session after the upgrade. */
   notice?: { session: string; model: string }
+  noticeDone?: true
 }
 
 export interface EnterpriseDefaultModel {
