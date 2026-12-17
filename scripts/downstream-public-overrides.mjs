@@ -6,8 +6,8 @@ export const PUBLIC_OVERRIDES = [
   { file: 'docs/desktop-deep-links.md', oid: '28d640560366021e4b2f1cca57eb42bc4e114392', reason: 'downstream deep-link contract' },
   { file: 'docs/desktop-product-identity.md', oid: 'd0764cc748db650fca5e3bab674a88f69230c7c9', reason: 'upstream candidate: configurable product deep-link protocol documentation' },
   { file: 'docs/enterprise-workbench-offline-install.md', oid: '6398c7ad1b65465b4817a26985b52da765b2b7ad', reason: 'enterprise workbench install guide' },
-  { file: 'packages/dsh-desktop-workbenches/client.js', oid: '0e89720ae31bc85c863a170a57c51375fecb3763', reason: 'downstream workbench UI integration; F009 "make my workbench" opens a conversation with the cloud workbench guide' },
-  { file: 'src/main/shell/app.ts', oid: 'ff21e4ed4d75e2ecdcc779078896a2e6d16edcad', reason: 'BiSheng login finishes before web import and Host launch' },
+  { file: 'packages/dsh-desktop-workbenches/client.js', oid: '9e1306b85af42583df19e423e7aecb64c69c51e8', reason: 'downstream workbench UI integration; F009 "make my workbench" opens a conversation with the cloud workbench guide' },
+  { file: 'src/main/shell/app.ts', oid: 'c7d2c77b90c7e0a859faf9dac269914beadde60b', reason: 'BiSheng login finishes before web import and Host launch' },
   { file: 'src/main/shell/backend/backend-controller.ts', oid: '6c3cef1112bccf5657ce2c9aa8a465831e4b2ab9', reason: 'BiSheng startup can cancel Host preparation' },
   { file: 'src/main/shell/deep-links.ts', oid: '773bac89cc2bb952c2c7098fb2d5ec77eca3d12b', reason: 'enterprise deep-link routing' },
   { file: 'src/main/shell/product-entry.ts', oid: '395f861c22f77995908498b53acff58945a00a90', reason: 'BiSheng product still starts in Safe Mode' },
@@ -24,11 +24,11 @@ export const PUBLIC_OVERRIDES = [
   { file: 'test/shell/product-runtime-backend.test.ts', oid: '7ecb4adc8733734dce41ee3dfd31d664d4de5456', reason: 'BiSheng startup can cancel Host preparation' },
   { file: 'test/shell/product-runtime.test.ts', oid: '458f6efbd8fc13d2310b13ae21f6205d4884b01b', reason: 'BiSheng login gate waits before Host launch' },
   { file: 'test/shell/quit-integration.test.ts', oid: '238ac1320097053e4f8f7c85d6a4e82cb483d606', reason: 'BiSheng startup quit stays separate from normal quit' },
-  { file: 'test/shell/rc4-product-boundaries.test.ts', oid: '67f7ff3c854d4b9dc6ea86c995e455e96c9e96d3', reason: 'BISHENG application update feed regression coverage' },
+  { file: 'test/shell/rc4-product-boundaries.test.ts', oid: '44b46f55c77767f86a921fecfa6a68c0407efc33', reason: 'BISHENG application update feed regression coverage' },
   { file: 'test/shell/renderer-boot-failure.test.ts', oid: '1cf3ed13943536c5f57aee7d032517501a374604', reason: 'BiSheng quit does not report a startup failure' },
   { file: 'test/shell/startup-quit-continuation.test.ts', oid: '5e60c05f274ba0597cf54bb640a079ef2829ee6d', reason: 'BiSheng startup quit waits for the active write' },
   { file: 'test/shell/web-import-offer.test.ts', oid: '94abef0bdf44bc3c3d109edda3473862f7cd5cfe', reason: 'BiSheng import still happens after login and before profile copy' },
-  { file: 'test/workbench-client.test.mjs', oid: '407fb7ac1d2720f1376a7b8d82a2f25fad368c84', reason: 'downstream workbench regression coverage, incl. the F009 make-my-workbench entry' },
+  { file: 'test/workbench-client.test.mjs', oid: '9e75effed51a82d7746249bbfbdf676ebea58fd3', reason: 'downstream workbench regression coverage, incl. the F009 make-my-workbench entry' },
   { file: 'test/workspace-unread-patch.test.ts', oid: 'bf6ca467dd8faa8dbb39b77e631077de87d8ada5', reason: 'downstream workspace regression coverage' }
 ]
 
