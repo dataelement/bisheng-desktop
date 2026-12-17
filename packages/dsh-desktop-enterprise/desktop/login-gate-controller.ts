@@ -25,7 +25,8 @@ export class LoginGateController {
   private error: string | undefined
   private busyAction: string | undefined
   private hadSession = false
-  private mode: 'browser' | 'password' = 'browser'
+  // An untouched default tab must not block recovery of a saved session.
+  private mode: 'browser' | 'password' | undefined
   private captchaImage: string | undefined
   private pendingPassword: { submissionId: string, base: string } | undefined
   private readonly unsubscribe: Array<() => void>
@@ -112,6 +113,7 @@ export class LoginGateController {
             break
           }
           const confirmed = action === 'confirmHttp' ? pending : undefined
+          this.mode = 'browser'
           const base = confirmed?.base ?? previewLoginBase(field('base'))
           this.base = base
           this.authorizationUrl = undefined
@@ -165,6 +167,8 @@ export class LoginGateController {
           this.desktop.invalidateCaptcha()
           this.desktop.abandonLoginAttempt()
           if (next === 'password' && this.base && !isInsecurePrivateHttpOrigin(this.base)) {
+            // Start expanding the form without waiting for the captcha request.
+            this.publish()
             await this.refreshCaptcha(this.base, false, generation)
           }
           break
@@ -252,7 +256,7 @@ export class LoginGateController {
       base: this.base ?? state.base,
       ...(this.httpConfirmation ? { confirmationId: this.httpConfirmation.id } : {}),
       error: this.httpConfirmation ? undefined : this.error ?? state.errorCode ?? state.error,
-      ...(this.mode ? { mode: this.mode } : {}),
+      mode: this.mode ?? (state.phase === 'authorizing' ? 'browser' : 'password'),
       ...(this.captchaImage ? { captchaImage: this.captchaImage } : {})
     })
   }

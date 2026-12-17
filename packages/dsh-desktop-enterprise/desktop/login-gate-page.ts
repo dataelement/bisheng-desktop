@@ -27,9 +27,32 @@ const gateStyle = `
   .field { width: 100%; height: 36px; }
   .field input { font: var(--dsw-font-xs-13); text-align: left; }
   #modeSwitch { margin-bottom: 24px; }
-  #passwordFields label { margin-top: 24px; }
-  .challenge { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-  #captchaImage { min-width: 0; max-width: 60%; max-height: 48px; object-fit: contain; }
+  /* Reserve space below the actions, not between the last input and its button. */
+  #loginForm {
+    --fields-height: calc(3 * (18px + 12px + 36px) + 2 * 24px);
+    min-height: calc(var(--fields-height) + 24px + 36px);
+  }
+  #loginFields {
+    max-height: var(--fields-height);
+    display: flex; flex-direction: column;
+  }
+  #loginFields > :not(#passwordFields) { flex: none; }
+  #passwordFields:has(#captchaRow:not([inert])) { --label-gap: 2px; --row-gap: 4px; }
+  #passwordFields label { margin-bottom: var(--label-gap, 12px); }
+  #passwordFields label { margin-top: var(--row-gap, 24px); }
+  .reveal {
+    display: flow-root; min-height: 0; overflow: clip; overflow-clip-margin: 3px;
+    interpolate-size: allow-keywords; height: auto;
+  }
+  .reveal[inert] { height: 0; opacity: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    .reveal { transition: height 240ms cubic-bezier(.25, 1, .5, 1), opacity 180ms ease; }
+  }
+  .challenge { display: grid; grid-template-columns: minmax(0, 1fr) 32% auto; align-items: center; gap: 6px; }
+  .challenge .field, .challenge input { min-width: 0; }
+  #captchaImage { width: 100%; height: 36px; object-fit: contain; }
+  #login, #passwordLogin { min-width: 126px; }
+  :lang(en):is(#login, #passwordLogin) { min-width: 160px; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
   button:not([role=tab]):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 3px; }
   #manualGroup { margin-top: 32px; }
@@ -72,7 +95,9 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "  syncTheme(); theme?.addEventListener('change', syncTheme);",
     "  const C = window.__copy;",
     "  const $ = (id) => document.getElementById(id);",
-    "  const tabs = [$('modeBrowser'), $('modePassword')];",
+    "  const tabs = [$('modePassword'), $('modeBrowser')];",
+    "  $('account').placeholder = document.documentElement.lang === 'zh-CN' ? '请输入账号' : 'Enter your account';",
+    "  $('password').placeholder = document.documentElement.lang === 'zh-CN' ? '请输入密码' : 'Enter your password';",
     "  const indicator = $('modeSwitch').querySelector('[aria-hidden=true]');",
     "  let dirty = false;",
     "  let confirmationId;",
@@ -97,10 +122,10 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    $('modeSwitch').hidden = !!confirmationId;",
     "    $('httpConfirmation').hidden = !confirmationId;",
     "    $('httpBase').value = confirmationId ? s.base : '';",
-    "    const passwordMode = s.mode === \"password\";",
-    "    $('passwordFields').hidden = !passwordMode || !!confirmationId;",
+    "    const passwordMode = s.mode !== 'browser' && !waiting && s.phase !== 'starting';",
+    "    $('passwordFields').toggleAttribute('inert', !passwordMode || !!confirmationId);",
     "    $('passwordLogin').hidden = !passwordMode || waiting;",
-    "    const selected = passwordMode ? 1 : 0;",
+    "    const selected = passwordMode ? 0 : 1;",
     "    tabs.forEach((tab, i) => {",
     "      tab.setAttribute('aria-selected', String(i === selected));",
     "      tab.tabIndex = i === selected ? 0 : -1;",
@@ -108,7 +133,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    indicator.style.transform = 'translateX(' + selected * 100 + '%)';",
     "    $('loginForm').setAttribute('aria-labelledby', tabs[selected].id);",
     "    const captcha = passwordMode && s.captchaImage;",
-    "    $('captchaRow').hidden = !captcha;",
+    "    $('captchaRow').toggleAttribute('inert', !captcha);",
     "    if (captcha) $('captchaImage').src = s.captchaImage;",
     "    $(\"error\").textContent = ERRORS[s.error] || (s.error === \"login_required\" ? C.required : s.error === \"login_verification_failed\" ? C.verificationFailed : s.error ? C.failed : \"\");",
     "    if (s.base && (!dirty || !$(\"server\").value)) $(\"server\").value = s.base;",
@@ -139,7 +164,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    $(action).onclick = () => { if (confirmationId) send(action, { confirmationId }); };",
     "  }",
     "  tabs.forEach((tab, i) => {",
-    "    tab.onclick = () => { if (!tab.disabled && tab.tabIndex !== 0) send('mode', { mode: i ? 'password' : 'browser' }); };",
+    "    tab.onclick = () => { if (!tab.disabled && tab.tabIndex !== 0) send('mode', { mode: i ? 'browser' : 'password' }); };",
     "    tab.onkeydown = (e) => {",
     "      if (tab.disabled || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;",
     "      e.preventDefault();",
@@ -182,7 +207,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "      e.preventDefault(); $('dismissHttp').click(); return;",
     "    }",
     "    if (e.key !== \"Tab\") return;",
-    "    const list = Array.from(document.querySelectorAll(\"input,button\")).filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest(\"[hidden]\"));",
+    "    const list = Array.from(document.querySelectorAll(\"input,button\")).filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest(\"[hidden],[inert]\"));",
     "    e.preventDefault();",
     "    if (!list.length) {",
     "      $(\"panel\").focus();",
@@ -202,7 +227,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     '<body><div class="layout">',
     '<main id="panel" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title"><h1 id="title"></h1><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>',
     '<div id="modeSwitch">', controls.tabs[lang], '</div>',
-    '<div id="loginForm" role="tabpanel" aria-labelledby="modeBrowser">', controls.server,
+    '<div id="loginForm" role="tabpanel" aria-labelledby="modePassword">', controls.server,
     controls.manual, '</div>',
     controls.confirmation,
     '</main>', controls.portal, '</div>',

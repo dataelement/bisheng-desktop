@@ -256,7 +256,7 @@ describe('LoginGateController', () => {
 
   it('renders the initial state and immediately grants access when already open', async () => {
     const { controller, render } = setup('open')
-    expect(render).toHaveBeenCalledExactlyOnceWith({ gateState: 'open', phase: 'idle', canRetry: false, base: BASE, error: undefined, mode: 'browser' })
+    expect(render).toHaveBeenCalledExactlyOnceWith({ gateState: 'open', phase: 'idle', canRetry: false, base: BASE, error: undefined, mode: 'password' })
     await expect(controller.waitForAccess()).resolves.toBeUndefined()
   })
 
