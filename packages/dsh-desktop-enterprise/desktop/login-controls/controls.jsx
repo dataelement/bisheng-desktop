@@ -1,13 +1,37 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Button } from 'login-primitives/Button.tsx'
 import { Input } from 'login-primitives/Input.tsx'
+import { SegmentedTabs } from 'login-primitives/SegmentedTabs.tsx'
+
+function modeSwitch(label, browser, password) {
+  return renderToStaticMarkup(<SegmentedTabs label={label} value="browser" items={[
+    { id: 'modeBrowser', panelId: 'loginForm', value: 'browser', label: browser },
+    { id: 'modePassword', panelId: 'loginForm', value: 'password', label: password },
+  ]} />)
+}
 
 export const markup = {
+  tabs: {
+    zh: modeSwitch('登录方式', '浏览器授权', '账号密码'),
+    en: modeSwitch('Sign-in method', 'Browser', 'Password'),
+  },
   server: renderToStaticMarkup(<>
     <label id="serverLabel" htmlFor="server" />
     <Input className="field" id="server" type="url" autoComplete="url" maxLength={2048} placeholder="https://enterprise.example" />
+    <div id="passwordFields" hidden>
+      <label id="accountLabel" htmlFor="account" />
+      <Input className="field" id="account" maxLength={256} autoComplete="username" />
+      <label id="passwordLabel" htmlFor="password" />
+      <Input className="field" id="password" type="password" maxLength={256} autoComplete="current-password" />
+      <div id="captchaRow" hidden>
+        <label id="captchaLabel" htmlFor="captcha" />
+        <div className="challenge"><img id="captchaImage" alt="" /><Button id="captchaRefresh" /></div>
+        <Input className="field" id="captcha" maxLength={16} autoComplete="off" />
+      </div>
+    </div>
     <div className="actions">
       <Button id="login" variant="primary" />
+      <Button id="passwordLogin" variant="primary" hidden />
       <Button id="reopen" variant="outline" hidden />
       <Button id="retry" variant="outline" hidden disabled />
       <Button id="cancel" hidden />

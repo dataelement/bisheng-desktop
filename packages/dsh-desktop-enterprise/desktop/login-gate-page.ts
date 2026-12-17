@@ -26,10 +26,19 @@ const gateStyle = `
   label { display: block; font: var(--dsw-font-xxs-12); text-align: left; margin-bottom: 12px; }
   .field { width: 100%; height: 36px; }
   .field input { font: var(--dsw-font-xs-13); text-align: left; }
+  #modeSwitch { margin-bottom: 24px; }
+  #passwordFields label { margin-top: 24px; }
+  .challenge { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  #captchaImage { min-width: 0; max-width: 60%; max-height: 48px; object-fit: contain; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
-  button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 3px; }
+  button:not([role=tab]):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 3px; }
   #manualGroup { margin-top: 32px; }
 `
+
+const PASSWORD_COPY = {
+  zh: { accountLabel: '账号', passwordLabel: '密码', captchaLabel: '验证码', captchaRefresh: '换一张', passwordLogin: '登录' },
+  en: { accountLabel: 'Account', passwordLabel: 'Password', captchaLabel: 'Verification code', captchaRefresh: 'Refresh', passwordLogin: 'Sign in' }
+}
 
 const ERROR_COPY = {
   zh: {
@@ -55,13 +64,16 @@ const HTTP_COPY = {
 
 export function loginGatePage(nonce: string, chinese: boolean): string {
   const copy = chinese ? { title: '登录 BISHENG', checking: '正在验证登录状态…', locked: '请登录企业账号后继续使用', waiting: '请在浏览器中完成授权，完成后将自动进入。', serverLabel: '企业服务地址', codeLabel: '一次性登录码', login: '在浏览器中登录', retry: '重新验证', cancel: '取消本次授权', manual: '提交登录码', reopen: '重新打开浏览器', required: '当前没有可验证的登录状态，请点击“在浏览器中登录”。', verificationFailed: '登录状态验证未通过，请检查网络后重试，或在浏览器中重新登录。', failed: '操作未完成，请检查网络或重新登录。' } : { title: 'Sign in to BISHENG', checking: 'Verifying your session…', locked: 'Sign in with your enterprise account to continue', waiting: 'Complete authorization in your browser. This window will continue automatically.', serverLabel: 'Enterprise server URL', codeLabel: 'One-time login code', login: 'Sign in in browser', retry: 'Verify again', cancel: 'Cancel authorization', manual: 'Submit code', reopen: 'Reopen browser', required: 'No saved session is available to verify. Sign in in your browser.', verificationFailed: 'Session verification failed. Check your connection and retry, or sign in again in your browser.', failed: 'The action could not complete. Check your connection or sign in again.' }
-  const script = 'window.__copy=' + JSON.stringify({ ...copy, ...HTTP_COPY[chinese ? 'zh' : 'en'], errors: ERROR_COPY[chinese ? 'zh' : 'en'] }) + ';' + [
+  const lang = chinese ? 'zh' : 'en'
+  const script = 'window.__copy=' + JSON.stringify({ ...copy, ...PASSWORD_COPY[lang], ...HTTP_COPY[lang], errors: ERROR_COPY[lang] }) + ';' + [
     "(function gateClient() {",
     "  const theme = window.matchMedia?.('(prefers-color-scheme: dark)');",
     "  const syncTheme = () => document.body.toggleAttribute('data-ds-dark-theme', !!theme?.matches);",
     "  syncTheme(); theme?.addEventListener('change', syncTheme);",
     "  const C = window.__copy;",
     "  const $ = (id) => document.getElementById(id);",
+    "  const tabs = [$('modeBrowser'), $('modePassword')];",
+    "  const indicator = $('modeSwitch').querySelector('[aria-hidden=true]');",
     "  let dirty = false;",
     "  let confirmationId;",
     "  $(\"server\").oninput = () => {",
@@ -82,24 +94,26 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    $(\"title\").textContent = confirmationId ? C.trustTitle : C.title;",
     "    $(\"status\").textContent = confirmationId ? C.trustLead : checking ? C.checking : waiting ? C.waiting : C.locked;",
     "    $('loginForm').hidden = !!confirmationId;",
+    "    $('modeSwitch').hidden = !!confirmationId;",
     "    $('httpConfirmation').hidden = !confirmationId;",
     "    $('httpBase').value = confirmationId ? s.base : '';",
     "    const passwordMode = s.mode === \"password\";",
     "    $('passwordFields').hidden = !passwordMode || !!confirmationId;",
-    "    $('login').hidden = passwordMode || waiting;",
+    "    $('passwordLogin').hidden = !passwordMode || waiting;",
+    "    const selected = passwordMode ? 1 : 0;",
+    "    tabs.forEach((tab, i) => {",
+    "      tab.setAttribute('aria-selected', String(i === selected));",
+    "      tab.tabIndex = i === selected ? 0 : -1;",
+    "    });",
+    "    indicator.style.transform = 'translateX(' + selected * 100 + '%)';",
+    "    $('loginForm').setAttribute('aria-labelledby', tabs[selected].id);",
     "    const captcha = passwordMode && s.captchaImage;",
     "    $('captchaRow').hidden = !captcha;",
     "    if (captcha) $('captchaImage').src = s.captchaImage;",
     "    $(\"error\").textContent = ERRORS[s.error] || (s.error === \"login_required\" ? C.required : s.error === \"login_verification_failed\" ? C.verificationFailed : s.error ? C.failed : \"\");",
     "    if (s.base && (!dirty || !$(\"server\").value)) $(\"server\").value = s.base;",
     "    for (const id of [\"serverLabel\", \"codeLabel\", \"login\", \"retry\", \"cancel\", \"manual\", \"reopen\", \"confirmHttp\", \"dismissHttp\"]) $(id).textContent = C[id];",
-    "    $('modeBrowser').textContent = '浏览器授权';",
-    "    $('modePassword').textContent = '账号密码';",
-    "    $('accountLabel').textContent = '账号';",
-    "    $('passwordLabel').textContent = '密码';",
-    "    $('captchaLabel').textContent = '验证码';",
-    "    $('captchaRefresh').textContent = '换一张';",
-    "    $('passwordLogin').textContent = '登录';",
+    "    for (const id of ['accountLabel', 'passwordLabel', 'captchaLabel', 'captchaRefresh', 'passwordLogin']) $(id).textContent = C[id];",
     "    const busy = checking || waiting || !!confirmationId || s.phase === 'signingIn';",
     "    $('passwordLogin').disabled = busy;",
     "    $('modeBrowser').disabled = busy;",
@@ -107,6 +121,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "    $('account').disabled = busy;",
     "    $('password').disabled = busy;",
     "    $('captcha').disabled = busy;",
+    "    $('captchaRefresh').disabled = busy;",
     "    $(\"server\").disabled = checking || waiting || !!confirmationId;",
     "    $(\"login\").hidden = passwordMode || waiting;",
     "    $(\"login\").disabled = checking || waiting || !!confirmationId;",
@@ -123,8 +138,15 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "  for (const action of ['confirmHttp', 'dismissHttp']) {",
     "    $(action).onclick = () => { if (confirmationId) send(action, { confirmationId }); };",
     "  }",
-    "  $('modeBrowser').onclick = () => { if (!$('modeBrowser').disabled) send('mode', { mode: 'browser' }); };",
-    "  $('modePassword').onclick = () => { if (!$('modePassword').disabled) send('mode', { mode: 'password' }); };",
+    "  tabs.forEach((tab, i) => {",
+    "    tab.onclick = () => { if (!tab.disabled && tab.tabIndex !== 0) send('mode', { mode: i ? 'password' : 'browser' }); };",
+    "    tab.onkeydown = (e) => {",
+    "      if (tab.disabled || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;",
+    "      e.preventDefault();",
+    "      const next = tabs[e.key === 'Home' ? 0 : e.key === 'End' ? 1 : 1 - i];",
+    "      next.focus(); next.click();",
+    "    };",
+    "  });",
     "  $('captchaRefresh').onclick = () => { if ($('server').value.trim()) send('captcha', { base: $('server').value.trim() }); };",
     "  $('passwordLogin').onclick = () => {",
     "    if ($('passwordLogin').disabled) return;",
@@ -160,7 +182,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     "      e.preventDefault(); $('dismissHttp').click(); return;",
     "    }",
     "    if (e.key !== \"Tab\") return;",
-    "    const list = Array.from(document.querySelectorAll(\"input,button\")).filter((el) => !el.disabled && !el.hidden && !el.closest(\"[hidden]\"));",
+    "    const list = Array.from(document.querySelectorAll(\"input,button\")).filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest(\"[hidden]\"));",
     "    e.preventDefault();",
     "    if (!list.length) {",
     "      $(\"panel\").focus();",
@@ -179,12 +201,8 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     '<style>' + controls.css + gateStyle + '</style></head>',
     '<body><div class="layout">',
     '<main id="panel" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title"><h1 id="title"></h1><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>',
-    '<div id="loginForm">', controls.server,
-    '<div id="modeSwitch"><button type="button" id="modeBrowser"></button><button type="button" id="modePassword"></button></div>',
-    '<div id="passwordFields" hidden><label id="accountLabel" for="account"></label><input class="field" id="account" maxlength="256" autocomplete="username">',
-    '<label id="passwordLabel" for="password"></label><input class="field" id="password" type="password" maxlength="256" autocomplete="current-password">',
-    '<div id="captchaRow" hidden><img id="captchaImage" alt=""><label id="captchaLabel" for="captcha"></label><input class="field" id="captcha" maxlength="16" autocomplete="off"><button type="button" id="captchaRefresh"></button></div>',
-    '<button type="button" id="passwordLogin"></button></div>',
+    '<div id="modeSwitch">', controls.tabs[lang], '</div>',
+    '<div id="loginForm" role="tabpanel" aria-labelledby="modeBrowser">', controls.server,
     controls.manual, '</div>',
     controls.confirmation,
     '</main>', controls.portal, '</div>',

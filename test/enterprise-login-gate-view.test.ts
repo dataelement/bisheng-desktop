@@ -56,12 +56,39 @@ describe('EnterpriseLoginGateView', () => {
     expect(d.querySelector<HTMLLabelElement>('#serverLabel')?.control).toBe(server)
     expect(d.activeElement).toBe(server)
     f.gate.update({ gateState: 'locked', phase: 'authorizing' })
-    const code = d.querySelector<HTMLInputElement>('.field > input[type="password"]')
+    const code = d.querySelector<HTMLInputElement>('#manualGroup .field > input[type="password"]')
     expect(d.querySelector<HTMLLabelElement>('#codeLabel')?.control).toBe(code)
     code?.focus()
     expect(d.activeElement).toBe(code)
     d.dispatchEvent(new d.defaultView!.KeyboardEvent('keydown', { key: 'Tab' }))
     expect(d.activeElement?.id).toBe('manual')
+  })
+
+  it('switches the shared panel from the keyboard and locks tabs during authorization', async () => {
+    const f = setup(true)
+    gates.push(f.gate)
+    await flush()
+    const d = f.document
+    const browser = d.querySelector<HTMLButtonElement>('#modeBrowser')!
+    const password = d.querySelector<HTMLButtonElement>('#modePassword')!
+    expect(d.querySelector('#modeSwitch + #loginForm #server')).not.toBeNull()
+    expect(browser.getAttribute('aria-selected')).toBe('true')
+    expect(password.textContent).toBe('账号密码')
+    browser.dispatchEvent(new d.defaultView!.KeyboardEvent('keydown', { key: 'ArrowRight' }))
+    expect(d.activeElement).toBe(password)
+    expect(f.actions).toEqual([{ action: 'mode', payload: { mode: 'password' } }])
+    f.gate.update({ gateState: 'locked', mode: 'password' })
+    expect(browser.tabIndex).toBe(-1)
+    expect(password.getAttribute('aria-selected')).toBe('true')
+    expect(d.querySelector('#loginForm')?.getAttribute('aria-labelledby')).toBe(password.id)
+    expect(d.querySelector('#passwordFields:not([hidden]) .field > #password')).not.toBeNull()
+    expect(d.getElementById('login')?.hidden).toBe(true)
+    expect(d.getElementById('passwordLogin')?.hidden).toBe(false)
+    browser.click()
+    expect(f.actions.at(-1)).toEqual({ action: 'mode', payload: { mode: 'browser' } })
+    f.gate.update({ gateState: 'locked', mode: 'browser', phase: 'authorizing' })
+    expect(password.disabled).toBe(true)
+    expect(d.getElementById('passwordFields')?.hidden).toBe(true)
   })
 
   it('hides retry without a saved session and renders verification feedback', async () => {
