@@ -38,6 +38,8 @@ beforeEach(async () => {
     cancelLogin: vi.fn(async () => desktop.snapshot()),
     submitManualTicket: vi.fn(async () => desktop.snapshot()),
     retryAuthGate: vi.fn(async () => desktop.authGateState()),
+    invalidateCaptcha: vi.fn(),
+    abandonLoginAttempt: vi.fn(),
     cloudPublish: vi.fn(async () => ({})), onCloudPublish: vi.fn(() => () => {}),
     subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) },
     harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {})
@@ -47,6 +49,8 @@ beforeEach(async () => {
     constructor(window, action, options) { Object.assign(this, { window, action, options }); gateViews.push(this) }
     update = vi.fn()
     dispose = vi.fn()
+    clearPasswordSubmissions = vi.fn()
+    takePasswordSubmission = vi.fn(async () => undefined)
   }
   const openExternal = vi.fn(async () => {})
   const start = vi.fn(async () => desktop)
@@ -56,6 +60,7 @@ beforeEach(async () => {
   }
   class Chat {
     constructor(...args) { this.args = args; views.push(this) }
+    publishAccount = vi.fn()
     snapshot = vi.fn(() => ({ phase: 'ready', connected: true, epoch: 3 }))
     present = vi.fn((_window, presentation) => ({ phase: 'ready', presentation }))
     capture = vi.fn(async () => ({ dataURL: 'fixture-frame' }))
@@ -79,7 +84,11 @@ beforeEach(async () => {
   const protocol = vi.fn()
   const harnessVersion = vi.fn(() => '0.2.2-test')
   class FakeNotification { static isSupported() { return false } constructor() {} on() {} show() {} }
-  vi.doMock('electron', () => ({ app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {}, Notification: FakeNotification, shell: { openExternal } }))
+  vi.doMock('electron', () => ({
+    app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {}, Notification: FakeNotification, shell: { openExternal },
+    powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
+    screen: { getDisplayMatching: vi.fn(() => ({ scaleFactor: 1 })) }
+  }))
   vi.doMock(root + 'enterprise-desktop', () => ({ startEnterpriseDesktop: start }))
   vi.doMock(root + 'chat-view', () => ({ EnterpriseChatView: Chat }))
   // Keep runtime/controller integration independent of native login view rendering.
