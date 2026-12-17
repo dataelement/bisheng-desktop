@@ -41,7 +41,7 @@ window.__ModuleLoader__.load({
       repository: 'View dsh-market on GitHub',
       repositoryButton: 'View on GitHub',
       futureUpdates: 'After installation, dsh-market will notify you when its own updates are available.',
-      managementTab: 'Plugin market',
+      managementTab: 'Install and update',
       managementIntro: `Manage the optional dsh-market integration installed by ${productName}.`,
       installedVersion: 'Installed version',
       uninstall: 'Uninstall plugin market',
@@ -84,7 +84,7 @@ window.__ModuleLoader__.load({
       repository: '在 GitHub 查看 dsh-market',
       repositoryButton: '在 GitHub 查看',
       futureUpdates: '安装后，dsh-market 会在有新版本时提示并提供升级。',
-      managementTab: '插件市场',
+      managementTab: '安装与更新',
       managementIntro: `管理由 ${productName} 安装的可选 dsh-market 集成。`,
       installedVersion: '当前版本',
       uninstall: '卸载插件市场',
@@ -101,6 +101,9 @@ window.__ModuleLoader__.load({
 
     const css = `
       .dshDesktopMarketSection{box-sizing:border-box;max-width:720px;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:16px}
+      .dshDesktopMarketPanel{box-sizing:border-box;min-width:0;height:100%}
+      .dshDesktopMarketPanel[data-plugin-panel]{--plugin-page-inset:clamp(24px, 4vw, 48px);box-sizing:border-box;height:100%;padding-inline:var(--plugin-page-inset)}
+      html[data-platform=darwin] .dshDesktopMarketPanel [data-dsh-market-root] > :first-child[data-window-drag]{box-sizing:border-box;padding-top:calc(var(--plugin-page-top-inset, 28px) + var(--dsh-frame-top-clearance, 0px))}
       .dshDesktopMarketTitle{margin:0;font-size:20px;font-weight:600;line-height:30px}
       .dshDesktopMarketIntro{margin:0;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:22px}
       .dshDesktopMarketCard{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform);border-radius:20px;padding:22px;display:flex;flex-direction:column;gap:18px}
@@ -166,10 +169,38 @@ window.__ModuleLoader__.load({
       return Array.isArray(entries) && entries.some((entry) => entry?.id === 'dshmarket')
     }
 
+    function versionCore(version) {
+      const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version || '')
+      if (!match) return undefined
+      return [Number(match[1]), Number(match[2]), Number(match[3])]
+    }
+
+    function recommendedFloor(range) {
+      const match = /^\^(\d+)\.(\d+)\.(\d+)/.exec(range || '')
+      if (!match) return undefined
+      return [Number(match[1]), Number(match[2]), Number(match[3])]
+    }
+
+    // ^1.66.47 means "at least this 1.x". A newer 1.x already satisfies it.
+    function satisfiesRecommended(version) {
+      const installed = versionCore(version)
+      const floor = recommendedFloor(RECOMMENDED_MARKET_VERSION)
+      if (!installed || !floor || installed[0] !== floor[0]) return false
+      for (let index = 0; index < installed.length; index += 1) {
+        if (installed[index] !== floor[index]) return installed[index] > floor[index]
+      }
+      return true
+    }
+
     // Keep the ordinary manager's inventory and application outcome separate:
     // a persisted selection may still need a restart, or fail to apply.
-    function canUpdateRecommendation(status) {
-      return status?.installed && /^1[.]\d+[.]\d+(?:[-+].*)?$/.test(status.installedVersion || '')
+    // offered: an older 1.x can move up to the pin. current: already on it.
+    // blocked: another major, or an unreadable version, must not be replaced.
+    function recommendationState(status) {
+      if (!status?.installed) return 'hidden'
+      const version = status.installedVersion || ''
+      if (!/^1[.]\d+[.]\d+(?:[-+].*)?$/.test(version)) return 'blocked'
+      return satisfiesRecommended(version) ? 'current' : 'offered'
     }
 
     function createMarketController(ctx) {
@@ -192,7 +223,8 @@ window.__ModuleLoader__.load({
         if (disposed) return
         const current = ++ticket
         try {
-          const bundles = unwrap(await ctx.remote.pluginManager.listBundles())
+          // The client RPC counts this optional argument. Omitting it is rejected before the request.
+          const bundles = unwrap(await ctx.remote.pluginManager.listBundles(undefined))
           if (!Array.isArray(bundles)) throw new Error('Invalid plugin inventory')
           if (disposed || current !== ticket) return
           const bundle = bundles.find(item => item?.name === MARKET_PACKAGE)
@@ -209,8 +241,10 @@ window.__ModuleLoader__.load({
       }
       const change = async (operation) => {
         if (disposed || busy) return
-        if (operation === 'update' && !canUpdateRecommendation(snapshot.status)) {
-          publish({ error: ctx.locale.bind(NS)('updateBlocked') })
+        if (operation === 'update' && recommendationState(snapshot.status) !== 'offered') {
+          if (recommendationState(snapshot.status) === 'blocked') {
+            publish({ error: ctx.locale.bind(NS)('updateBlocked') })
+          }
           return
         }
         const selected = snapshot.status?.enabled === true
@@ -267,8 +301,9 @@ window.__ModuleLoader__.load({
     }
 
     function UpdateRecommendedButton({ t, status, controller, restarting }) {
-      if (!status?.installed) return null
-      const allowed = canUpdateRecommendation(status)
+      const recommendation = recommendationState(status)
+      if (recommendation === 'hidden' || recommendation === 'current') return null
+      const allowed = recommendation === 'offered'
       return React.createElement(React.Fragment, null,
         React.createElement('button', { type: 'button',
           className: 'dshDesktopMarketButton dshDesktopMarketSecondary',
@@ -718,6 +753,217 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const MARKET_SETTINGS_ID = 'market'
+    const MARKET_SIDEBAR_ID = 'dsh-market'
+    const MARKET_LOCALE = 'dsh-market'
+    const MARKET_ADD_ACTION_ID = 'dsh-market-browse'
+    const MARKET_DETAIL_SECTION_ID = 'dsh-market-source'
+    const DESKTOP_CATALOG_ID = 'desktop-market-catalog'
+    const DESKTOP_REPAIR_ID = 'desktop-market-settings'
+    const DESKTOP_INSTALL_ID = 'desktop-market-install'
+    const DESKTOP_SIDEBAR_ID = 'desktop-market'
+
+    function slotEntries(slots, name) {
+      if (typeof slots.entriesOfSlot === 'function') return slots.entriesOfSlot(name) || []
+      if (typeof slots.entries === 'function') return slots.entries(name) || []
+      return []
+    }
+
+    function isMarketOwned(entry, id) {
+      return entry?.options?.id === id || entry?.locale === MARKET_LOCALE
+    }
+
+    function DesktopMarketIcon(owner) {
+      const size = owner?.size ?? 16
+      return React.createElement(
+        'svg',
+        { viewBox: '0 0 16 16', width: size, height: size, 'aria-hidden': 'true', focusable: 'false' },
+        React.createElement('rect', { x: 2, y: 2, width: 5, height: 5, rx: 1, fill: 'currentColor' }),
+        React.createElement('rect', { x: 9, y: 2, width: 5, height: 5, rx: 1, fill: 'currentColor' }),
+        React.createElement('rect', { x: 2, y: 9, width: 5, height: 5, rx: 1, fill: 'currentColor' }),
+        React.createElement('rect', { x: 9, y: 9, width: 5, height: 5, rx: 1, fill: 'currentColor', opacity: 0.35 })
+      )
+    }
+
+    // Fill only a door the installed market cannot already express.
+    // settingsVisible() === false is the user's "hide settings" answer, so the
+    // desktop must not put that row back. A market that contributes its own
+    // sidebar, plugins tab, add-plugin action, or detail section owns those
+    // switches too; the add-plugin and detail rows stay registered when every
+    // door is off, which is how a cold start tells that market from one that
+    // has no switches. setSettingsVisible stays unused.
+    function installComposedMarket(ctx, t, controller) {
+      let market
+      let pluginsSeat = false
+      let settingsSeat = false
+      let sidebarSeat = false
+      let mainSeat = false
+      let marketOwnsDoors = false
+      let reconciling = false
+      let again = false
+      const held = { catalog: undefined, repair: undefined, install: undefined, sidebar: undefined }
+
+      const release = (key) => {
+        const dispose = held[key]
+        if (typeof dispose !== 'function') return
+        held[key] = undefined
+        dispose()
+      }
+      const hold = (key, dispose) => {
+        held[key] = typeof dispose === 'function' ? dispose : () => {}
+      }
+      const renderMarket = (surface, ownerProps) => {
+        if (typeof market?.render !== 'function') return null
+        const props = ownerProps && typeof ownerProps === 'object' ? ownerProps : {}
+        return React.createElement(
+          'div',
+          { className: 'dshDesktopMarketPanel' },
+          market.render({ ...props, surface })
+        )
+      }
+      // The market draws its own title row. On the sidebar page that row is the
+      // window's top band, so it has to carry the drag region the Plugins page
+      // puts on its header. Buttons inside stay clickable through the host rule.
+      function DesktopMarketPanel(ownerProps) {
+        const host = React.useRef(null)
+        React.useEffect(() => {
+          const node = host.current
+          if (!node) return undefined
+          let current
+          const apply = () => {
+            const head = node.querySelector('[data-dsh-market-root]')?.firstElementChild
+            if (!(head instanceof Element) || head === current) return
+            if (current) current.removeAttribute('data-window-drag')
+            head.setAttribute('data-window-drag', '')
+            current = head
+          }
+          apply()
+          const observer = new MutationObserver(apply)
+          observer.observe(node, { childList: true, subtree: true })
+          return () => {
+            observer.disconnect()
+            if (current) current.removeAttribute('data-window-drag')
+          }
+        }, [])
+        if (typeof market?.render !== 'function') return null
+        const props = ownerProps && typeof ownerProps === 'object' ? ownerProps : {}
+        return React.createElement(
+          'div',
+          { ref: host, className: 'dshDesktopMarketPanel', 'data-plugin-panel': '' },
+          market.render({ ...props, surface: 'sidebar' })
+        )
+      }
+      const reconcile = () => {
+        if (reconciling) {
+          again = true
+          return
+        }
+        reconciling = true
+        try {
+          const owns = (name, id) => slotEntries(ctx.slots, name).some((entry) => isMarketOwned(entry, id))
+          const reported = typeof market?.settingsVisible === 'function' ? market.settingsVisible() : undefined
+          if (reported === false || owns('plugins.tab', MARKET_SIDEBAR_ID) || owns('sidebar.panellist', MARKET_SIDEBAR_ID) || owns('plugins.add.actions', MARKET_ADD_ACTION_ID) || owns('plugins.detail.section', MARKET_DETAIL_SECTION_ID)) {
+            marketOwnsDoors = true
+          }
+          const theirSettings = settingsSeat && owns('settings.section', MARKET_SETTINGS_ID)
+          const theirSidebar = sidebarSeat && owns('sidebar.panellist', MARKET_SIDEBAR_ID)
+          const canRender = typeof market?.render === 'function'
+          const settingsHidden = reported === false
+          const showCatalog = settingsSeat && !theirSettings && canRender && !settingsHidden
+          const showRepair = settingsSeat && !theirSettings && !canRender && !settingsHidden
+          const showInstall = settingsSeat && !pluginsSeat && !showRepair && (theirSettings || showCatalog)
+          const showSidebar = sidebarSeat && mainSeat && !theirSidebar && canRender && !marketOwnsDoors
+
+          if (showCatalog && !held.catalog) {
+            hold('catalog', ctx.slots.register({
+              name: 'settings.section',
+              id: DESKTOP_CATALOG_ID,
+              order: 40,
+              label: () => t('nav')
+            }, (ownerProps) => renderMarket('settings', ownerProps)))
+          } else if (!showCatalog) release('catalog')
+
+          if (showRepair && !held.repair) {
+            hold('repair', ctx.slots.register({
+              name: 'settings.section',
+              id: DESKTOP_REPAIR_ID,
+              order: 40,
+              label: () => t('nav'),
+              inject: () => ({ t, controller })
+            }, MarketManagementTab))
+          } else if (!showRepair) release('repair')
+
+          if (showInstall && !held.install) {
+            hold('install', ctx.slots.register({
+              name: 'settings.section',
+              id: DESKTOP_INSTALL_ID,
+              order: 41,
+              label: () => t('managementTab'),
+              inject: () => ({ t, controller })
+            }, MarketManagementTab))
+          } else if (!showInstall) release('install')
+
+          if (showSidebar && !held.sidebar) {
+            const offRow = ctx.slots.register({
+              name: 'sidebar.panellist',
+              id: DESKTOP_SIDEBAR_ID,
+              order: 1,
+              label: () => t('nav')
+            }, DesktopMarketIcon)
+            const offPanel = ctx.slots.register({
+              name: 'main',
+              key: DESKTOP_SIDEBAR_ID
+            }, DesktopMarketPanel)
+            hold('sidebar', () => {
+              if (typeof offRow === 'function') offRow()
+              if (typeof offPanel === 'function') offPanel()
+            })
+          } else if (!showSidebar) release('sidebar')
+        } finally {
+          reconciling = false
+          if (again) {
+            again = false
+            reconcile()
+          }
+        }
+      }
+      const watch = (name, mark) => {
+        ctx.slots.inject(name, () => {
+          mark()
+          reconcile()
+          return typeof ctx.slots.subscribe === 'function' ? ctx.slots.subscribe(name, reconcile) : undefined
+        })
+      }
+
+      ctx.slots.inject('plugins.tab', () => {
+        pluginsSeat = true
+        const off = ctx.slots.register({
+          name: 'plugins.tab',
+          id: 'desktop-market-management',
+          order: 30,
+          label: () => t('managementTab'),
+          inject: () => ({ t, controller })
+        }, MarketManagementTab)
+        reconcile()
+        const unsubscribe = typeof ctx.slots.subscribe === 'function' ? ctx.slots.subscribe('plugins.tab', reconcile) : undefined
+        return () => {
+          if (typeof off === 'function') off()
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
+      })
+      watch('settings.section', () => { settingsSeat = true })
+      watch('sidebar.panellist', () => { sidebarSeat = true })
+      watch('main', () => { mainSeat = true })
+      watch('plugins.add.actions', () => {})
+      watch('plugins.detail.section', () => {})
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['market'], (scoped) => {
+          market = scoped?.market
+          reconcile()
+        })
+      }
+    }
+
     const inject = ['slots', 'locale', 'remote', 'remote.pluginManager']
     function apply(ctx) {
       ctx.effect(installStyles, 'dsh-desktop-market-installer: styles')
@@ -729,18 +975,7 @@ window.__ModuleLoader__.load({
       )
       const t = ctx.locale.bind(NS)
       if (marketAlreadyComposed()) {
-        ctx.slots.inject('plugins.tab', () =>
-          ctx.slots.register(
-            {
-              name: 'plugins.tab',
-              id: 'desktop-market-management',
-              order: 30,
-              label: () => t('managementTab'),
-              inject: () => ({ t, controller })
-            },
-            MarketManagementTab
-          )
-        )
+        installComposedMarket(ctx, t, controller)
         return
       }
       ctx.slots.inject('settings.section', () =>

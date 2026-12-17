@@ -12,6 +12,7 @@ async function loadPreload(url = 'dsh-app://app/', safeMode = false) {
   process.argv = originalArgv.filter(arg => arg !== '--dsh-desktop-safe-mode')
   if (safeMode) process.argv.push('--dsh-desktop-safe-mode')
   vi.stubGlobal('location', new URL(url))
+  vi.stubGlobal('document', { addEventListener() {}, querySelector() { return null } })
   vi.doMock('electron', () => ({
     contextBridge: { exposeInMainWorld: (name, bridge) => { if (exposed.has(name)) throw new Error('duplicate bridge'); exposed.set(name, bridge) } },
     ipcRenderer: ipc

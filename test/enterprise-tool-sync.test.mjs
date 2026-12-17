@@ -186,8 +186,11 @@ it('runs preparation before tool providers and respects preparation failure and 
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
+  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolRegistry)
   const order = []
   const plugin = ctx.plugin({
     inject: ['systemPrompt'],
