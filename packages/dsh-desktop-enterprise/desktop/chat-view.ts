@@ -172,6 +172,21 @@ export class EnterpriseChatView {
   private view?: WebContentsView
   private isolated?: Session
   private owner?: BrowserWindow
+  private ownerContents?: WebContents
+  private readonly ownerClosed = (): void => {
+    this.releaseOwnerListeners()
+    this.clear()
+    this.owner = undefined
+  }
+  private readonly ownerNavigation = (_event: Electron.Event, _url: string, _inPlace: boolean, isMainFrame: boolean): void => {
+    if (isMainFrame && this.presentation) {
+      this.preparingLanding = undefined
+      this.presentation.visible = false
+      this.presentation.settings = undefined
+      this.closeSettings()
+      this.layout()
+    }
+  }
   private key?: string
   private generation = 0
   private timer?: NodeJS.Timeout
@@ -219,6 +234,11 @@ export class EnterpriseChatView {
         void this.connect()
       }
     })
+  }
+
+  /** Login opens this view after the connected publish, so the shell needs that snapshot immediately. */
+  publishAccount(): void {
+    this.notify()
   }
 
   snapshot(): EnterpriseChatViewState {
@@ -272,23 +292,13 @@ export class EnterpriseChatView {
     this.presentation = presentation
     if (!presentation.visible || presentation.settings) this.preparingLanding = undefined
     if (this.owner !== window) {
-      this.owner?.off('resize', this.fitVisibleViewToWindow)
+      this.releaseOwnerListeners()
       this.clear()
       this.owner = window
+      this.ownerContents = window.webContents
       window.on('resize', this.fitVisibleViewToWindow)
-      window.once('closed', () => {
-        window.off('resize', this.fitVisibleViewToWindow)
-        if (this.owner === window) { this.clear(); this.owner = undefined }
-      })
-      window.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
-        if (isMainFrame && this.owner === window && this.presentation) {
-          this.preparingLanding = undefined
-          this.presentation.visible = false
-          this.presentation.settings = undefined
-          this.closeSettings()
-          this.layout()
-        }
-      })
+      window.once('closed', this.ownerClosed)
+      this.ownerContents.on('did-start-navigation', this.ownerNavigation)
     }
     this.layout()
     if (this.presentation.visible && this.state.phase !== 'error' && this.enterprise.snapshot().connected && !this.view) void this.connect()
@@ -1495,10 +1505,20 @@ export class EnterpriseChatView {
     this.state = { phase: 'idle' }
   }
 
+  private releaseOwnerListeners(): void {
+    this.owner?.off('resize', this.fitVisibleViewToWindow)
+    this.owner?.off('closed', this.ownerClosed)
+    // Keep the original WebContents reference: a destroyed native window may
+    // no longer allow its webContents getter to be read during updater cleanup.
+    this.ownerContents?.removeListener('did-start-navigation', this.ownerNavigation)
+    this.ownerContents = undefined
+  }
+
   dispose(): void {
     app.removeListener('browser-window-focus', this.refreshProfileOnFocus)
-    this.owner?.off('resize', this.fitVisibleViewToWindow)
+    this.releaseOwnerListeners()
     this.unsubscribe()
     this.clear()
+    this.owner = undefined
   }
 }

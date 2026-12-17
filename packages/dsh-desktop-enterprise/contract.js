@@ -164,6 +164,7 @@ export function parseToken(value, base, receivedAt = Date.now()) {
     token_type: 'Bearer',
     access_token: requiredString(value.access_token, 'access token', TOKEN_MAX_LENGTH),
     access_expires_at: new Date(receivedAt + expiresIn * 1000).toISOString(),
+    access_lifetime_seconds: expiresIn,
     refresh_token: requiredString(value.refresh_token, 'refresh token', TOKEN_MAX_LENGTH),
     refresh_expires_at: new Date(receivedAt + refreshExpiresIn * 1000).toISOString(),
     session_id: requiredString(value.session_id, 'session id', 256),

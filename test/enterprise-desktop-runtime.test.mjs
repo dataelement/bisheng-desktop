@@ -1,4 +1,8 @@
 import { EventEmitter } from 'node:events'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { emptyState } from '../packages/dsh-desktop-enterprise/cloud-workbench-state.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const root = '../packages/dsh-desktop-enterprise/desktop/'
@@ -21,9 +25,30 @@ beforeEach(async () => {
   const app = Object.assign(new EventEmitter(), { getAppPath: vi.fn(() => '/fixture/app'), getLocale: () => 'en', getName: () => 'Example Dev' })
   const handlers = new Map()
   const views = []
+  const gateViews = []
+  const probes = []
   const environment = { DSH_DESKTOP_ENTERPRISE_BROKER_URL: 'http://127.0.0.1:1', DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY: 'test-only-capability' }
   const accountListeners = new Set()
-  const desktop = { snapshot: () => ({ connected: true, connectionKey: 'account' }), cloudPublish: vi.fn(async () => ({})), onCloudPublish: vi.fn(() => () => {}), subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) }, harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {}) }
+  const gateListeners = new Set()
+  const desktop = {
+    snapshot: vi.fn(() => ({ connected: true, phase: 'connected', connectionKey: 'account' })),
+    authGateState: vi.fn(() => 'open'),
+    subscribeAuthGateState: vi.fn(listener => { gateListeners.add(listener); return () => gateListeners.delete(listener) }),
+    startLogin: vi.fn(async base => ({ authorizationUrl: `${base}/authorize`, base, expiresIn: 300 })),
+    cancelLogin: vi.fn(async () => desktop.snapshot()),
+    submitManualTicket: vi.fn(async () => desktop.snapshot()),
+    retryAuthGate: vi.fn(async () => desktop.authGateState()),
+    cloudPublish: vi.fn(async () => ({})), onCloudPublish: vi.fn(() => () => {}),
+    subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) },
+    harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {})
+  }
+  const publishGate = state => { desktop.authGateState.mockReturnValue(state); for (const listener of gateListeners) listener(state) }
+  class LoginGateView {
+    constructor(window, action, options) { Object.assign(this, { window, action, options }); gateViews.push(this) }
+    update = vi.fn()
+    dispose = vi.fn()
+  }
+  const openExternal = vi.fn(async () => {})
   const start = vi.fn(async () => desktop)
   const ipcMain = {
     handle: vi.fn((channel, handler) => { if (handlers.has(channel)) throw new Error('duplicate handler'); handlers.set(channel, handler) }),
@@ -34,6 +59,8 @@ beforeEach(async () => {
     snapshot = vi.fn(() => ({ phase: 'ready', connected: true, epoch: 3 }))
     present = vi.fn((_window, presentation) => ({ phase: 'ready', presentation }))
     capture = vi.fn(async () => ({ dataURL: 'fixture-frame' }))
+    landingGeometry = vi.fn(() => ({}))
+    landingTextMotion = vi.fn()
     retry = vi.fn()
     usage = vi.fn(async () => ({ used: 2 }))
     history = vi.fn(async page => ({ page }))
@@ -47,14 +74,20 @@ beforeEach(async () => {
     focusSettings = vi.fn()
     dispose = vi.fn()
   }
-  const parseLink = vi.fn(async value => ({ url: value }))
+  const parseLink = vi.fn(async value => ({ url: value, serverUrl: 'https://enterprise.example' }))
   const argvLink = vi.fn(async () => undefined)
   const protocol = vi.fn()
   const harnessVersion = vi.fn(() => '0.2.2-test')
   class FakeNotification { static isSupported() { return false } constructor() {} on() {} show() {} }
-  vi.doMock('electron', () => ({ app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {}, Notification: FakeNotification }))
+  vi.doMock('electron', () => ({ app, ipcMain, net: { fetch: vi.fn() }, safeStorage: {}, Notification: FakeNotification, shell: { openExternal } }))
   vi.doMock(root + 'enterprise-desktop', () => ({ startEnterpriseDesktop: start }))
   vi.doMock(root + 'chat-view', () => ({ EnterpriseChatView: Chat }))
+  // Keep runtime/controller integration independent of native login view rendering.
+  vi.doMock(root + 'login-gate-view', () => ({ EnterpriseLoginGateView: LoginGateView }))
+  vi.doMock(root + 'window-layout-probe', () => ({
+    startWindowLayoutProbe: vi.fn(() => { const probe = { stop: vi.fn() }; probes.push(probe); return probe }),
+    appendWindowLayoutLog: vi.fn()
+  }))
   vi.doMock(root + 'platform-fetch', () => ({ createElectronEnterpriseFetch: () => vi.fn() }))
   const parseWorkbench = vi.fn(async value => { const url = new URL(value); if (url.hostname !== 'workbench') throw new Error('not a workbench link'); return { url: value, action: url.pathname.slice(1), path: url.searchParams.get('path') } })
   const workbenchArgv = vi.fn(async () => undefined)
@@ -63,7 +96,7 @@ beforeEach(async () => {
   vi.doMock(root + 'workbench-link', () => ({ handleWorkbenchLink: handleWorkbench }))
   vi.doMock('../src/main/version-info', () => ({ bundledHarnessVersion: harnessVersion }))
   createRuntime = (await import('../packages/dsh-desktop-enterprise/desktop/runtime')).createEnterpriseProductRuntime
-  mocks = { handleWorkbench, parseWorkbench, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
+  mocks = { handleWorkbench, parseWorkbench, accountListeners, gateListeners, publishGate, gateViews, probes, openExternal, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
 })
 afterEach(async () => {
   for (const runtime of runtimes) await runtime.dispose()
@@ -88,6 +121,55 @@ function attach(runtime, window = fakeWindow()) {
 }
 
 describe('enterprise desktop product runtime', () => {
+  it('does not parse corrupt legacy data or acquire migration locks before authentication', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'enterprise-deferred-corrupt-'))
+    const directory = join(root, 'desktop-workbenches')
+    await mkdir(directory)
+    const path = join(directory, 'state.json')
+    const original = '{unreadable legacy state'
+    await writeFile(path, original)
+    try {
+      mocks.publishGate('locked')
+      const runtime = await startRuntime({ dshHome: root })
+      expect(await readFile(path, 'utf8')).toBe(original)
+      expect(await readdir(directory)).toEqual(['state.json'])
+      mocks.publishGate('open')
+      const cancellation = new AbortController()
+      cancellation.abort()
+      await expect(runtime.prepareForHost(cancellation.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(await readFile(path, 'utf8')).toBe(original)
+      await expect(runtime.prepareForHost()).rejects.toThrow()
+      expect(await readFile(path, 'utf8')).toBe(original)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
+  it.each([false, true])('defers legacy data migration until authenticated Host preparation (safe mode: %s)', async safeMode => {
+    const root = await mkdtemp(join(tmpdir(), 'enterprise-deferred-adoption-'))
+    const directory = join(root, 'desktop-workbenches')
+    await mkdir(directory)
+    const path = join(directory, 'state.json')
+    const original = JSON.stringify({ revision: 1, state: { ...emptyState(), cloudWorkbenches: {} } })
+    await writeFile(path, original)
+    try {
+      mocks.publishGate('locked')
+      const runtime = await startRuntime({ dshHome: root, safeMode })
+      expect(await readFile(path, 'utf8')).toBe(original)
+      expect(await readdir(directory)).toEqual(['state.json'])
+      await expect(runtime.prepareForHost()).rejects.toThrow('Enterprise login required')
+      expect(await readFile(path, 'utf8')).toBe(original)
+      mocks.publishGate('open')
+      await runtime.prepareForHost()
+      if (safeMode) {
+        expect(await readFile(path, 'utf8')).toBe(original)
+        expect(await readdir(directory)).toEqual(['state.json'])
+      } else {
+        expect(await readFile(join(directory, 'enterprise-cloud-v131.json'), 'utf8')).toBe(original)
+        expect(JSON.parse(await readFile(path, 'utf8')).state.cloudWorkbenches).toBeUndefined()
+        await runtime.prepareForHost()
+      }
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
   it('awaits broker initialization and returns Host environment without mutating process.env', async () => {
     const started = deferred()
     mocks.start.mockReturnValue(started.promise)
@@ -144,16 +226,28 @@ describe('enterprise desktop product runtime', () => {
     expect(mocks.desktop.stop).toHaveBeenCalledOnce()
   })
 
-  it('starts no broker, creates no view and registers no IPC in Safe Mode', async () => {
+  it('initializes the broker and enforces the login gate in Safe Mode', async () => {
+    mocks.publishGate('locked')
     const runtime = await startRuntime({ safeMode: true })
-    expect(runtime.hostEnvironment()).toEqual({})
-    attach(runtime)
-    expect(mocks.start).not.toHaveBeenCalled()
-    expect(mocks.handlers.size).toBe(0)
+    expect(runtime.hostEnvironment()).toMatchObject(mocks.environment)
+    const { event } = attach(runtime)
+    expect(mocks.start).toHaveBeenCalledOnce()
+    expect(mocks.gateViews).toHaveLength(1)
+    expect(mocks.gateViews[0].update).toHaveBeenLastCalledWith(expect.objectContaining({ gateState: 'locked' }))
     expect(mocks.views).toHaveLength(0)
-    expect(mocks.protocol).not.toHaveBeenCalled()
+    expect(() => handler('enterprise-chat:state')(event)).toThrow('Enterprise login required')
+    const granted = vi.fn()
+    const waiting = runtime.waitForAccess().then(granted)
+    await tick()
+    expect(granted).not.toHaveBeenCalled()
+    mocks.publishGate('open')
+    await waiting
+    expect(granted).toHaveBeenCalledOnce()
+    expect(mocks.views).toHaveLength(1)
+    expect(handler('enterprise-chat:state')(event).phase).toBe('ready')
+    expect(mocks.protocol).toHaveBeenCalledOnce()
     await runtime.dispose()
-    expect(mocks.desktop.stop).not.toHaveBeenCalled()
+    expect(mocks.desktop.stop).toHaveBeenCalledOnce()
   })
 
   it('requires an explicitly attached main window before serving any IPC', async () => {
@@ -163,6 +257,206 @@ describe('enterprise desktop product runtime', () => {
       await expect(Promise.resolve().then(() => callback(eventFor(stranger), 'safe-mode'))).rejects.toThrow('unowned window or frame')
     }
     expect(mocks.views).toHaveLength(0)
+  })
+
+  it('requires attachment before access waits and follows gate publications after attachment', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    await expect(runtime.waitForAccess()).rejects.toThrow('not ready')
+    const { window } = attach(runtime)
+    expect(mocks.gateViews[0].window).toBe(window)
+    expect(mocks.gateViews[0].options).toEqual({ chinese: false })
+    const granted = vi.fn()
+    const waiting = runtime.waitForAccess().then(granted)
+    mocks.publishGate('checking')
+    await tick()
+    expect(granted).not.toHaveBeenCalled()
+    mocks.publishGate('open')
+    await waiting
+    await expect(runtime.waitForAccess()).resolves.toBeUndefined()
+    expect(mocks.gateViews[0].update).toHaveBeenLastCalledWith(expect.objectContaining({ gateState: 'open' }))
+  })
+
+  it.each([
+    ['present', [{}]], ['capture', []], ['landing-geometry', []], ['landing-text-motion', ['in']],
+    ['state', []], ['retry', []], ['usage', []], ['history', [1]], ['open', ['conversation']],
+    ['remove', ['conversation', 3]], ['rename', ['conversation', 'Title', 3]], ['open-page', ['page']],
+    ['focus-settings', []], ['projects-state', []], ['project-action', [{ kind: 'select' }, 3]],
+    ['project-conversations', [1, 3]]
+  ])('blocks chat %s after an open gate becomes locked', async (channel, args) => {
+    const runtime = await startRuntime()
+    const { event } = attach(runtime)
+    await runtime.waitForAccess()
+    mocks.publishGate('locked')
+    const chat = mocks.views[0]
+    expect(chat.dispose).toHaveBeenCalledOnce()
+    for (const method of Object.values(chat)) if (vi.isMockFunction(method)) method.mockClear()
+    await expect(Promise.resolve().then(() => handler('enterprise-chat:' + channel)(event, ...args))).rejects.toThrow('Enterprise login required')
+    for (const method of Object.values(chat)) if (vi.isMockFunction(method)) expect(method).not.toHaveBeenCalled()
+  })
+
+  it.each(['locked', 'checking'])('disposes Chat when the gate becomes %s and rebuilds it only on open', async state => {
+    const runtime = await startRuntime()
+    const { event } = attach(runtime)
+    const oldChat = mocks.views[0]
+    const retainedState = handler('enterprise-chat:state')
+    const retainedUsage = handler('enterprise-chat:usage')
+    expect(retainedState(event).phase).toBe('ready')
+    oldChat.snapshot.mockClear()
+    mocks.publishGate(state)
+    expect(oldChat.dispose).toHaveBeenCalledOnce()
+    expect(mocks.views).toHaveLength(1)
+    expect(() => retainedState(event)).toThrow('Enterprise login required')
+    await expect(Promise.resolve().then(() => retainedUsage(event))).rejects.toThrow('Enterprise login required')
+    mocks.publishGate('locked')
+    mocks.publishGate('checking')
+    expect(oldChat.dispose).toHaveBeenCalledOnce()
+    expect(mocks.views).toHaveLength(1)
+    const waiting = runtime.waitForAccess()
+    mocks.publishGate('open')
+    await waiting
+    expect(mocks.views).toHaveLength(2)
+    const freshChat = mocks.views[1]
+    expect(freshChat).not.toBe(oldChat)
+    expect(freshChat.present).not.toHaveBeenCalled()
+    expect(retainedState(event).phase).toBe('ready')
+    await retainedUsage(event)
+    expect(freshChat.snapshot).toHaveBeenCalledOnce()
+    expect(freshChat.usage).toHaveBeenCalledOnce()
+    expect(oldChat.snapshot).not.toHaveBeenCalled()
+    expect(oldChat.usage).not.toHaveBeenCalled()
+    mocks.publishGate('open')
+    expect(mocks.views).toHaveLength(2)
+    await runtime.dispose()
+    expect(oldChat.dispose).toHaveBeenCalledOnce()
+    expect(freshChat.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('replays the last successful presentation on a new Chat after unlocking', async () => {
+    const runtime = await startRuntime()
+    const { window, event } = attach(runtime)
+    const present = handler('enterprise-chat:present')
+    const oldChat = mocks.views[0]
+    present(event, { visible: false })
+    const presentation = { visible: true, bounds: { x: 20, y: 40, width: 900, height: 600 } }
+    present(event, presentation)
+    oldChat.present.mockImplementationOnce(() => { throw new Error('fixture invalid presentation') })
+    expect(() => present(event, { visible: false, invalid: true })).toThrow('fixture invalid presentation')
+    mocks.publishGate('locked')
+    expect(oldChat.dispose).toHaveBeenCalledOnce()
+    const count = oldChat.present.mock.calls.length
+    mocks.publishGate('open')
+    expect(mocks.views).toHaveLength(2)
+    const freshChat = mocks.views[1]
+    expect(freshChat.present).toHaveBeenCalledExactlyOnceWith(window, presentation)
+    expect(freshChat.present.mock.calls[0][1]).toBe(presentation)
+    expect(oldChat.present).toHaveBeenCalledTimes(count)
+    mocks.publishGate('open')
+    expect(freshChat.present).toHaveBeenCalledOnce()
+  })
+
+  it.each(['replacement', 'close'])('clears the old presentation on window %s', async lifecycle => {
+    const runtime = await startRuntime()
+    const first = attach(runtime)
+    const presentation = { visible: true }
+    handler('enterprise-chat:present')(first.event, presentation)
+    const oldChat = mocks.views[0]
+    if (lifecycle === 'close') first.window.emit('closed')
+    const second = attach(runtime)
+    expect(mocks.views).toHaveLength(2)
+    expect(oldChat.dispose).toHaveBeenCalledOnce()
+    const replacement = mocks.views[1]
+    expect(replacement.present).not.toHaveBeenCalled()
+    mocks.publishGate('locked')
+    mocks.publishGate('open')
+    expect(mocks.views).toHaveLength(3)
+    expect(mocks.views[2].present).not.toHaveBeenCalled()
+    expect(oldChat.present).toHaveBeenCalledExactlyOnceWith(first.window, presentation)
+    expect(handler('enterprise-chat:state')(second.event).phase).toBe('ready')
+  })
+
+  it('routes native gate actions through the controller and external browser', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    attach(runtime)
+    const view = mocks.gateViews[0]
+    view.action('login', { base: '  https://enterprise.example  ' })
+    await tick()
+    expect(mocks.desktop.startLogin).toHaveBeenCalledWith('https://enterprise.example')
+    expect(mocks.openExternal).toHaveBeenCalledWith('https://enterprise.example/authorize')
+    view.action('manual', { identityTicket: '  fixture-ticket  ' })
+    view.action('cancel')
+    view.action('retry')
+    await tick()
+    expect(mocks.desktop.submitManualTicket).toHaveBeenCalledWith('fixture-ticket')
+    expect(mocks.desktop.cancelLogin).toHaveBeenCalledOnce()
+    expect(mocks.desktop.retryAuthGate).toHaveBeenCalledOnce()
+  })
+
+  it('only prefills the server base from login deep links while locked', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    const { window } = attach(runtime)
+    const preventDefault = vi.fn()
+    const link = 'bisheng://login/fixture?ticket=fixture-link-ticket'
+    mocks.app.emit('open-url', { preventDefault }, link)
+    await tick()
+    expect(mocks.parseLink).toHaveBeenCalledWith(link)
+    expect(mocks.gateViews[0].update).toHaveBeenLastCalledWith(expect.objectContaining({ gateState: 'locked', base: 'https://enterprise.example' }))
+    expect(JSON.stringify(mocks.gateViews[0].update.mock.calls)).not.toContain('fixture-link-ticket')
+    expect(mocks.desktop.startLogin).not.toHaveBeenCalled()
+    expect(mocks.desktop.submitManualTicket).not.toHaveBeenCalled()
+    expect(mocks.openExternal).not.toHaveBeenCalled()
+    expect(window.webContents.send).not.toHaveBeenCalled()
+    mocks.publishGate('open')
+    expect(window.webContents.send).not.toHaveBeenCalled()
+  })
+
+  it('rejects pending access waits and releases gate resources on disposal', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    attach(runtime)
+    const waiting = expect(runtime.waitForAccess()).rejects.toThrow('stopping')
+    await runtime.dispose()
+    await waiting
+    await expect(runtime.waitForAccess()).rejects.toThrow('not ready')
+    expect(mocks.gateViews[0].dispose).toHaveBeenCalledOnce()
+    expect(mocks.probes[0].stop).toHaveBeenCalledOnce()
+    expect(mocks.accountListeners.size).toBe(0)
+    expect(mocks.gateListeners.size).toBe(0)
+    const count = mocks.gateViews[0].update.mock.calls.length
+    mocks.publishGate('open')
+    expect(mocks.gateViews[0].update).toHaveBeenCalledTimes(count)
+  })
+
+  it('cancels old access waits and cleans gate subscriptions when replacing the window', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    const first = attach(runtime)
+    const oldWaiting = expect(runtime.waitForAccess()).rejects.toThrow('stopping')
+    const second = attach(runtime)
+    await oldWaiting
+    expect(mocks.gateViews[0].dispose).toHaveBeenCalledOnce()
+    expect(mocks.probes[0].stop).toHaveBeenCalledOnce()
+    expect(mocks.views).toHaveLength(0)
+    expect(mocks.gateListeners.size).toBe(1)
+    expect(mocks.accountListeners.size).toBe(1)
+    expect(first.window.listenerCount('closed')).toBe(0)
+    expect(first.window.webContents.listenerCount('did-finish-load')).toBe(0)
+    const count = mocks.gateViews[0].update.mock.calls.length
+    const waiting = runtime.waitForAccess()
+    mocks.publishGate('open')
+    await waiting
+    expect(mocks.views).toHaveLength(1)
+    expect(mocks.gateViews[0].update).toHaveBeenCalledTimes(count)
+    expect(mocks.gateViews[1].update).toHaveBeenLastCalledWith(expect.objectContaining({ gateState: 'open' }))
+    attach(runtime, second.window)
+    expect(mocks.gateViews).toHaveLength(2)
+    second.window.emit('closed')
+    expect(mocks.gateViews[1].dispose).toHaveBeenCalledOnce()
+    expect(mocks.probes[1].stop).toHaveBeenCalledOnce()
+    expect(mocks.views[0].dispose).toHaveBeenCalledOnce()
+    expect(mocks.gateListeners.size).toBe(0)
   })
 
   it('accepts the attached application main frame and rejects other windows, subframes and origins', async () => {
@@ -229,11 +523,15 @@ describe('enterprise desktop product runtime', () => {
     expect(mocks.views).toHaveLength(1)
     expect(() => handler('enterprise-chat:state')(eventFor(other))).toThrow()
     attach(runtime, other)
+    expect(mocks.views).toHaveLength(2)
     expect(mocks.views[0].dispose).toHaveBeenCalledOnce()
+    expect(mocks.views[0].snapshot).not.toHaveBeenCalled()
     expect(first.window.listenerCount('closed')).toBe(0)
     expect(first.window.webContents.listenerCount('did-finish-load')).toBe(0)
     expect(() => handler('enterprise-chat:state')(first.event)).toThrow()
     expect(handler('enterprise-chat:state')(eventFor(other)).phase).toBe('ready')
+    expect(mocks.views[1].snapshot).toHaveBeenCalledOnce()
+    expect(mocks.views[0].snapshot).not.toHaveBeenCalled()
     attach(runtime, other)
     expect(mocks.views).toHaveLength(2)
   })

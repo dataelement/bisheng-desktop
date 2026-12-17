@@ -51,6 +51,15 @@ import {
   EnterprisePlatformError
 } from './enterprise-request'
 import {
+  PasswordLoginError,
+  adaptPlatformLogin,
+  encryptLoginPassword,
+  fetchCredentialFree,
+  passwordFailureCode,
+  readCaptcha,
+  readPlatformEnvelope
+} from './password-login'
+import {
   ENTERPRISE_CALLBACK_FLOW_TIMEOUT_MS,
   startLoginCallbackServer,
   type EnterpriseLoginCallbackServer,
@@ -68,6 +77,7 @@ export type EnterprisePhase =
   | 'disabled'
   | 'idle'
   | 'authorizing'
+  | 'signingIn'
   | 'refreshing'
   | 'connected'
   | 'degraded'
@@ -135,6 +145,7 @@ export interface EnterprisePublicState {
   connectionKey?: string
   sessionExpiresAt?: string
   loginExpiresAt?: string
+  loginAttempt?: number
   audit_context?: { fields: AuditContextField[] }
   audit_conversation_title?: { version: 1 }
   auditTitleEpoch?: number
@@ -180,6 +191,8 @@ export interface EnterpriseServiceOptions {
   activateDesktop?: () => Promise<void> | void
   vault: SecureEnterpriseCredentialVault
   fetchImpl: EnterpriseFetch
+  /** Product lifetime cancellation; it never clears persisted credentials. */
+  signal?: AbortSignal
   allowInsecureLoopback: boolean
   note?: (entry: EnterpriseServiceNote) => void
   onStateChange?: (state: EnterprisePublicState) => void
@@ -189,6 +202,7 @@ export interface EnterpriseServiceOptions {
 
 interface PendingLogin {
   epoch: number
+  loginGeneration: number
   authEpoch: number
   base: string
   allowPrivateHttp: boolean
@@ -214,6 +228,15 @@ export class EnterpriseService {
   private profileReadRevision = 0
   private refreshInFlight: { owner: string, promise: Promise<EnterprisePublicState> } | undefined
   private epoch = 0
+  private loginGeneration = 0
+  private activeLoginAttempt: number | undefined
+  private candidateBase: string | undefined
+  private passwordAbort: AbortController | undefined
+  private captchaGeneration = 0
+  private captchaAbort: AbortController | undefined
+  private captchaKey: { base: string, key: string } | undefined
+  private keepaliveRefreshedAt = 0
+  private keepaliveCooldownUntil = 0
   private revision = 0
   private phase: EnterprisePhase
   private session: EnterpriseCredentialSession | null = null
@@ -275,6 +298,19 @@ export class EnterpriseService {
   private defaultModelAppliedSeq = 0
 
   constructor(private readonly options: EnterpriseServiceOptions) {
+    if (options.signal) {
+      const lifetime = options.signal
+      this.options = {
+        ...options,
+        fetchImpl: async (input, init) => {
+          const signal = init?.signal ? AbortSignal.any([lifetime, init.signal]) : lifetime
+          signal.throwIfAborted()
+          const response = await options.fetchImpl(input, { ...init, signal })
+          signal.throwIfAborted()
+          return response
+        }
+      }
+    }
     this.phase = options.vault.available ? 'idle' : 'disabled'
     if (!options.vault.available) {
       this.error = options.vault.unavailableReason ?? 'Operating-system secure storage is unavailable.'
@@ -384,7 +420,8 @@ export class EnterpriseService {
       return {
         connected: false, phase: this.phase, revision: this.revision, secureStorageAvailable: this.options.vault.available,
         models: [], modelsAvailable: false, desktopVersion: this.options.desktopVersion,
-        ...(this.pendingLogin ? { base: this.pendingLogin.base, loginExpiresAt: new Date(this.pendingLogin.expiresAt).toISOString() } : {})
+        ...(this.activeLoginAttempt === undefined ? {} : { loginAttempt: this.activeLoginAttempt }),
+        ...(this.pendingLogin ? { base: this.pendingLogin.base, loginExpiresAt: new Date(this.pendingLogin.expiresAt).toISOString() } : this.candidateBase ? { base: this.candidateBase } : {})
       }
     }
     const connected = this.authEnabled && Boolean(this.session?.access_token) && (this.phase === 'connected' || this.phase === 'degraded' || this.phase === 'refreshing')
@@ -413,10 +450,11 @@ export class EnterpriseService {
         ...(model.pricing_hint === undefined ? {} : { pricing_hint: { ...model.pricing_hint } })
       })),
       modelsAvailable: this.modelsAvailable && (this.phase === 'connected' || this.phase === 'refreshing'),
+      ...(this.session?.base ? { base: this.session.base } : this.candidateBase ? { base: this.candidateBase } : {}),
+      ...(this.activeLoginAttempt === undefined ? {} : { loginAttempt: this.activeLoginAttempt }),
       ...(connected && this.defaultModelAvailable && this.defaultModel && this.defaultModelKey === this.connectionKey()
         ? { defaultModel: structuredClone(this.defaultModel), defaultModelEpoch: this.epoch } : {}),
       ...(connected && this.defaultModelAvailable ? { defaultModelSupported: true as const } : {}),
-      ...(this.session?.base ? { base: this.session.base } : {}),
       ...(publicIdentity(this.profile.user ?? this.session?.user) ? { user: publicIdentity(this.profile.user ?? this.session?.user) } : {}),
       ...(publicIdentity(this.session?.tenant) ? { tenant: publicIdentity(this.session?.tenant) } : {}),
       ...(this.usage ? { usage: { ...this.usage } } : {}),
@@ -431,9 +469,11 @@ export class EnterpriseService {
   }
 
   async restore(): Promise<void> {
+    this.options.signal?.throwIfAborted()
     if (!this.options.vault.available) return
     try {
       const stored = await this.options.vault.read()
+      this.options.signal?.throwIfAborted()
       this.vaultGeneration = stored.generation
       if (!stored.session) return
       this.session = stored.session
@@ -442,11 +482,13 @@ export class EnterpriseService {
       this.allowPrivateHttpForSession = isInsecurePrivateHttpOrigin(stored.session.base ?? '')
       this.phase = 'connected'
       await this.refreshAuditCapability()
+      this.options.signal?.throwIfAborted()
       this.clearError()
       this.publish()
       void this.refreshModels(true)
       void this.refreshProfile()
     } catch (error) {
+      this.options.signal?.throwIfAborted()
       this.session = null
       this.allowPrivateHttpForSession = false
       this.phase = 'error'
@@ -472,10 +514,202 @@ export class EnterpriseService {
     }
   }
 
+  private stopCaptchaRequest(): void {
+    this.captchaAbort?.abort()
+    this.captchaAbort = undefined
+  }
+
+  invalidateCaptcha(): void {
+    this.captchaGeneration += 1
+    this.captchaKey = undefined
+    this.stopCaptchaRequest()
+  }
+
+  async loadCaptcha(
+    baseValue: string,
+    options: { confirmInsecurePrivateHttp?: boolean } = {}
+  ): Promise<{ required: boolean, image?: string }> {
+    const generation = ++this.captchaGeneration
+    this.stopCaptchaRequest()
+    const abort = new AbortController()
+    this.captchaAbort = abort
+    try {
+      const inspected = await this.inspectBase(baseValue)
+      if (abort.signal.aborted || this.captchaGeneration !== generation) return { required: false }
+      if (inspected.insecurePrivateHttp && options.confirmInsecurePrivateHttp !== true) {
+        throw Object.assign(new Error('HTTP addresses require explicit confirmation.'), { status: 400 })
+      }
+      const endpoint = await resolveEnterpriseEndpoint(
+        inspected.base, '/api/v1/user/get_captcha', this.options.allowInsecureLoopback,
+        options.confirmInsecurePrivateHttp === true
+      )
+      const response = await fetchCredentialFree(this.options.fetchImpl, endpoint.endpoint.toString(), { signal: abort.signal })
+      if (abort.signal.aborted || this.captchaGeneration !== generation) return { required: false }
+      if (response.httpStatus < 200 || response.httpStatus >= 300) throw new PasswordLoginError('network')
+      const captcha = readCaptcha(response.body)
+      if (captcha.state === 'invalid') throw new PasswordLoginError('network')
+      if (captcha.state === 'off') {
+        this.captchaKey = undefined
+        return { required: false }
+      }
+      this.captchaKey = { base: inspected.base, key: captcha.key }
+      return { required: true, image: captcha.image }
+    } catch (error) {
+      if (abort.signal.aborted || this.captchaGeneration !== generation) return { required: false }
+      throw error
+    } finally {
+      if (this.captchaAbort === abort) this.captchaAbort = undefined
+    }
+  }
+
+  async passwordLogin(input: {
+    base: string
+    username: string
+    password: string
+    captcha?: string
+    confirmInsecurePrivateHttp?: boolean
+  }): Promise<EnterprisePublicState> {
+    const attempt = ++this.loginGeneration
+    this.passwordAbort?.abort()
+    const abort = new AbortController()
+    this.passwordAbort = abort
+    return this.enqueueMutation(async () => {
+      if (this.loginGeneration !== attempt) return this.snapshot()
+      const previousHttp = this.allowPrivateHttpForSession
+      try {
+        const { isInsecurePrivateHttpOrigin, normalizeEnterpriseServerUrl } = await import('dsh-desktop-enterprise/deep-link')
+        const preview = normalizeEnterpriseServerUrl(input.base, { ...this.platformRequestOptions(), allowInsecurePrivateHttp: true })
+        if (isInsecurePrivateHttpOrigin(preview) && input.confirmInsecurePrivateHttp !== true) {
+          throw Object.assign(new Error('HTTP addresses require explicit confirmation.'), { status: 400 })
+        }
+        const base = normalizeEnterpriseServerUrl(input.base, {
+          ...this.platformRequestOptions(),
+          allowInsecurePrivateHttp: input.confirmInsecurePrivateHttp === true
+        })
+        const username = input.username.trim()
+        if (!username || !input.password) throw new PasswordLoginError('password_invalid')
+        this.candidateBase = base
+        this.activeLoginAttempt = attempt
+        this.phase = 'signingIn'
+        this.clearError()
+        this.publish()
+        const contract = await loadEnterpriseContract()
+        const allowHttp = input.confirmInsecurePrivateHttp === true
+        const configEndpoint = await resolveEnterpriseEndpoint(base, contract.API_PATHS.config, this.options.allowInsecureLoopback, allowHttp)
+        const configResponse = await fetchCredentialFree(this.options.fetchImpl, configEndpoint.endpoint.toString(), { signal: abort.signal })
+        if (this.loginGeneration !== attempt) return this.finishStalePasswordAttempt()
+        if (configResponse.httpStatus < 200 || configResponse.httpStatus >= 300) throw new PasswordLoginError('network')
+        const config = contract.parseConfig(configResponse.body)
+        if (!config.enabled) throw new PasswordLoginError('auth_unavailable')
+        const keyEndpoint = await resolveEnterpriseEndpoint(base, '/api/v1/user/public_key', this.options.allowInsecureLoopback, allowHttp)
+        const keyResponse = await fetchCredentialFree(this.options.fetchImpl, keyEndpoint.endpoint.toString(), { signal: abort.signal })
+        if (this.loginGeneration !== attempt) return this.finishStalePasswordAttempt()
+        const keyEnvelope = readPlatformEnvelope(keyResponse.httpStatus, keyResponse.body)
+        const publicKey = keyEnvelope.ok && keyEnvelope.data && typeof keyEnvelope.data === 'object'
+          ? (keyEnvelope.data as { public_key?: unknown }).public_key
+          : undefined
+        if (!keyEnvelope.ok || typeof publicKey !== 'string' || !publicKey.includes('PUBLIC KEY')) {
+          throw new PasswordLoginError(keyEnvelope.ok ? 'auth_unavailable' : passwordFailureCode(keyEnvelope.statusCode, keyResponse.httpStatus))
+        }
+        const encrypted = encryptLoginPassword(publicKey, input.password)
+        const loginEndpoint = await resolveEnterpriseEndpoint(base, '/api/v1/auth/login', this.options.allowInsecureLoopback, allowHttp)
+        const loginBody: Record<string, string> = {
+          user_name: username,
+          password: encrypted,
+          client_id: 'bisheng-desktop',
+          device_label: this.options.productName?.trim() ? this.options.productName : 'BISHENG',
+          ...(this.options.desktopVersion ? { client_version: this.options.desktopVersion } : {})
+        }
+        if (input.captcha && this.captchaKey?.base === base) {
+          loginBody.captcha = input.captcha
+          loginBody.captcha_key = this.captchaKey.key
+        }
+        const loginResponse = await fetchCredentialFree(this.options.fetchImpl, loginEndpoint.endpoint.toString(), {
+          method: 'POST', body: loginBody, signal: abort.signal
+        })
+        if (this.loginGeneration !== attempt) return this.finishStalePasswordAttempt()
+        const loginEnvelope = readPlatformEnvelope(loginResponse.httpStatus, loginResponse.body)
+        if (!loginEnvelope.ok) throw new PasswordLoginError(passwordFailureCode(loginEnvelope.statusCode, loginResponse.httpStatus))
+        let token: ReturnType<typeof contract.parseToken>
+        try {
+          token = contract.parseToken(adaptPlatformLogin(loginEnvelope.data), base, this.now())
+        } catch (error) {
+          if (error instanceof PasswordLoginError) throw error
+          throw new PasswordLoginError('unsupported_session')
+        }
+        if (this.loginGeneration !== attempt) return this.finishStalePasswordAttempt()
+        const committed = await this.commitSession(token as EnterpriseCredentialSession, this.epoch, this.vaultGeneration, 'login')
+        // The write has the new account. Cancelling now must not mark that account degraded.
+        if (committed !== 'committed') return this.finishStalePasswordAttempt()
+        this.advanceLoginEpoch()
+        this.revokeAuditCapability()
+        this.resetLoginCatalog(config.default_model?.version === 1)
+        this.activeLoginAttempt = undefined
+        this.invalidateAuthSession()
+        this.authEnabled = true
+        this.allowPrivateHttpForSession = isInsecurePrivateHttpOrigin(base)
+        this.candidateBase = undefined
+        this.phase = 'refreshing'
+        await this.syncCatalog(this.epoch, { includeUsage: true })
+        if (this.loginGeneration !== attempt) return this.finishStalePasswordAttempt()
+        void this.refreshProfile()
+        this.note('login_committed', { originHash: hashEnterpriseOrigin(base) })
+        try {
+          await this.options.activateDesktop?.()
+        } catch {
+          this.note('desktop_activation_failed')
+        }
+        this.keepaliveRefreshedAt = this.now()
+        return this.snapshot()
+      } catch (error) {
+        if (this.loginGeneration !== attempt) return this.finishStalePasswordAttempt()
+        this.candidateBase = undefined
+        this.activeLoginAttempt = undefined
+        this.allowPrivateHttpForSession = previousHttp
+        if (error instanceof PasswordLoginError) {
+          this.error = error.code
+          this.errorCode = error.code
+        } else {
+          this.error = 'network'
+          this.errorCode = 'network'
+        }
+        this.restoreHeldSession()
+        if (!this.session?.access_token) this.phase = this.options.vault.available ? 'idle' : 'disabled'
+        this.publish()
+        return this.snapshot()
+      } finally {
+        if (this.passwordAbort === abort) this.passwordAbort = undefined
+      }
+    })
+  }
+
+  /** Focus and wake refresh. Does not replace ensureAccess on real requests. */
+  async refreshIfExpiring(): Promise<EnterprisePublicState> {
+    if (this.pendingLogin || this.phase === 'signingIn' || this.phase === 'authorizing' || this.phase === 'reauthRequired' || this.phase === 'disabled') {
+      return this.snapshot()
+    }
+    if (!this.authEnabled || !this.session?.access_token || !this.session.access_expires_at) return this.snapshot()
+    const now = this.now()
+    if (now < this.keepaliveCooldownUntil) return this.snapshot()
+    if (now - this.keepaliveRefreshedAt < 60_000) return this.snapshot()
+    const lifetime = this.session.access_lifetime_seconds
+    const quarter = typeof lifetime === 'number' && lifetime > 0 ? lifetime * 1000 / 4 : 0
+    if (Date.parse(this.session.access_expires_at) - now >= Math.max(60_000, quarter)) return this.snapshot()
+    try {
+      const state = await this.refresh()
+      this.keepaliveRefreshedAt = this.now()
+      return state
+    } catch {
+      this.keepaliveCooldownUntil = this.now() + 30_000
+      return this.snapshot()
+    }
+  }
+
   async startLogin(
     baseValue: string,
     options: { confirmInsecurePrivateHttp?: boolean } = {}
   ): Promise<EnterpriseLoginStartResult> {
+    const attempt = ++this.loginGeneration
     this.invalidateAuthSession(true)
     const authEpoch = this.authEpoch
     return this.enqueueMutation(async () => {
@@ -501,20 +735,17 @@ export class EnterpriseService {
         ...this.platformRequestOptions(),
         allowInsecurePrivateHttp: options.confirmInsecurePrivateHttp === true
       })
+      this.candidateBase = base
       const allowPrivateHttp = isInsecurePrivateHttpOrigin(base)
       const loginOptions = { ...this.platformRequestOptions(), allowInsecurePrivateHttp: allowPrivateHttp }
       const contract = await loadEnterpriseContract()
-      this.epoch += 1
-      for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
-      this.chatControllers.clear()
-      for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
-      this.authenticatedControllers.clear()
-      const loginEpoch = this.epoch
       this.pauseSessionForRelogin()
       const config = contract.parseConfig((await requestEnterpriseJson(
         this.options.fetchImpl, base, contract.API_PATHS.config, loginOptions
       )).body)
       if (!config.enabled) throw Object.assign(new Error('Enterprise login is disabled.'), { status: 503 })
+      this.advanceLoginEpoch()
+      const loginEpoch = this.epoch
       const pkce = contract.createPkceTransaction()
       let expectedAuthId: string | undefined
       const callback = await (this.options.startCallback ?? startLoginCallbackServer)({
@@ -523,7 +754,7 @@ export class EnterpriseService {
         expectedAuthId: () => expectedAuthId,
         timeoutMs: ENTERPRISE_CALLBACK_FLOW_TIMEOUT_MS,
         onAccepted: (result) => {
-          void this.completeLogin(loginEpoch, result)
+          void this.completeLogin(loginEpoch, attempt, result)
         },
         onExpired: () => {
           void this.expirePendingLoginIfDue()
@@ -554,6 +785,7 @@ export class EnterpriseService {
         callback.alignTimeout(lifetimeMs)
         this.pendingLogin = {
           epoch: loginEpoch,
+          loginGeneration: attempt,
           authEpoch,
           base,
           allowPrivateHttp,
@@ -566,6 +798,7 @@ export class EnterpriseService {
         }
         this.scheduleLoginExpiry(loginEpoch)
         this.phase = 'authorizing'
+        this.activeLoginAttempt = attempt
         this.clearError()
         this.publish()
         this.note('login_started', { originHash: hashEnterpriseOrigin(base) })
@@ -578,10 +811,10 @@ export class EnterpriseService {
         this.clearLoginExpiryTimer()
         await callback.close()
         if (this.epoch === loginEpoch) this.pendingLogin = undefined
-        this.rememberRequest(error)
         throw error
       }
     }).catch(error => {
+      if (this.authEpoch === authEpoch) this.rememberRequest(error)
       this.resumeLoginAccount(authEpoch)
       throw error
     })
@@ -597,7 +830,7 @@ export class EnterpriseService {
       if (!ticket || Buffer.byteLength(ticket) > 32 * 1024) {
         throw Object.assign(new Error('The one-time login code is invalid.'), { status: 400 })
       }
-      await this.completeLoginLocked(pending.epoch, {
+      await this.completeLoginLocked(pending.epoch, pending.loginGeneration, {
         authId: pending.authId,
         state: pending.state,
         identityTicket: ticket
@@ -644,6 +877,38 @@ export class EnterpriseService {
       await this.refreshUsageCatalog(epoch)
     }
     return this.snapshot()
+  }
+
+  /** Drop a candidate login without touching an in-flight refresh of the current account. */
+  abandonLoginAttempt(): void {
+    this.loginGeneration += 1
+    this.passwordAbort?.abort()
+    this.passwordAbort = undefined
+    this.stopCaptchaRequest()
+    this.activeLoginAttempt = undefined
+    this.finishStalePasswordAttempt()
+  }
+
+  async cancelLogin(): Promise<EnterprisePublicState> {
+    // Invalidate a callback even when its token exchange currently owns the queue.
+    // Login generation, not the session epoch: a refresh already accepted by the
+    // server must still be stored.
+    this.loginGeneration += 1
+    this.passwordAbort?.abort()
+    this.stopCaptchaRequest()
+    this.invalidateAuthSession()
+    return this.enqueueMutation(async () => {
+      await this.cancelPendingLogin()
+      this.activeLoginAttempt = undefined
+      this.candidateBase = undefined
+      this.revokeAuditCapability()
+      this.modelsAvailable = false
+      this.phase = this.options.vault.available ? 'idle' : 'disabled'
+      this.clearError()
+      this.publish()
+      this.note('login_cancelled')
+      return this.snapshot()
+    })
   }
 
   async logout(): Promise<EnterprisePublicState> {
@@ -708,26 +973,28 @@ export class EnterpriseService {
   }
 
   async stop(): Promise<void> {
-    await this.cloudDev.stopAll().catch(() => undefined)
+    // Invalidate pending restore/refresh work before awaiting resource cleanup.
+    this.epoch += 1
     this.invalidateAuthSession()
     this.revokeAuditCapability()
     await this.cancelPendingLogin()
-    this.epoch += 1
     for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.chatControllers.clear()
     for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.authenticatedControllers.clear()
+    await this.cloudDev.stopAll().catch(() => undefined)
   }
 
-  private async completeLogin(expectedEpoch: number, result: LoginCallbackAccepted): Promise<void> {
+  private async completeLogin(expectedEpoch: number, expectedAttempt: number, result: LoginCallbackAccepted): Promise<void> {
     await this.enqueueMutation(async () => {
-      await this.completeLoginLocked(expectedEpoch, result)
+      await this.completeLoginLocked(expectedEpoch, expectedAttempt, result)
     })
   }
 
-  private async completeLoginLocked(expectedEpoch: number, result: LoginCallbackAccepted): Promise<void> {
+  private async completeLoginLocked(expectedEpoch: number, expectedAttempt: number, result: LoginCallbackAccepted): Promise<void> {
     const pending = this.pendingLogin
     if (!pending || pending.epoch !== expectedEpoch || this.epoch !== expectedEpoch) return
+    if (pending.loginGeneration !== expectedAttempt || this.loginGeneration !== expectedAttempt) return
     this.clearLoginExpiryTimer()
     this.pendingLogin = undefined
     await pending.callback.close().catch(() => undefined)
@@ -768,23 +1035,19 @@ export class EnterpriseService {
         pending.base,
         this.now()
       )
-      if (this.epoch !== expectedEpoch || this.authEpoch !== pending.authEpoch) return
-      await this.commitSession(token as EnterpriseCredentialSession, expectedEpoch)
-      if (!this.session?.access_token) return
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) return
+      const committed = await this.commitSession(token as EnterpriseCredentialSession, expectedEpoch, this.vaultGeneration, 'login')
+      if (committed !== 'committed' || this.loginGeneration !== expectedAttempt) return
+      this.candidateBase = undefined
       this.allowPrivateHttpForSession = pending.allowPrivateHttp
       // The previous catalog was hidden while suspended. Discard it only once the replacement
       // credentials are committed, so cancellation restores a consistent session immediately.
-      this.models = []
-      this.modelsAvailable = false
-      this.usage = undefined
-      this.modelUsage = {}
-      this.setDefaultModelState(undefined)
-      this.defaultModelAvailable = pending.defaultModelSupported
-      this.defaultModelKnown = true
+      this.resetLoginCatalog(pending.defaultModelSupported)
       if (this.authEpoch !== pending.authEpoch) return
       this.resumeAfterLogin = false
       this.authEnabled = true
       await this.syncCatalog(expectedEpoch, { includeUsage: true })
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) return
       void this.refreshProfile()
       this.note('login_committed', { originHash: hashEnterpriseOrigin(pending.base) })
       try {
@@ -794,7 +1057,7 @@ export class EnterpriseService {
         this.note('desktop_activation_failed')
       }
     } catch (error) {
-      if (this.epoch !== expectedEpoch) return
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt) return
       this.rememberRequest(error)
       this.resumeLoginAccount(pending.authEpoch)
       this.note('login_failed', noteFromError(error))
@@ -802,6 +1065,7 @@ export class EnterpriseService {
   }
 
   private async refreshLocked(): Promise<EnterprisePublicState> {
+    this.options.signal?.throwIfAborted()
     if (this.pendingLogin || this.resumeAfterLogin) throw Object.assign(new Error('Enterprise sign-in is in progress.'), { status: 409 })
     if (!this.session?.base || !this.session.refresh_token) {
       throw Object.assign(new Error('No enterprise session is available to refresh.'), { status: 409 })
@@ -831,11 +1095,15 @@ export class EnterpriseService {
         this.now()
       )
       if (this.epoch !== epoch) return this.snapshot()
-      await this.commitSession(token as EnterpriseCredentialSession, epoch, generation)
+      this.options.signal?.throwIfAborted()
+      const committed = await this.commitSession(token as EnterpriseCredentialSession, epoch, generation, 'refresh')
+      if (committed !== 'committed') return this.snapshot()
+      this.keepaliveRefreshedAt = this.now()
       await this.syncCatalog(epoch, { includeUsage: true })
       this.note('refresh_committed')
       return this.snapshot()
     } catch (error) {
+      this.options.signal?.throwIfAborted()
       if (this.epoch !== epoch) return this.snapshot()
       this.rememberRequest(error)
       if (isInvalidRefreshError(error)) {
@@ -860,19 +1128,31 @@ export class EnterpriseService {
   private async commitSession(
     session: EnterpriseCredentialSession,
     expectedEpoch: number,
-    expectedGeneration = this.vaultGeneration
-  ): Promise<void> {
-    if (this.epoch !== expectedEpoch) return
+    expectedGeneration = this.vaultGeneration,
+    kind: 'login' | 'refresh' = 'refresh'
+  ): Promise<'committed' | 'cancelled' | 'storageFailed'> {
+    if (this.epoch !== expectedEpoch) return 'cancelled'
     try {
       const stored = await this.options.vault.replace(expectedGeneration, session)
-      if (this.epoch !== expectedEpoch) return
+      // A write that already finished stays on disk. Memory follows it.
       this.vaultGeneration = stored.generation
       this.session = stored.session
-      // Refresh can be followed by logout before the mobile client's watcher runs.
       this.publishMobileAccessAccount()
       this.clearError()
-      // Leave phase as refreshing; syncCatalog flips to connected after usage.
+      if (this.epoch !== expectedEpoch) return 'cancelled'
+      return 'committed'
     } catch {
+      if (kind === 'login' && this.session?.access_token && this.session.refresh_token) {
+        this.resumeAfterLogin = false
+        this.candidateBase = undefined
+        this.activeLoginAttempt = undefined
+        this.error = 'storage_failed'
+        this.errorCode = 'storage_failed'
+        this.restoreHeldSession()
+        this.publish()
+        this.note('vault_write_failed')
+        return 'storageFailed'
+      }
       this.clearSessionAuthorization()
       this.session = null
       this.revokeAuditCapability()
@@ -885,15 +1165,19 @@ export class EnterpriseService {
       this.usage = undefined
       this.modelUsage = {}
       this.phase = 'reauthRequired'
-      this.error = 'Enterprise credentials could not be saved. Sign in again.'
-      this.errorCode = undefined
+      this.error = 'storage_failed'
+      this.errorCode = 'storage_failed'
       this.publish()
       try {
-        await this.options.vault.clear()
+        if (this.options.vault.available) {
+          const cleared = await this.options.vault.clear()
+          this.vaultGeneration = cleared.generation
+        }
       } catch {
         // Isolation of the previous vault is best-effort.
       }
       this.note('vault_write_failed')
+      return 'storageFailed'
     }
   }
 
@@ -2606,6 +2890,45 @@ export class EnterpriseService {
     this.publish()
   }
 
+  /** Leave signingIn when this password attempt is no longer current. */
+  private finishStalePasswordAttempt(): EnterprisePublicState {
+    if (this.phase === 'signingIn') {
+      this.candidateBase = undefined
+      this.activeLoginAttempt = undefined
+      this.restoreHeldSession()
+      if (!this.session?.access_token) this.phase = this.options.vault.available ? 'idle' : 'disabled'
+      this.publish()
+    }
+    return this.snapshot()
+  }
+
+  private resetLoginCatalog(defaultModelSupported: boolean): void {
+    this.models = []
+    this.modelsAvailable = false
+    this.usage = undefined
+    this.modelUsage = {}
+    this.setDefaultModelState(undefined)
+    this.defaultModelAvailable = defaultModelSupported
+    this.defaultModelKnown = true
+  }
+
+  /** A new sign-in invalidates old model choices even when the account is unchanged. */
+  private advanceLoginEpoch(): void {
+    this.epoch += 1
+    for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
+    this.chatControllers.clear()
+    for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
+    this.authenticatedControllers.clear()
+  }
+
+  /** Make a still-stored session verifiable again without opening the gate. */
+  private restoreHeldSession(): void {
+    if (!this.session?.access_token || !this.session.refresh_token) return
+    if (this.phase === 'disabled' || this.phase === 'reauthRequired') return
+    this.authEnabled = true
+    this.phase = 'degraded'
+  }
+
   private platformRequestOptions() {
     return {
       allowInsecureLoopback: this.options.allowInsecureLoopback,
@@ -2684,6 +3007,8 @@ export class EnterpriseService {
 
   private resumeLoginAccount(authEpoch: number): void {
     if (this.authEpoch !== authEpoch) return
+    this.activeLoginAttempt = undefined
+    this.candidateBase = undefined
     this.authEnabled = this.resumeAfterLogin && Boolean(this.session?.access_token)
     this.resumeAfterLogin = false
     this.phase = this.authEnabled ? 'connected' : this.options.vault.available ? 'idle' : 'disabled'
@@ -2782,7 +3107,7 @@ export class EnterpriseService {
     await this.enqueueMutation(async () => {
       const current = this.pendingLogin
       if (!current || current.epoch !== epoch || this.phase !== 'authorizing' || current.expiresAt > this.now()) return
-      await this.completeLoginLocked(epoch, {
+      await this.completeLoginLocked(epoch, current.loginGeneration, {
         authId: current.authId ?? '',
         state: current.state,
         error: 'authorization_expired'
@@ -2924,6 +3249,7 @@ function publicStateSignature(state: EnterprisePublicState): string {
     sessionExpiresAt: state.sessionExpiresAt,
     error: state.error,
     errorCode: state.errorCode,
+    loginAttempt: state.loginAttempt,
     requestId: state.requestId
   })
 }

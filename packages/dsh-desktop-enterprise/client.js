@@ -2506,7 +2506,7 @@ window.__ModuleLoader__.load({
         ? '/api/enterprise.logout'
         : reason ? '/api/enterprise.profile.refresh' : '/api/enterprise.state'
       const body = operation === 'logout' ? '{}' : reason ? JSON.stringify({ reason }) : undefined
-      const response = await fetch(path, { credentials: 'same-origin', signal, ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body }) })
+      const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal, ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body }) })
       const result = await response.json()
       if (!response.ok || !result || typeof result !== 'object' || typeof result.connected !== 'boolean' || result.ok === false || (operation === 'logout' && result.connected)) throw new Error('Enterprise account request failed')
       return result
@@ -2557,12 +2557,23 @@ window.__ModuleLoader__.load({
         const current = lifetime.current
         current.alive = true
         const changed = event => { if (event.detail?.source !== current) void refresh() }
-        let identity
+        let epochConnected
+        let accountRevision
         const unsubscribe = window.dshEnterpriseChat?.subscribe(next => {
+          // Logout disposes the chat without a disconnect event, so the next
+          // login can repeat the same epoch, connected flag, and revision.
+          // A repeated snapshot still has to repair a launcher left signed out.
           const key = `${next.epoch}:${next.connected}`
-          if (key === identity) return
-          identity = key
-          if (!next.connected) setAccount({ connected: false })
+          const revision = Number.isFinite(next.accountRevision) ? next.accountRevision : undefined
+          const same = key === epochConnected && (revision === undefined || revision === accountRevision)
+          epochConnected = key
+          if (revision !== undefined) accountRevision = revision
+          // Show signed out before the read. A failed read must not keep the previous name.
+          if (!next.connected) {
+            lifetime.current.identity = undefined
+            setAccount({ connected: false })
+          }
+          if (same && (!next.connected || lifetime.current.identity)) return
           void refresh()
         })
         window.addEventListener(ACCOUNT_CHANGED_EVENT, changed)
