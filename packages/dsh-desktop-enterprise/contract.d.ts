@@ -2,6 +2,7 @@ export declare const CONTRACT_VERSION = "0.5.0"
 export { parseAuditTitleUpdate } from './audit-title.js'
 export { parseAuditFeedbackUpdate } from './audit-feedback.js'
 export { parseUsageEventBatch, parseUsageAccepted } from './usage-telemetry.js'
+export { DEFAULT_MODEL_CONFLICT, acceptsDefaultModel, parseDefaultModelState, parseDefaultModelRequest, parseDefaultModelCommand, parseDefaultModelResponse } from './default-model.js'
 export declare const CLIENT_ID = "dsh-desktop"
 export declare const CALLBACK_PATH = "/dsh/callback"
 export declare const ACCESS_REFRESH_SKEW_MS = 60000
@@ -17,7 +18,7 @@ export declare const AUDIT_CONTEXT_FIELDS: readonly AuditContextField[]
 export declare function parseAuditContextFields(value: unknown): AuditContextField[]
 export declare function normalizeAuditContext(value: unknown, allowedFields?: readonly string[], messageCount?: number): EnterpriseAuditContext | undefined
 export declare const COMPATIBLE_CONTRACT_VERSIONS: readonly ['0.4.0', '0.5.0']
-export declare const API_PATHS: Readonly<Record<'config' | 'authorizations' | 'token' | 'logout' | 'models' | 'chat' | 'responses' | 'usage' | 'usageEvents' | 'auditPolicy' | 'auditTitle' | 'auditFeedback', string>>
+export declare const API_PATHS: Readonly<Record<'config' | 'authorizations' | 'token' | 'logout' | 'models' | 'chat' | 'responses' | 'usage' | 'usageEvents' | 'auditPolicy' | 'auditTitle' | 'auditFeedback' | 'defaultModel', string>>
 
 export interface EnterpriseModelReasoning {
   efforts: Array<{ id: string; name: string; description?: string }>
@@ -84,6 +85,7 @@ export declare function parseConfig(value: unknown): { enabled: false } | {
   audit_conversation_title?: { version: 1 }
   audit_message_feedback?: { version: 1 }
   usage_telemetry?: { version: 1 }
+  default_model?: { version: 1 }
 }
 export declare function parseAuthorization(value: unknown, base: string): {
   auth_id: string
@@ -98,6 +100,7 @@ export declare function parseToken(value: unknown, base: string, receivedAt?: nu
 }
 export declare function parseModels(value: unknown): EnterpriseModel[]
 export declare function parseModelsLenient(value: unknown): EnterpriseModel[]
+export declare function parseModelCatalog(value: unknown): EnterpriseModel[] | undefined
 export declare function unavailableUsage(): {
   source: 'unavailable'
   quota_state: 'unavailable'
