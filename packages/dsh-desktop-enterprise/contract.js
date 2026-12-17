@@ -305,14 +305,20 @@ export function parseModels(value) {
 }
 
 export function parseModelsLenient(value) {
+  return parseModelCatalog(value) ?? []
+}
+
+/** A valid empty list confirms withdrawal. A failed or wholly unreadable list tells us nothing. */
+export function parseModelCatalog(value) {
   if (!isObject(value) || value.object !== 'list' || !Array.isArray(value.data)) {
-    return []
+    return undefined
   }
   const seen = new Set()
-  return value.data.flatMap((entry) => {
+  const models = value.data.flatMap((entry) => {
     const parsed = parseModelEntry(entry, seen)
     return parsed ? [parsed] : []
   })
+  return models.length > 0 || value.data.length === 0 ? models : undefined
 }
 
 function optionalPositiveInteger(value) {

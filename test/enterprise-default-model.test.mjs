@@ -12,10 +12,14 @@ import {
   resolveDefaultSelection
 } from '../packages/dsh-desktop-enterprise/default-model.js'
 import { API_PATHS, parseConfig } from '../packages/dsh-desktop-enterprise/contract.js'
+import { serializeEnterpriseRequest } from '../packages/dsh-desktop-enterprise/openai.js'
+import { serializeResponsesRequest } from '../packages/dsh-desktop-enterprise/responses.js'
+import { SessionCommandController } from '../node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/commands.js'
+import { AgentDefaultModelConfig } from '@deepseek-ai/dsh-agent-default-model'
 
 // Default model (spec 2 / 4.3 / 5): server rules up to "last", local "last" and fallbacks here.
 const route = id => ({ provider: 'bisheng-enterprise', model: `bisheng:${id}` })
-const models = [{ id: 'bisheng:1' }, { id: 'bisheng:2' }, { id: 'bisheng:3' }]
+const models = [{ id: 'bisheng:1' }, { id: 'bisheng:2', reasoning: { efforts: [{ id: 'high' }] } }, { id: 'bisheng:3', reasoning: { efforts: [{ id: 'high' }] } }]
 const state = (personal, tenant, effective) => ({
   personal: { mode: null, model_id: null, unavailable: false, ...personal },
   tenant: { model_id: null, visible: false, ...tenant },
@@ -109,6 +113,16 @@ describe('new session model', () => {
     expect(resolve(state({}, {}, {}), route(9))).toEqual({ source: 'first', selection: route(1) })
     expect(resolve(state({ mode: 'last' }, { model_id: 3, visible: false }, {}), route(9))).toEqual({ source: 'first', selection: route(1) })
     expect(resolve(state({}, {}, {}), { provider: 'gone', model: 'x' })).toEqual({ source: 'first', selection: route(1) })
+  })
+
+  it('honors updated visibility before a stale Work catalog when resolving last or first', () => {
+    const revoked = state({ mode: 'model', model_id: 1, unavailable: true }, { model_id: 2, visible: false }, {})
+    for (const last of [route(1), route(2), undefined]) {
+      expect(resolve(revoked, last)).toEqual({ source: 'first', selection: route(3) })
+    }
+    expect(resolve(revoked, route(1), usable(1, 2), models.slice(0, 2))).toBeUndefined()
+    const device = { provider: 'local', model: 'bisheng:1' }
+    expect(resolve(revoked, device)).toEqual({ source: 'last', selection: device })
   })
 
   it('does not trust a server default the local catalog no longer lists', () => {
@@ -293,6 +307,189 @@ describe('new Work sessions (agent/created)', () => {
     expect(created.selections()).toEqual([route(1), route(2)])
   })
 
+  it.each(['direct', 'logout'])('keeps delayed Work saves with their originating account across a %s switch', async mode => {
+    const h = await harness()
+    await h.ingest(account('alice', TENANT))
+    const previous = h.newAgent()
+    await h.open(previous)
+    const high = { ...route(3), reasoningEffort: 'high' }
+    const queued = [high, route(2), high]
+    for (const value of queued) previous.pick(value)
+    h.runtime.forgetSession(previous)
+    if (mode === 'logout') await h.ingest({ connected: false, phase: 'idle', modelsAvailable: false, models: [] })
+    const bob = account('bob', state({ mode: 'last' }, TENANT.tenant, {}))
+    await h.ingest(bob)
+    const blank = h.newAgent()
+    await h.open(blank)
+    for (const value of queued) {
+      await h.defaults.saveSelection(value)
+      expect(h.runtime.view().selection).toEqual(route(1))
+      h.runtime.lastModelChanged()
+      expect(blank.agent.model.current()).toEqual(route(1))
+      expect(h.runtime.view().selection).toEqual(route(1))
+    }
+    const next = h.newAgent()
+    await h.open(next)
+    next.send()
+    expect(next.agent.session.requestHeader().config).toEqual(route(1))
+    const restarted = await harness({ directory: h.directory })
+    await restarted.defaults.saveSelection(high)
+    await restarted.ingest(bob)
+    expect(restarted.runtime.resolve(high)).toEqual({ source: 'tenant-fallback', selection: route(1) })
+    const own = restarted.newAgent()
+    await restarted.open(own)
+    own.pick(high)
+    await restarted.defaults.saveSelection(high)
+    restarted.runtime.lastModelChanged()
+    expect(restarted.runtime.resolve(high)).toEqual({ source: 'last', selection: high })
+  })
+
+  it('preserves the new account’s explicit effort even when the previous effort is saved first', async () => {
+    const h = await harness()
+    await h.ingest(account('alice', TENANT))
+    const alice = h.newAgent()
+    await h.open(alice)
+    const high = { ...route(3), reasoningEffort: 'high' }
+    alice.pick(high)
+    await h.ingest(account('bob', state({ mode: 'last' }, TENANT.tenant, {})))
+    const bob = h.newAgent()
+    await h.open(bob)
+    bob.pick(route(3))
+    await h.defaults.saveSelection(high)
+    h.runtime.lastModelChanged()
+    expect(h.runtime.view().selection).toEqual(route(1))
+    expect(bob.agent.model.current()).toEqual(route(3))
+    await h.defaults.saveSelection(route(3))
+    h.runtime.lastModelChanged()
+    expect(h.runtime.resolve(h.defaults.currentSelection())).toEqual({ source: 'last', selection: route(3) })
+  })
+
+  it('retains an explicit /model repeat pick when only the resulting profile change is observable', async () => {
+    const h = await harness()
+    await h.ingest(account('alice', TENANT))
+    const blank = h.newAgent()
+    await h.open(blank)
+    blank.pick(route(1))
+    expect(blank.selections()).toHaveLength(1)
+    await h.defaults.saveSelection(route(1))
+    h.runtime.lastModelChanged()
+    await h.ingest(account('alice', PERSONAL))
+    blank.send()
+    expect(blank.agent.session.requestHeader().config).toEqual(route(1))
+  })
+
+  it('keeps a repeated device choice on the intended blank when the company default changes', async () => {
+    const h = await harness({ isModelInCatalog: async () => true })
+    const login = { connectionKey: 'active', defaultModelEpoch: 9 }
+    const device = { provider: 'local', model: 'device', reasoningEffort: 'high' }
+    await h.ingest(account('alice', TENANT, login))
+    const chosen = h.newAgent(), other = h.newAgent()
+    await h.open(chosen)
+    await h.open(other)
+    await h.defaults.saveSelection(device)
+    h.runtime.lastModelChanged()
+    await h.ingest(account('alice', state({ mode: 'last' }, {}, {}), login))
+    await h.runtime.prepareView()
+    expect(chosen.agent.model.current()).toEqual(device)
+    chosen.pick(device)
+    expect(h.runtime.reselected({ sessionId: chosen.id, selection: device, connectionKey: login.connectionKey, epoch: 9 })).toBe(true)
+    await h.ingest(account('alice', PERSONAL, login))
+    expect(chosen.agent.model.current()).toEqual(device)
+    expect(other.agent.model.current()).toEqual(route(3))
+  })
+
+  it('updates the last model and its effort only on a reusable, auto-selected blank', async () => {
+    const h = await harness()
+    await h.ingest(account('alice', TENANT))
+    const blank = h.newAgent(), manual = h.newAgent(), started = h.newAgent()
+    for (const session of [blank, manual, started]) await h.open(session)
+    manual.pick(route(2))
+    started.startTurn()
+    await h.ingest(account('alice', state({ mode: 'last' }, {}, {})))
+    expect(blank.agent.model.current()).toMatchObject(route(2))
+
+    for (const next of [route(3), { ...route(3), reasoningEffort: 'high' }, route(3)]) {
+      await h.defaults.saveSelection(next)
+      h.runtime.lastModelChanged()
+      expect(blank.agent.model.current()).toEqual(next)
+    }
+    expect(manual.selections()).toEqual([route(1), route(2)])
+    expect(started.selections()).toEqual([route(1)])
+  })
+
+  it.each([
+    ['personal', state({ mode: 'model', model_id: 2 }, {}, { source: 'personal', model_id: 2 })],
+    ['company', state({}, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 })],
+    ['first visible', state({ mode: 'last' }, {}, {})],
+    ['awaiting the setting', undefined]
+  ])('does not copy the last account’s effort onto the %s model with the same id', async (_source, setting) => {
+    const h = await harness()
+    const previous = { ...route(2), reasoningEffort: 'high' }
+    await h.ingest(account('alice', TENANT))
+    await h.defaults.saveSelection(previous)
+    const next = { id: 'bisheng:2', capabilities: { vision: false }, reasoning: { efforts: [{ id: 'low' }], defaultEffort: 'low' } }
+    await h.ingest(account('bob', setting, { base: 'https://other.example', models: [next], defaultModelSupported: true }))
+    const blank = h.newAgent()
+    await h.open(blank)
+    expect(blank.agent.model.current()).toEqual(route(2))
+    const request = { ...blank.agent.model.current(), messages: [] }
+    expect(serializeEnterpriseRequest(request, next).reasoning_effort).toBe('low')
+    expect(serializeResponsesRequest(request, next).reasoning.effort).toBe('low')
+    expect(h.defaults.currentSelection()).toEqual(previous)
+  })
+
+  it.each(['personal', 'last', 'awaiting'])('keeps the previous login’s effort out of later sessions after a successful %s turn', async mode => {
+    const h = await harness()
+    const high = { ...route(2), reasoningEffort: 'high' }
+    await h.ingest(account('alice', TENANT))
+    await h.defaults.saveSelection(high)
+    const model = { id: 'bisheng:2', capabilities: {}, reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'low' } }
+    const personal = state({ mode: 'model', model_id: 2 }, {}, { source: 'personal', model_id: 2 })
+    const setting = mode === 'awaiting' ? undefined : mode === 'last' ? state({ mode: 'last' }, {}, {}) : personal
+    const bob = account('bob', setting, { base: 'https://other.example', models: [model], defaultModelSupported: true })
+    await h.ingest(bob)
+    const first = h.newAgent()
+    await h.open(first)
+    expect(first.agent.model.current()).toEqual(route(2))
+    first.send()
+
+    const next = h.newAgent()
+    await h.open(next)
+    const request = { ...next.agent.model.current(), messages: [] }
+    expect(next.agent.model.current()).toEqual(route(2))
+    expect(serializeEnterpriseRequest(request, model).reasoning_effort).toBe('low')
+    expect(serializeResponsesRequest(request, model).reasoning.effort).toBe('low')
+    expect(h.defaults.currentSelection()).toEqual(high)
+
+    const restarted = await harness({ directory: h.directory })
+    await restarted.defaults.saveSelection(high)
+    await restarted.ingest({ ...bob, defaultModel: personal })
+    expect(restarted.runtime.resolve(high).selection).toEqual(route(2))
+    const manual = restarted.newAgent()
+    await restarted.open(manual)
+    manual.pick(high)
+    expect(restarted.runtime.resolve(high).selection).toEqual(high)
+  })
+
+  it('drops a withdrawn effort on a reused blank and a new session following last', async () => {
+    const h = await harness()
+    const high = { ...route(2), reasoningEffort: 'high' }
+    await h.defaults.saveSelection(high)
+    const choice = state({ mode: 'model', model_id: 2 }, {}, { source: 'personal', model_id: 2 })
+    await h.ingest(account('alice', choice))
+    const live = h.newAgent()
+    await h.open(live)
+    expect(live.agent.model.current()).toEqual(high)
+    const withoutEffort = models.map(({ id }) => ({ id }))
+    await h.ingest(account('alice', choice, { models: withoutEffort }))
+    expect(live.agent.model.current()).toEqual(route(2))
+    await h.ingest(account('alice', state({ mode: 'last' }, {}, {}), { models: withoutEffort }))
+    const fresh = h.newAgent()
+    await h.open(fresh)
+    expect(fresh.agent.model.current()).toEqual(route(2))
+    expect(h.defaults.currentSelection()).toEqual(high)
+  })
+
   it('applies to a blank session opened before sign-in and to live sessions adopted at start', async () => {
     const h = await harness()
     const early = h.newAgent()
@@ -370,6 +567,31 @@ describe('new Work sessions (agent/created)', () => {
     const own = keyed.newAgent()
     await keyed.open(own)
     expect(own.selections()).toEqual([])
+  })
+
+  it('keeps the fallback ready for the first turn while an unavailable device model is rechecked', async () => {
+    let resolveCheck
+    const check = vi.fn().mockResolvedValueOnce(false).mockImplementation(() => new Promise(resolve => { resolveCheck = resolve }))
+    const h = await harness({ isModelInCatalog: check, checkTimeoutMs: 20 })
+    const local = { provider: 'local', model: 'removed' }
+    await h.defaults.saveSelection(local)
+    await h.ingest(account('alice', state({}, {}, {})))
+    const live = h.newAgent()
+    await h.open(live)
+    expect(live.selections()).toEqual([route(1)])
+    h.runtime.catalogChanged()
+    h.runtime.catalogChanged()
+    expect(live.selections()).toEqual([route(1)])
+    live.send()
+    const next = h.newAgent()
+    await h.open(next)
+    expect(next.selections()).toEqual([route(1)])
+    expect(h.runtime.view().selection).toEqual(route(1))
+    resolveCheck(true)
+    await delayFor(0)
+    expect(next.selections().at(-1)).toEqual(local)
+    expect(live.selections()).toEqual([route(1)])
+    expect(h.runtime.view().selection).toEqual(local)
   })
 
   it('retries a stuck device lookup on the next new session and keeps started sessions intact', async () => {
@@ -659,6 +881,23 @@ describe('new Work sessions (agent/created)', () => {
       expect(h.runtime.resolve(h.defaults.currentSelection())).toEqual({ source: 'last', selection: route(2) })
     }
 
+    it('updates a reusable blank when a successful turn makes the previous model usable again', async () => {
+      const h = await bob()
+      h.seqAfter(10)
+      const blank = h.newAgent()
+      await h.open(blank)
+      expect(blank.agent.model.current()).toEqual(route(1))
+      const existing = h.newAgent({}, { log: finishedOn2() })
+      await h.open(existing, 'resume')
+      await slashModel(h, existing, route(2))
+      existing.send({ fails: true })
+      expect(blank.agent.model.current()).toEqual(route(1))
+      existing.send()
+      expect(h.runtime.view().selection).toEqual(route(2))
+      blank.send()
+      expect(blank.agent.session.requestHeader().config).toEqual(route(2))
+    })
+
     it.each([
       ['a reopened finished conversation', {}, 'work', 'resume'],
       ['a fork', { isSeeded: true }, 'fork', 'startup'],
@@ -757,6 +996,29 @@ describe('new Work sessions (agent/created)', () => {
       await h.open(next)
       next.send()
       expect(next.log.findLast(event => event.type === 'request/header').data.header.config).toEqual(route(1))
+    })
+
+    it.each(['logout', 'switch back', 'new connection', 'new epoch'])('ignores a previous login’s late answer after %s, even for the same user', async change => {
+      const h = await bob()
+      const before = account('bob', state({ mode: 'last' }, {}, {}), { connectionKey: 'one', defaultModelEpoch: 1 })
+      await h.ingest(before)
+      const previous = h.newAgent({}, { log: finishedOn2() })
+      await h.open(previous, 'resume')
+      previous.startTurn()
+      if (change === 'logout') await h.ingest({ connected: false, phase: 'idle', models: [] })
+      if (change === 'switch back') await h.ingest(account('alice', TENANT))
+      await h.ingest({
+        ...before,
+        connectionKey: change === 'new connection' ? 'two' : 'one',
+        defaultModelEpoch: change === 'new epoch' ? 2 : 1
+      })
+      previous.agent.session.append('assistant/message', { turn: 1, message: { source: route(2) } })
+      expect(await marker(h)).toEqual(route(2))
+      const next = h.newAgent()
+      await h.open(next)
+      expect(next.agent.model.current()).toEqual(route(1))
+      previous.send()
+      expect(await marker(h)).toBeUndefined()
     })
 
     it('not by a turn whose login had expired, only once the model answered (round 13 P1-1)', async () => {
@@ -1027,6 +1289,25 @@ describe('new Work sessions (agent/created)', () => {
     void waiting
   })
 
+  it('defers clearing a previous login across a second restart until last used becomes readable', async () => {
+    const h = await harness()
+    await h.ingest(account('alice', TENANT))
+    const bob = account('bob', state({ mode: 'last' }, TENANT.tenant, {}))
+    const restoring = createEnterpriseDefaultModel({ storePath: h.storePath })
+    restoring.ingest(bob)
+    restoring.dispose()
+    const restarted = createEnterpriseDefaultModel({ storePath: h.storePath })
+    restarted.ingest(bob)
+    let previous
+    restarted.useLastModel({ currentSelection: () => previous })
+    previous = { ...route(2), reasoningEffort: 'high' }
+    restarted.lastModelChanged()
+    expect(restarted.view().selection).toEqual(route(1))
+    restarted.ingest(account('bob', state({ mode: 'model', model_id: 2 }, {}, { source: 'personal', model_id: 2 })))
+    expect(restarted.resolve(previous).selection).toEqual(route(2))
+    expect(JSON.parse(await readFile(h.storePath, 'utf8'))).not.toHaveProperty('clearOnAttach')
+  })
+
   it('attributes untracked picks to the account from before a restart, and forgets its model on a switch (P2-1)', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'enterprise-default-model-'))
     cleanups.push(() => rm(directory, { recursive: true, force: true }))
@@ -1076,4 +1357,37 @@ describe('new Work sessions (agent/created)', () => {
     h.detach()
     expect(h.runtime.view()).toEqual({ source: 'first', selection: route(1) })
   })
+})
+
+it.each([['repeat',3],['different',4]])('a %s pick in a started session whose save lands after switching accounts is not inherited by B (round 10 P2-1)', async (mode,n)=>{
+  const h=await harness()
+  const pending=Promise.withResolvers()
+  const editor = {edit: vi.fn(async (_e, edit) => { await pending.promise; await h.defaults.saveSelection(edit()); h.runtime.lastModelChanged()}) }
+  const profile = {ownerContext:{fiber:{entry:{}}}, ctx:{get:()=>editor},saves:Promise.resolve(), saveSelection:AgentDefaultModelConfig.prototype.saveSelection}
+  const catalog=[...models,{id:'bisheng:4'}]
+  await h.ingest(account('alice',PERSONAL,{models:catalog,connectionKey:'A',defaultModelEpoch:1}))
+  const a=h.newAgent()
+  await h.open(a)
+  a.send()
+  expect(a.agent.session.requestHeader().config).toEqual(route(3))
+  expect(h.defaults.currentSelection()).toEqual(route(2))
+  const cmds=new SessionCommandController({agentDefaultModel:profile,llm:{isModelInCatalog:async()=>true,resolveCallConfig:async s=>s}},
+    {resolveAgent:async()=>({agent:a.agent}),serializeImageAdmission:async (agent,cmd)=>cmd()},'.')
+  const chosen=route(n)
+  expect(await cmds.selectModel({sessionId:a.id,...chosen})).toEqual({selected:chosen})
+  expect(a.selections()).toEqual(mode==='repeat'?[route(3)]:[route(3),chosen])
+  expect(editor.edit).toHaveBeenCalledTimes(1)
+  // The Work client reports a repeat pick (no session event) with the login it was made in.
+  if (mode === 'repeat') expect(h.runtime.reselected({ sessionId: a.id, selection: chosen, connectionKey: 'A', epoch: 1 })).toBe(false)
+  expect(h.defaults.currentSelection()).toEqual(route(2))
+  await h.ingest({connected:false,phase:'idle',models:[],modelsAvailable:false})
+  await h.ingest(account('bob',state({mode:'last'}, TENANT.tenant,{}), {models:catalog,connectionKey:'B',defaultModelEpoch:2}))
+  const b=h.newAgent()
+  await h.open(b)
+  expect(b.agent.model.current()).toEqual(route(1))
+  pending.resolve()
+  await profile.saves
+  expect(h.defaults.currentSelection()).toEqual(chosen)
+  b.send()
+  expect(b.agent.session.requestHeader().config).toEqual(route(1))
 })

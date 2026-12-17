@@ -100,6 +100,7 @@ export declare function parseToken(value: unknown, base: string, receivedAt?: nu
 }
 export declare function parseModels(value: unknown): EnterpriseModel[]
 export declare function parseModelsLenient(value: unknown): EnterpriseModel[]
+export declare function parseModelCatalog(value: unknown): EnterpriseModel[] | undefined
 export declare function unavailableUsage(): {
   source: 'unavailable'
   quota_state: 'unavailable'

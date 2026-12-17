@@ -10,7 +10,7 @@ export interface DefaultModelState {
 export type DefaultModelRequest = ({ mode: 'model'; model_id: number } | { mode: 'last' } | { mode: null }) & { version?: number }
 export declare const DEFAULT_MODEL_CONFLICT: '26130'
 export declare function compareDefaultModelVersions(next: DefaultModelState | undefined, current: DefaultModelState | undefined): -1 | 0 | 1 | undefined
-export declare function acceptsDefaultModel(next: DefaultModelState | undefined, current: DefaultModelState | undefined, options?: { save?: boolean; inOrder?: boolean }): boolean
+export declare function acceptsDefaultModel(next: DefaultModelState | undefined, current: DefaultModelState | undefined, options?: { save?: boolean; inOrder?: boolean; savedSince?: boolean }): boolean
 
 export interface ModelSelectionLike {
   provider: string
@@ -34,13 +34,14 @@ export declare function parseDefaultModelResponse(body: unknown):
   | { state?: undefined; failure: { status: number; code: string } }
 export declare function resolveDefaultSelection(options: {
   state: DefaultModelState | undefined
-  models: ReadonlyArray<{ id: string }>
+  models: ReadonlyArray<{ id: string; reasoning?: { efforts: ReadonlyArray<{ id: string }> } }>
   last: ModelSelectionLike | undefined
   lastUsable: (selection: ModelSelectionLike) => boolean
 }): { source: DefaultModelSource; selection: ModelSelectionLike } | undefined
 
 export interface EnterpriseDefaultModelView {
   source: DefaultModelSource
+  pending?: boolean
   selection?: { provider: string; model: string }
   /** The upgrade notice is due for the first new Work session after the upgrade. */
   notice?: { session: string; model: string }
@@ -56,9 +57,12 @@ export interface EnterpriseDefaultModel {
   observeEvent(session: unknown, event: unknown): void
   forgetSession(payload?: { agent?: unknown }): void
   adoptSessions(agents: Iterable<unknown> | undefined): Promise<unknown>
+  reselected(choice: { sessionId: string; selection: ModelSelectionLike; connectionKey: string; epoch?: number }): boolean
+  lastModelChanged(): void
   catalogChanged(): void
   settled(): Promise<void>
   dispose(): void
+  prepareView(): Promise<void>
   view(): EnterpriseDefaultModelView | undefined
 }
 

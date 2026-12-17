@@ -105,6 +105,8 @@ window.__ModuleLoader__.load({
       defaultModelHint: '新建会话时使用，对话和工作共用',
       defaultModelLast: '不设置',
       defaultModelLastSelected: '不设置（沿用上次使用的模型）',
+      defaultModelChecking: '正在确认新会话可用的模型',
+      defaultModelFallbackPending: '设置的默认模型暂不可用，尚未确认新会话将使用哪个模型',
       defaultModelLastCurrent: '不设置（当前：{model}）',
       defaultModelCompany: '（公司默认）',
       defaultModelUnavailableOption: '{model}（暂不可用）',
@@ -116,6 +118,7 @@ window.__ModuleLoader__.load({
       defaultModelSaved: '已设为默认模型，新会话生效',
       defaultModelSaveFailed: '保存失败，请重试',
       defaultModelConflict: '设置已在别处更新，已显示最新设置',
+      defaultModelConflictUnconfirmed: '设置已在别处更新，本次修改未保存。请刷新后重试',
       defaultModelNotice: '新会话现在默认使用 {model}。想换成别的，可以在 设置 → 账号与用量 里设置默认模型，或选「不设置」沿用上次使用的模型。',
       defaultModelNoticeAck: '知道了',
       accountLabel: '当前账号',
@@ -196,6 +199,8 @@ window.__ModuleLoader__.load({
       defaultModelHint: 'Used for new sessions in both Chat and Work',
       defaultModelLast: 'Not set',
       defaultModelLastSelected: 'Not set (use the last model I used)',
+      defaultModelChecking: 'Checking which model is available for new sessions',
+      defaultModelFallbackPending: 'Your default model is unavailable. The model for new sessions is still being checked.',
       defaultModelLastCurrent: 'Not set (now: {model})',
       defaultModelCompany: ' (company default)',
       defaultModelUnavailableOption: '{model} (unavailable)',
@@ -207,6 +212,7 @@ window.__ModuleLoader__.load({
       defaultModelSaved: 'Default model saved. It applies to new sessions.',
       defaultModelSaveFailed: 'Could not save. Try again.',
       defaultModelConflict: 'The setting was changed elsewhere. The latest one is shown now.',
+      defaultModelConflictUnconfirmed: 'The setting changed elsewhere. Your change was not saved. Refresh and try again.',
       defaultModelNotice: 'New sessions now use {model} by default. To change it, set a default model in Settings → Account and usage, or choose "Not set" to keep using the last model you used.',
       defaultModelNoticeAck: 'Got it',
       accountLabel: 'Current account',
@@ -1081,14 +1087,59 @@ window.__ModuleLoader__.load({
       }
     }
     const defaultModelStore = createDefaultModelStore()
+
+    // /model and the composer use the same public directory. Selecting its current model
+    // succeeds without a session event, so report that success with the originating session.
+    function bindModelReselection(ctx, store) {
+      let watched, unsubscribe
+      const sync = () => {
+        const list = ctx.sessions.list.getSnapshot()
+        const row = Object.values(list.byId ?? {}).find(item => (item.retainedBy?.mainView ?? 0) > 0)
+        // Started sessions too: a repeat pick there saves "last used" without any session event.
+        const id = store.get() && row?.id ? row.id : undefined
+        if (watched === id) return
+        unsubscribe?.()
+        watched = undefined
+        if (!id) return
+        let directory
+        try { directory = ctx.modelDirectories.directoryFor(id).store } catch { return }
+        watched = id
+        let repeat
+        unsubscribe = directory.subscribe(() => {
+          const { current, status, pending } = directory.getSnapshot()
+          if (status === 'selecting' && pending) {
+            const login = store.get()
+            repeat = login && pending.provider && current?.provider === pending.provider &&
+              current.model === pending.model && current.reasoningEffort === pending.reasoningEffort
+              ? { sessionId: id, selection: pending, connectionKey: login.connectionKey, epoch: login.epoch } : undefined
+          } else if (!pending && repeat) {
+            const choice = repeat
+            repeat = undefined
+            if (status === 'ready' && choice.connectionKey === store.get()?.connectionKey && choice.epoch === store.get()?.epoch) {
+              void api('/api/enterprise.model.reselected', choice).catch(() => {})
+            }
+          }
+        })
+      }
+      const stopSessions = ctx.sessions.list.subscribe(sync)
+      const stopAccount = store.subscribe(sync)
+      sync()
+      return () => { stopSessions(); stopAccount(); unsubscribe?.() }
+    }
+    const catalogListeners = new Set()
     const enterpriseModelRoute = id => `bisheng:${id}`
+
+    function defaultModelId(choice) {
+      const match = /^bisheng:([1-9][0-9]*)$/u.exec(choice)
+      const id = match && Number(match[1])
+      return Number.isSafeInteger(id) ? id : null
+    }
 
     /** PUT body for one choice. Choosing the current company default follows future company changes (mode: null). */
     function defaultModelRequest(choice, defaultModel) {
       if (choice === DEFAULT_MODEL_LAST) return { mode: 'last' }
-      const match = /^bisheng:([1-9][0-9]*)$/u.exec(choice)
-      if (!match) return null
-      const id = Number(match[1])
+      const id = defaultModelId(choice)
+      if (id === null) return null
       return defaultModel.tenant.visible && defaultModel.tenant.model_id === id ? { mode: null } : { mode: 'model', model_id: id }
     }
 
@@ -1102,6 +1153,7 @@ window.__ModuleLoader__.load({
         : undefined
       const { personal, tenant, effective } = defaultModel
       const company = tenant.model_id !== null && tenant.visible ? enterpriseModelRoute(tenant.model_id) : undefined
+      const hidden = tenant.model_id != null && !tenant.visible ? enterpriseModelRoute(tenant.model_id) : undefined
       let value
       let reason
       if (personal.mode === 'model') value = enterpriseModelRoute(personal.model_id)
@@ -1121,10 +1173,11 @@ window.__ModuleLoader__.load({
         // "Not set" = mode last. Chosen explicitly it explains itself; shown only because nothing
         // applies (never set), it names the model new sessions will use, next to the reason.
         label: value !== DEFAULT_MODEL_LAST ? t('defaultModelLast')
+          : view?.pending ? t('defaultModelChecking')
           : personal.mode !== 'last' && current ? t('defaultModelLastCurrent', { model: current }) : t('defaultModelLastSelected')
       }]
       for (const model of models) {
-        if (personal.unavailable && model.id === value) continue
+        if (defaultModelId(model.id) === null || model.id === hidden || (personal.unavailable && model.id === value)) continue
         // Like the Work picker: a plain ratio, where 1.00x already means the base model.
         const hint = model.pricing_hint
         const ratio = hint?.free ? t('ratioFree') : hint?.ratio ? `${hint.ratio}x` : undefined
@@ -1134,7 +1187,7 @@ window.__ModuleLoader__.load({
       if (personal.mode === 'model' && (personal.unavailable || !nameOf(value))) {
         const name = nameOf(value) ?? personal.display_name
         options.push({ value, disabled: true, label: t('defaultModelUnavailableOption', { model: name ?? t('defaultModelUnknown') }) })
-        warning = name
+        warning = view?.pending ? t('defaultModelFallbackPending') : name
           ? t('defaultModelUnavailable', { model: name, fallback: current ?? '—' })
           : t('defaultModelUnavailableUnnamed', { fallback: current ?? '—' })
       }
@@ -1166,14 +1219,18 @@ window.__ModuleLoader__.load({
     function DefaultModelSetting({ t, account, onState }) {
       const snapshot = defaultModelSnapshot(account)
       const [pending, setPending] = useState(null)
-      const [status, setStatus] = useState(null)
+      const [result, setResult] = useState(null)
       const [open, setOpen] = useState(false)
       useEffect(() => {
-        if (status?.kind !== 'saved') return undefined
-        const timer = window.setTimeout(() => setStatus(null), 2500)
+        if (result?.kind !== 'saved') return undefined
+        const timer = window.setTimeout(() => setResult(null), 2500)
         return () => window.clearTimeout(timer)
-      }, [status])
+      }, [result])
       if (!snapshot) return null
+      // A foreground refresh can overtake the save response, or arrive while the success
+      // message is visible. Compare with the same accepted state as the selector.
+      const status = result?.kind === 'saved' && !sameStoredDefault(result.request, snapshot.defaultModel.personal)
+        ? { kind: 'error', text: t('defaultModelConflict') } : result
       const view = defaultModelSettingView(snapshot, t)
       const change = async (choice) => {
         setOpen(false)
@@ -1181,24 +1238,20 @@ window.__ModuleLoader__.load({
         const body = defaultModelRequest(choice, snapshot.defaultModel)
         if (!body || sameStoredDefault(body, snapshot.defaultModel.personal)) return
         setPending(choice)
-        setStatus(null)
+        setResult(null)
         try {
           const next = await saveDefaultModel(body, snapshot)
           onState?.(next)
-          // A newer setting from elsewhere may have been read meanwhile and kept: say so.
-          const stored = next?.defaultModel?.personal
-          setStatus(!stored || sameStoredDefault(body, stored)
-            ? { kind: 'saved', text: t('defaultModelSaved') }
-            : { kind: 'error', text: t('defaultModelConflict') })
+          setResult({ kind: 'saved', request: body, text: t('defaultModelSaved') })
         } catch (cause) {
           // The selector falls back to the unchanged effective value.
           console.warn('[enterprise-default-model] Save failed', cause)
           if (cause?.errorCode === DEFAULT_MODEL_CONFLICT) {
-            // Changed elsewhere since this page read it: show the current setting instead.
-            setStatus({ kind: 'error', text: t('defaultModelConflict') })
+            // A conflict alone says nothing about whether the reload reached this page.
+            setResult({ kind: 'error', text: t('defaultModelConflictUnconfirmed'), conflictVersion: snapshot.defaultModel.personal.version })
             void api('/api/enterprise.models.refresh', {}).then(next => onState?.(next)).catch(() => {})
           } else {
-            setStatus({ kind: 'error', text: t('defaultModelSaveFailed') })
+            setResult({ kind: 'error', text: t('defaultModelSaveFailed') })
           }
         } finally {
           setPending(null)
@@ -1242,7 +1295,8 @@ window.__ModuleLoader__.load({
         status ? h('p', {
           className: status.kind === 'error' ? 'dshEnterpriseDefaultModelError' : 'dshEnterpriseDefaultModelSaved',
           role: status.kind === 'error' ? 'alert' : 'status'
-        }, status.text) : null)
+        }, status.conflictVersion !== undefined && snapshot.defaultModel.personal.version > status.conflictVersion
+          ? t('defaultModelConflict') : status.text) : null)
     }
 
     function defaultModelNoticeSeen() {
@@ -1770,6 +1824,16 @@ window.__ModuleLoader__.load({
           void refreshState(undefined, event.detail?.retryImage === true).catch(() => {})
         }
         window.addEventListener(ACCOUNT_CHANGED_EVENT, changed)
+        // A foreground catalog refresh can see another device's save before the next account
+        // read. Update the whole snapshot only for the login already shown in this section.
+        const catalogChanged = next => {
+          const shown = stateRef.current
+          if (!shown?.connected || !next?.connected || !shown.connectionKey || next.connectionKey !== shown.connectionKey) return
+          if (Number.isSafeInteger(shown.defaultModelEpoch) && Number.isSafeInteger(next.defaultModelEpoch) &&
+              shown.defaultModelEpoch !== next.defaultModelEpoch) return
+          applyAccountState(next)
+        }
+        catalogListeners.add(catalogChanged)
         refreshState('account').catch(() => {
           // Profile freshness is best effort; a local read keeps sign-in usable offline.
           if (current.alive) void refreshState().catch(cause => { if (current.alive) showFailure(cause) })
@@ -1789,6 +1853,7 @@ window.__ModuleLoader__.load({
         })
         return () => {
           current.alive = false; current.revision++; current.request?.abort()
+          catalogListeners.delete(catalogChanged)
           unsubscribeAccount?.()
           unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
           window.removeEventListener(ACCOUNT_CHANGED_EVENT, observeAction)
@@ -3007,9 +3072,12 @@ window.__ModuleLoader__.load({
       ctx.effect(() => bindEnterpriseModelSync(state => {
         pricingHints.ingest(state)
         defaultModelStore.ingest(state)
+        for (const listener of catalogListeners) listener(state)
       }), 'enterprise: foreground model catalog sync')
       ctx.effect(() => bindModelPricingLabel(ctx.locale, pricingHints), 'enterprise: credit ratio in the Work model picker')
       ctx.effect(() => bindDefaultModelNotice(ctx, defaultModelStore), 'enterprise: one-time default model notice')
+      ctx.effect(() => ctx.inject?.(['sessions', 'modelDirectories'], scoped =>
+        scoped.effect(() => bindModelReselection(scoped, defaultModelStore), 'enterprise: repeated Work model choices')), 'enterprise: Work model directory')
       ctx.effect(() => bindEnterpriseMarketTab(ctx), 'enterprise-market: account-bound plugins tab')
       ctx.effect(() => bindEnterpriseWorkbenchCollection(ctx), 'enterprise-workbench: market collection')
       ctx.effect(() => bindEnterpriseWorkUi(ctx), 'enterprise: Chat and Work composition')

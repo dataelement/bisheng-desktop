@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 import React, { act } from 'react'
 import * as jsx from 'react/jsx-runtime'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { createRoot } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 // Spec 4.2 / 4.5: the settings dropdown, an untouched Work model picker and the one-time notice.
 const source = await readFile(new URL('../packages/dsh-desktop-enterprise/client.js', import.meta.url), 'utf8')
 const localeSource = await readFile(new URL('../node_modules/@deepseek-ai/dsh-client-locale/lib/client.js', import.meta.url), 'utf8')
+const directorySource = await readFile(new URL('../node_modules/@deepseek-ai/dsh-client-ui-model-selection/lib/client.js', import.meta.url), 'utf8')
 const route = id => ({ provider: 'bisheng-enterprise', model: `bisheng:${id}` })
 const models = [
   { id: 'bisheng:1', display_name: 'Flash', capabilities: {}, pricing_hint: { ratio: '1.00', base: true, free: false } },
@@ -34,7 +35,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function mount(initial, { save } = {}) {
+async function mount(initial, { save, refresh, modelDirectories } = {}) {
   const dom = new JSDOM('<html lang="zh-CN"><div id="root"></div><div id="picker"></div></html>', { url: 'http://localhost/' })
   vi.stubGlobal('window', dom.window)
   vi.stubGlobal('document', dom.window.document)
@@ -45,8 +46,9 @@ async function mount(initial, { save } = {}) {
   const fetch = async (path, options) => {
     const body = options?.body ? JSON.parse(options.body) : undefined
     requests.push({ path, body })
+    if (path === '/api/enterprise.models.refresh' && refresh) state = refresh(state)
     if (path === '/api/enterprise.default-model') {
-      const result = save ? save(body) : { ok: true }
+      const result = save ? await save(body) : { ok: true }
       if (!result.ok) return { ok: false, status: 500, json: async () => ({ ok: false, error: 'failed', ...(result.errorCode ? { errorCode: result.errorCode } : {}) }) }
       state = result.state ?? state
     }
@@ -95,8 +97,12 @@ async function mount(initial, { save } = {}) {
   await act(async () => {
     extension.apply({
       locale,
-      // Only the sessions list is provided; other optional services stay absent.
-      inject: (deps, callback) => deps.length === 1 && deps[0] === 'sessions' ? callback({ sessions }) : undefined,
+      inject: (deps, callback) => {
+        if (deps.join() === 'sessions') return callback({ sessions })
+        if (modelDirectories && deps.join() === 'sessions,modelDirectories') {
+          return callback({ sessions, modelDirectories, effect: setup => setup() })
+        }
+      },
       effect: callback => {
         const dispose = callback()
         if (dispose) disposers.push(dispose)
@@ -158,6 +164,69 @@ async function mount(initial, { save } = {}) {
   }
 }
 
+it.each([route(2), { provider: 'local', model: 'device' }])('reports only a successful repeat choice through the Work directory for $provider', async current => {
+  // The browser provides the snapshot store. Exercise the actual directory's transitions.
+  function createSnapshotStore(value) {
+    const listeners = new Set()
+    const set = next => { value = next; for (const notify of listeners) notify() }
+    return {
+      getSnapshot: () => value, set,
+      update: edit => { const next = { ...value }; edit(next); set(next) },
+      subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
+    }
+  }
+  let definition
+  vm.runInNewContext(directorySource, { window: { __ModuleLoader__: { load: value => { definition = value } } } })
+  const { ModelDirectory, apply: installPicker } = definition.factory(name => ({
+    '@deepseek-ai/dsh-client-store': { createSnapshotStore },
+    '@deepseek-ai/cordis': { Service },
+    'react/jsx-runtime': jsx, react: React
+  })[name] ?? {})
+  const select = vi.fn(async selected => ({ ok: true, value: { selected } }))
+  const groups = [{ id: current.provider, name: 'Provider', models: [{ id: current.model, name: 'Current' }] }]
+  const directory = new ModelDirectory(select, 'blank', () => undefined, {
+    load: async () => undefined,
+    store: createSnapshotStore({ status: 'ready', error: null, value: { groups, failures: [] } }),
+    reasoningFor: () => undefined
+  }, createSnapshotStore({ next: current }), () => true)
+  const initial = account(dm({}, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 }), { source: 'tenant', selection: route(2) })
+  const modelDirectories = { directoryFor: () => directory }
+  const page = await mount(initial, { modelDirectories })
+  await page.view('blank')
+  const reports = () => page.requests.filter(item => item.path === '/api/enterprise.model.reselected')
+  select.mockResolvedValueOnce({ ok: false, error: { code: 'failed', message: 'unavailable' } })
+  await directory.select(current)
+  await directory.select(route(3))
+  await directory.select({ ...current, reasoningEffort: 'high' })
+  expect(reports()).toEqual([])
+  // Pick the highlighted option via the real /model command.
+  let command
+  const effect = callback => callback()
+  installPicker({
+    effect, plugin() {}, locale: { register() {}, bind: () => key => key },
+    inject(deps, setup) {
+      if (!deps.includes('commandUi')) return
+      setup({ effect, modelDirectories, sessions: { subagentAddress: () => undefined },
+        get: () => ({ register: entry => { command = entry } }) })
+    }
+  })
+  const context = { sessionId: 'blank' }
+  const active = (await command.ui.options(context)).find(option => option.active)
+  expect(active).toBeDefined()
+  await command.ui.onSelect(active, context)
+  expect(select).toHaveBeenLastCalledWith(current)
+  expect(reports().map(item => item.body)).toEqual([{ sessionId: 'blank', connectionKey: 'login-1', epoch: 4, selection: current }])
+  // A started session is reported too: the host pins nothing there, but records the pick for this
+  // login so a save landing after an account switch is not inherited (round 10 P2-1).
+  await page.view('blank', false)
+  await directory.select(current)
+  expect(reports().map(item => item.body)).toEqual([
+    { sessionId: 'blank', connectionKey: 'login-1', epoch: 4, selection: current },
+    { sessionId: 'blank', connectionKey: 'login-1', epoch: 4, selection: current }
+  ])
+  directory.dispose()
+})
+
 it('hides the entry against an older server (T62)', async () => {
   const page = await mount(account(undefined))
   expect(page.selector()).toBeNull()
@@ -189,6 +258,24 @@ it('warns in orange when the employee default is unavailable (T32)', async () =>
   expect(page.value()).toBe('bisheng:9')
   expect(page.current()).toBe('Gone（暂不可用）')
   expect(page.page.querySelector('.dshEnterpriseDefaultModelWarning').textContent).toBe('你设置的 Gone 暂不可用，新会话将使用 Flash')
+})
+
+it('excludes revoked choices in an older catalog and keeps the employee placeholder disabled', async () => {
+  const revoked = dm({ mode: 'model', model_id: 2, unavailable: true }, { model_id: 1, visible: false }, {})
+  const page = await mount(account(revoked, { source: 'first', selection: route(3) }))
+  expect(page.current()).toBe('Sol（暂不可用）')
+  expect(page.text()).toContain('新会话将使用 Qwen')
+  expect(await page.options()).toEqual(['不设置', 'Qwen', 'Sol（暂不可用）'])
+  await page.choose('bisheng:2')
+  expect(page.requests.some(request => request.path === '/api/enterprise.default-model')).toBe(false)
+})
+
+it('does not promise a local model while the device catalog is still undecided', async () => {
+  const pending = { source: 'last', pending: true }
+  const page = await mount(account(dm({ mode: 'model', model_id: 9, unavailable: true, display_name: 'Gone' }, {}, {}), pending))
+  expect(page.text()).toContain('尚未确认新会话将使用哪个模型')
+  const last = await mount(account(dm({ mode: 'last' }, {}, {}), pending))
+  expect(last.current()).toBe('正在确认新会话可用的模型')
 })
 
 it('never clears a pin by selecting its unavailable placeholder, even if it is also the hidden company model', async () => {
@@ -320,6 +407,28 @@ it('ignores an older snapshot of the same login in the settings page (P2-3)', as
   expect(page.value()).toBe('bisheng:3')
 })
 
+it('shows a foreground catalog update in the open settings page and saves the displayed version', async () => {
+  const initial = account(dm({ version: 3 }, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 }), { source: 'tenant', selection: route(2) })
+  const page = await mount(initial)
+  const newer = dm({ version: 4, mode: 'model', model_id: 1 }, {}, { source: 'personal', model_id: 1 })
+  await page.deliver({ ...account(newer, { source: 'personal', selection: route(1) }), revision: 2 })
+  expect(page.value()).toBe('bisheng:1')
+  await page.choose('bisheng:3')
+  const sent = page.requests.find(item => item.path === '/api/enterprise.default-model')
+  expect(sent.body.request).toEqual({ mode: 'model', model_id: 3, version: 4 })
+  await page.deliver({ ...account(), revision: 3 })
+  expect(page.selector()).toBeNull()
+})
+
+it('never rebinds the control to a new login epoch on a catalog refresh', async () => {
+  const initial = account(dm({}, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 }), { source: 'tenant', selection: route(2) })
+  const page = await mount(initial)
+  await page.deliver({ ...account(dm({}, {}, {}), { source: 'last', selection: route(1) }), revision: 2, defaultModelEpoch: 5 })
+  expect(page.value()).toBe('bisheng:2')
+  await page.choose('bisheng:3')
+  expect(page.requests.find(item => item.path === '/api/enterprise.default-model').body.epoch).toBe(4)
+})
+
 it('binds the control to the account the page shows, not to a later read (P1-2)', async () => {
   const alice = { ...account(dm({}, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 }), { source: 'tenant', selection: route(2) }), revision: 5 }
   const page = await mount(alice)
@@ -333,16 +442,63 @@ it('binds the control to the account the page shows, not to a later read (P1-2)'
   expect(sent.body).toMatchObject({ connectionKey: 'login-1', epoch: 4 })
 })
 
+it('only offers models the default-model endpoint can save while keeping the full catalog visible', async () => {
+  const unsupported = ['openai:gpt-4.1', 'bisheng:0', 'bisheng:01', 'bisheng:9007199254740992', 'last']
+  const page = await mount({
+    ...account(dm({}, {}, {}), { source: 'last', selection: route(1) }),
+    models: [...models, ...unsupported.map(id => ({ id, display_name: id, capabilities: {} }))]
+  })
+  expect(page.text()).toContain('openai:gpt-4.1')
+  expect(await page.options()).toEqual(['不设置（当前：Flash）', 'Flash · 1.00x', 'Sol · 0.76x', 'Qwen'])
+})
+
+it.each(['failed', 'unchanged'])('avoids claiming the latest setting when the conflict refresh is %s', async outcome => {
+  const setting = dm({ version: 3 }, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 })
+  const page = await mount(account(setting, { source: 'tenant', selection: route(2) }), {
+    save: () => ({ ok: false, errorCode: '26130' }),
+    refresh: previous => {
+      if (outcome === 'failed') throw new Error('offline')
+      return previous
+    }
+  })
+  await page.choose('bisheng:3')
+  expect(page.value()).toBe('bisheng:2')
+  expect(page.page.querySelector('.dshEnterpriseDefaultModelError').textContent).toBe('设置已在别处更新，本次修改未保存。请刷新后重试')
+})
+
 it('sends the version it showed and reloads after a conflict from elsewhere (P2-5)', async () => {
   const versioned = dm({ version: 3 }, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 })
+  const newer = dm({ version: 4, mode: 'model', model_id: 1 }, {}, { source: 'personal', model_id: 1 })
   const page = await mount(account(versioned, { source: 'tenant', selection: route(2) }), {
-    save: () => ({ ok: false, errorCode: '26130' })
+    save: () => ({ ok: false, errorCode: '26130' }),
+    refresh: () => ({ ...account(newer, { source: 'personal', selection: route(1) }), revision: 2 })
   })
   await page.choose('bisheng:3')
   const sent = page.requests.filter(item => item.path === '/api/enterprise.default-model').at(-1)
   expect(sent.body.request).toEqual({ mode: 'model', model_id: 3, version: 3 })
+  expect(page.value()).toBe('bisheng:1')
   expect(page.page.querySelector('.dshEnterpriseDefaultModelError').textContent).toBe('设置已在别处更新，已显示最新设置')
   expect(page.requests.some(item => item.path === '/api/enterprise.models.refresh' && item.body !== undefined)).toBe(true)
+})
+
+it.each(['before', 'after'])('reports the setting actually displayed when a newer read arrives %s the save response', async order => {
+  const before = dm({ version: 2 }, { model_id: 2, visible: true }, { source: 'tenant', model_id: 2 })
+  const pinned = (id, version) => ({
+    ...account(dm({ mode: 'model', model_id: id, version }, {}, { source: 'personal', model_id: id }), { source: 'personal', selection: route(id) }),
+    revision: version
+  })
+  const reply = Promise.withResolvers()
+  const page = await mount(account(before, { source: 'tenant', selection: route(2) }), { save: () => reply.promise })
+  await page.choose('bisheng:3')
+  if (order === 'before') await page.deliver(pinned(1, 4))
+  await act(async () => { reply.resolve({ ok: true, state: pinned(3, 3) }) })
+  if (order === 'after') {
+    expect(page.text()).toContain('已设为默认模型，新会话生效')
+    await page.deliver(pinned(1, 4))
+  }
+  expect(page.value()).toBe('bisheng:1')
+  expect(page.text()).not.toContain('已设为默认模型，新会话生效')
+  expect(page.page.querySelector('.dshEnterpriseDefaultModelError').textContent).toBe('设置已在别处更新，已显示最新设置')
 })
 
 it('does not report success when the save was overtaken by a newer setting from elsewhere (round 9 P3-1)', async () => {

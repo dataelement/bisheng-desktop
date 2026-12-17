@@ -89,15 +89,14 @@ export function compareDefaultModelVersions(next, current) {
 }
 
 /**
- * Whether a reply may replace the current state of the same account. A read (catalog or setting
- * GET) is taken unless strictly older; a save reply only when strictly newer, since a read that
- * already saw the same setting is at least as new for the company part. Without versions the
- * caller's request-order check (`inOrder`) decides.
+ * A higher personal version always wins. For a tie, prefer a read over the save response and
+ * the later-issued read over an earlier one: the company model has no version of its own.
+ * With no versions, also reject a read that overlapped a committed save.
  */
-export function acceptsDefaultModel(next, current, { save = false, inOrder = true } = {}) {
+export function acceptsDefaultModel(next, current, { save = false, inOrder = true, savedSince = false } = {}) {
   const order = compareDefaultModelVersions(next, current)
-  if (order === undefined) return inOrder
-  return save ? order > 0 : order >= 0
+  if (order === undefined) return inOrder && !savedSince
+  return order > 0 || (order === 0 && !save && inOrder)
 }
 
 /** The platform's answer when the setting changed since the caller read it. */
@@ -118,9 +117,13 @@ export function parseDefaultModelCommand(value) {
 const sameRoute = (left, right) => Boolean(left && right && left.provider === right.provider && left.model === right.model)
 
 function selectionFor(model, last) {
-  const selection = { provider: DEFAULT_MODEL_PROVIDER, model }
-  // Keep the effort the employee last used with this exact model; otherwise the adapter default applies.
-  return sameRoute(last, selection) && last.reasoningEffort !== undefined ? { ...selection, reasoningEffort: last.reasoningEffort } : selection
+  const selection = { provider: DEFAULT_MODEL_PROVIDER, model: model.id }
+  // Platform-local ids can be reused, and even the same model can lose an effort after a refresh.
+  if (sameRoute(last, selection) && last.reasoningEffort !== undefined &&
+      model.reasoning?.efforts?.some(effort => effort.id === last.reasoningEffort)) {
+    return { ...selection, reasoningEffort: last.reasoningEffort }
+  }
+  return selection
 }
 
 /**
@@ -135,17 +138,28 @@ function selectionFor(model, last) {
  */
 export function resolveDefaultSelection({ state, models, last, lastUsable }) {
   if (!state) return undefined
-  const ids = (Array.isArray(models) ? models : []).map(model => model?.id).filter(id => typeof id === 'string')
-  const visible = id => id !== null && id !== undefined && ids.includes(enterpriseModelId(id))
-  const pick = (id, source) => ({ source, selection: selectionFor(enterpriseModelId(id), last) })
+  // A conflict read or save can carry newer visibility information than the cached Work
+  // catalog. Exclude a revoked id from every automatic choice, including "last" and "first".
   const { personal, tenant, effective } = state
-  const companyUsable = tenant.visible && visible(tenant.model_id)
-  if (effective.source !== 'last' && visible(effective.model_id)) return pick(effective.model_id, effective.source)
+  const unavailable = personal.unavailable ? enterpriseModelId(personal.model_id) : undefined
+  const hidden = tenant.model_id != null && !tenant.visible ? enterpriseModelId(tenant.model_id) : undefined
+  const available = (Array.isArray(models) ? models : []).filter(model =>
+    typeof model?.id === 'string' && model.id !== unavailable && model.id !== hidden)
+  const find = id => id == null ? undefined : available.find(model => model.id === enterpriseModelId(id))
+  const usableLast = last && (last.provider !== DEFAULT_MODEL_PROVIDER || available.some(item => item.id === last.model)) &&
+    lastUsable(last) ? last : undefined
+  const pick = (model, source) => ({ source, selection: selectionFor(model, usableLast) })
+  const company = tenant.visible && find(tenant.model_id)
+  const preferred = effective.source !== 'last' && find(effective.model_id)
+  if (preferred) return pick(preferred, effective.source)
   // The employee's model is filtered out on the desktop: the company default comes next.
-  if (effective.source === 'personal' && companyUsable) return pick(tenant.model_id, 'tenant')
-  if (last && lastUsable(last)) return { source: 'last', selection: last }
-  if (personal.mode === 'last' && companyUsable) return pick(tenant.model_id, 'tenant-fallback')
-  if (ids.length) return { source: 'first', selection: selectionFor(ids[0], last) }
+  if (effective.source === 'personal' && company) return pick(company, 'tenant')
+  if (usableLast) {
+    const model = usableLast.provider === DEFAULT_MODEL_PROVIDER && available.find(item => item.id === usableLast.model)
+    return model ? pick(model, 'last') : { source: 'last', selection: usableLast }
+  }
+  if (personal.mode === 'last' && company) return pick(company, 'tenant-fallback')
+  if (available.length) return pick(available[0], 'first')
   return undefined
 }
 
@@ -157,6 +171,7 @@ function identityKey(state) {
 // Bundled repair mode (src/main/repair-agent.ts REPAIR_PRESET_ID) keeps choosing its own model.
 const REPAIR_PRESET = 'desktop-repair'
 const routeKey = selection => `${selection.provider}\u0000${selection.model}`
+const selectionKey = value => value && JSON.stringify([value.provider, value.model, value.reasoningEffort])
 const sessionIdOf = agent => agent?.session?.header?.id
 
 /** A root conversation: not a fork, subagent, side conversation or repair session. */
@@ -218,6 +233,12 @@ export function createEnterpriseDefaultModel({
 } = {}) {
   let latest
   let identity = ''
+  let loginGeneration = 0
+  let selectionEpoch = 0
+  let savedKey
+  // Work saves are serialized by the host, but can finish after a sign-out. A new explicit
+  // pick of the exact same model and effort makes it the current account's own.
+  const pendingPicks = new Map()
   let readLast = () => undefined
   let agents
   let applied = ''
@@ -226,7 +247,7 @@ export function createEnterpriseDefaultModel({
   const store = readStore()
   // Live, not yet started Work conversations by session id.
   const blank = new Map()
-  // Work conversations (including branches) and the account that started each open turn.
+  // Work conversations (including branches) and the login that started each open turn.
   // A late answer from a previous login must not count as the new account using that model.
   const work = new Map()
   // New ('startup') sessions that may carry the upgrade notice once the account is ready.
@@ -234,6 +255,8 @@ export function createEnterpriseDefaultModel({
   // Device model availability from the real catalog: true / false; absent = unknown.
   const catalog = new Map()
   const checking = new Map()
+  // A refresh invalidates the cached answer. It does not make a missing device model usable.
+  let recheckingMissing
 
   function readStore() {
     const empty = { owners: {} }
@@ -243,6 +266,7 @@ export function createEnterpriseDefaultModel({
       if (!isObject(value)) return empty
       const cleared = isObject(value.clearedSelection) && typeof value.clearedSelection.provider === 'string' && typeof value.clearedSelection.model === 'string'
         ? { provider: value.clearedSelection.provider, model: value.clearedSelection.model } : undefined
+      const effort = value.clearedEffort
       const owners = {}
       for (const [id, record] of Object.entries(isObject(value.owners) ? value.owners : {})) {
         if (isObject(record) && (record.kind === 'auto' || record.kind === 'user') && Number.isSafeInteger(record.seq) && typeof record.account === 'string') {
@@ -254,6 +278,9 @@ export function createEnterpriseDefaultModel({
           ? { session: value.notice.session, model: value.notice.model } : undefined
       return {
         ...(cleared ? { clearedSelection: cleared } : {}),
+        ...(value.clearOnAttach === true ? { clearOnAttach: true } : {}),
+        ...(isObject(effort) && typeof effort.model === 'string' && typeof effort.reasoningEffort === 'string'
+          ? { clearedEffort: { provider: DEFAULT_MODEL_PROVIDER, model: effort.model, reasoningEffort: effort.reasoningEffort } } : {}),
         owners,
         ...(typeof value.lastAccount === 'string' ? { lastAccount: value.lastAccount } : {}),
         ...(typeof value.migrationAccount === 'string' && value.migrationAccount ? { migrationAccount: value.migrationAccount } : {}),
@@ -277,7 +304,32 @@ export function createEnterpriseDefaultModel({
   }
 
   function last() {
-    try { return readLast() } catch (error) { warn('read_last_failed', error); return undefined }
+    try {
+      const value = readLast()
+      // A restored account can arrive before agentDefaultModel is injected. Complete its
+      // deferred switch on the first readable selection, including after another restart.
+      if (store.clearOnAttach && value?.provider && value.model) {
+        delete store.clearOnAttach
+        if (value.provider === DEFAULT_MODEL_PROVIDER) clearSelection(value)
+        else writeStore()
+      }
+      // The live getters can reflect the profile edit before its settings notification.
+      const key = selectionKey(value)
+      const pick = pendingPicks.get(key)
+      if (pick && pick.epoch !== selectionEpoch && key !== savedKey && !pick.cleared) {
+        clearSelection(value)
+        pick.cleared = true
+      }
+      return value
+    } catch (error) { warn('read_last_failed', error); return undefined }
+  }
+
+  function rememberPick(selection) {
+    if (!selection?.provider || !selection.model) return
+    const key = selectionKey(selection)
+    const previous = pendingPicks.get(key)
+    const epoch = latest?.connected ? selectionEpoch : -1
+    pendingPicks.set(key, { epoch, count: previous?.epoch === epoch ? previous.count + 1 : 1 })
   }
 
   // Only a signed-in account whose server declares default_model (and sent its state) is affected.
@@ -292,6 +344,7 @@ export function createEnterpriseDefaultModel({
   const revoked = () => (withoutState() && latest.defaultModelSupported !== true) ||
     (latest?.connected === true && latest.phase === 'connected' && Array.isArray(latest.models) && latest.models.length === 0)
   const signedOut = () => latest !== undefined && latest.connected !== true && latest.phase === 'idle'
+  const authorizing = () => latest?.phase === 'authorizing'
 
   function notStarted(agent) {
     try {
@@ -307,15 +360,25 @@ export function createEnterpriseDefaultModel({
   function lastStatus(selection) {
     if (!selection?.provider || !selection.model) return false
     if (selection.provider === DEFAULT_MODEL_PROVIDER) {
-      return !sameRoute(selection, store.clearedSelection) && latest.models.some(model => model?.id === selection.model)
+      return !store.clearOnAttach && !sameRoute(selection, store.clearedSelection) && latest.models.some(model => model?.id === selection.model)
     }
     if (typeof isModelInCatalog !== 'function') return true
     return catalog.get(routeKey(selection))
   }
 
+  // A successful answer establishes use of the model, not a preference for the effort that
+  // another login saved on the device. Keep that distinction across restarts.
+  function hasClearedEffort(value) {
+    return sameRoute(value, store.clearedEffort) && value.reasoningEffort === store.clearedEffort.reasoningEffort
+  }
+
+  function accountSelection(value) {
+    return hasClearedEffort(value) ? { provider: value.provider, model: value.model } : value
+  }
+
   function resolveAssuming(value, unknownUsable) {
     return resolveDefaultSelection({
-      state: latest.defaultModel, models: latest.models, last: value,
+      state: latest.defaultModel, models: latest.models, last: accountSelection(value),
       lastUsable: selection => lastStatus(selection) ?? unknownUsable
     })
   }
@@ -327,13 +390,22 @@ export function createEnterpriseDefaultModel({
    */
   function decide(value) {
     if (!active()) {
-      const first = awaitingState() && sameRoute(value, store.clearedSelection) ? latest.models.find(model => typeof model?.id === 'string') : undefined
-      return { resolved: first ? { source: 'first', selection: selectionFor(first.id, value) } : undefined }
+      if (!awaitingState()) return { resolved: undefined }
+      if (hasClearedEffort(value) && lastStatus(value)) return { resolved: { source: 'last', selection: accountSelection(value) } }
+      const cleared = store.clearOnAttach || sameRoute(value, store.clearedSelection)
+      const first = cleared ? latest.models.find(model => typeof model?.id === 'string') : undefined
+      return { resolved: first ? { source: 'first', selection: selectionFor(first) } : undefined }
     }
     const usable = resolveAssuming(value, true)
     const unusable = resolveAssuming(value, false)
     if (JSON.stringify(usable) !== JSON.stringify(unusable)) return undefined
     return { resolved: usable }
+  }
+
+  // Keep using this account's current fallback until a recheck confirms the model is back.
+  // A first lookup with no prior answer still leaves the upstream selection untouched.
+  function fallbackWhileChecking(value) {
+    if (active() && value && routeKey(value) === recheckingMissing) return { resolved: resolveAssuming(value, false) }
   }
 
   /** Share one bounded wait per route. A timeout allows the next caller to retry. */
@@ -350,6 +422,7 @@ export function createEnterpriseDefaultModel({
         if (checking.get(key) !== request || disposed) return
         checking.delete(key)
         if (value === undefined) return
+        if (recheckingMissing === key) recheckingMissing = undefined
         catalog.set(key, value)
         void updateBlankSessions()
       })
@@ -365,6 +438,7 @@ export function createEnterpriseDefaultModel({
   function forgetCatalogAnswer(selection) {
     if (!selection?.provider || !selection.model) return
     const key = routeKey(selection)
+    if (recheckingMissing === key) recheckingMissing = undefined
     catalog.delete(key)
     checking.delete(key)
   }
@@ -375,9 +449,15 @@ export function createEnterpriseDefaultModel({
    * goes; while the login is not usable (re-authorization, authorizing) nothing is lifted.
    */
   function liftClearedSelection(selection) {
-    if (!identity || latest?.connected !== true || !sameRoute(selection, store.clearedSelection)) return
-    delete store.clearedSelection
+    if (!identity || latest?.connected !== true) return
+    const choseEffort = hasClearedEffort(selection)
+    const usedModel = sameRoute(selection, store.clearedSelection)
+    if (!choseEffort && !usedModel) return
+    if (choseEffort) delete store.clearedEffort
+    if (usedModel) delete store.clearedSelection
     writeStore()
+    // Reusing a blank does not emit agent/created, and using the same model need not change settings.
+    updateBlankSessions()
   }
 
   /**
@@ -439,7 +519,12 @@ export function createEnterpriseDefaultModel({
   function write(agent, selection) {
     if (disposed || !notStarted(agent)) return false
     const id = sessionIdOf(agent)
-    if (sameRoute(latestSelection(agent)?.data, selection)) return true
+    const current = latestSelection(agent)
+    if (current && selectionKey(current.data) === selectionKey(selection)) {
+      // A different account can resolve to the very same model on a reused blank.
+      if (identity && store.owners[id]?.account !== identity) setOwner(id, { kind: 'auto', seq: current.seq, account: identity })
+      return true
+    }
     writing = id
     try { agent.model.select(selection) } finally { writing = undefined }
     const recorded = latestSelection(agent)
@@ -461,7 +546,7 @@ export function createEnterpriseDefaultModel({
    * have given it: its own pick for another account or when `own`, and a taken-over employee pick.
    */
   function restoreLast(agent, owner, value, own) {
-    if (owner && value && (owner.kind !== 'auto' || owner.account !== identity || own)) write(agent, value)
+    if (owner && value && (owner.kind !== 'auto' || owner.account !== identity || own)) write(agent, accountSelection(value))
   }
 
   /**
@@ -475,14 +560,15 @@ export function createEnterpriseDefaultModel({
     if (!pluginOwns(agent)) return
     const owner = store.owners[id]
     if (!decision.resolved) {
-      restoreLast(agent, owner, value, revoked())
+      restoreLast(agent, owner, value, revoked() || authorizing())
       return
     }
     const { resolved } = decision
     // The upgrade notice is decided with this account's own state only.
     if (candidates.has(id) && active()) decideNotice(id, resolved, value)
-    const target = resolved.source !== 'last' ? resolved.selection : owner ? value : undefined
-    if (target && write(agent, target) && isObject(store.notice) && store.notice.session === id) {
+    // An untouched session reads its live options, including any obsolete effort, until a selection is recorded.
+    const record = resolved.source !== 'last' || owner || resolved.selection.reasoningEffort !== value?.reasoningEffort
+    if (record && write(agent, resolved.selection) && isObject(store.notice) && store.notice.session === id) {
       // The notice names what this session will really use.
       if (resolved.source === 'personal' || resolved.source === 'tenant') store.notice.model = resolved.selection.model
       else store.notice = 'done'
@@ -499,7 +585,11 @@ export function createEnterpriseDefaultModel({
   function updateBlankSessions() {
     if (blank.size === 0 || disposed) return
     const value = last()
-    const decision = decide(value)
+    let decision = decide(value)
+    if (!decision) {
+      void checkCatalog(value)
+      decision = fallbackWhileChecking(value)
+    }
     if (!decision) {
       // Until the device catalog answers, a session keeps no stale enterprise default of the
       // plugin's: it holds "last", like upstream; the answer re-runs this.
@@ -511,7 +601,6 @@ export function createEnterpriseDefaultModel({
           warn('select_failed', error)
         }
       }
-      void checkCatalog(value)
       return
     }
     for (const [id, agent] of [...blank]) {
@@ -524,17 +613,41 @@ export function createEnterpriseDefaultModel({
     }
   }
 
-  /** Forget the signed-out account's enterprise model so the next login does not inherit it. */
-  function forgetAccountSelection() {
-    const value = last()
+  function clearSelection(value) {
     if (value?.provider === DEFAULT_MODEL_PROVIDER) {
       store.clearedSelection = { provider: value.provider, model: value.model }
+      store.clearedEffort = value.reasoningEffort === undefined ? undefined : { ...store.clearedSelection, reasoningEffort: value.reasoningEffort }
       writeStore()
     }
   }
 
+  /** A re-authentication of the same account keeps its picks. A sign-out or switch does not. */
+  function forgetAccountSelection() {
+    selectionEpoch += 1
+    const value = last()
+    if (value?.provider && value.model) clearSelection(value)
+    else {
+      store.clearOnAttach = true
+      writeStore()
+    }
+  }
+
+  // AgentModel.select emits nothing for a repeat pick. Only pin an exact match that this
+  // plugin still owns, in the same account, before the first turn.
+  function confirmReselection(id, selection) {
+    const agent = blank.get(id)
+    const owner = store.owners[id]
+    if (disposed || !active() || !identity || !agent || !notStarted(agent) ||
+        owner?.kind !== 'auto' || owner.account !== identity) return false
+    const recorded = latestSelection(agent)
+    if (recorded?.seq !== owner.seq || selectionKey(recorded.data) !== selectionKey(selection)) return false
+    setOwner(id, { ...owner, kind: 'user' })
+    liftClearedSelection(selection)
+    return true
+  }
+
   function signature() {
-    const models = latest?.models?.map?.(model => model?.id)
+    const models = latest?.models?.map?.(model => [model?.id, model?.reasoning?.efforts?.map(effort => effort.id)])
     return JSON.stringify([identity, active() ? [latest.defaultModel, models] : awaitingState() ? ['awaiting', models] : revoked() ? ['revoked', models] : null])
   }
 
@@ -544,6 +657,12 @@ export function createEnterpriseDefaultModel({
       // Snapshots are ordered by revision across logins: a late one never replaces a newer one.
       if (latest && Number.isSafeInteger(state?.revision) && Number.isSafeInteger(latest.revision) && state.revision < latest.revision) return
       const key = identityKey(state)
+      // A round trip back to the same employee must not make an old turn current again.
+      // Web changes the connection key. Desktop can reuse the key with a new login epoch.
+      if (latest?.connected !== state?.connected || key !== identity ||
+          latest?.connectionKey !== state?.connectionKey || latest?.defaultModelEpoch !== state?.defaultModelEpoch) {
+        loginGeneration += 1
+      }
       // The previous account may be from before a restart (persisted), not only from this run.
       const previous = identity || store.lastAccount || ''
       if ((previous && key && key !== previous) || (identity && !state?.connected && state?.phase === 'idle')) forgetAccountSelection()
@@ -563,7 +682,7 @@ export function createEnterpriseDefaultModel({
     },
     resolve(value) {
       if (!active()) return undefined
-      return resolveAssuming(value, true)
+      return fallbackWhileChecking(value)?.resolved ?? resolveAssuming(value, true)
     },
     forgetAccountSelection,
     /** Read-only access to the Harness "last used" model; returns a detach function. */
@@ -571,6 +690,8 @@ export function createEnterpriseDefaultModel({
       if (typeof service?.currentSelection !== 'function') return () => {}
       const read = () => service.currentSelection()
       readLast = read
+      savedKey = selectionKey(last())
+      updateBlankSessions()
       return () => { if (readLast === read) readLast = () => undefined }
     },
     /** The Harness `agents` service, for turnBoundaryOf. */
@@ -603,7 +724,7 @@ export function createEnterpriseDefaultModel({
         if (!active() && !awaitingState()) {
           // A blank session restored after the capability went away (or after sign-out) drops the
           // plugin's earlier pick; before any account state arrived nothing is touched.
-          if (revoked() || signedOut()) apply(id, agent, { resolved: undefined }, last())
+          if (revoked() || signedOut() || authorizing()) apply(id, agent, { resolved: undefined }, last())
           return undefined
         }
         const value = last()
@@ -616,7 +737,7 @@ export function createEnterpriseDefaultModel({
           await checkCatalog(value)
           // Decide with the "last" model as it is now: it may have changed while waiting.
           const current = last()
-          const late = decide(current)
+          const late = decide(current) ?? fallbackWhileChecking(current)
           if (blank.get(id) !== agent || disposed) return
           if (late) apply(id, agent, late, current)
           // Still undecided at the deadline: the session starts from "last", never from an earlier
@@ -636,15 +757,16 @@ export function createEnterpriseDefaultModel({
         const id = session?.header?.id
         if (!work.has(id)) return
         if (event?.type === 'turn/start') {
-          work.set(id, { account: identity, turn: event.data?.turn })
+          work.set(id, latest?.connected ? { loginGeneration, turn: event.data?.turn } : null)
           if (blank.has(id)) release(id)
         } else if (event?.type === 'assistant/message') {
           const started = work.get(id)
-          if (started?.account === identity && started.turn === event.data?.turn) noteAnswered(event.data?.message?.source)
+          if (started?.loginGeneration === loginGeneration && started.turn === event.data?.turn) noteAnswered(event.data?.message?.source)
         } else if (event?.type === 'turn/end') {
           work.set(id, null)
         }
         if (event?.type !== 'model/selection' || id === writing) return
+        rememberPick(event.data)
         if (blank.has(id)) setOwner(id, { kind: 'user', seq: event.seq, account: identity })
         forgetCatalogAnswer(event.data)
         // A real Work choice of the left-behind model, by whoever is signed in now, lifts its marker.
@@ -669,8 +791,45 @@ export function createEnterpriseDefaultModel({
     adoptSessions(list) {
       return Promise.all([...list ?? []].map(agent => this.observeSession({ agent, source: 'resume' })))
     },
+    /** A successful repeat pick reported by the session's public model directory. */
+    reselected({ sessionId, selection, connectionKey, epoch } = {}) {
+      if (typeof sessionId !== 'string' || !connectionKey || latest?.connectionKey !== connectionKey ||
+          latest.defaultModelEpoch !== epoch || typeof selection?.provider !== 'string' ||
+          typeof selection.model !== 'string' || (selection.reasoningEffort !== undefined && typeof selection.reasoningEffort !== 'string')) return false
+      const confirmed = confirmReselection(sessionId, selection)
+      // A repeat pick in a started Work session pins nothing, but its save can still land after a
+      // sign-out or switch: record it for this login so the next account never inherits it.
+      if (!confirmed && (disposed || !work.has(sessionId) || !identity)) return false
+      if (savedKey !== selectionKey(selection)) rememberPick(selection)
+      return confirmed
+    },
+    /** A live blank may be reused without another agent/created after "last" changed. */
+    lastModelChanged() {
+      if (disposed) return
+      const value = last()
+      const key = selectionKey(value)
+      // An initial value surfacing at startup isn't evidence of a manual repeat pick.
+      const changed = Boolean(savedKey && savedKey !== key)
+      savedKey = key
+      const pick = pendingPicks.get(key)
+      if (pick) {
+        if (pick.epoch === selectionEpoch) liftClearedSelection(value)
+        else if (!pick.cleared) clearSelection(value)
+        if (--pick.count === 0) pendingPicks.delete(key)
+        else pick.cleared = false
+      } else if (changed && value?.provider && work.size === 1) {
+        // The settings event lacks a session id. In a single Work session a changed default
+        // matching its existing automatic pick identifies a repeat choice. Never guess among
+        // multiple live sessions; the Work client supplies the id in that case.
+        confirmReselection(work.keys().next().value, value)
+      }
+      updateBlankSessions()
+    },
     /** The model catalog changed: device model answers are stale. */
     catalogChanged() {
+      const value = last()
+      const key = value && routeKey(value)
+      recheckingMissing = catalog.get(key) === false || key === recheckingMissing ? key : undefined
       catalog.clear()
       checking.clear()
       void updateBlankSessions()
@@ -685,15 +844,23 @@ export function createEnterpriseDefaultModel({
       disposed = true
       blank.clear()
       work.clear()
+      pendingPicks.clear()
       checking.clear()
+    },
+    /** Settings and new sessions share the same bounded device-catalog check. */
+    async prepareView() {
+      if (!active() || disposed) return
+      const value = last()
+      if (!decide(value)) await checkCatalog(value)
     },
     /** Display-only summary for the settings page and the notice. */
     view() {
       if (!active()) return undefined
       const value = last()
-      void checkCatalog(value)
-      const resolved = resolveAssuming(value, true)
-      const selection = resolved?.selection ?? value
+      const decision = decide(value) ?? fallbackWhileChecking(value)
+      if (!decision) return { source: 'last', pending: true }
+      const { resolved } = decision
+      const selection = resolved?.selection
       return {
         source: resolved?.source ?? 'last',
         ...(selection ? { selection: { provider: selection.provider, model: selection.model } } : {}),

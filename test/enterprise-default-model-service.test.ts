@@ -11,6 +11,7 @@ import {
   SecureEnterpriseCredentialVault
 } from '../packages/dsh-desktop-enterprise/desktop/secure-credential-vault'
 import { createMockEnterpriseServer } from '../scripts/mock-bisheng-enterprise.mjs'
+import { createEnterpriseDefaultModel } from '../packages/dsh-desktop-enterprise/default-model.js'
 
 // Default model in the Desktop main process: capability, catalog state, PUT, failures and sign-out.
 const cleanups: Array<() => Promise<void>> = []
@@ -18,6 +19,13 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()?.()
 })
 
+function following(version: number, tenantId: number) {
+  return {
+    personal: { mode: null, model_id: null, unavailable: false, version },
+    tenant: { model_id: tenantId, visible: true },
+    effective: { source: 'tenant', model_id: tenantId }
+  }
+}
 const TENANT_DEFAULT = {
   personal: { mode: null, model_id: null, unavailable: false },
   tenant: { model_id: 7, visible: true },
@@ -50,7 +58,7 @@ interface ServerShape {
   /** Replace a /dsh/models reply (for example a failure) after the hold. */
   modelsReply?: () => Response | undefined
   /** Called when the token exchange of a sign-in is sent. */
-  onToken?: () => void
+  onToken?: () => void | Promise<void>
   /** Replace a token refresh reply. */
   refreshReply?: () => Response | undefined
   /** Replace a /dsh/config reply (for example a failure). */
@@ -93,7 +101,7 @@ async function connectedService(shape: ServerShape, onStateChange?: EnterpriseSe
         const replaced = shape.refreshReply?.()
         if (replaced) return replaced
       } else {
-        shape.onToken?.()
+        await shape.onToken?.()
       }
     }
     if (url.pathname === '/api/v1/dsh/config') {
@@ -132,7 +140,12 @@ async function connectedService(shape: ServerShape, onStateChange?: EnterpriseSe
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ auth_id: authId, email: user.email, password: user.password, decision: 'allow' })
     })).text()
-    await fetch(new URL(JSON.parse(/location\.replace\((".*?")\)/u.exec(html)![1]!)))
+    // The login waits for its one-shot callback server to close. Release the HTTP connection too.
+    const callback = /location\.replace\((".*?")\)/u.exec(html)?.[1]
+    if (!callback) throw new Error('Missing sign-in callback')
+    const response = await fetch(new URL(JSON.parse(callback)), { headers: { connection: 'close' } })
+    expect(response.status).toBe(200)
+    await response.text()
     const deadline = Date.now() + 5_000
     while (!(service.snapshot().phase === 'connected' && service.snapshot().modelsAvailable && service.snapshot().user?.username === user.email.split('@')[0])) {
       if (Date.now() > deadline) throw new Error('Timed out waiting for sign-in.')
@@ -141,9 +154,10 @@ async function connectedService(shape: ServerShape, onStateChange?: EnterpriseSe
   }
   await login()
   /** A restart: a new service restores the stored login from the same vault. */
-  const restart = async () => {
+  const restart = async (now?: () => number) => {
     await service.stop()
     const restarted = new EnterpriseService({
+      now,
       vault: new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage()),
       fetchImpl: createEnterpriseFetch(fetchImpl),
       allowInsecureLoopback: true
@@ -357,17 +371,57 @@ it('drops the shown default as soon as a re-login starts (P2-6)', async () => {
   expect(puts).toEqual([])
 })
 
-it('never reads the catalog with old credentials against a new platform during re-authorization (P0)', async () => {
+it('keeps both platforms isolated until ticket exchange is complete and restores the old account on failure', async () => {
   const other = createMockEnterpriseServer({ port: 0 })
   const otherOrigin = await other.listen()
   cleanups.push(async () => other.close())
-  const { service, requests } = await connectedService({ capability: true, modelsState: TENANT_DEFAULT })
+  const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
+  const { service, requests, origin } = await connectedService(shape)
   const token = requests.find(item => item.url.includes('/api/v1/dsh/models'))?.authorization
+  expect(token).toBeTruthy()
   await service.startLogin(otherOrigin)
   requests.length = 0
   await service.refreshModels()
-  expect(requests.filter(item => item.url.startsWith(otherOrigin) && item.authorization === token)).toEqual([])
   expect(requests.filter(item => item.url.includes('/api/v1/dsh/models'))).toEqual([])
+  let release: (() => void) | undefined
+  shape.onToken = () => new Promise<void>(resolve => { release = resolve })
+  const signingIn = service.submitManualTicket('invalid-ticket')
+  try {
+    await vi.waitFor(() => expect(release).toBeDefined())
+    expect(service.snapshot()).toMatchObject({ phase: 'refreshing', connected: false, modelsAvailable: false })
+    await service.refreshModels()
+    expect(requests.filter(item => item.url.includes('/api/v1/dsh/models'))).toEqual([])
+    expect(requests.filter(item => item.url.startsWith(otherOrigin) && item.authorization === token)).toEqual([])
+  } finally {
+    release?.()
+  }
+  await signingIn
+  await service.refreshModels()
+  expect(service.snapshot()).toMatchObject({ connected: true, base: origin, defaultModel: TENANT_DEFAULT })
+  expect(service.authState().connected).toBe(true)
+  expect(requests.filter(item => item.url.startsWith(otherOrigin) && item.authorization === token)).toEqual([])
+})
+
+it('resumes an authorized account after cancellation, still refusing saves from the old page', async () => {
+  const { service, origin, puts } = await connectedService({ capability: true, modelsState: TENANT_DEFAULT })
+  const before = service.snapshot()
+  const start = await service.startLogin(origin)
+  const authId = new URL(start.authorizationUrl).searchParams.get('auth_id') ?? ''
+  const html = await (await fetch(origin + '/__mock/authorize', {
+    method: 'POST', body: new URLSearchParams({ auth_id: authId, decision: 'deny' })
+  })).text()
+  const callback = /location\.replace\((".*?")\)/u.exec(html)?.[1]
+  if (!callback) throw new Error('Missing cancellation callback')
+  const response = await fetch(new URL(JSON.parse(callback)), { headers: { connection: 'close' } })
+  expect(response.status).toBe(200)
+  await response.text()
+  await vi.waitFor(() => expect(service.snapshot().errorCode).toBe('access_denied'), { timeout: 5_000 })
+  await service.refreshModels()
+  expect(service.authState().connected).toBe(true)
+  expect(service.snapshot()).toMatchObject({ connected: true, base: origin, defaultModel: TENANT_DEFAULT })
+  await expect(save(service, { mode: 'last' }, { epoch: before.defaultModelEpoch })).rejects.toMatchObject({ status: 409 })
+  await save(service, { mode: 'last' })
+  expect(puts).toHaveLength(1)
 })
 
 it('drops a catalog read that returns after the next sign-in (P1-3)', async () => {
@@ -395,22 +449,51 @@ it('drops a catalog read that returns after the next sign-in (P1-3)', async () =
 
 const ADMIN = { email: 'admin@demo.bisheng.local', password: 'Admin123!' }
 
+it('preserves a queued desktop login when the preceding renewal is rejected', async () => {
+  const shape: ServerShape = { capability: true, scenario: 'tenant' }
+  const { service, login } = await connectedService(shape)
+  let signingIn: Promise<void> | undefined
+  shape.refreshReply = () => {
+    signingIn = login(ADMIN)
+    return Response.json({ error: { message: 'Expired', type: 'authentication_error', code: 'refresh_token_reused' } }, { status: 401 })
+  }
+  const failed = await service.refresh()
+  expect(failed).toMatchObject({ connected: false, phase: 'idle' })
+  expect(signingIn).toBeDefined()
+  await signingIn
+  expect(service.snapshot()).toMatchObject({
+    connected: true, phase: 'connected', modelsAvailable: true, user: { username: 'admin' },
+    defaultModel: { effective: { source: 'tenant', model_id: 7 } }
+  })
+}, 10_000)
+
+it('connects the new desktop login queued while the previous account is still signing out', async () => {
+  const { service, login } = await connectedService({ capability: true, scenario: 'tenant' })
+  const before = await save(service, { mode: 'model', model_id: 12 })
+  const signingOut = service.logout()
+  const signingIn = login(ADMIN)
+  expect(service.authState().connected).toBe(false)
+  const [signedOut] = await Promise.all([signingOut, signingIn])
+  expect(signedOut.connected).toBe(false)
+  expect(service.snapshot()).toMatchObject({
+    connected: true, phase: 'connected', modelsAvailable: true, user: { username: 'admin' },
+    defaultModel: { effective: { source: 'tenant', model_id: 7 } }
+  })
+  expect(service.authState().connected).toBe(true)
+  await expect(save(service, { mode: 'last' }, { connectionKey: before.connectionKey, epoch: before.defaultModelEpoch })).rejects.toMatchObject({ status: 409 })
+  expect((await save(service, { mode: 'model', model_id: 3 })).defaultModel?.effective.model_id).toBe(3)
+}, 10_000)
+
 it.each([
   ['503', () => Response.json({ error: { code: 'internal_error', message: 'down' } }, { status: 503 })],
   ['session_revoked', () => Response.json({ error: { code: 'session_revoked', message: 'revoked' } }, { status: 401 })]
 ])('ignores a failed (%s) catalog read started with the previous account during re-authorization (P1-2)', async (_name, failure) => {
   const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
   let release: (() => void) | undefined
-  let held = false
+  let held = true
   let fail = false
   const { service, login } = await connectedService(shape)
-  // While the sign-in exchanges its ticket, a catalog read still goes out with alice's credentials.
-  let stale: Promise<unknown> | undefined
-  shape.onToken = () => {
-    shape.onToken = undefined
-    held = true
-    stale = service.refreshModels()
-  }
+  // Only requests issued before re-authorization can still be in flight during ticket exchange.
   shape.holdModels = () => {
     if (!held) return Promise.resolve()
     held = false
@@ -421,10 +504,12 @@ it.each([
     fail = false
     return failure()
   }
+  const stale = service.refreshModels()
+  await vi.waitFor(() => expect(release).toBeDefined())
   await login(ADMIN)
   expect(service.snapshot().user?.username).toBe('admin')
   expect(release).toBeDefined()
-  release!()
+  release?.()
   await stale
   const snapshot = service.snapshot()
   expect(snapshot.user?.username).toBe('admin')
@@ -462,27 +547,77 @@ it('keeps the last valid default when a catalog reply only lacks the field (P2-2
   expect(service.snapshot().defaultModel).toEqual(TENANT_DEFAULT)
 })
 
-it('does not run a previous account\'s queued token refresh for the next account (P2-1)', async () => {
+it.each(['refreshModels', 'refresh'] as const)('distinguishes an unreadable catalog from an empty one in %s', async operation => {
   const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
-  let stale: Promise<unknown> | undefined
+  const { service } = await connectedService(shape)
+  for (const invalid of [{}, { object: 'list', data: [{}] }]) {
+    shape.modelsReply = () => Response.json(invalid)
+    expect(await service[operation]()).toMatchObject({
+      connected: true, phase: 'degraded', modelsAvailable: false, defaultModel: TENANT_DEFAULT
+    })
+  }
+  shape.modelsReply = () => Response.json({ object: 'list', data: [] })
+  expect(await service[operation]()).toMatchObject({ phase: 'connected', modelsAvailable: false, models: [] })
+})
+
+it('shares a single renewal between profile and catalog on restoring an expiring login', async () => {
+  const refreshReply = vi.fn<() => Response | undefined>()
+    .mockReturnValueOnce(undefined)
+    .mockImplementation(() => Response.json({ error: { code: 'internal_error', message: 'unavailable' } }, { status: 503 }))
+  const { restart } = await connectedService({ capability: true, modelsState: TENANT_DEFAULT, refreshReply })
+  // The mock gives the original session five minutes of access.
+  const restored = await restart(() => Date.now() + 300_000)
+  await Promise.all([restored.refreshProfile(), restored.refreshModels()])
+  expect(refreshReply).toHaveBeenCalledTimes(1)
+  expect(restored.snapshot()).toMatchObject({ phase: 'connected', modelsAvailable: true, defaultModel: TENANT_DEFAULT })
+})
+
+it('retries a delayed unauthorized save with the already refreshed login without a second renewal', async () => {
+  const refreshReply = vi.fn(() => undefined)
+  let release: (() => void) | undefined
+  const { service, puts } = await connectedService({
+    capability: true,
+    modelsState: TENANT_DEFAULT,
+    refreshReply,
+    put: () => release ? envelope(PERSONAL_DEFAULT) : new Promise<Response>(resolve => {
+      release = () => resolve(envelope(null, 401))
+    })
+  })
+  const saving = save(service, { mode: 'model', model_id: 12 })
+  await vi.waitFor(() => expect(release).toBeDefined())
+  try {
+    await service.refresh()
+  } finally {
+    release?.()
+  }
+  expect((await saving).defaultModel).toEqual(PERSONAL_DEFAULT)
+  expect(puts).toHaveLength(2)
+  expect(refreshReply).toHaveBeenCalledTimes(1)
+})
+
+it('never retries an earlier account’s expired catalog request with a new login (P2-1)', async () => {
+  const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
+  let release: (() => void) | undefined
   let rejectOnce = false
   const { service, login } = await connectedService(shape)
-  // alice's catalog read fails with an expired token while bob's sign-in is exchanging its ticket:
-  // the token refresh it asks for is queued behind the sign-in.
-  shape.onToken = () => {
-    shape.onToken = undefined
-    rejectOnce = true
-    stale = service.refreshModels()
+  shape.holdModels = () => {
+    shape.holdModels = undefined
+    return new Promise<void>(resolve => { release = resolve })
   }
+  const stale = service.refreshModels()
+  await vi.waitFor(() => expect(release).toBeDefined())
+  // Alice's existing read fails with an expired token during the new ticket exchange.
+  shape.onToken = () => { rejectOnce = true; release?.(); return stale.then(() => undefined) }
   shape.modelsReply = () => {
     if (!rejectOnce) return undefined
     rejectOnce = false
     return Response.json({ error: { code: 'invalid_access_token', message: 'expired' } }, { status: 401 })
   }
   // A refresh that ran for bob would fail and degrade him.
-  shape.refreshReply = () => Response.json({ error: { code: 'internal_error', message: 'down' } }, { status: 503 })
+  shape.refreshReply = vi.fn(() => Response.json({ error: { code: 'internal_error', message: 'down' } }, { status: 503 }))
   await login(ADMIN)
   await stale
+  expect(shape.refreshReply).not.toHaveBeenCalled()
   const snapshot = service.snapshot()
   expect(snapshot.user?.username).toBe('admin')
   expect(snapshot.phase).toBe('connected')
@@ -527,6 +662,35 @@ it('sends the setting version it showed and reports a conflict from elsewhere (P
     .rejects.toMatchObject({ status: 400, code: '26130' })
 })
 
+it('uses the desktop conflict read to exclude a revoked model that is still first in the cached catalog', async () => {
+  const initial = following(3, 7)
+  const shape: ServerShape = {
+    capability: true, modelsState: initial, put: () => envelope(null, 26130),
+    modelsReply: () => Response.json({
+      object: 'list', default_model: initial, data: [7, 12].map(id => ({
+        id: `bisheng:${id}`, object: 'model', display_name: `Model ${id}`,
+        capabilities: { streaming: true, tools: true, reasoning_content: false }
+      }))
+    })
+  }
+  const { service } = await connectedService(shape)
+  const runtime = createEnterpriseDefaultModel()
+  const last = { provider: 'bisheng-enterprise', model: 'bisheng:7' }
+  runtime.useLastModel({ currentSelection: () => last })
+  runtime.ingest(service.snapshot())
+  expect(runtime.view()?.selection).toEqual(last)
+  shape.modelsState = {
+    personal: { mode: 'model', model_id: 7, unavailable: true, version: 4 },
+    tenant: { model_id: null, visible: false },
+    effective: { source: 'last', model_id: null }
+  }
+  await expect(save(service, { mode: 'last', version: 3 })).rejects.toMatchObject({ code: '26130' })
+  const snapshot = service.snapshot()
+  expect(snapshot.defaultModel).toEqual(shape.modelsState)
+  runtime.ingest(snapshot)
+  expect(runtime.view()).toEqual({ source: 'first', selection: { provider: 'bisheng-enterprise', model: 'bisheng:12' } })
+})
+
 it('still finishes a refresh whose catalog read was overtaken by a newer one (P2-2)', async () => {
   const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
   let release: (() => void) | undefined
@@ -554,10 +718,11 @@ it('still finishes a refresh whose catalog read was overtaken by a newer one (P2
   expect(requests.some(item => item.url.includes('/api/v1/dsh/usage'))).toBe(true)
 })
 
-it('reads the setting again after a conflict, past a catalog read already in flight (P2-1)', async () => {
-  const versioned = { ...TENANT_DEFAULT, personal: { ...TENANT_DEFAULT.personal, version: 3 } }
-  const elsewhere = { ...PERSONAL_DEFAULT, personal: { ...PERSONAL_DEFAULT.personal, version: 4 } }
-  const shape: ServerShape = { capability: true, modelsState: versioned, put: () => envelope(null, 26130) }
+it.each([
+  ['newer personal version', { ...TENANT_DEFAULT, personal: { ...TENANT_DEFAULT.personal, version: 3 } }, { ...PERSONAL_DEFAULT, personal: { ...PERSONAL_DEFAULT.personal, version: 4 } }],
+  ['same personal version, new company model', following(4, 7), following(4, 3)]
+])('keeps the newer read after a conflict when a catalog reply is late (%s)', async (_case, original, elsewhere) => {
+  const shape: ServerShape = { capability: true, modelsState: original, put: () => envelope(null, 26130) }
   let release: (() => void) | undefined
   let holdNext = false
   shape.holdModels = () => {
@@ -625,10 +790,29 @@ const versioned = (version: number, modelId: number, tenantId = 7) => ({
   tenant: { model_id: tenantId, visible: true },
   effective: { source: 'personal', model_id: modelId }
 })
-const following = (version: number, tenantId: number) => ({
-  personal: { mode: null, model_id: null, unavailable: false, version },
-  tenant: { model_id: tenantId, visible: true },
-  effective: { source: 'tenant', model_id: tenantId }
+
+it.each(['focus', 'token'])('keeps a higher personal version from a late %s refresh without rolling back the catalog', async first => {
+  const shape: ServerShape = { capability: true, modelsState: versioned(2, 3) }
+  const { service } = await connectedService(shape)
+  let release: (() => void) | undefined
+  shape.holdModels = () => {
+    shape.holdModels = undefined
+    return new Promise<void>(resolve => { release = resolve })
+  }
+  const late = first === 'focus' ? service.refreshModels() : service.refresh()
+  await vi.waitFor(() => expect(release).toBeDefined())
+  try {
+    shape.modelsState = versioned(3, 7)
+    if (first === 'focus') await service.refresh()
+    else await service.refreshModels()
+    expect(service.snapshot().defaultModel).toEqual(versioned(3, 7))
+    // The earlier request observed a newer setting, but its catalog is obsolete.
+    shape.modelsReply = () => Response.json({ object: 'list', data: [], default_model: versioned(4, 12) })
+  } finally {
+    release?.()
+    await late
+  }
+  expect(service.snapshot()).toMatchObject({ phase: 'connected', modelsAvailable: true, defaultModel: versioned(4, 12) })
 })
 
 /** A save whose reply and a catalog read whose reply are both held, released in the order given. */
@@ -683,4 +867,48 @@ it('learns the capability on a later catalog read when the start-up config read 
   await service.refreshModels(true)
   expect(service.snapshot()).not.toHaveProperty('defaultModel')
   expect(service.snapshot()).not.toHaveProperty('defaultModelSupported')
+})
+
+it('discovers a company default re-enabled on the platform after withdrawal (round 10 P2-2)', async () => {
+  const shape: ServerShape = {capability:true,modelsState: TENANT_DEFAULT}
+  shape.modelsReply = () => Response.json({object:'list', data:[7,12,3].map(n=>({id:'bisheng:'+n,object:'model',display_name:'Model '+n,capabilities:{streaming:true,tools:true,reasoning_content:false}})), ...(shape.capability? {default_model:shape.modelsState}:{})})
+  const {service, requests}=await connectedService(shape)
+  const runtime = createEnterpriseDefaultModel()
+  runtime.useLastModel({currentSelection:()=>({provider:'bisheng-enterprise',model:'bisheng:3'})})
+  runtime.ingest(service.snapshot())
+  expect(runtime.view()?.selection?.model).toEqual('bisheng:7')
+  shape.capability=false
+  runtime.ingest(await service.refreshModels())
+  expect(service.snapshot().defaultModelSupported).toBeUndefined()
+  const count=requests.length
+  shape.capability=true
+  shape.modelsState=PERSONAL_DEFAULT
+  for(let i=0;i<3;i++)runtime.ingest(await service.refreshModels())
+  expect(runtime.view()?.selection?.model).toEqual('bisheng:12')
+})
+it('new sessions follow a re-enabled capability on catalog refresh and on credential refresh (round 10 P2-2)',async()=>{
+ const shape:ServerShape={capability:true,modelsState:TENANT_DEFAULT}
+ shape.modelsReply=()=>Response.json({object:'list',data:[7,12,3].map(n=>({id:'bisheng:'+n,object:'model',display_name:'Model '+n,capabilities:{streaming:true,tools:true,reasoning_content:false}})),...(shape.capability?{default_model:shape.modelsState}:{})})
+ const {service}=await connectedService(shape)
+ const runtime=createEnterpriseDefaultModel()
+ const saved={provider:'bisheng-enterprise',model:'bisheng:3'}
+ runtime.useLastModel({currentSelection:()=>saved})
+ const newSession=(id:string)=>{
+   const log:any[]=[]
+   runtime.observeSession({source:'startup',agent:{session:{header:{id,isSeeded:false},ownEvents:()=>log},options:{get provider(){return saved.provider},get model(){return saved.model}},model:{select(s:unknown){log.push({type:'model/selection',seq:log.length,data:s})}}}})
+   return log.at(-1)?.data?.model??saved.model
+ }
+ runtime.ingest(service.snapshot())
+ expect(newSession('a')).toBe('bisheng:7')
+ shape.capability=false
+ runtime.ingest(await service.refreshModels())
+ expect(newSession('b')).toBe('bisheng:3')
+ shape.capability=true
+ shape.modelsState=PERSONAL_DEFAULT
+ runtime.ingest(await service.refreshModels())
+ const focused=newSession('c')
+ runtime.ingest(await service.refresh())
+ const renewed=newSession('d')
+ expect(renewed).toBe('bisheng:12')
+ expect(focused).toBe('bisheng:12')
 })

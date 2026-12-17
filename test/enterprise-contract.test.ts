@@ -147,6 +147,7 @@ describe('BiSheng compatible client API mock', () => {
       '/api/enterprise.deep-link.confirm',
       '/api/enterprise.models.refresh',
       '/api/enterprise.refresh',
+      '/api/enterprise.model.reselected',
       '/api/enterprise.default-model',
       '/api/enterprise.logout',
       '/api/enterprise.chat.history',

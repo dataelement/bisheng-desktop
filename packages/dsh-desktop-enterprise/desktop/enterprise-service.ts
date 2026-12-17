@@ -191,6 +191,7 @@ interface PendingLogin {
   epoch: number
   authEpoch: number
   base: string
+  allowPrivateHttp: boolean
   codeVerifier: string
   state: string
   authId?: string
@@ -203,8 +204,6 @@ interface PendingLogin {
 // The permission cannot be applied for from the client (plan change 2026-12-11): the employee asks an administrator.
 const NEED_PERMISSION_MESSAGE = '当前账号没有「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存；开通后再试。'
 
-class SupersededCatalogRead extends Error {}
-
 const hasDefaultModelField = (body: unknown): boolean => Boolean(body && typeof body === 'object' && 'default_model' in body)
 
 export class EnterpriseService {
@@ -212,7 +211,7 @@ export class EnterpriseService {
   private readonly profile = new EnterpriseProfileState()
   private profileInFlight: Promise<EnterprisePublicState> | undefined
   private profileReadRevision = 0
-  private refreshInFlight: Promise<EnterprisePublicState> | undefined
+  private refreshInFlight: { owner: string, promise: Promise<EnterprisePublicState> } | undefined
   private epoch = 0
   private revision = 0
   private phase: EnterprisePhase
@@ -246,6 +245,7 @@ export class EnterpriseService {
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
   private authEnabled = false
+  private resumeAfterLogin = false
   /** Main-process-only credential handoff; never included in public state or IPC. */
   private readonly mobileAccessListeners = new Set<(account: MobileAccessAccount) => void>()
   private auditFields: AuditContextField[] = []
@@ -266,9 +266,11 @@ export class EnterpriseService {
   // The account the default belongs to; a snapshot never shows one account's default for another.
   private defaultModelKey = ''
   private defaultModelSaves: Promise<unknown> = Promise.resolve()
-  // syncCatalog and tickModels may overlap: only the newest read that answered is published.
+  // The unversioned list follows request order. The personal setting has its own version.
   private catalogRequestSeq = 0
   private catalogAppliedSeq = 0
+  // Conflict GETs share the catalog's request counter but only supersede its default model.
+  private defaultModelAppliedSeq = 0
 
   constructor(private readonly options: EnterpriseServiceOptions) {
     this.phase = options.vault.available ? 'idle' : 'disabled'
@@ -375,7 +377,15 @@ export class EnterpriseService {
   }
 
   snapshot(): EnterprisePublicState {
-    const connected = Boolean(this.session?.access_token) && (this.phase === 'connected' || this.phase === 'degraded' || this.phase === 'refreshing')
+    // The platform being authorized has no access to the previous identity or catalog.
+    if (!this.authEnabled && (this.phase === 'authorizing' || this.phase === 'refreshing')) {
+      return {
+        connected: false, phase: this.phase, revision: this.revision, secureStorageAvailable: this.options.vault.available,
+        models: [], modelsAvailable: false, desktopVersion: this.options.desktopVersion,
+        ...(this.pendingLogin ? { base: this.pendingLogin.base, loginExpiresAt: new Date(this.pendingLogin.expiresAt).toISOString() } : {})
+      }
+    }
+    const connected = this.authEnabled && Boolean(this.session?.access_token) && (this.phase === 'connected' || this.phase === 'degraded' || this.phase === 'refreshing')
     return {
       connected,
       ...(connected && this.auditFields.length ? { audit_context: { fields: [...this.auditFields] } } : {}),
@@ -464,9 +474,10 @@ export class EnterpriseService {
     baseValue: string,
     options: { confirmInsecurePrivateHttp?: boolean } = {}
   ): Promise<EnterpriseLoginStartResult> {
-    this.invalidateAuthSession()
+    this.invalidateAuthSession(true)
     const authEpoch = this.authEpoch
     return this.enqueueMutation(async () => {
+      await this.cancelPendingLogin()
       if (!this.options.vault.available) {
         throw Object.assign(new Error(this.options.vault.unavailableReason ?? 'Secure storage is unavailable.'), {
           status: 503
@@ -488,9 +499,9 @@ export class EnterpriseService {
         ...this.platformRequestOptions(),
         allowInsecurePrivateHttp: options.confirmInsecurePrivateHttp === true
       })
-      this.allowPrivateHttpForSession = isInsecurePrivateHttpOrigin(base)
+      const allowPrivateHttp = isInsecurePrivateHttpOrigin(base)
+      const loginOptions = { ...this.platformRequestOptions(), allowInsecurePrivateHttp: allowPrivateHttp }
       const contract = await loadEnterpriseContract()
-      await this.cancelPendingLogin()
       this.epoch += 1
       for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
       this.chatControllers.clear()
@@ -499,7 +510,7 @@ export class EnterpriseService {
       const loginEpoch = this.epoch
       this.pauseSessionForRelogin()
       const config = contract.parseConfig((await requestEnterpriseJson(
-        this.options.fetchImpl, base, contract.API_PATHS.config, this.platformRequestOptions()
+        this.options.fetchImpl, base, contract.API_PATHS.config, loginOptions
       )).body)
       if (!config.enabled) throw Object.assign(new Error('Enterprise login is disabled.'), { status: 503 })
       const pkce = contract.createPkceTransaction()
@@ -521,7 +532,7 @@ export class EnterpriseService {
           (
             await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.authorizations, {
               method: 'POST',
-              ...this.platformRequestOptions(),
+              ...loginOptions,
               body: {
                 client_id: contract.CLIENT_ID,
                 redirect_uri: callback.redirectUri,
@@ -543,6 +554,7 @@ export class EnterpriseService {
           epoch: loginEpoch,
           authEpoch,
           base,
+          allowPrivateHttp,
           codeVerifier: pkce.codeVerifier,
           state: pkce.state,
           authId: authorization.auth_id,
@@ -552,7 +564,6 @@ export class EnterpriseService {
         }
         this.scheduleLoginExpiry(loginEpoch)
         this.phase = 'authorizing'
-        this.session = this.session ? { ...this.session, base } : { base }
         this.clearError()
         this.publish()
         this.note('login_started', { originHash: hashEnterpriseOrigin(base) })
@@ -566,10 +577,11 @@ export class EnterpriseService {
         await callback.close()
         if (this.epoch === loginEpoch) this.pendingLogin = undefined
         this.rememberRequest(error)
-        if (!this.session?.access_token) this.phase = this.options.vault.available ? 'idle' : 'disabled'
-        this.publish()
         throw error
       }
+    }).catch(error => {
+      this.resumeLoginAccount(authEpoch)
+      throw error
     })
   }
 
@@ -593,24 +605,24 @@ export class EnterpriseService {
   }
 
   async refresh(): Promise<EnterprisePublicState> {
-    if (this.refreshInFlight) return this.refreshInFlight
-    this.refreshInFlight = this.enqueueMutation(async () => this.refreshLocked()).finally(() => {
-      this.refreshInFlight = undefined
-    })
-    return this.refreshInFlight
+    const owner = this.catalogOwner()
+    if (this.refreshInFlight?.owner === owner) return this.refreshInFlight.promise
+    // Profile and catalog both refresh on restore. Share the renewal, but never queue one
+    // for a different login if a sign-in or logout overtook it.
+    const promise = this.enqueueMutation(async () => this.catalogOwner() === owner ? this.refreshLocked() : this.snapshot())
+    this.refreshInFlight = { owner, promise }
+    try {
+      return await promise
+    } finally {
+      if (this.refreshInFlight?.promise === promise) this.refreshInFlight = undefined
+    }
   }
 
-  /**
-   * Token refresh on behalf of a catalog read or a default-model save: the refresh is queued behind
-   * any sign-in, so it only runs if that request's login is still the current one when its turn comes.
-   * @returns whether the refresh ran.
-   */
-  private async refreshFor(owner: string): Promise<boolean> {
-    return this.enqueueMutation(async () => {
-      if (this.catalogOwner() !== owner) return false
-      await this.refreshLocked()
-      return true
-    })
+  /** A delayed rejection for an already renewed token can retry without another renewal. */
+  private async refreshFor(owner: string, accessToken: string): Promise<boolean> {
+    if (this.catalogOwner() !== owner) return false
+    if (this.session?.access_token === accessToken) await this.refresh()
+    return this.catalogOwner() === owner
   }
 
   /** Synchronize catalog metadata using the current account's host-held credentials. */
@@ -675,7 +687,7 @@ export class EnterpriseService {
   }
 
   private async proxyModel(parsed: ReturnType<typeof parseEnterpriseChatPayload> | ReturnType<typeof parseEnterpriseResponsesPayload>, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
-    if (!this.session?.base || !this.session.access_token || !this.modelsAvailable) {
+    if (!this.authEnabled || !this.session?.base || !this.session.access_token || !this.modelsAvailable) {
       throw Object.assign(new Error('Enterprise models are unavailable.'), { status: 409 })
     }
     if (!this.models.some((model) => model.id === parsed.model)) {
@@ -718,7 +730,6 @@ export class EnterpriseService {
     this.pendingLogin = undefined
     await pending.callback.close().catch(() => undefined)
     if (result.error || !result.identityTicket) {
-      this.phase = this.session?.access_token ? 'connected' : 'idle'
       if (
         result.error === 'access_denied' ||
         result.error === 'authorization_expired' ||
@@ -730,7 +741,7 @@ export class EnterpriseService {
         this.error = 'Enterprise login was cancelled.'
         this.errorCode = undefined
       }
-      this.publish()
+      this.resumeLoginAccount(pending.authEpoch)
       this.note('login_cancelled')
       return
     }
@@ -743,6 +754,7 @@ export class EnterpriseService {
           await requestEnterpriseJson(this.options.fetchImpl, pending.base, contract.API_PATHS.token, {
             method: 'POST',
             ...this.platformRequestOptions(),
+            allowInsecurePrivateHttp: pending.allowPrivateHttp,
             body: {
               grant_type: 'identity_ticket',
               identity_ticket: result.identityTicket,
@@ -754,15 +766,22 @@ export class EnterpriseService {
         pending.base,
         this.now()
       )
-      if (this.epoch !== expectedEpoch) return
+      if (this.epoch !== expectedEpoch || this.authEpoch !== pending.authEpoch) return
       await this.commitSession(token as EnterpriseCredentialSession, expectedEpoch)
-      if (this.authEpoch === pending.authEpoch && this.session?.access_token) {
-        this.authEnabled = true
-        // The capability this sign-in already read holds for it; a later config read that fails
-        // keeps it, only a config that says otherwise withdraws it.
-        this.defaultModelAvailable = pending.defaultModelSupported
-        this.defaultModelKnown = true
-      }
+      if (!this.session?.access_token) return
+      this.allowPrivateHttpForSession = pending.allowPrivateHttp
+      // The previous catalog was hidden while suspended. Discard it only once the replacement
+      // credentials are committed, so cancellation restores a consistent session immediately.
+      this.models = []
+      this.modelsAvailable = false
+      this.usage = undefined
+      this.modelUsage = {}
+      this.setDefaultModelState(undefined)
+      this.defaultModelAvailable = pending.defaultModelSupported
+      this.defaultModelKnown = true
+      if (this.authEpoch !== pending.authEpoch) return
+      this.resumeAfterLogin = false
+      this.authEnabled = true
       await this.syncCatalog(expectedEpoch, { includeUsage: true })
       void this.refreshProfile()
       this.note('login_committed', { originHash: hashEnterpriseOrigin(pending.base) })
@@ -775,13 +794,13 @@ export class EnterpriseService {
     } catch (error) {
       if (this.epoch !== expectedEpoch) return
       this.rememberRequest(error)
-      this.phase = 'idle'
-      this.publish()
+      this.resumeLoginAccount(pending.authEpoch)
       this.note('login_failed', noteFromError(error))
     }
   }
 
   private async refreshLocked(): Promise<EnterprisePublicState> {
+    if (this.pendingLogin || this.resumeAfterLogin) throw Object.assign(new Error('Enterprise sign-in is in progress.'), { status: 409 })
     if (!this.session?.base || !this.session.refresh_token) {
       throw Object.assign(new Error('No enterprise session is available to refresh.'), { status: 409 })
     }
@@ -852,7 +871,7 @@ export class EnterpriseService {
       this.clearError()
       // Leave phase as refreshing; syncCatalog flips to connected after usage.
     } catch {
-      this.invalidateAuthSession()
+      this.clearSessionAuthorization()
       this.session = null
       this.revokeAuditCapability()
       this.allowPrivateHttpForSession = false
@@ -876,6 +895,42 @@ export class EnterpriseService {
     }
   }
 
+  /**
+   * Process a reply for the current login. Only the newest catalog can replace models and usage,
+   * but even an earlier request can carry a higher personal setting version.
+   */
+  private applyCatalog(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, body: unknown, ownerKey: string,
+    seq: number, generation: number, seedUsage: boolean): boolean {
+    const parsedModels = contract.parseModelCatalog(body)
+    if (!parsedModels) throw new EnterprisePlatformError('Enterprise model catalog is invalid.', { status: 502 })
+    this.applyDefaultRead(contract, this.nextDefaultModel(contract, body, ownerKey), ownerKey, seq, generation)
+    if (seq < this.catalogAppliedSeq) return false
+    this.catalogAppliedSeq = seq
+    this.models = parsedModels.map((model) => ({
+      id: model.id,
+      display_name: model.display_name,
+      ...(model.slug === undefined ? {} : { slug: model.slug }),
+      ...(model.context_window === undefined ? {} : { context_window: model.context_window }),
+      ...(model.input_modalities === undefined ? {} : { input_modalities: [...model.input_modalities] }),
+      ...(model.supported_reasoning_levels === undefined ? {} : { supported_reasoning_levels: structuredClone(model.supported_reasoning_levels) }),
+      ...(model.default_reasoning_level === undefined ? {} : { default_reasoning_level: model.default_reasoning_level }),
+      ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
+      capabilities: model.capabilities,
+      ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
+    }))
+    this.modelsAvailable = this.models.length > 0
+    if (seedUsage) {
+      const seededUsage: Record<string, EnterprisePublicUsage> = {}
+      for (const model of parsedModels) {
+        if (model.usage) seededUsage[model.id] = model.usage
+      }
+      if (Object.keys(seededUsage).length > 0) {
+        this.modelUsage = { ...this.modelUsage, ...seededUsage }
+      }
+    }
+    return true
+  }
+
   private async syncCatalog(expectedEpoch: number, options: { includeUsage: boolean }): Promise<void> {
     if (this.epoch !== expectedEpoch || !this.session?.base || !this.session.access_token) return
     const contract = await loadEnterpriseContract()
@@ -896,37 +951,15 @@ export class EnterpriseService {
         }
       )
       if (this.epoch !== expectedEpoch) return
-      // A reply overtaken by a newer read or another login commits no catalog data, but the
-      // usage refresh and the refreshing -> connected step below still run.
-      if (this.catalogOwner() !== owner || seq < this.catalogAppliedSeq) throw new SupersededCatalogRead()
-      this.catalogAppliedSeq = seq
-      const parsedModels = contract.parseModelsLenient(modelsResult.body)
-      this.models = parsedModels.map((model) => ({
-        id: model.id,
-        display_name: model.display_name,
-        ...(model.slug === undefined ? {} : { slug: model.slug }),
-        ...(model.context_window === undefined ? {} : { context_window: model.context_window }),
-        ...(model.input_modalities === undefined ? {} : { input_modalities: [...model.input_modalities] }),
-        ...(model.supported_reasoning_levels === undefined ? {} : { supported_reasoning_levels: structuredClone(model.supported_reasoning_levels) }),
-        ...(model.default_reasoning_level === undefined ? {} : { default_reasoning_level: model.default_reasoning_level }),
-        ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
-        capabilities: model.capabilities,
-        ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
-      }))
-      this.modelsAvailable = this.models.length > 0
-      this.applyCatalogDefault(this.nextDefaultModel(contract, modelsResult.body, ownerKey), ownerKey, defaultModelGeneration)
-      const seededUsage: Record<string, EnterprisePublicUsage> = {}
-      for (const model of parsedModels) {
-        if (model.usage) seededUsage[model.id] = model.usage
+      if (this.catalogOwner() === owner) {
+        if (this.applyCatalog(contract, modelsResult.body, ownerKey, seq, defaultModelGeneration, true)) {
+          this.rememberRequest(undefined, modelsResult.requestId)
+        }
+        this.publish()
       }
-      if (Object.keys(seededUsage).length > 0) {
-        this.modelUsage = { ...this.modelUsage, ...seededUsage }
-      }
-      this.publish()
-      this.rememberRequest(undefined, modelsResult.requestId)
     } catch (error) {
       if (this.epoch !== expectedEpoch) return
-      if (!(error instanceof SupersededCatalogRead) && this.catalogOwner() === owner && seq >= this.catalogAppliedSeq) {
+      if (this.catalogOwner() === owner && seq >= this.catalogAppliedSeq) {
         this.modelsAvailable = false
         this.rememberRequest(error)
         if (isTransientPlatformError(error)) this.phase = 'degraded'
@@ -940,19 +973,19 @@ export class EnterpriseService {
 
   private async tickModels(accessRetried = false): Promise<void> {
     if (!this.session?.base || !this.session.access_token) return
-    // During a re-authorization session.base may already name the next platform while the
-    // credentials are still the previous one's: never read the catalog with that mix.
-    if (this.phase === 'authorizing' || this.pendingLogin) return
+    // The pending login is consumed before exchanging its ticket. Authorization remains suspended
+    // through that interval, even when the public phase has already advanced to refreshing.
+    if (!this.authEnabled || this.phase === 'authorizing' || this.pendingLogin) return
     const epoch = this.epoch
     // Every outcome of this read, success or failure, applies only to the login it was made for.
     const owner = this.catalogOwner()
     const ownerKey = this.connectionKey()
     let seq = Number.MAX_SAFE_INTEGER
+    let accessToken = this.session.access_token
     try {
       const contract = await loadEnterpriseContract()
-      let accessToken = this.session.access_token
       if (contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now())) {
-        if (!await this.refreshFor(owner)) return
+        if (!await this.refreshFor(owner, accessToken)) return
         if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
         accessToken = this.session.access_token
       }
@@ -972,37 +1005,23 @@ export class EnterpriseService {
           ...this.platformRequestOptions()
         }
       )
-      // A reply without default_model while the capability is declared: it may have been withdrawn,
-      // so confirm before keeping the last default.
-      if (this.defaultModelAvailable && this.epoch === epoch && this.catalogOwner() === owner && !hasDefaultModelField(modelsResult.body)) {
+      // A reply whose default_model presence disagrees with the known capability: it may have been
+      // withdrawn or re-enabled on the platform, so confirm before keeping or dropping the default.
+      if (this.epoch === epoch && this.catalogOwner() === owner && this.defaultModelAvailable !== hasDefaultModelField(modelsResult.body)) {
         await this.refreshAuditCapability()
       }
       // Applied only for the login and credentials it was read with.
-      if (this.epoch !== epoch || this.catalogOwner() !== owner || seq < this.catalogAppliedSeq) return
-      this.catalogAppliedSeq = seq
-      const parsedModels = contract.parseModelsLenient(modelsResult.body)
-      this.models = parsedModels.map((model) => ({
-        id: model.id,
-        display_name: model.display_name,
-        ...(model.slug === undefined ? {} : { slug: model.slug }),
-        ...(model.context_window === undefined ? {} : { context_window: model.context_window }),
-        ...(model.input_modalities === undefined ? {} : { input_modalities: [...model.input_modalities] }),
-        ...(model.supported_reasoning_levels === undefined ? {} : { supported_reasoning_levels: structuredClone(model.supported_reasoning_levels) }),
-        ...(model.default_reasoning_level === undefined ? {} : { default_reasoning_level: model.default_reasoning_level }),
-        ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
-        capabilities: model.capabilities,
-        ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
-      }))
-      this.modelsAvailable = this.models.length > 0
-      this.applyCatalogDefault(this.nextDefaultModel(contract, modelsResult.body, ownerKey), ownerKey, defaultModelGeneration)
-      if (this.phase === 'degraded') this.phase = 'connected'
-      this.clearError()
+      if (this.epoch !== epoch || this.catalogOwner() !== owner) return
+      if (this.applyCatalog(contract, modelsResult.body, ownerKey, seq, defaultModelGeneration, false)) {
+        if (this.phase === 'degraded') this.phase = 'connected'
+        this.clearError()
+      }
       this.publish()
     } catch (error) {
       if (this.epoch !== epoch || this.catalogOwner() !== owner || seq < this.catalogAppliedSeq) return
       if (!accessRetried && error instanceof EnterprisePlatformError && error.code === 'invalid_access_token') {
         try {
-          if (!await this.refreshFor(owner)) return
+          if (!await this.refreshFor(owner, accessToken)) return
         } catch {
           return
         }
@@ -1115,7 +1134,8 @@ export class EnterpriseService {
     }
   }
 
-  private invalidateAuthSession(): void {
+  private invalidateAuthSession(forLogin = false): void {
+    this.resumeAfterLogin = forLogin && (this.resumeAfterLogin || this.authState().connected)
     // Hand off the latest still-authorized cleanup credential before hiding it.
     // The getter remains authoritative: expired or already-revoked sessions emit {}.
     this.publishMobileAccessAccount()
@@ -1997,13 +2017,14 @@ export class EnterpriseService {
             throw new EnterprisePlatformError('Default model could not be saved.', { status: reply.failure.status, code: reply.failure.code })
           }
           this.defaultModelGeneration += 1
-          this.setDefaultModelState(reply.state, ownerKey, true)
+          const current = this.defaultModelKey === ownerKey ? this.defaultModel : undefined
+          if (contract.acceptsDefaultModel(reply.state, current, { save: true })) this.setDefaultModelState(reply.state, ownerKey)
           this.publish()
           return this.snapshot()
         } catch (error) {
           assertConnection()
           if (error instanceof EnterprisePlatformError && error.status === 401 && attempt === 0) {
-            if (!await this.refreshFor(owner)) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+            if (!await this.refreshFor(owner, accessToken)) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
             assertConnection()
             continue
           }
@@ -2027,6 +2048,7 @@ export class EnterpriseService {
 
   private async reloadDefaultModel(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, base: string, accessToken: string,
     signal: AbortSignal, assertConnection: () => void, ownerKey: string): Promise<void> {
+    const seq = ++this.catalogRequestSeq
     try {
       const result = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.defaultModel, {
         ...this.platformRequestOptions(), accessToken, timeoutMs: 10_000, signal
@@ -2034,8 +2056,7 @@ export class EnterpriseService {
       assertConnection()
       const reply = contract.parseDefaultModelResponse(result.body)
       if (!reply.state) return
-      this.defaultModelGeneration += 1
-      this.setDefaultModelState(reply.state, ownerKey)
+      this.applyDefaultRead(contract, reply.state, ownerKey, seq)
       this.publish()
     } catch {
       // The conflict is still reported; the next catalog read brings the setting.
@@ -2551,8 +2572,15 @@ export class EnterpriseService {
     this.publish()
   }
 
+  private clearSessionAuthorization(): void {
+    // Logout and login revoke access before entering the mutation queue. Advancing authEpoch
+    // again during cleanup would invalidate a newer login already waiting behind this one.
+    if (this.authEnabled) this.invalidateAuthSession()
+    this.resumeAfterLogin = false
+  }
+
   private async clearLocalSession(phase: EnterprisePhase): Promise<void> {
-    this.invalidateAuthSession()
+    this.clearSessionAuthorization()
     this.revokeAuditCapability()
     this.epoch += 1
     for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
@@ -2592,29 +2620,24 @@ export class EnterpriseService {
   }
 
   /** The account the state was requested for: a late reply is marked with that account, not the current one. */
-  /**
-   * Catalog reads, setting reads and save replies of one account may arrive out of order; with a
-   * setting version on both sides it decides (personal.version only grows): a read is taken unless
-   * strictly older, a save reply only when strictly newer (a read that saw the same version is at
-   * least as new, company default included). Without versions the callers' request order decides.
-   */
-  private setDefaultModelState(state: DefaultModelState | undefined, ownerKey = this.connectionKey(), save = false): void {
-    const order = state ? this.settingOrder(state, ownerKey) : undefined
-    if (order !== undefined && (save ? order <= 0 : order < 0)) return
+  private setDefaultModelState(state: DefaultModelState | undefined, ownerKey = this.connectionKey()): void {
     this.defaultModel = state
     this.defaultModelKey = state ? ownerKey : ''
   }
 
-  /** -1 / 0 / 1 for an older / same / newer setting than the one shown for this account, if both carry a version. */
-  private settingOrder(state: DefaultModelState | undefined, ownerKey: string): number | undefined {
-    const next = state?.personal.version
-    const current = this.defaultModelKey === ownerKey ? this.defaultModel?.personal.version : undefined
-    return next === undefined || current === undefined ? undefined : Math.sign(next - current)
-  }
-
-  /** Apply a catalog read's default: in version order when known, else only if no save happened since the read began. */
-  private applyCatalogDefault(next: DefaultModelState | undefined, ownerKey: string, generation: number): void {
-    if (generation === this.defaultModelGeneration || this.settingOrder(next, ownerKey) !== undefined) this.setDefaultModelState(next, ownerKey)
+  private applyDefaultRead(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, next: DefaultModelState | undefined,
+    ownerKey: string, seq: number, generation = this.defaultModelGeneration): void {
+    if (!this.defaultModelAvailable) {
+      this.setDefaultModelState(undefined)
+      return
+    }
+    const current = this.defaultModelKey === ownerKey ? this.defaultModel : undefined
+    if (!contract.acceptsDefaultModel(next, current, {
+      inOrder: seq > this.defaultModelAppliedSeq && seq >= this.catalogAppliedSeq,
+      savedSince: generation !== this.defaultModelGeneration
+    })) return
+    this.defaultModelAppliedSeq = seq
+    this.setDefaultModelState(next, ownerKey)
   }
 
   /**
@@ -2633,14 +2656,23 @@ export class EnterpriseService {
     return JSON.stringify([this.epoch, this.authEpoch, this.phase === 'authorizing', this.session?.base, this.session?.user?.id, this.session?.tenant?.id, this.session?.session_id])
   }
 
+  private resumeLoginAccount(authEpoch: number): void {
+    if (this.authEpoch !== authEpoch) return
+    this.authEnabled = this.resumeAfterLogin && Boolean(this.session?.access_token)
+    this.resumeAfterLogin = false
+    this.phase = this.authEnabled ? 'connected' : this.options.vault.available ? 'idle' : 'disabled'
+    if (this.authEnabled && !this.authState().connected) {
+      this.authEnabled = false
+      this.phase = 'reauthRequired'
+    }
+    this.publish()
+    if (this.authEnabled) void this.refreshAuditCapability()
+  }
+
   private pauseSessionForRelogin(): void {
     this.revokeAuditCapability()
-    // Re-authorization may land on another account: its default comes from its own catalog.
-    this.defaultModelAvailable = false
-    this.defaultModelKnown = false
-    this.setDefaultModelState(undefined)
     this.defaultModelGeneration += 1
-    this.modelsAvailable = false
+    this.phase = 'authorizing'
     this.publish()
   }
 
