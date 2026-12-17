@@ -32,7 +32,7 @@ function loadMenuPrimitives() {
   return primitives
 }
 
-async function mount(assignments, list, { cloudItems = [], primitives = {} } = {}) {
+async function mount(assignments, list, { cloudItems = [], primitives = {}, language = 'en' } = {}) {
   const disposers = [], dictionaries = new Map()
   const snapshot = { connected: true, phase: 'ready', epoch: 1, conversationId: 'new', projectScope: 'account', navigation: { entries: [] } }
   const projectState = { epoch: 1, phase: 'ready', connection: 'live', revision: '1', projects: [project], assignments }
@@ -85,7 +85,7 @@ async function mount(assignments, list, { cloudItems = [], primitives = {} } = {
     effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
     locale: {
       register(ns, copy) { dictionaries.set(ns, copy) },
-      bind: ns => key => dictionaries.get(ns).en[key]
+      bind: ns => key => dictionaries.get(ns)[language][key]
     },
     slots: {
       inject(name, fn) { if (['sidebar.workspaces.collection', 'sidebar.workspaces.title'].includes(name)) fn() },
@@ -124,23 +124,27 @@ async function mount(assignments, list, { cloudItems = [], primitives = {} } = {
   }
 }
 
-it('renders one submenu chevron and opens the project actions from a sidebar conversation', async () => {
+it.each([
+  ['en', 'Rename', 'Move to project', 'New project', 'Move out of project'],
+  ['zh', '重命名', '移入项目', '新建项目', '移出项目']
+])('renders localized conversation actions and one submenu chevron (%s)', async (language, rename, moveLabel, create, remove) => {
   // jsdom has no layout observer for the real submenu.
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const chat = { id: 'project-chat', title: 'Project conversation', updatedAt: '' }
-  const { projectRow } = await mount({ [chat.id]: project.id }, async () => [chat], { primitives: loadMenuPrimitives() })
+  const { projectRow } = await mount({ [chat.id]: project.id }, async () => [chat], { primitives: loadMenuPrimitives(), language })
   await act(async () => projectRow().querySelector('.dshChatProjectToggle').click())
   await act(async () => projectRow().querySelector('.dshCloudHistoryActions').click())
 
   const move = document.querySelector('.dshCloudHistoryMenu [role=menuitem][aria-haspopup=menu]')
-  expect(move?.textContent).toBe('Move to project')
+  expect(document.querySelector('.dshCloudHistoryMenu [role=menuitem]')?.textContent).toBe(rename)
+  expect(move?.textContent).toBe(moveLabel)
   // The folder is in the leading icon slot. The only top-level SVG is the menu's chevron.
   expect(move.querySelectorAll('svg')).toHaveLength(2)
   expect(move.querySelectorAll(':scope > svg[aria-hidden=true]')).toHaveLength(1)
   await act(async () => move.click())
   expect(move.getAttribute('aria-expanded')).toBe('true')
   expect([...document.querySelectorAll('[role=menu] [role=menuitem]')].map(item => item.textContent))
-    .toEqual(expect.arrayContaining(['New project', 'Move out of project']))
+    .toEqual(expect.arrayContaining([create, remove]))
 })
 
 it.each([
@@ -222,6 +226,10 @@ it('keeps local sessions in Workspaces / Ungrouped when the host removes their p
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
   expect(toggle.querySelector('[data-icon=folder-open]')).not.toBeNull()
   expect(rows.hidden).toBe(false)
+  const ungroupedList = bucket().querySelector('.dshRecentHistoryRows')
+  const historyList = conversations().querySelector('.dshRecentHistoryRows')
+  expect(window.getComputedStyle(ungroupedList).paddingInlineStart)
+    .toBe(window.getComputedStyle(historyList).paddingInlineStart)
   await act(async () => bucket().querySelector(`${localRow} button`).click())
   expect(open).toHaveBeenCalledOnce()
   await act(async () => toggle.click())

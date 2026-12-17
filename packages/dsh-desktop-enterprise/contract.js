@@ -4,6 +4,7 @@ export { normalizeAuditContext } from './audit-context.js'
 export { parseAuditTitleUpdate } from './audit-title.js'
 export { parseAuditFeedbackUpdate } from './audit-feedback.js'
 export { parseUsageEventBatch, parseUsageAccepted } from './usage-telemetry.js'
+export { DEFAULT_MODEL_CONFLICT, acceptsDefaultModel, parseDefaultModelState, parseDefaultModelRequest, parseDefaultModelCommand, parseDefaultModelResponse } from './default-model.js'
 
 export const CONTRACT_VERSION = '0.5.0'
 export const CLIENT_ID = 'dsh-desktop'
@@ -25,10 +26,12 @@ export const API_PATHS = Object.freeze({
   models: '/api/v1/dsh/models',
   chat: '/api/v1/dsh/chat/completions',
   responses: '/api/v1/dsh/responses',
+  auditPolicy: '/api/v1/dsh/model-audit/policy',
   auditTitle: '/api/v1/dsh/audit/conversations/title',
   auditFeedback: '/api/v1/dsh/audit/message-feedback',
   usage: '/api/v1/dsh/usage',
-  usageEvents: '/api/v1/dsh/telemetry/events'
+  usageEvents: '/api/v1/dsh/telemetry/events',
+  defaultModel: '/api/v1/dsh/me/default-model'
 })
 
 const PKCE_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/u
@@ -131,7 +134,9 @@ export function parseConfig(value) {
     ...(isObject(value.audit_message_feedback) && value.audit_message_feedback.version === 1
       ? { audit_message_feedback: { version: 1 } } : {}),
     ...(isObject(value.usage_telemetry) && value.usage_telemetry.version === 1
-      ? { usage_telemetry: { version: 1 } } : {}) }
+      ? { usage_telemetry: { version: 1 } } : {}),
+    ...(isObject(value.default_model) && value.default_model.version === 1
+      ? { default_model: { version: 1 } } : {}) }
 }
 
 export function parseAuthorization(value, base) {
@@ -301,14 +306,20 @@ export function parseModels(value) {
 }
 
 export function parseModelsLenient(value) {
+  return parseModelCatalog(value) ?? []
+}
+
+/** A valid empty list confirms withdrawal. A failed or wholly unreadable list tells us nothing. */
+export function parseModelCatalog(value) {
   if (!isObject(value) || value.object !== 'list' || !Array.isArray(value.data)) {
-    return []
+    return undefined
   }
   const seen = new Set()
-  return value.data.flatMap((entry) => {
+  const models = value.data.flatMap((entry) => {
     const parsed = parseModelEntry(entry, seen)
     return parsed ? [parsed] : []
   })
+  return models.length > 0 || value.data.length === 0 ? models : undefined
 }
 
 function optionalPositiveInteger(value) {

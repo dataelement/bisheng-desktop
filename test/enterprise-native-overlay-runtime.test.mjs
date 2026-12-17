@@ -10,10 +10,13 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-overlay-'))
   try {
     const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
+    const enterprise = await readFile('packages/dsh-desktop-enterprise/client.js', 'utf8')
+    const modalCss = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Modal.module.css', 'utf8')
+    const approvalsCss = enterprise.match(/\.dshApprovalsDialog[^{}]*\{[^}]+\}/)[0]
     const helpers = source.slice(source.indexOf('function observeHostOverlays('), source.indexOf('const NAV_ICON_PATHS ='))
     await writeFile(join(directory, 'client.cjs'), helpers + '\ntry { (' + renderer.toString() + ')() } catch (error) { require("electron").ipcRenderer.send("overlay:result", error.stack) }')
     await writeFile(join(directory, 'main.cjs'), '(' + main.toString() + ')()')
-    await writeFile(join(directory, 'page.html'), `<aside id="workspace-sidebar"></aside><div id="root"></div><style>
+    await writeFile(join(directory, 'page.html'), `<head><style id="enterprise-width">${approvalsCss}</style><style>${modalCss}</style></head><aside id="workspace-sidebar"></aside><div id="root"></div><style>
       html,body{margin:0;width:100%;height:100%}
       #root{margin-left:268px;height:100%}
       #workspace-sidebar{position:fixed;left:8px;top:100px;width:260px}
@@ -28,27 +31,74 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
     let output = ''
     child.stdout.on('data', value => { output += value })
     child.stderr.on('data', value => { output += value })
-    const timeout = setTimeout(() => child.kill('SIGKILL'), 25000)
-    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) }).finally(() => clearTimeout(timeout))
-    expect(output, output).toContain('NATIVE_OVERLAY_SUCCESS')
+    let timedOut = false
+    const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 25000)
+    const { code, signal } = await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    }).finally(() => clearTimeout(timeout))
+    output += `\nElectron exit: code=${code}; signal=${signal}; timedOut=${timedOut}`
+    expect(timedOut, output).toBe(false)
     expect(code, output).toBe(0)
+    expect(output, output).toContain('NATIVE_OVERLAY_SUCCESS')
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 30000)
 
 function main() {
   const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron')
   const { join } = require('node:path')
+  if (process.platform === 'darwin') app.setActivationPolicy('prohibited')
   app.setPath('userData', join(__dirname, 'profile'))
+  const stage = value => console.log('NATIVE_OVERLAY_STAGE ' + value)
+  let finished = false
+  const finish = error => {
+    if (finished) return
+    finished = true
+    // stdout is a pipe in Vitest. app.exit() can discard a queued console.log,
+    // so flush the result before terminating Electron and its native child views.
+    process.stdout.write((error ? 'NATIVE_OVERLAY_FAILURE ' + error : 'NATIVE_OVERLAY_SUCCESS') + '\n', () => app.exit(error ? 1 : 0))
+  }
+  ipcMain.on('overlay:stage', (_event, value) => stage(value))
+  ipcMain.on('overlay:result', (_event, error) => finish(error))
+  stage('app ready pending')
   app.whenReady().then(async () => {
-    // Windows native occlusion can mark even a shown CI window as document.hidden.
-    // This fixture exercises DOM overlay/seat visibility, so keep its renderer active
-    // independently of other desktop windows; retain real layout, capture and native IPC.
-    const host = new BrowserWindow({ width: 1000, height: 700, show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } })
-    const native = new WebContentsView()
+    // Render real Chromium surfaces without competing for desktop focus or hover.
+    const host = new BrowserWindow({
+      width: 1000, height: 700, show: false, focusable: false, skipTaskbar: true,
+      paintWhenInitiallyHidden: true,
+      webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false }
+    })
+    const failVisible = () => { console.error('Overlay test window was shown or focused'); app.exit(1) }
+    host.on('show', failVisible)
+    host.on('focus', failVisible)
+    if (host.isVisible() || host.isFocused()) return failVisible()
+    const native = new WebContentsView({ webPreferences: { backgroundThrottling: false } })
     native.setVisible(false)
     host.contentView.addChildView(native)
+    for (const [name, contents] of [['host', host.webContents], ['native', native.webContents]]) {
+      contents.on('render-process-gone', (_event, details) => finish(`${name} renderer gone: ${JSON.stringify(details)}`))
+    }
+    stage('native page loading')
     await native.webContents.loadURL('data:text/html,<body style="background:green">Native Chat</body>')
     ipcMain.handle('overlay:present', (_event, value) => { native.setBounds(value.bounds); native.setVisible(value.visible); return {} })
+    // Visibility changes precede the compositor surface. A static page may
+    // already have painted by the time a frame subscription would be installed.
+    ipcMain.handle('overlay:ready', async () => {
+      const { width, height } = native.getBounds()
+      if (!native.getVisible() || width < 2 || height < 2) return false
+      try {
+        const image = await native.webContents.capturePage({
+          x: Math.floor(width / 2), y: Math.floor(height / 2), width: 1, height: 1
+        })
+        if (image.isEmpty()) return false
+        // A blank frame is not the green native Chat fixture.
+        const [blue, green, red] = image.toBitmap()
+        return green > red && green > blue
+      } catch (error) {
+        if (error.message === 'UnknownVizError') return false
+        throw error
+      }
+    })
     ipcMain.handle('overlay:capture', async () => ({ dataURL: (await native.webContents.capturePage()).toDataURL(), bounds: native.getBounds() }))
     ipcMain.handle('overlay:visible', () => native.getVisible())
     ipcMain.handle('overlay:bounds', () => native.getBounds())
@@ -57,11 +107,11 @@ function main() {
       try { await host.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }) }
       finally { host.webContents.debugger.detach() }
     })
-    ipcMain.on('overlay:result', (_event, error) => { console.log(error ? 'NATIVE_OVERLAY_FAILURE ' + error : 'NATIVE_OVERLAY_SUCCESS'); host.destroy(); app.exit(error ? 1 : 0) })
+    stage('host page loading')
     await host.loadFile(join(__dirname, 'page.html'))
-    host.showInactive()
+    stage('renderer starting')
     await host.webContents.executeJavaScript(require('node:fs').readFileSync(join(__dirname, 'client.cjs'), 'utf8'))
-  }).catch(error => { console.error(error); app.exit(1) })
+  }).catch(error => finish(error.stack))
 }
 function renderer() {
   const { ipcRenderer } = require('electron')
@@ -101,23 +151,49 @@ function renderer() {
     openDelayMs: 800, grouped: true
   })))
   const waitFor = async (stage, predicate) => {
-    const deadline = Date.now() + 5000
-    while (!await predicate()) {
-      if (Date.now() > deadline) throw new Error(`Native visibility did not converge: ${stage}; document.visibilityState=${document.visibilityState}; native.visible=${await ipcRenderer.invoke('overlay:visible')}`)
-      await new Promise(resolve => setTimeout(resolve, 20))
-    }
+    ipcRenderer.send('overlay:stage', stage)
+    let timeout, expired = false
+    try {
+      await Promise.race([
+        (async () => {
+          while (!expired && !await predicate()) await new Promise(resolve => setTimeout(resolve, 20))
+        })(),
+        new Promise((_resolve, reject) => {
+          timeout = setTimeout(() => {
+            expired = true
+            reject(new Error(`Native visibility did not converge: ${stage}; document.visibilityState=${document.visibilityState}`))
+          }, 5000)
+        })
+      ])
+    } finally { expired = true; clearTimeout(timeout) }
   }
   const visible = value => async () => await ipcRenderer.invoke('overlay:visible') === value
   ;(async () => {
+    const container = document.createElement('div')
+    container.style.display = 'flex'
+    container.innerHTML = '<div role="dialog" class="dialog dshApprovalsDialog"></div>'
+    document.body.append(container)
+    for (const width of [1240, 720]) {
+      container.style.width = width + 'px'
+      for (const position of ['prepend', 'append']) {
+        document.head[position](document.getElementById('enterprise-width'))
+        const actual = container.firstElementChild.getBoundingClientRect().width
+        if (actual !== Math.min(1080, width)) throw new Error(`Approvals width ${actual} at ${width} (${position})`)
+      }
+    }
+    container.remove()
     await waitFor('initial Chat', visible(true))
+    await waitFor('initial native Chat pixels', () => ipcRenderer.invoke('overlay:ready'))
     const modal = document.createElement('div'); modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.textContent = 'Confirmation'
     document.body.append(modal); await waitFor('modal opens', visible(false))
     modal.remove(); await waitFor('modal closes', visible(true))
+    await waitFor('native Chat pixels before menu', () => ipcRenderer.invoke('overlay:ready'))
     const menu = document.createElement('div'); menu.setAttribute('role', 'menu'); menu.style.cssText = 'position:fixed;inset:100px auto auto 320px;width:200px;height:100px;background:white'; menu.textContent = 'Menu'
     document.body.append(menu); await waitFor('menu opens', visible(false))
     await waitFor('menu paint gate releases', () => !menu.hasAttribute('data-dsh-native-overlay-pending'))
     if (!document.querySelector('[data-dsh-native-frame]')) throw new Error('Native screenshot backing missing')
     menu.remove(); await waitFor('menu closes', visible(true))
+    await waitFor('native Chat pixels before preview', () => ipcRenderer.invoke('overlay:ready'))
     await waitFor('workspace row mounts', () => document.getElementById('workspace-row'))
     await ipcRenderer.invoke('overlay:move-pointer', { x: 100, y: 116 })
     await waitFor('trusted workspace hover', () => trustedPointer)

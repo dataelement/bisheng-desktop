@@ -6,7 +6,13 @@ import { createWebEnterpriseAuth } from 'dsh-desktop-enterprise/auth-web-host'
 import { parseToken } from '../packages/dsh-desktop-enterprise/contract.js'
 
 const mounted = vi.hoisted(() => ({}))
-vi.mock('../packages/dsh-desktop-enterprise/market.js', () => ({ applyEnterpriseMarket(ctx, account, options) { Object.assign(mounted, { account, auth: options.auth }); return { stop: vi.fn() } } }))
+vi.mock('../packages/dsh-desktop-enterprise/market.js', () => ({
+  applyEnterpriseMarket(ctx, account, options) {
+    const stop = vi.fn()
+    Object.assign(mounted, { account, auth: options.auth, stop })
+    return { stop }
+  }
+}))
 vi.mock('../packages/dsh-desktop-enterprise/workbench-market.js', () => ({ applyEnterpriseWorkbenchMarket: () => ({ stop: vi.fn() }) }))
 vi.mock('../packages/dsh-desktop-enterprise/workbench-access.js', () => ({ applyEnterpriseWorkbenchAccess: () => ({}) }))
 vi.mock('../packages/dsh-desktop-enterprise/workbench-install.js', () => ({ applyEnterpriseWorkbenchInstall() {} }))
@@ -64,6 +70,72 @@ it.each([['', 'BISHENG'], ['Example & <Web>', 'Example &amp; &lt;Web&gt;']])('us
   expect(page).not.toContain('<Web>')
 })
 
+function loginFixture() {
+  return pluginFixture({ fetchImpl: async url => {
+    const { origin, pathname } = new URL(url)
+    if (pathname.endsWith('/config')) return Response.json({ enabled: true, client_id: 'dsh-desktop', contract_version: '0.5.0' })
+    if (pathname.endsWith('/authorizations')) return Response.json({ auth_id: 'auth', authorize_url: origin + '/desktop-login?auth_id=auth', expires_in: 60 })
+    if (pathname.endsWith('/token')) return Response.json({ ...tokenReply(), access_token: 'replacement' })
+    return Response.json({ status_code: 200, data: [] })
+  } })
+}
+
+it.each(['replace', 'logout', 'dispose'])('does not publish a login invalidated during market cleanup by %s', async mode => {
+  const gate = deferred()
+  const fixture = await loginFixture()
+  const before = fixture.account.state().connectionKey
+  mounted.stop.mockReturnValueOnce(gate.promise)
+  const login = await fixture.route('/api/enterprise.login.start', { base: 'https://other.example.test' })
+  expect(login.status).toBe(200)
+  const finishing = fixture.route('/api/enterprise.login.manual', { identityTicket: 'ticket' })
+  try {
+    await vi.waitFor(() => expect(mounted.stop).toHaveBeenCalled())
+    expect(JSON.parse(await readFile(fixture.file, 'utf8')).base).toBe(base)
+    if (mode === 'replace') expect((await fixture.route('/api/enterprise.login.start', { base })).status).toBe(200)
+    if (mode === 'logout') expect((await fixture.route('/api/enterprise.logout')).status).toBe(200)
+    if (mode === 'dispose') fixture.dispose()
+  } finally {
+    gate.resolve()
+  }
+  expect((await finishing).status).toBe(409)
+  if (mode === 'logout') {
+    expect(fixture.account.state().connected).toBe(false)
+    await expect(readFile(fixture.file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  } else {
+    expect(fixture.account.state()).toMatchObject({ connected: false, phase: 'authorizing', connectionKey: before })
+    expect(JSON.parse(await readFile(fixture.file, 'utf8')).tokens.access_token).toBe('renewed-access')
+  }
+})
+
+it('makes the old Web account unavailable to transports while another login is pending', async () => {
+  const fixture = await loginFixture()
+  const grant = await fixture.auth.grant(identity)
+  expect((await grant.state()).connected).toBe(true)
+  await fixture.route('/api/enterprise.login.start', { base: 'https://other.example.test' })
+  expect(fixture.account.state()).toMatchObject({ connected: false, phase: 'authorizing', modelsAvailable: false })
+  await expect(fixture.auth.grant(identity)).rejects.toMatchObject({ errorCode: 'authorization_denied' })
+  expect(fixture.fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/plugin/data'))).toBe(false)
+})
+
+it('keeps a new login when an earlier logout finishes its cleanup late', async () => {
+  const fixture = await loginFixture()
+  const gate = deferred()
+  mounted.stop.mockReturnValueOnce(gate.promise)
+  const logout = fixture.route('/api/enterprise.logout')
+  const other = 'https://other.example.test'
+  try {
+    await vi.waitFor(() => expect(mounted.stop).toHaveBeenCalled())
+    expect(fixture.account.state().connected).toBe(false)
+    expect((await fixture.route('/api/enterprise.login.start', { base: other })).status).toBe(200)
+    expect((await fixture.route('/api/enterprise.login.manual', { identityTicket: 'ticket' })).status).toBe(200)
+  } finally {
+    gate.resolve()
+  }
+  expect((await logout).status).toBe(409)
+  expect(fixture.account.state()).toMatchObject({ connected: true, base: other })
+  expect(JSON.parse(await readFile(fixture.file, 'utf8')).base).toBe(other)
+})
+
 it('wires standalone Web plugins to the signed-in host without a broker or login', async () => {
   const fixture = await pluginFixture()
   const transport = await fixture.auth.grant(identity)
@@ -104,6 +176,85 @@ it.each([['logout', 'headers'], ['dispose', 'headers'], ['logout', 'body'], ['di
   if (mode === 'logout') await expect(readFile(fixture.file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   else expect(JSON.parse(await readFile(fixture.file, 'utf8')).tokens.access_expires_at).toBe(new Date(0).toISOString())
   expect(fixture.fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/plugin/data'))).toBe(false)
+})
+
+it.each(['headers', 'body'])('keeps a renewal completed during a failed Web switch private until rollback (%s)', async phase => {
+  const renewal = deferred(), started = deferred(), config = deferred()
+  const other = 'https://other.example.test'
+  const catalog = vi.fn()
+  let renewals = 0
+  const fixture = await pluginFixture({ expired: true, fetchImpl: async (url, init) => {
+    if (String(url) === other + '/api/v1/dsh/config') return config.promise
+    if (String(url).endsWith('/api/v1/dsh/token')) {
+      if (++renewals > 1) return Response.json({}, { status: 401 })
+      if (phase === 'body') return { ok: true, json() { started.resolve(); return renewal.promise } }
+      started.resolve()
+      return renewal.promise
+    }
+    if (String(url).endsWith('/api/v1/dsh/models')) {
+      catalog(new Headers(init.headers).get('authorization'))
+      return Response.json({ object: 'list', data: [] })
+    }
+    return Response.json({ status_code: 200, data: [] })
+  } })
+  await started.promise
+  const switching = fixture.route('/api/enterprise.login.start', { base: other })
+  try {
+    await vi.waitFor(() => expect(fixture.account.state().phase).toBe('authorizing'))
+    const rotated = { ...tokenReply(), access_token: 'rotated-access', refresh_token: 'rotated-refresh' }
+    renewal.resolve(phase === 'body' ? rotated : Response.json(rotated))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(fixture.account.state().connected).toBe(false)
+    await expect(fixture.auth.grant(identity)).rejects.toMatchObject({ errorCode: 'authorization_denied' })
+    expect(catalog).not.toHaveBeenCalled()
+  } finally {
+    config.resolve(new Response('', { status: 503 }))
+  }
+  expect((await switching).status).toBe(503)
+  expect((await fixture.route('/api/enterprise.models.refresh')).status).toBe(200)
+  expect(renewals).toBe(1)
+  expect(catalog).toHaveBeenCalledWith('Bearer rotated-access')
+  expect(JSON.parse(await readFile(fixture.file, 'utf8'))).toMatchObject({ base, tokens: { refresh_token: 'rotated-refresh' } })
+})
+
+it('does not let an old renewal overwrite a successful Web switch', async () => {
+  const renewal = deferred(), started = deferred()
+  const other = 'https://other.example.test'
+  const fixture = await pluginFixture({ expired: true, fetchImpl: async url => {
+    const { origin, pathname } = new URL(url)
+    if (origin === base && pathname.endsWith('/token')) { started.resolve(); return renewal.promise }
+    if (pathname.endsWith('/config')) return Response.json({ enabled: true, client_id: 'dsh-desktop', contract_version: '0.5.0' })
+    if (pathname.endsWith('/authorizations')) return Response.json({ auth_id: 'auth', authorize_url: origin + '/desktop-login?auth_id=auth', expires_in: 60 })
+    if (pathname.endsWith('/token')) return Response.json({ ...tokenReply(), access_token: 'replacement' })
+    if (pathname.endsWith('/models')) return Response.json({ object: 'list', data: [] })
+    return Response.json({})
+  } })
+  await started.promise
+  expect((await fixture.route('/api/enterprise.login.start', { base: other })).status).toBe(200)
+  expect((await fixture.route('/api/enterprise.login.manual', { identityTicket: 'ticket' })).status).toBe(200)
+  renewal.resolve(Response.json({ ...tokenReply(), access_token: 'late' }))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(fixture.account.state()).toMatchObject({ connected: true, base: other })
+  expect(JSON.parse(await readFile(fixture.file, 'utf8'))).toMatchObject({ base: other, tokens: { access_token: 'replacement' } })
+})
+
+it('applies a rejected renewal to the suspended account only when the switch rolls back', async () => {
+  const renewal = deferred(), started = deferred(), config = deferred()
+  const other = 'https://other.example.test'
+  const fixture = await pluginFixture({ expired: true, fetchImpl: async url => {
+    if (String(url).endsWith('/token')) { started.resolve(); return renewal.promise }
+    if (String(url).startsWith(other)) return config.promise
+    return Response.json({})
+  } })
+  await started.promise
+  const switching = fixture.route('/api/enterprise.login.start', { base: other })
+  await vi.waitFor(() => expect(fixture.account.state().phase).toBe('authorizing'))
+  renewal.resolve(Response.json({}, { status: 401 }))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(fixture.account.state()).toMatchObject({ base: other, phase: 'authorizing' })
+  config.resolve(new Response('', { status: 503 }))
+  expect((await switching).status).toBe(503)
+  expect(fixture.account.state()).toMatchObject({ base, connected: false, phase: 'reauthRequired' })
 })
 
 it('does not authorize an expired enterprise session even while its access token is fresh', async () => {

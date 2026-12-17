@@ -5,18 +5,17 @@ import { forgetDevPackage, isDevPackage, registerDevPackage } from './workbench-
 
 /**
  * F009 C1 — `bisheng_cloud_workbench` (plan v1.4 §4.9.4): the Agent's handle on a cloud
- * workbench project. try / publish / apply ask the employee first through the host's
+ * workbench project. try / publish ask the employee first through the host's
  * question card (`ctx.userQuestions.ask`): the question belongs to this tool call, the
  * answer can only come from the UI, and the model only sees the outcome.
  */
 
 export const TOOL_NAME = 'bisheng_cloud_workbench'
-const ACTIONS = ['guide', 'try', 'publish', 'status', 'apply']
-const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度；apply：用户同意后申请「使用云端服务」权限。try、publish、apply 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
+const ACTIONS = ['guide', 'try', 'publish', 'status']
+const DESCRIPTION = '做带云端能力的 BISHENG 工作台时用。guide：取「云端工作台」规范全文；try：把项目装到这台 BISHENG 本机试用；publish：把项目发布到企业，只有用户明确要求时才调用；status：查本机试用和发布进度。返回 need_permission 表示当前账号没有「使用云端服务」权限：不能在对话里申请，告诉用户请企业管理员在管理后台「系统 → 角色管理」里给他所在的角色勾上「插件和工作台 → 使用云端服务」，开通后再继续。try、publish 都会由客户端在对话里请用户确认，你不能替用户回答，也不要催；用户取消或写了意见时按他的意思处理；返回 unanswered 表示确认卡片到期没人回答、什么都没做，告诉用户卡片已过期、说一声你再重新发起，不要说成超时或失败；publish 返回 unknown 表示服务器没给出能判断的回应、结果未知且没有记录：先用 status 查，确认没有提交成功再问用户要不要重新发布，不要说成发布失败。publish 返回 version_conflict 表示企业里有更新的线上版本、这次没提交：把 message 原样告诉用户，等用户说已合并后再以 rebase_online 重新 publish。登录和凭据都由客户端处理，你拿不到、也不需要任何令牌或密钥；不要让用户提供。'
 
 const TRY_OPTION = '试用（推荐）'
 const PUBLISH_OPTION = '发布（推荐）'
-const APPLY_OPTION = '申请（推荐）'
 const CANCEL_OPTION = '取消'
 
 function sizeText(bytes) {
@@ -26,7 +25,7 @@ function sizeText(bytes) {
 }
 
 /** The card body (plan §4.8 item 10): only facts the main process read from the project. */
-export function publishConfirmation(summary, server, notes) {
+export function publishConfirmation(summary, server, notes, rebaseOnline = false) {
   const { project } = summary
   const lines = [
     '- 类型：云端工作台（工作台包 + 云端服务）',
@@ -42,7 +41,8 @@ export function publishConfirmation(summary, server, notes) {
     `- 发布说明：${notes && notes.trim() ? notes.trim() : '（无）'}`,
     '- 审批人：由企业的审批流程指定，提交后可查',
     '- 谁能看到：一开始只有你；你是所有者，可以在管理后台授权给同事',
-    '- 以谁的身份：当前登录的企业账号'
+    '- 以谁的身份：当前登录的企业账号',
+    ...(rebaseOnline ? ['- 基准：以企业里当前的线上版本为基准提交（你已把线上的改动合并进本机项目）'] : [])
   ]
   return {
     id: 'publish', header: 'BISHENG 客户端确认 · 发布到企业', question: `把「${project.manifest.name}」发布到企业？`, detail: lines.join('\n'),
@@ -66,18 +66,75 @@ export function tryConfirmation(summary) {
   }
 }
 
-export function applyConfirmation(reason) {
-  return {
-    id: 'apply', header: 'BISHENG 客户端确认 · 申请权限', question: '申请「插件和工作台 → 使用云端服务」权限？',
-    detail: `- 申请理由：${reason && reason.trim() ? reason.trim() : '制作带云端能力的工作台需要'}\n- 审批人：由企业的审批流程指定\n- 通过后：你可以发布带云端能力的工作台`,
-    options: [{ label: APPLY_OPTION, description: '向审批人提交一张菜单权限申请单' }, { label: CANCEL_OPTION, description: '不申请，先做本地版' }]
+/** What the confirmation card is told the employee did not answer in time; the Agent must say so, not "cancelled". */
+export const UNANSWERED = Object.freeze({
+  state: 'unanswered',
+  message: '确认卡片在等待时限内没有被回答，已经过期，什么都没有做（没有安装或发布）。请告诉用户：卡片已过期，说一声就重新发起，到时请在对话里的「BISHENG 客户端确认」卡片上点选项。'
+})
+
+/**
+ * How long the confirmation card waits for the employee. The tool call has 30 minutes in all, and after the card
+ * a publish may still spend several minutes uploading and reading status, so the window is at most 15 minutes.
+ * The window is not a hard ceiling on the wall clock: while the employee has the card focused or is editing it, the
+ * Client pauses the countdown and the Host does not time it; an answer given then still returns to this call.
+ */
+export function confirmationWaitMs(value = process.env.BISHENG_CONFIRM_WAIT_MS) {
+  const number = Number(value)
+  // Any positive finite value counts (rounded down, at least 1 second); anything else means the default.
+  return Number.isFinite(number) && number > 0 ? Math.min(Math.max(Math.floor(number), 1_000), 15 * 60 * 1000) : 15 * 60 * 1000
+}
+export const CONFIRMATION_WAIT_MS = confirmationWaitMs()
+
+/**
+ * Ask the employee through the confirmation card as a *timed* wait: the card shows a countdown, and when it
+ * ends unanswered the Harness settles the call with `{ pending: true }` instead of letting the tool call run into
+ * its own timeout — that pending result is the "unanswered" case. The card belongs to this tool call and is gone
+ * after that, so the employee is asked to have it raised again.
+ * Why "gone" and not "still answerable": a pending question stays answerable only when the Harness tracks it as
+ * `continued`, and that tracking is limited to calls of the `ask_user_question` tool itself
+ * (`@deepseek-ai/dsh-user-questions` projection: `event.data.name !== ASK_USER_QUESTION_TOOL` → not tracked). The
+ * Client keeps a card only while its request is live or the projection lists its call
+ * (`dsh-client-ui-user-questions` `publishContinuedQuestions` → `card.remove()`), so this tool's card is removed when
+ * the window ends and a later click cannot reach the agent. Checked on a real Desktop (2026-12-14): after the
+ * window the card and its buttons are gone and nothing is installed.
+ * Known limit: when no Client is attached to answer (no window showing the conversation), the timed wait still
+ * runs its whole window before settling as pending, so the employee hears "expired" without having seen a card.
+ * On Desktop the conversation is always shown in a window, so this needs a session driven elsewhere.
+ * A cancelled tool call (`ASK_ABORTED`) and any other error surface.
+ *
+ * Two modes, and only the first one promises a deadline:
+ * - **Timed** — the host offers `askTimed` and the call comes from a live agent (`exec.agent`): countdown on the
+ *   card, the window above, and the "unanswered" answer when it ends.
+ * - **Untimed (compatibility)** — an older host without `askTimed`, or a call made without an agent: a plain
+ *   `ask` with no countdown. It waits until the employee answers or the tool call itself is cancelled (its own
+ *   30-minute limit included), and that cancellation surfaces as the error it is; nothing here claims the card
+ *   "expired". The one exception is a host that itself rejects with `ASK_TIMED_OUT`: that host closed the card, so
+ *   "unanswered" is still the truth. The Harness version V1.5.0 ships provides `askTimed`, and every call from a
+ *   conversation has an agent, so Desktop always runs timed.
+ */
+export function confirmationMode(userQuestions, exec) {
+  return exec.agent && typeof userQuestions.askTimed === 'function' ? 'timed' : 'untimed'
+}
+
+export async function askConfirmation(userQuestions, request, exec) {
+  const scoped = { ...request, ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal }
+  try {
+    if (confirmationMode(userQuestions, exec) === 'timed') {
+      const result = await userQuestions.askTimed({ ...scoped, wait: { callId: exec.callId, timed: true } }, exec.callId, CONFIRMATION_WAIT_MS)
+      return result && result.pending === true ? { answers: [] } : result
+    }
+    return await userQuestions.ask({ ...scoped, wait: { callId: exec.callId } })
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'ASK_TIMED_OUT' && !exec.signal?.aborted) return { answers: [] }
+    throw error
   }
 }
 
 /** The outcome of one card: the chosen option, or the employee's own words standing in for a cancel. */
 export function readDecision(answer, questionId, approveLabel) {
   const item = (answer?.answers || []).find(entry => entry.id === questionId)
-  if (!item) return { approved: false }
+  // No answer item at all: the card expired or was never answered. An explicit "取消" always carries an item.
+  if (!item) return { approved: false, unanswered: true }
   const custom = typeof item.custom === 'string' && item.custom.trim() ? item.custom.trim() : undefined
   const approved = !custom && Array.isArray(item.selected) && item.selected.includes(approveLabel)
   return approved ? { approved: true } : { approved: false, ...(custom ? { userNote: custom } : {}) }
@@ -130,7 +187,11 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
   const installEnterpriseWorkbench = installEnterprise ?? (async () => ({ status: 503, body: { error: 'Enterprise install is unavailable.' } }))
   // One confirmation at a time (plan §4.9.4): the conversation card and the link's native box share this lock.
   let confirming = false
-  const describe = error => ({ state: 'failed', reason: error?.code || error?.errorCode || 'request_failed', message: error?.message || String(error) })
+  // A publish answer without a usable receipt is not a failure: the server may have taken it, so it reads as unknown.
+  // The main process's errors reach this plugin through the credential broker, which carries the code as `errorCode`
+  // (`requestBrokerJson`); an in-process error carries it as `code`.
+  const codeOf = error => (typeof error?.code === 'string' && error.code) || (typeof error?.errorCode === 'string' && error.errorCode) || undefined
+  const describe = error => ({ state: codeOf(error) === 'invalid_response' ? 'unknown' : 'failed', reason: codeOf(error) || 'request_failed', message: error?.message || String(error) })
   ctx.inject(['tools', 'sandboxPolicy', 'userQuestions', 'pluginManager', 'enterpriseWorkbenchPackages'], scoped => {
     scoped.tools.register(defineTool({
       name: TOOL_NAME,
@@ -139,7 +200,7 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
         action: { type: 'string', enum: ACTIONS, required: true },
         path: { type: 'string', description: '项目绝对路径（try、publish、status 必填）：含 bisheng-app.yaml 且 kind: workbench 的目录。' },
         notes: { type: 'string', description: 'publish 用：一句发布说明，原样显示在确认卡片里。' },
-        reason: { type: 'string', description: 'apply 用：申请理由；不填时用「制作带云端能力的工作台需要」。' }
+        rebase_online: { type: 'boolean', description: 'publish 用：只在上一次 publish 返回 version_conflict、且用户明确说已把线上版本的改动合并进本机项目之后才传 true，以企业里当前的线上版本为基准提交；确认卡片会写明。其他情况不要传。' }
       },
       output: { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
       timeoutMs: 30 * 60 * 1000,
@@ -182,8 +243,9 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
           if (action === 'try') {
             let summary
             try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
-            const answer = await scoped.userQuestions.ask({ questions: [tryConfirmation(summary)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+            const answer = await askConfirmation(scoped.userQuestions, { questions: [tryConfirmation(summary)] }, exec)
             const decision = readDecision(answer, 'try', TRY_OPTION)
+            if (decision.unanswered) return { ...UNANSWERED }
             if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
             exec.signal?.throwIfAborted()
             let started
@@ -191,22 +253,16 @@ export function registerCloudPublishTool(ctx, { request, account, market, instal
             if (started.state !== 'started') return started
             return installDevelopmentPackage(scoped.pluginManager, started, body => call(body), path, exec)
           }
-          if (action === 'apply') {
-            const answer = await scoped.userQuestions.ask({ questions: [applyConfirmation(input.reason)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
-            const decision = readDecision(answer, 'apply', APPLY_OPTION)
-            if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
-            try { return await call({ action: 'apply', ...(typeof input.path === 'string' && isAbsolute(input.path) ? { path: input.path } : {}), ...(typeof input.reason === 'string' ? { reason: input.reason } : {}) }) }
-            catch (error) { return describe(error) }
-          }
           // publish: the card shows what the main process read from the project, never the model's words.
           let summary
           try { summary = await call({ action: 'inspect', path }) } catch (error) { return describe(error) }
           const notes = typeof input.notes === 'string' ? input.notes : ''
-          const answer = await scoped.userQuestions.ask({ questions: [publishConfirmation(summary, summary.server, notes)], ...(exec.agent ? { agent: exec.agent } : {}), signal: exec.signal, wait: { callId: exec.callId } })
+          const answer = await askConfirmation(scoped.userQuestions, { questions: [publishConfirmation(summary, summary.server, notes, input.rebase_online === true)] }, exec)
           const decision = readDecision(answer, 'publish', PUBLISH_OPTION)
+          if (decision.unanswered) return { ...UNANSWERED }
           if (!decision.approved) return { state: 'cancelled', ...(decision.userNote ? { userNote: decision.userNote } : {}) }
           exec.signal?.throwIfAborted()
-          try { return await call({ action: 'publish', path, ...(notes ? { notes } : {}) }) } catch (error) { return describe(error) }
+          try { return await call({ action: 'publish', path, ...(notes ? { notes } : {}), ...(input.rebase_online === true ? { rebaseOnline: true } : {}) }) } catch (error) { return describe(error) }
         } finally { confirming = false }
       }
     }))

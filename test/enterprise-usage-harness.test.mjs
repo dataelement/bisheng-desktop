@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createUsageHarness } from '../packages/dsh-desktop-enterprise/usage-harness.js'
 import { createUsageTelemetry } from '../packages/dsh-desktop-enterprise/usage-telemetry.js'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
@@ -153,7 +155,7 @@ describe('usage public Harness event adapter', () => {
     let report
     let handle
     try {
-      for (const plugin of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(plugin)
+      for (const plugin of [SessionStore, SessionProjectionRegistry, PersistedSessionDataService, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(plugin)
       class FixtureModel extends LlmAdapter {
         async *stream() {
           yield { type: 'text-delta', index: 0, text: 'private model output' }
@@ -217,7 +219,7 @@ describe('usage public Harness event adapter', () => {
       })
       const routes = new Map()
       ctx.provide('connection', { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } })
-      for (const dependency of [SessionStore, SessionProjectionRegistry, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(dependency)
+      for (const dependency of [SessionStore, SessionProjectionRegistry, PersistedSessionDataService, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(dependency)
       class OwnerModel extends LlmAdapter {
         async *stream() {
           yield { type: 'text-delta', index: 0, text: 'private model output' }

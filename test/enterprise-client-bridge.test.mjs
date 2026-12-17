@@ -342,7 +342,7 @@ describe('enterprise client desktop bridge behavior', () => {
     const remote = nodes(tree).find(node => node.props?.section === 'ai-access')
     expect(remote.props.close).toBe(close)
     expect(remote.props.focusShell).toBe(focusShell)
-    render(client, remote.type, remote.props)
+    expect(render(client, remote.type, remote.props).props['data-dsh-native-surface']).toBe('ai-access')
     for (const listener of subscription.focus) {
       listener({ section: 'ai-access', direction: 'previous' })
       listener({ section: 'ai-access', direction: 'next' })
@@ -395,7 +395,11 @@ describe('enterprise client desktop bridge behavior', () => {
     const closeButton = nodes(panelTree).find(node => node.props?.className === 'dshApprovalsClose')
     closeButton.props.ref.current = { focus: closeFocus }
     let remote = nodes(panelTree).find(node => node.props?.section === 'my-tasks')
-    render(client, remote.type, remote.props)
+    const loading = render(client, remote.type, remote.props)
+    expect(loading.props['data-dsh-native-surface']).toBe('my-tasks')
+    expect(loading.props['aria-busy']).toBe(true)
+    expect(nodes(loading).filter(node => node.type === 'rect')).toHaveLength(12)
+    expect(nodes(loading).find(node => node.props?.role === 'status').props['aria-label']).toBeTruthy()
     for (const direction of ['previous', 'next']) client.window.dispatchEvent(new CustomEvent('dsh-desktop:settings-focus', { detail: { section: 'my-tasks', direction } }))
     expect(navFocus).toHaveBeenCalledOnce()
     expect(closeFocus).toHaveBeenCalledOnce()

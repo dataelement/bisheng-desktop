@@ -22,13 +22,14 @@ import { resolveEnterpriseEndpoint } from './enterprise-request'
 import { tmpdir } from 'node:os'
 import { rm } from 'node:fs/promises'
 import {
-  CLOUD_MENU_KEY, CLOUD_MENU_NAME, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
+  CLOUD_MENU_KEY, CloudPublishError, inspectCloudProject, packCloudProject, publishStateOf,
   readPublishProgress, temporaryArchivePath, validDeploymentIdentity, writePublishProgress, type PublishProgress
 } from './cloud-publish'
 import { LocalCloudServices, packWorkbenchPackage, resolveStartupCommand } from './cloud-dev'
 import { join, resolve as resolvePath } from 'node:path'
 import type { ServerResponse } from 'node:http'
 import type { AuditContextField } from 'dsh-desktop-enterprise/contract'
+import type { DefaultModelState } from 'dsh-desktop-enterprise/default-model'
 import {
   CHAT_HEADER_TIMEOUT_MS,
   CHAT_FIRST_CHUNK_TIMEOUT_MS,
@@ -65,6 +66,7 @@ import {
   type LoginCallbackAccepted
 } from './login-callback-server'
 import type { EnterpriseFetch } from './platform-fetch'
+import { isActivePublishState } from './publish-tracker'
 import {
   EnterpriseVaultError,
   type EnterpriseCredentialSession,
@@ -151,6 +153,12 @@ export interface EnterprisePublicState {
   auditFeedbackEpoch?: number
   usage_telemetry?: { version: 1 }
   usageTelemetryEpoch?: number
+  /** Present only when the server declares default_model and /dsh/models carries a valid state. */
+  defaultModel?: DefaultModelState
+  /** Login epoch a default-model save must be bound to. */
+  defaultModelEpoch?: number
+  /** The platform declares default_model, even while this account's state has not arrived. */
+  defaultModelSupported?: true
 }
 
 export interface EnterpriseLoginStartResult {
@@ -197,19 +205,28 @@ interface PendingLogin {
   loginGeneration: number
   authEpoch: number
   base: string
+  allowPrivateHttp: boolean
   codeVerifier: string
   state: string
   authId?: string
   expiresAt: number
   callback: EnterpriseLoginCallbackServer
+  /** default_model as declared by the config this sign-in started with. */
+  defaultModelSupported: boolean
 }
+
+// The permission cannot be applied for from the client (plan change 2026-12-11): the employee asks an administrator.
+const NEED_PERMISSION_MESSAGE = '当前账号没有「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存；开通后再试。'
+
+const hasDefaultModelField = (body: unknown): boolean => Boolean(body && typeof body === 'object' && 'default_model' in body)
+const DEFAULT_MODEL_RECHECK_MS = 2 * 60_000
 
 export class EnterpriseService {
   private mutation: Promise<unknown> = Promise.resolve()
   private readonly profile = new EnterpriseProfileState()
   private profileInFlight: Promise<EnterprisePublicState> | undefined
   private profileReadRevision = 0
-  private refreshInFlight: Promise<EnterprisePublicState> | undefined
+  private refreshInFlight: { owner: string, promise: Promise<EnterprisePublicState> } | undefined
   private epoch = 0
   private loginGeneration = 0
   private activeLoginAttempt: number | undefined
@@ -251,6 +268,7 @@ export class EnterpriseService {
   private readonly authVersionPrefix = randomUUID()
   private authEpoch = 0
   private authEnabled = false
+  private resumeAfterLogin = false
   /** Main-process-only credential handoff; never included in public state or IPC. */
   private readonly mobileAccessListeners = new Set<(account: MobileAccessAccount) => void>()
   private auditFields: AuditContextField[] = []
@@ -261,6 +279,22 @@ export class EnterpriseService {
   private auditFeedbackInFlight = false
   private usageTelemetryAvailable = false
   private usageTelemetryInFlight = false
+  private defaultModelAvailable = false
+  // Whether defaultModelAvailable is a config answer for this login (false = not known yet, for
+  // example a failed config read at start-up): catalog reads ask again until it is.
+  private defaultModelKnown = false
+  private defaultModelProbe: { owner: string, present: boolean, retryAt: number } | undefined
+  private defaultModel: DefaultModelState | undefined
+  // Bumped by every save; a catalog read started before it must not overwrite the saved default.
+  private defaultModelGeneration = 0
+  // The account the default belongs to; a snapshot never shows one account's default for another.
+  private defaultModelKey = ''
+  private defaultModelSaves: Promise<unknown> = Promise.resolve()
+  // The unversioned list follows request order. The personal setting has its own version.
+  private catalogRequestSeq = 0
+  private catalogAppliedSeq = 0
+  // Conflict GETs share the catalog's request counter but only supersede its default model.
+  private defaultModelAppliedSeq = 0
 
   constructor(private readonly options: EnterpriseServiceOptions) {
     if (options.signal) {
@@ -380,7 +414,16 @@ export class EnterpriseService {
   }
 
   snapshot(): EnterprisePublicState {
-    const connected = Boolean(this.session?.access_token) && (this.phase === 'connected' || this.phase === 'degraded' || this.phase === 'refreshing')
+    // The platform being authorized has no access to the previous identity or catalog.
+    if (!this.authEnabled && (this.phase === 'authorizing' || this.phase === 'refreshing')) {
+      return {
+        connected: false, phase: this.phase, revision: this.revision, secureStorageAvailable: this.options.vault.available,
+        models: [], modelsAvailable: false, desktopVersion: this.options.desktopVersion,
+        ...(this.activeLoginAttempt === undefined ? {} : { loginAttempt: this.activeLoginAttempt }),
+        ...(this.pendingLogin ? { base: this.pendingLogin.base, loginExpiresAt: new Date(this.pendingLogin.expiresAt).toISOString() } : this.candidateBase ? { base: this.candidateBase } : {})
+      }
+    }
+    const connected = this.authEnabled && Boolean(this.session?.access_token) && (this.phase === 'connected' || this.phase === 'degraded' || this.phase === 'refreshing')
     return {
       connected,
       ...(connected && this.auditFields.length ? { audit_context: { fields: [...this.auditFields] } } : {}),
@@ -408,6 +451,9 @@ export class EnterpriseService {
       modelsAvailable: this.modelsAvailable && (this.phase === 'connected' || this.phase === 'refreshing'),
       ...(this.session?.base ? { base: this.session.base } : this.candidateBase ? { base: this.candidateBase } : {}),
       ...(this.activeLoginAttempt === undefined ? {} : { loginAttempt: this.activeLoginAttempt }),
+      ...(connected && this.defaultModelAvailable && this.defaultModel && this.defaultModelKey === this.connectionKey()
+        ? { defaultModel: structuredClone(this.defaultModel), defaultModelEpoch: this.epoch } : {}),
+      ...(connected && this.defaultModelAvailable ? { defaultModelSupported: true as const } : {}),
       ...(publicIdentity(this.profile.user ?? this.session?.user) ? { user: publicIdentity(this.profile.user ?? this.session?.user) } : {}),
       ...(publicIdentity(this.session?.tenant) ? { tenant: publicIdentity(this.session?.tenant) } : {}),
       ...(this.usage ? { usage: { ...this.usage } } : {}),
@@ -574,12 +620,12 @@ export class EnterpriseService {
           throw new PasswordLoginError('unsupported_session')
         }
         if (this.loginGeneration !== attempt) return this.finishStalePasswordAttempt()
-        const previousUser = this.session?.user?.id
-        const previousTenant = this.session?.tenant?.id
         const committed = await this.commitSession(token as EnterpriseCredentialSession, this.epoch, this.vaultGeneration, 'login')
         // The write has the new account. Cancelling now must not mark that account degraded.
         if (committed !== 'committed') return this.finishStalePasswordAttempt()
-        this.retireReplacedAccount(previousUser, previousTenant)
+        this.advanceLoginEpoch()
+        this.revokeAuditCapability()
+        this.resetLoginCatalog(config.default_model?.version === 1)
         this.activeLoginAttempt = undefined
         this.invalidateAuthSession()
         this.authEnabled = true
@@ -646,9 +692,10 @@ export class EnterpriseService {
     options: { confirmInsecurePrivateHttp?: boolean } = {}
   ): Promise<EnterpriseLoginStartResult> {
     const attempt = ++this.loginGeneration
-    this.invalidateAuthSession()
+    this.invalidateAuthSession(true)
     const authEpoch = this.authEpoch
     return this.enqueueMutation(async () => {
+      await this.cancelPendingLogin()
       if (!this.options.vault.available) {
         throw Object.assign(new Error(this.options.vault.unavailableReason ?? 'Secure storage is unavailable.'), {
           status: 503
@@ -662,8 +709,6 @@ export class EnterpriseService {
         allowInsecurePrivateHttp: true
       })
       if (isInsecurePrivateHttpOrigin(preview) && options.confirmInsecurePrivateHttp !== true) {
-        if (this.loginGeneration === attempt) this.restoreHeldSession()
-        this.publish()
         throw Object.assign(new Error('HTTP addresses require explicit confirmation.'), {
           status: 400
         })
@@ -672,27 +717,17 @@ export class EnterpriseService {
         ...this.platformRequestOptions(),
         allowInsecurePrivateHttp: options.confirmInsecurePrivateHttp === true
       })
-      const previousHttp = this.allowPrivateHttpForSession
       this.candidateBase = base
-      this.allowPrivateHttpForSession = isInsecurePrivateHttpOrigin(base)
+      const allowPrivateHttp = isInsecurePrivateHttpOrigin(base)
+      const loginOptions = { ...this.platformRequestOptions(), allowInsecurePrivateHttp: allowPrivateHttp }
       const contract = await loadEnterpriseContract()
-      await this.cancelPendingLogin()
-      const loginEpoch = this.epoch
       this.pauseSessionForRelogin()
-      let config: { enabled: boolean }
-      try {
-        config = contract.parseConfig((await requestEnterpriseJson(
-          this.options.fetchImpl, base, contract.API_PATHS.config, this.platformRequestOptions()
-        )).body)
-      } catch (error) {
-        this.failCandidateLogin(attempt, previousHttp, error)
-        throw error
-      }
-      if (!config.enabled) {
-        const disabled = Object.assign(new Error('Enterprise login is disabled.'), { status: 503 })
-        this.failCandidateLogin(attempt, previousHttp, disabled)
-        throw disabled
-      }
+      const config = contract.parseConfig((await requestEnterpriseJson(
+        this.options.fetchImpl, base, contract.API_PATHS.config, loginOptions
+      )).body)
+      if (!config.enabled) throw Object.assign(new Error('Enterprise login is disabled.'), { status: 503 })
+      this.advanceLoginEpoch()
+      const loginEpoch = this.epoch
       const pkce = contract.createPkceTransaction()
       let expectedAuthId: string | undefined
       const callback = await (this.options.startCallback ?? startLoginCallbackServer)({
@@ -712,7 +747,7 @@ export class EnterpriseService {
           (
             await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.authorizations, {
               method: 'POST',
-              ...this.platformRequestOptions(),
+              ...loginOptions,
               body: {
                 client_id: contract.CLIENT_ID,
                 redirect_uri: callback.redirectUri,
@@ -735,11 +770,13 @@ export class EnterpriseService {
           loginGeneration: attempt,
           authEpoch,
           base,
+          allowPrivateHttp,
           codeVerifier: pkce.codeVerifier,
           state: pkce.state,
           authId: authorization.auth_id,
           expiresAt,
-          callback
+          callback,
+          defaultModelSupported: config.default_model?.version === 1
         }
         this.scheduleLoginExpiry(loginEpoch)
         this.phase = 'authorizing'
@@ -756,9 +793,12 @@ export class EnterpriseService {
         this.clearLoginExpiryTimer()
         await callback.close()
         if (this.epoch === loginEpoch) this.pendingLogin = undefined
-        this.failCandidateLogin(attempt, previousHttp, error)
         throw error
       }
+    }).catch(error => {
+      if (this.authEpoch === authEpoch) this.rememberRequest(error)
+      this.resumeLoginAccount(authEpoch)
+      throw error
     })
   }
 
@@ -782,11 +822,24 @@ export class EnterpriseService {
   }
 
   async refresh(): Promise<EnterprisePublicState> {
-    if (this.refreshInFlight) return this.refreshInFlight
-    this.refreshInFlight = this.enqueueMutation(async () => this.refreshLocked()).finally(() => {
-      this.refreshInFlight = undefined
-    })
-    return this.refreshInFlight
+    const owner = this.catalogOwner()
+    if (this.refreshInFlight?.owner === owner) return this.refreshInFlight.promise
+    // Profile and catalog both refresh on restore. Share the renewal, but never queue one
+    // for a different login if a sign-in or logout overtook it.
+    const promise = this.enqueueMutation(async () => this.catalogOwner() === owner ? this.refreshLocked() : this.snapshot())
+    this.refreshInFlight = { owner, promise }
+    try {
+      return await promise
+    } finally {
+      if (this.refreshInFlight?.promise === promise) this.refreshInFlight = undefined
+    }
+  }
+
+  /** A delayed rejection for an already renewed token can retry without another renewal. */
+  private async refreshFor(owner: string, accessToken: string): Promise<boolean> {
+    if (this.catalogOwner() !== owner) return false
+    if (this.session?.access_token === accessToken) await this.refresh()
+    return this.catalogOwner() === owner
   }
 
   /** Synchronize catalog metadata using the current account's host-held credentials. */
@@ -826,6 +879,8 @@ export class EnterpriseService {
     this.invalidateAuthSession()
     return this.enqueueMutation(async () => {
       await this.cancelPendingLogin()
+      this.activeLoginAttempt = undefined
+      this.candidateBase = undefined
       this.revokeAuditCapability()
       this.modelsAvailable = false
       this.phase = this.options.vault.available ? 'idle' : 'disabled'
@@ -862,12 +917,12 @@ export class EnterpriseService {
     })
   }
 
-  async proxyChat(payload: unknown, response: ServerResponse, signal: AbortSignal): Promise<void> {
+  async proxyChat(payload: unknown, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
     const parsed = parseEnterpriseChatPayload(payload, this.auditFields)
-    await this.proxyModel(parsed, response, signal)
+    await this.proxyModel(parsed, response, signal, requestId)
   }
 
-  async proxyResponses(payload: unknown, response: ServerResponse, signal: AbortSignal): Promise<void> {
+  async proxyResponses(payload: unknown, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
     const parsed = parseEnterpriseResponsesPayload(payload, this.auditFields)
     if (parsed.connectionKey !== this.connectionKey()) {
       throw Object.assign(new Error('Enterprise session changed.'), { status: 409 })
@@ -875,11 +930,11 @@ export class EnterpriseService {
     if (!this.models.some((model) => model.id === parsed.model && model.capabilities.responses === true)) {
       throw Object.assign(new Error('Native Responses is unavailable for this model.'), { status: 403 })
     }
-    await this.proxyModel(parsed, response, signal)
+    await this.proxyModel(parsed, response, signal, requestId)
   }
 
-  private async proxyModel(parsed: ReturnType<typeof parseEnterpriseChatPayload> | ReturnType<typeof parseEnterpriseResponsesPayload>, response: ServerResponse, signal: AbortSignal): Promise<void> {
-    if (!this.session?.base || !this.session.access_token || !this.modelsAvailable) {
+  private async proxyModel(parsed: ReturnType<typeof parseEnterpriseChatPayload> | ReturnType<typeof parseEnterpriseResponsesPayload>, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
+    if (!this.authEnabled || !this.session?.base || !this.session.access_token || !this.modelsAvailable) {
       throw Object.assign(new Error('Enterprise models are unavailable.'), { status: 409 })
     }
     if (!this.models.some((model) => model.id === parsed.model)) {
@@ -890,7 +945,7 @@ export class EnterpriseService {
     this.chatControllers.add(sessionController)
     this.chatInFlight += 1
     try {
-      await this.runChat(parsed, response, signal, sessionController.signal, epoch, false)
+      await this.runChat(parsed, response, signal, sessionController.signal, epoch, false, requestId)
     } finally {
       this.chatControllers.delete(sessionController)
       this.chatInFlight -= 1
@@ -924,10 +979,6 @@ export class EnterpriseService {
     this.pendingLogin = undefined
     await pending.callback.close().catch(() => undefined)
     if (result.error || !result.identityTicket) {
-      this.activeLoginAttempt = undefined
-      this.candidateBase = undefined
-      if (this.session?.access_token && this.session.refresh_token) this.restoreHeldSession()
-      else this.phase = 'idle'
       if (
         result.error === 'access_denied' ||
         result.error === 'authorization_expired' ||
@@ -939,7 +990,7 @@ export class EnterpriseService {
         this.error = 'Enterprise login was cancelled.'
         this.errorCode = undefined
       }
-      this.publish()
+      this.resumeLoginAccount(pending.authEpoch)
       this.note('login_cancelled')
       return
     }
@@ -952,6 +1003,7 @@ export class EnterpriseService {
           await requestEnterpriseJson(this.options.fetchImpl, pending.base, contract.API_PATHS.token, {
             method: 'POST',
             ...this.platformRequestOptions(),
+            allowInsecurePrivateHttp: pending.allowPrivateHttp,
             body: {
               grant_type: 'identity_ticket',
               identity_ticket: result.identityTicket,
@@ -963,17 +1015,19 @@ export class EnterpriseService {
         pending.base,
         this.now()
       )
-      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt) return
-      const previousUser = this.session?.user?.id
-      const previousTenant = this.session?.tenant?.id
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) return
       const committed = await this.commitSession(token as EnterpriseCredentialSession, expectedEpoch, this.vaultGeneration, 'login')
-      if (committed === 'committed') this.retireReplacedAccount(previousUser, previousTenant)
       if (committed !== 'committed' || this.loginGeneration !== expectedAttempt) return
-      const committedEpoch = this.epoch
       this.candidateBase = undefined
-      if (this.authEpoch === pending.authEpoch && this.session?.access_token) this.authEnabled = true
-      await this.syncCatalog(committedEpoch, { includeUsage: true })
-      if (this.epoch !== committedEpoch || this.loginGeneration !== expectedAttempt) return
+      this.allowPrivateHttpForSession = pending.allowPrivateHttp
+      // The previous catalog was hidden while suspended. Discard it only once the replacement
+      // credentials are committed, so cancellation restores a consistent session immediately.
+      this.resetLoginCatalog(pending.defaultModelSupported)
+      if (this.authEpoch !== pending.authEpoch) return
+      this.resumeAfterLogin = false
+      this.authEnabled = true
+      await this.syncCatalog(expectedEpoch, { includeUsage: true })
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) return
       void this.refreshProfile()
       this.note('login_committed', { originHash: hashEnterpriseOrigin(pending.base) })
       try {
@@ -985,17 +1039,14 @@ export class EnterpriseService {
     } catch (error) {
       if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt) return
       this.rememberRequest(error)
-      this.activeLoginAttempt = undefined
-      this.candidateBase = undefined
-      this.restoreHeldSession()
-      if (!this.session?.access_token) this.phase = 'idle'
-      this.publish()
+      this.resumeLoginAccount(pending.authEpoch)
       this.note('login_failed', noteFromError(error))
     }
   }
 
   private async refreshLocked(): Promise<EnterprisePublicState> {
     this.options.signal?.throwIfAborted()
+    if (this.pendingLogin || this.resumeAfterLogin) throw Object.assign(new Error('Enterprise sign-in is in progress.'), { status: 409 })
     if (!this.session?.base || !this.session.refresh_token) {
       throw Object.assign(new Error('No enterprise session is available to refresh.'), { status: 409 })
     }
@@ -1072,6 +1123,9 @@ export class EnterpriseService {
       return 'committed'
     } catch {
       if (kind === 'login' && this.session?.access_token && this.session.refresh_token) {
+        this.resumeAfterLogin = false
+        this.candidateBase = undefined
+        this.activeLoginAttempt = undefined
         this.error = 'storage_failed'
         this.errorCode = 'storage_failed'
         this.restoreHeldSession()
@@ -1079,12 +1133,15 @@ export class EnterpriseService {
         this.note('vault_write_failed')
         return 'storageFailed'
       }
-      this.invalidateAuthSession()
+      this.clearSessionAuthorization()
       this.session = null
       this.revokeAuditCapability()
       this.allowPrivateHttpForSession = false
       this.models = []
       this.modelsAvailable = false
+      this.defaultModelAvailable = false
+      this.defaultModelKnown = false
+      this.defaultModel = undefined
       this.usage = undefined
       this.modelUsage = {}
       this.phase = 'reauthRequired'
@@ -1104,11 +1161,51 @@ export class EnterpriseService {
     }
   }
 
+  /**
+   * Process a reply for the current login. Only the newest catalog can replace models and usage,
+   * but even an earlier request can carry a higher personal setting version.
+   */
+  private applyCatalog(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, body: unknown, ownerKey: string,
+    seq: number, generation: number, seedUsage: boolean): boolean {
+    const parsedModels = contract.parseModelCatalog(body)
+    if (!parsedModels) throw new EnterprisePlatformError('Enterprise model catalog is invalid.', { status: 502 })
+    this.applyDefaultRead(contract, this.nextDefaultModel(contract, body, ownerKey), ownerKey, seq, generation)
+    if (seq < this.catalogAppliedSeq) return false
+    this.catalogAppliedSeq = seq
+    this.models = parsedModels.map((model) => ({
+      id: model.id,
+      display_name: model.display_name,
+      ...(model.slug === undefined ? {} : { slug: model.slug }),
+      ...(model.context_window === undefined ? {} : { context_window: model.context_window }),
+      ...(model.input_modalities === undefined ? {} : { input_modalities: [...model.input_modalities] }),
+      ...(model.supported_reasoning_levels === undefined ? {} : { supported_reasoning_levels: structuredClone(model.supported_reasoning_levels) }),
+      ...(model.default_reasoning_level === undefined ? {} : { default_reasoning_level: model.default_reasoning_level }),
+      ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
+      capabilities: model.capabilities,
+      ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
+    }))
+    this.modelsAvailable = this.models.length > 0
+    if (seedUsage) {
+      const seededUsage: Record<string, EnterprisePublicUsage> = {}
+      for (const model of parsedModels) {
+        if (model.usage) seededUsage[model.id] = model.usage
+      }
+      if (Object.keys(seededUsage).length > 0) {
+        this.modelUsage = { ...this.modelUsage, ...seededUsage }
+      }
+    }
+    return true
+  }
+
   private async syncCatalog(expectedEpoch: number, options: { includeUsage: boolean }): Promise<void> {
     if (this.epoch !== expectedEpoch || !this.session?.base || !this.session.access_token) return
     const contract = await loadEnterpriseContract()
     await this.refreshAuditCapability()
     if (this.epoch !== expectedEpoch) return
+    const defaultModelGeneration = this.defaultModelGeneration
+    const owner = this.catalogOwner()
+    const ownerKey = this.connectionKey()
+    const seq = ++this.catalogRequestSeq
     try {
       const modelsResult = await requestEnterpriseJson(
         this.options.fetchImpl,
@@ -1120,34 +1217,19 @@ export class EnterpriseService {
         }
       )
       if (this.epoch !== expectedEpoch) return
-      const parsedModels = contract.parseModelsLenient(modelsResult.body)
-      this.models = parsedModels.map((model) => ({
-        id: model.id,
-        display_name: model.display_name,
-        ...(model.slug === undefined ? {} : { slug: model.slug }),
-        ...(model.context_window === undefined ? {} : { context_window: model.context_window }),
-        ...(model.input_modalities === undefined ? {} : { input_modalities: [...model.input_modalities] }),
-        ...(model.supported_reasoning_levels === undefined ? {} : { supported_reasoning_levels: structuredClone(model.supported_reasoning_levels) }),
-        ...(model.default_reasoning_level === undefined ? {} : { default_reasoning_level: model.default_reasoning_level }),
-        ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
-        capabilities: model.capabilities,
-        ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
-      }))
-      this.modelsAvailable = this.models.length > 0
-      const seededUsage: Record<string, EnterprisePublicUsage> = {}
-      for (const model of parsedModels) {
-        if (model.usage) seededUsage[model.id] = model.usage
+      if (this.catalogOwner() === owner) {
+        if (this.applyCatalog(contract, modelsResult.body, ownerKey, seq, defaultModelGeneration, true)) {
+          this.rememberRequest(undefined, modelsResult.requestId)
+        }
+        this.publish()
       }
-      if (Object.keys(seededUsage).length > 0) {
-        this.modelUsage = { ...this.modelUsage, ...seededUsage }
-      }
-      this.publish()
-      this.rememberRequest(undefined, modelsResult.requestId)
     } catch (error) {
       if (this.epoch !== expectedEpoch) return
-      this.modelsAvailable = false
-      this.rememberRequest(error)
-      if (isTransientPlatformError(error)) this.phase = 'degraded'
+      if (this.catalogOwner() === owner && seq >= this.catalogAppliedSeq) {
+        this.modelsAvailable = false
+        this.rememberRequest(error)
+        if (isTransientPlatformError(error)) this.phase = 'degraded'
+      }
     }
     if (options.includeUsage) await this.refreshUsageCatalog(expectedEpoch)
     if (this.epoch !== expectedEpoch) return
@@ -1157,15 +1239,24 @@ export class EnterpriseService {
 
   private async tickModels(accessRetried = false): Promise<void> {
     if (!this.session?.base || !this.session.access_token) return
+    // The pending login is consumed before exchanging its ticket. Authorization remains suspended
+    // through that interval, even when the public phase has already advanced to refreshing.
+    if (!this.authEnabled || this.phase === 'authorizing' || this.pendingLogin) return
     const epoch = this.epoch
+    // Every outcome of this read, success or failure, applies only to the login it was made for.
+    const owner = this.catalogOwner()
+    const ownerKey = this.connectionKey()
+    let seq = Number.MAX_SAFE_INTEGER
+    let accessToken = this.session.access_token
     try {
       const contract = await loadEnterpriseContract()
-      let accessToken = this.session.access_token
       if (contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now())) {
-        await this.refresh()
-        if (this.epoch !== epoch || !this.session?.access_token) return
+        if (!await this.refreshFor(owner, accessToken)) return
+        if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
         accessToken = this.session.access_token
       }
+      const defaultModelGeneration = this.defaultModelGeneration
+      seq = ++this.catalogRequestSeq
       const modelsResult = await requestEnterpriseJson(
         this.options.fetchImpl,
         this.session.base,
@@ -1175,38 +1266,32 @@ export class EnterpriseService {
           ...this.platformRequestOptions()
         }
       )
-      if (this.epoch !== epoch) return
-      const parsedModels = contract.parseModelsLenient(modelsResult.body)
-      this.models = parsedModels.map((model) => ({
-        id: model.id,
-        display_name: model.display_name,
-        ...(model.slug === undefined ? {} : { slug: model.slug }),
-        ...(model.context_window === undefined ? {} : { context_window: model.context_window }),
-        ...(model.input_modalities === undefined ? {} : { input_modalities: [...model.input_modalities] }),
-        ...(model.supported_reasoning_levels === undefined ? {} : { supported_reasoning_levels: structuredClone(model.supported_reasoning_levels) }),
-        ...(model.default_reasoning_level === undefined ? {} : { default_reasoning_level: model.default_reasoning_level }),
-        ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
-        capabilities: model.capabilities,
-        ...(model.pricing_hint === undefined ? {} : { pricing_hint: model.pricing_hint })
-      }))
-      this.modelsAvailable = this.models.length > 0
-      if (this.phase === 'degraded') this.phase = 'connected'
-      this.clearError()
+      if (this.catalogOwner() !== owner) return
+      if (seq >= this.catalogAppliedSeq) await this.checkDefaultModelCapability(contract, owner, hasDefaultModelField(modelsResult.body))
+      // Applied only for the login and credentials it was read with.
+      if (this.epoch !== epoch || this.catalogOwner() !== owner) return
+      if (this.applyCatalog(contract, modelsResult.body, ownerKey, seq, defaultModelGeneration, false)) {
+        if (this.phase === 'degraded') this.phase = 'connected'
+        this.clearError()
+      }
       this.publish()
     } catch (error) {
-      if (this.epoch !== epoch) return
+      if (this.epoch !== epoch || this.catalogOwner() !== owner || seq < this.catalogAppliedSeq) return
       if (!accessRetried && error instanceof EnterprisePlatformError && error.code === 'invalid_access_token') {
         try {
-          await this.refresh()
+          if (!await this.refreshFor(owner, accessToken)) return
         } catch {
           return
         }
-        if (this.epoch !== epoch || !this.session?.access_token) return
+        if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
         await this.tickModels(true)
         return
       }
       if (isInvalidRefreshError(error)) {
-        await this.enqueueMutation(async () => this.endSessionKeepingError('idle', error))
+        await this.enqueueMutation(async () => {
+          // The queue may have switched accounts meanwhile: never sign out the next one.
+          if (this.epoch === epoch && this.catalogOwner() === owner) await this.endSessionKeepingError('idle', error)
+        })
         return
       }
       this.modelsAvailable = false
@@ -1222,7 +1307,8 @@ export class EnterpriseService {
     callerSignal: AbortSignal,
     sessionSignal: AbortSignal,
     epoch: number,
-    retried: boolean
+    retried: boolean,
+    clientRequestId: string = randomUUID()
   ): Promise<void> {
     if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
     const accessToken = await this.ensureAccess(epoch)
@@ -1232,12 +1318,12 @@ export class EnterpriseService {
     const startedAt = Date.now()
     const protocol = 'protocol' in parsed ? 'responses' : 'chat_completions'
     const model = /^[A-Za-z0-9._:-]{1,128}$/.test(parsed.model) ? parsed.model : undefined
-    const clientRequestId = randomUUID()
     const conversationId = parsed.attribution['x-dsh-conversation-id']
     const purpose = parsed.attribution['x-dsh-request-purpose']
     const report = (event: string, details: Omit<EnterpriseServiceNote, 'event'> = {}) => {
       this.note(event, { protocol, model, clientRequestId, conversationId, purpose, duration: Date.now() - startedAt, ...details })
     }
+    report('chat_request_started', { code: 'response_headers' })
     const headerTimer = setTimeout(() => {
       report('chat_timeout', { code: 'response_headers', timeoutMs: CHAT_HEADER_TIMEOUT_MS })
       headerController.abort(enterpriseHeaderTimeoutAbortReason())
@@ -1263,7 +1349,9 @@ export class EnterpriseService {
       )
     } catch (error) {
       const classified = desktopChatAbortError(upstreamSignal.reason)
-      if (classified !== undefined) throw classified
+      report('chat_request_failed', { code: (classified as (Error & { code?: string }) | undefined)?.code ?? 'network_error' })
+      if (classified !== undefined) throw Object.assign(classified, { requestId: clientRequestId })
+      if (error instanceof Error) Object.assign(error, { requestId: clientRequestId })
       throw error
     } finally {
       clearTimeout(headerTimer)
@@ -1273,9 +1361,10 @@ export class EnterpriseService {
       await upstream.body?.cancel().catch(() => undefined)
       await this.refresh()
       if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
-      await this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true)
+      await this.runChat(parsed, response, callerSignal, sessionSignal, epoch, true, clientRequestId)
       return
     }
+    report('chat_response_headers', { requestId: sanitizeRequestId(upstream.headers.get('x-request-id') ?? undefined), status: upstream.status })
     const contentType = upstream.headers.get('content-type')
     if (!upstream.ok || !isSseContentType(contentType)) {
       const text = await this.boundedResponseText(upstream)
@@ -1303,7 +1392,8 @@ export class EnterpriseService {
     }
   }
 
-  private invalidateAuthSession(): void {
+  private invalidateAuthSession(forLogin = false): void {
+    this.resumeAfterLogin = forLogin && (this.resumeAfterLogin || this.authState().connected)
     // Hand off the latest still-authorized cleanup credential before hiding it.
     // The getter remains authoritative: expired or already-revoked sessions emit {}.
     this.publishMobileAccessAccount()
@@ -1407,12 +1497,12 @@ export class EnterpriseService {
     const invalid = (message: string) => new CloudPublishError(message, 'invalid_request', 400)
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Invalid cloud publish request.')
     const request = input as Record<string, unknown>
-    const keys = ['action', 'connectionKey', 'path', 'notes', 'reason', 'ticket', 'application']
+    const keys = ['action', 'connectionKey', 'path', 'notes', 'ticket', 'application', 'rebaseOnline', 'startup']
     if (Object.keys(request).some(key => !keys.includes(key)) || typeof request.connectionKey !== 'string' || !request.connectionKey) throw invalid('Invalid cloud publish request.')
     const action = request.action
-    if (!['guide', 'inspect', 'publish', 'status', 'apply', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
+    if (!['guide', 'inspect', 'publish', 'status', 'try', 'tryInstalled', 'stopTry', 'claimTry', 'trials'].includes(String(action))) throw invalid('Unsupported cloud publish action.')
     if (request.notes !== undefined && (typeof request.notes !== 'string' || request.notes.length > 2000)) throw invalid('The release note must be a short text.')
-    if (request.reason !== undefined && (typeof request.reason !== 'string' || request.reason.length > 500)) throw invalid('The application reason must be a short text.')
+    if (request.startup !== undefined && typeof request.startup !== 'boolean') throw invalid('Invalid cloud publish request.')
     const connectionKey = request.connectionKey
     const epoch = this.epoch
     const assertCurrent = () => {
@@ -1430,6 +1520,21 @@ export class EnterpriseService {
       const { endpoint } = await resolveEnterpriseEndpoint(base, path, this.options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
       return endpoint.toString()
     }
+    // The body is read after the headers, and the account may change or the caller cancel meanwhile:
+    // a cancelled or timed-out read surfaces as such, an unparsable body is just an empty one, and the
+    // session is checked again once the body is in hand so nothing is decided on a stale account's answer.
+    const readJson = async (response: Response): Promise<Record<string, unknown>> => {
+      let body: Record<string, unknown>
+      try {
+        const parsed: unknown = await response.json()
+        body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))) throw error
+        body = {}
+      }
+      assertCurrent()
+      return body
+    }
     const bearerJson = async (path: string, init: RequestInit = {}) => {
       const accessToken = await this.ensureAccess(epoch)
       assertCurrent()
@@ -1438,7 +1543,7 @@ export class EnterpriseService {
         headers: { accept: 'application/json', 'x-request-id': randomUUID(), ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${accessToken}` }
       })
       assertCurrent()
-      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+      return { status: response.status, body: await readJson(response) }
     }
     // Approval-center routes take the employee's web login, the same session the cloud channel uses.
     const webJson = async (path: string, body?: unknown) => {
@@ -1450,7 +1555,7 @@ export class EnterpriseService {
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       })
       assertCurrent()
-      return { status: response.status, body: await response.json().catch(() => ({})) as Record<string, unknown> }
+      return { status: response.status, body: await readJson(response) }
     }
     const envelopeData = (answer: { status: number; body: Record<string, unknown> }, what: string) => {
       const body = answer.body
@@ -1480,34 +1585,6 @@ export class EnterpriseService {
       this.note('cloud_guide_read', { status: response.status })
       return { url: await endpointOf('/api/v1/dev-toolkit/cloud-workbench-guide.md'), version, markdown, sha256: createHash('sha256').update(markdown).digest('hex') }
     }
-    if (action === 'apply') {
-      const pending = envelopeData(await webJson(`/api/v1/approval/menu-access/pending-check?menu_key=${CLOUD_MENU_KEY}`), 'Pending check')
-      let result: Record<string, unknown>
-      if (pending.has_pending === true) result = { state: 'already_pending', instanceId: pending.instance_id ?? null, status: pending.status ?? null }
-      else {
-        const answer = await webJson('/api/v1/approval/menu-access/apply', {
-          menu_key: CLOUD_MENU_KEY, menu_name: CLOUD_MENU_NAME, reason: typeof request.reason === 'string' && request.reason.trim() ? request.reason.trim() : '制作带云端能力的工作台需要'
-        })
-        if (answer.body.status_code === 18111) result = { state: 'not_allowed' }
-        // 18106: the enterprise never set up the menu-access approval scenario; an administrator must, not the applicant.
-        else if (answer.body.status_code === 18106) result = { state: 'scenario_off' }
-        else {
-          const data = envelopeData(answer, 'Menu access application')
-          const instanceId = data.instance_id ?? data.id ?? null
-          result = { state: 'pending', instanceId, approvers: Array.isArray(data.approver_names) ? data.approver_names : [] }
-        }
-      }
-      this.note('cloud_menu_apply', { code: String(result.state) })
-      if (typeof request.path === 'string') {
-        const previous = await readPublishProgress(request.path).catch(() => null)
-        await this.recordPublishProgress(request.path, {
-          action: 'apply', state: String(result.state), stage: null, approvers: Array.isArray(result.approvers) ? result.approvers as string[] : [], server: base,
-          slug: previous?.slug ?? null, packageVersion: previous?.packageVersion ?? null, packageName: previous?.packageName ?? null,
-          instanceId: Number.isSafeInteger(result.instanceId) ? result.instanceId as number : null, application: null, rejectReason: null, failure: null, updatedAt: now()
-        }).catch(() => undefined)
-      }
-      return { ...result, menuKey: CLOUD_MENU_KEY }
-    }
     if (action === 'claimTry') {
       const payload = this.cloudDev.claim(request.ticket)
       if (!payload) throw new CloudPublishError('The local trial ticket is unknown or expired.', 'invalid_ticket', 404)
@@ -1520,7 +1597,9 @@ export class EnterpriseService {
     }
     const project = await inspectCloudProject(request.path)
     assertCurrent()
-    const previousRecord = await readPublishProgress(project.path).catch(() => null)
+    // Only a record made against this server says anything about the application here.
+    const storedRecord = await readPublishProgress(project.path).catch(() => null)
+    const previousRecord = storedRecord && storedRecord.server === base ? storedRecord : null
     // F009: a project without a local publish record may still be the employee's own, already
     // published cloud workbench (a fresh checkout, a copy made by the Agent); the platform refuses a
     // second application under the same slug, so publishing must address the existing one.
@@ -1531,12 +1610,15 @@ export class EnterpriseService {
       ? await this.findCloudAppBySlug(epoch, connectionKey, project.manifest.slug, signal ?? new AbortController().signal)
       : undefined
     if (action === 'inspect') {
-      // The confirmation box shows exactly what a trial would execute; resolve it here, before anything runs.
+      // A trial's confirmation box shows exactly what would execute; resolve it here, before anything runs. Only a
+      // trial asks (`startup: true`): resolving runs candidate interpreters, which a publish or status has no use for.
       const cwd = resolvePath(project.path, project.manifest.service)
-      const startup = await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env })
-        .then(found => ({ ...found, cwd }))
-        .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), cwd }))
-      return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, startup }
+      const startup = request.startup === true
+        ? await resolveStartupCommand(project.manifest.runtime, cwd, { manifestCommand: project.startupCommand, env: process.env, ...(signal ? { signal } : {}) })
+          .then(found => ({ ...found, cwd }))
+          .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), ...(error instanceof CloudPublishError ? { code: error.code } : {}), cwd }))
+        : undefined
+      return { project, server: base, connectionKey, localTrial: this.cloudDev.forProject(project.path) ?? null, existing: existing ?? null, ...(startup ? { startup } : {}) }
     }
     if (action === 'stopTry') {
       const running = this.cloudDev.forProject(project.path)
@@ -1565,10 +1647,12 @@ export class EnterpriseService {
         const answer = await bearerJson('/api/v1/dsh/apps/dev-credential', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: project.manifest.slug ?? 'dev', capabilities: project.capabilities })
         })
-        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code : undefined
-        if (code === 16234) {
+        const code = typeof answer.body.status_code === 'number' && answer.body.status_code !== 200 ? answer.body.status_code
+          : answer.body.error && typeof answer.body.error === 'object' ? (answer.body.error as Record<string, unknown>).code : undefined
+        // A 5xx carrying the code is the platform failing, not a judged refusal: envelopeData reports it as a failure.
+        if ((code === 16234 || code === 'cloud_workbench_permission') && answer.status < 500) {
           await writePublishProgress(project.path, trialProgress('need_permission'))
-          return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+          return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
         }
         const data = envelopeData(answer, 'Development credential')
         credentialEnv = Object.fromEntries(Object.entries(record(data.env)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
@@ -1580,8 +1664,12 @@ export class EnterpriseService {
         service = await this.cloudDev.start(project, { packageName: project.packageName, credentialEnv, ...(accessToken ? { accessToken } : {}) })
       } catch (error) {
         const failure = platformError(error)
-        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message } }))
-        return { state: 'failed', reason: failure.code, message: failure.message, logs: join(project.path, '.local', 'logs', 'service.log') }
+        // The record file (often committed with the project) keeps the first line only; the log tail — the service's own
+        // output, which may echo whatever the project put in its environment — goes back to the Agent and nowhere else.
+        await writePublishProgress(project.path, trialProgress('failed', { failure: { code: failure.code, message: failure.message.split('\n')[0] ?? failure.message } }))
+        // The log of this very start, when there was one (a missing Python or a busy port fails before any log exists).
+        const logs = error && typeof error === 'object' && typeof (error as { logPath?: unknown }).logPath === 'string' ? (error as { logPath: string }).logPath : undefined
+        return { state: 'failed', reason: failure.code, message: failure.message, ...(logs ? { logs } : {}) }
       }
       assertCurrent()
       const packed = await packWorkbenchPackage(project)
@@ -1589,7 +1677,9 @@ export class EnterpriseService {
       this.note('cloud_trial_started', { code: service.command.source })
       return { state: 'started', ...payload, ticket: this.cloudDev.mint(payload), port: service.port }
     }
-    const previous = await readPublishProgress(project.path)
+    // A record made against another server says nothing about this one: no application, no base, no deployment to follow.
+    const stored = await readPublishProgress(project.path)
+    const previous = stored && stored.server === base ? stored : null
     const progress = (state: string, extra: Partial<PublishProgress> = {}): PublishProgress => ({
       action: 'publish', state, stage: null, approvers: [], server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, packageName: project.packageName,
       ...(previous?.appId ? { appId: previous.appId } : {}), application: null, rejectReason: null, failure: null, ...extra, updatedAt: now()
@@ -1619,7 +1709,9 @@ export class EnterpriseService {
       if (previous.action === 'publish' && validDeploymentIdentity(previous.appId) && validDeploymentIdentity(previous.deploymentId)) {
         try {
           const { data, mapped } = await readStatus(previous.appId, previous.deploymentId)
-          const next = { ...previous, ...mapped, versionId: typeof data.version_id === 'string' ? data.version_id : previous.versionId, updatedAt: now() }
+          const versionId = typeof data.version_id === 'string' ? data.version_id : previous.versionId
+          // Once our own release is online, the project's content is based on it.
+          const next = { ...previous, ...mapped, versionId, ...(mapped.state === 'online' && versionId ? { baseVersionId: versionId } : {}), updatedAt: now() }
           if (next.state !== previous.state || next.stage !== previous.stage) await this.recordPublishProgress(project.path, next)
           else await writePublishProgress(project.path, next)
           return { ...next, entryUrl: typeof data.entry_url === 'string' ? data.entry_url : null }
@@ -1639,26 +1731,78 @@ export class EnterpriseService {
       const form = new FormData()
       form.set('package', new Blob([new Uint8Array(packed.bytes)]), 'workbench.tar.gz')
       if (typeof request.notes === 'string' && request.notes.trim()) form.set('release_notes', request.notes.trim())
-      if (previous?.appId && validDeploymentIdentity(previous.appId)) {
-        form.set('app_id', previous.appId)
-        // The server requires the version the employee saw as the base: the last known
-        // deployment tells it; failing that (a failed attempt recorded no deployment), the
-        // catalog's current version of the same application does.
-        let baseVersion: string | undefined
-        if (validDeploymentIdentity(previous.deploymentId)) {
+      // The record's application may be gone (an administrator deleted it): then this is a new application again.
+      let recordedApp = previous?.appId && validDeploymentIdentity(previous.appId) ? previous.appId : undefined
+      let forgetIdentity = false
+      // Once the platform said the recorded application is gone, nothing of its identity may be carried forward.
+      const forgotten = () => (forgetIdentity ? { appId: undefined, baseVersionId: undefined, versionId: undefined, deploymentId: undefined } : {})
+      // Two different versions: the one this project's content is based on (remembered in the record, carried
+      // across trials and failed attempts), and the one the platform has online now. The base sent is the
+      // former — that is what lets the server notice a colleague's newer release. When the platform's current
+      // version is this project's own last release (it went online meanwhile), that is the base. When the record
+      // does not know its base (a project never online from here) the platform's current version is used.
+      // '' records "based on nothing online" (the first release of an application); absent means unknown.
+      const localBase = typeof previous?.baseVersionId === 'string' ? previous.baseVersionId
+        : previous?.state === 'online' && typeof previous.versionId === 'string' ? previous.versionId : undefined
+      const ownLast = typeof previous?.versionId === 'string' && previous.versionId ? previous.versionId : undefined
+      const rebaseOnline = request.rebaseOnline === true
+      let baseVersion: string | undefined
+      let conflict: { localBase: string | null; platformCurrent: string } | undefined
+      let unknownOnline = false
+      if (recordedApp) {
+        let known = false
+        let platformCurrent: string | null | undefined
+        try {
+          const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${recordedApp}`, { method: 'GET' }), 'Application')
+          known = true
+          platformCurrent = typeof detail.current_version_id === 'string' && detail.current_version_id ? detail.current_version_id : null
+        } catch (error) {
+          const failure = platformError(error)
+          if (failure.code === 'session_changed') throw failure
+          // 16101 is the platform saying the application does not exist; a plain 404 is a server without the route.
+          if (failure.code === '16101') { recordedApp = undefined; forgetIdentity = true; this.note('cloud_publish_record_stale', { code: failure.code }) }
+        }
+        if (recordedApp && !known && existing?.appId === recordedApp) { known = true; platformCurrent = existing.currentVersionId ?? null }
+        const recordedDeployment = previous?.deploymentId
+        if (recordedApp && !known && typeof recordedDeployment === 'string' && validDeploymentIdentity(recordedDeployment)) {
           try {
-            const { data } = await readStatus(previous.appId, previous.deploymentId)
-            if (typeof data.version_id === 'string') baseVersion = data.version_id
+            const { data } = await readStatus(recordedApp, recordedDeployment)
+            if (typeof data.version_id === 'string' && (data.status === 'succeeded' || data.stage === 'online')) platformCurrent = data.version_id
           } catch (error) { if (platformError(error).code === 'session_changed') throw error }
         }
-        if (!baseVersion && existing?.appId === previous.appId && existing.currentVersionId) baseVersion = existing.currentVersionId
-        if (!baseVersion) {
-          // Not in the catalog either (never registered, or registration failed): ask the platform directly.
-          try {
-            const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${previous.appId}`, { method: 'GET' }), 'Application')
-            if (typeof detail.current_version_id === 'string' && detail.current_version_id) baseVersion = detail.current_version_id
-          } catch (error) { if (platformError(error).code === 'session_changed') throw error }
+        if (recordedApp) {
+          if (platformCurrent === null) baseVersion = undefined // nothing online: the platform expects no base
+          else if (platformCurrent === undefined) {
+            // Unknown: send what the content is based on and let the server check. Publishing "on top of the online
+            // version" needs to know which version that is, so it cannot be honoured here.
+            if (rebaseOnline) unknownOnline = true
+            else baseVersion = localBase || undefined
+          } else if (localBase === undefined || platformCurrent === localBase || platformCurrent === ownLast) baseVersion = platformCurrent
+          // On top of the online version only if it is still the one the employee was shown and merged.
+          else if (rebaseOnline && previous?.conflictVersionId === platformCurrent) baseVersion = platformCurrent
+          else conflict = { localBase: localBase || null, platformCurrent }
         }
+      }
+      const versionConflict = async (found: { localBase: string | null; platformCurrent: string | null }) => {
+        const message = '企业里这个工作台已经有更新的版本（可能是同事发布的），本机的内容不是基于它改的，这次没有提交。先在管理后台「构建 → 插件和工作台」看线上版本改了什么、合并进本机项目；合并好后告诉 AI「已合并，按线上最新版本发布」，它会以 rebaseOnline 重新提交（确认卡片会写明）。合并期间线上如果又有新版本，会再提示一次。'
+        // The version shown here is the only one a later rebaseOnline may build on. When it is not known, what an
+        // earlier conflict showed is kept (carried across records), never replaced by "nothing".
+        const shown = found.platformCurrent ? { conflictVersionId: found.platformCurrent } : {}
+        if (previous && !forgetIdentity && isActivePublishState('publish', previous.state)) {
+          // Our own earlier release is still in flight: keep tracking it; only remember what was shown.
+          await writePublishProgress(project.path, { ...previous, ...shown, updatedAt: now() })
+        } else {
+          await this.recordPublishProgress(project.path, progress('version_conflict', { failure: { code: 'version_conflict', message }, ...shown, ...forgotten() }))
+        }
+        this.note('cloud_publish_refused', { code: 'version_conflict' })
+        return { state: 'version_conflict', message, server: base, slug: project.manifest.slug, packageVersion: project.packageVersion, ...found }
+      }
+      if (unknownOnline) {
+        return { state: 'failed', reason: 'version_unknown', message: '现在确认不了企业里线上是哪个版本（服务器没有返回应用信息），没法「以线上版本为基准」提交，这次没有提交。稍后再试，或不带这个选项正常发布让服务器检查。', server: base }
+      }
+      if (conflict) return await versionConflict(conflict)
+      if (recordedApp) {
+        form.set('app_id', recordedApp)
         if (baseVersion) form.set('base_version_id', baseVersion)
       } else if (existing?.mine && validDeploymentIdentity(existing.appId)) {
         // The employee's own application: a new version of it. A draft whose first attempt
@@ -1668,33 +1812,77 @@ export class EnterpriseService {
       }
       const accessToken = await this.ensureAccess(epoch)
       assertCurrent()
-      const response = await fetchEnterprise(await endpointOf('/api/v1/dsh/apps/deploy'), {
-        method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
-      })
-      assertCurrent()
-      const body = await response.json().catch(() => ({})) as Record<string, unknown>
-      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code
-        : body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>).code : undefined
+      const deployUrl = await endpointOf('/api/v1/dsh/apps/deploy')
+      let response: Response
+      let body: Record<string, unknown>
+      try {
+        response = await fetchEnterprise(deployUrl, {
+          method: 'POST', body: form, headers: { accept: 'application/json', authorization: `Bearer ${accessToken}`, 'x-request-id': randomUUID() },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000)
+        })
+        assertCurrent()
+        // Same rule as every other answer here: a cancelled / timed-out read surfaces, and the session is checked
+        // again once the body is in hand — a deploy the server already accepted must not be recorded as failed.
+        body = await readJson(response)
+      } catch (error) {
+        // The employee cancelled, or the account changed: that is what they see. Anything else on the way (the
+        // 5-minute timeout, a dropped connection) leaves the package possibly taken: the outcome is unknown, not "failed".
+        if (signal?.aborted || error instanceof EnterpriseAuthError || error instanceof CloudPublishError) throw error
+        if (error instanceof Error && error.message === 'Enterprise account changed.') throw error
+        throw new CloudPublishError(`No answer arrived for the publish request (${error instanceof Error && error.name === 'TimeoutError' ? 'timed out' : 'connection lost'}); it may have been received — nothing was recorded, check the status before publishing again.`, 'invalid_response', 502)
+      }
+      // An `error` counts only as an object carrying a real business code: `{}`, `[]` or `{code: ''}` say nothing.
+      const errorBody = body.error !== null && typeof body.error === 'object' && !Array.isArray(body.error) ? body.error as Record<string, unknown> : undefined
+      const errorCode = errorBody && ((typeof errorBody.code === 'string' && errorBody.code.trim() !== '') || (typeof errorBody.code === 'number' && Number.isFinite(errorBody.code))) ? errorBody.code as string | number : undefined
+      const code = typeof body.status_code === 'number' && body.status_code !== 200 ? body.status_code : errorCode
+      // No usable receipt: the client only knows it got no answer it can read, not that the server refused —
+      // nothing is recorded, the previous (still trackable) record stays.
+      // Whatever the HTTP status (a gateway's 502 page, a 202 with an empty body, `{status_code: 200, data: null}`),
+      // an answer without a platform verdict says nothing about the deployment: the server may well have accepted it.
+      const verdict = typeof body.status_code === 'number' || errorCode !== undefined
+      const receipt = body.data !== null && typeof body.data === 'object'
+      // A 5xx is the platform failing, not refusing: it may have taken the deployment before it failed. The platform
+      // wraps an HTTPException as HTTP 200 with the code in the body, so a 5xx `status_code` counts the same.
+      const serverFailure = response.status >= 500 || (typeof body.status_code === 'number' && body.status_code >= 500 && body.status_code < 600)
+      if (!verdict || (body.status_code === 200 && !receipt) || serverFailure) {
+        const said = typeof body.status_message === 'string' ? body.status_message
+          : body.error && typeof body.error === 'object' && typeof (body.error as Record<string, unknown>).message === 'string' ? (body.error as Record<string, unknown>).message as string : ''
+        throw new CloudPublishError(`The server returned no usable publish receipt (HTTP ${response.status}${said ? `: ${said.slice(0, 200)}` : ''}); nothing was recorded — check the status before publishing again.`, 'invalid_response', 502)
+      }
+      // Only a verdict that can be judged (not a 5xx, see above) may say "no permission" and replace the record.
       if (code === 16234 || code === 'cloud_workbench_permission') {
-        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' } }))
+        await this.recordPublishProgress(project.path, progress('need_permission', { failure: { code: 'need_permission', message: '需要「插件和工作台 → 使用云端服务」权限' }, ...forgotten() }))
         this.note('cloud_publish_refused', { code: 'need_permission' })
-        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base }
+        return { state: 'need_permission', menuKey: CLOUD_MENU_KEY, server: base, message: NEED_PERMISSION_MESSAGE }
       }
       let accepted: Record<string, unknown>
       try { accepted = envelopeData({ status: response.status, body }, 'Publish') } catch (error) {
         const failure = platformError(error)
-        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message } }))
+        // The server's own check found the platform moved past the base this content declared.
+        if (failure.code === '16102') {
+          // Look the online version up once, so the next rebaseOnline can build on exactly it.
+          const sentApp = form.get('app_id')
+          let current: string | null = null
+          if (typeof sentApp === 'string' && validDeploymentIdentity(sentApp)) {
+            try {
+              const detail = envelopeData(await bearerJson(`/api/v1/dsh/apps/${sentApp}`, { method: 'GET' }), 'Application')
+              current = typeof detail.current_version_id === 'string' ? detail.current_version_id : null
+            } catch (lookup) { if (platformError(lookup).code === 'session_changed') throw lookup }
+          }
+          return await versionConflict({ localBase: forgetIdentity ? null : localBase || null, platformCurrent: current })
+        }
+        await this.recordPublishProgress(project.path, progress('failed', { failure: { code: failure.code, message: failure.message }, ...forgotten() }))
         this.note('cloud_publish_refused', { code: failure.code })
         return { state: 'failed', reason: failure.code, message: failure.message, server: base }
       }
       if (!validDeploymentIdentity(accepted.app_id) || !validDeploymentIdentity(accepted.deployment_id)) throw new CloudPublishError('The server returned an invalid publish receipt.', 'invalid_response', 502)
-      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received' })
+      const sentBase = form.get('base_version_id')
+      let next = progress('submitted', { appId: accepted.app_id, deploymentId: accepted.deployment_id, versionId: typeof accepted.version_id === 'string' ? accepted.version_id : undefined, stage: 'received', baseVersionId: typeof sentBase === 'string' ? sentBase : '', conflictVersionId: undefined })
       await this.recordPublishProgress(project.path, next)
       this.note('cloud_publish_submitted', { status: response.status })
       try {
         const { mapped } = await readStatus(accepted.app_id, accepted.deployment_id)
-        next = { ...next, ...mapped, updatedAt: now() }
+        next = { ...next, ...mapped, ...(mapped.state === 'online' && typeof next.versionId === 'string' ? { baseVersionId: next.versionId } : {}), updatedAt: now() }
         await this.recordPublishProgress(project.path, next)
       } catch (error) { if (platformError(error).code === 'session_changed') throw error }
       return { ...next, digest: packed.digest, entries: packed.entries }
@@ -1890,6 +2078,42 @@ export class EnterpriseService {
     }
   }
 
+  /** Advisory only. Never accept a target account or expose the platform response verbatim. */
+  async readAuditPolicy(signal?: AbortSignal) {
+    const base = this.session?.base
+    if (!base || !this.authState().connected) return { connected: false }
+    const epoch = this.epoch
+    const connectionKey = this.connectionKey()
+    const controller = new AbortController()
+    this.authenticatedControllers.add(controller)
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    const current = () => !combined.aborted && this.epoch === epoch &&
+      this.connectionKey() === connectionKey && this.authState().connected
+    try {
+      const contract = await loadEnterpriseContract()
+      if (!current()) return { connected: false }
+      const accessToken = await this.ensureAccess(epoch)
+      if (!current()) return { connected: false }
+      const { body } = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.auditPolicy, {
+        ...this.platformRequestOptions(), accessToken, timeoutMs: 5000, signal: combined
+      })
+      if (!current()) return { connected: false }
+      const mode = body && typeof body === 'object' && 'effective_mode' in body ? body.effective_mode : undefined
+      if (mode === 'OFF' || mode === 'METADATA' || mode === 'CONTENT') {
+        return { connected: true, connectionKey, effective_mode: mode }
+      }
+    } catch (error) {
+      if (!current()) return { connected: false }
+      // An older platform may not implement this endpoint.
+      if (error instanceof EnterprisePlatformError && (error.status === 404 || error.status === 405)) {
+        return { connected: true, connectionKey, unsupported: true }
+      }
+    } finally {
+      this.authenticatedControllers.delete(controller)
+    }
+    throw Object.assign(new Error('Enterprise audit policy unavailable.'), { status: 503 })
+  }
+
   async reportAuditTitle(input: unknown, signal?: AbortSignal): Promise<unknown> {
     const invalid = () => Object.assign(new Error('Invalid audit title request.'), { status: 400 })
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
@@ -2003,6 +2227,97 @@ export class EnterpriseService {
     } finally {
       this.auditFeedbackInFlight = false
       this.chatControllers.delete(controller)
+    }
+  }
+
+  /**
+   * Save the employee's default model (PUT /dsh/me/default-model) for the account the settings
+   * page showed (connectionKey and login epoch), re-checked before sending and after the reply.
+   */
+  async setDefaultModel(input: unknown): Promise<EnterprisePublicState> {
+    // Saves run one after another, so the last one chosen is the last one applied.
+    const saving = this.defaultModelSaves.then(() => this.saveDefaultModel(input), () => this.saveDefaultModel(input))
+    this.defaultModelSaves = saving.catch(() => undefined)
+    return saving
+  }
+
+  private async saveDefaultModel(input: unknown): Promise<EnterprisePublicState> {
+    const contract = await loadEnterpriseContract()
+    const command = contract.parseDefaultModelCommand(input)
+    if (!command) throw Object.assign(new Error('Invalid default model request.'), { status: 400 })
+    const epoch = this.epoch
+    const controller = new AbortController()
+    const owner = this.catalogOwner()
+    const ownerKey = this.connectionKey()
+    const assertConnection = () => {
+      if (!this.session?.base || !this.authState().connected || !this.defaultModelAvailable || epoch !== this.epoch || this.catalogOwner() !== owner ||
+          command.epoch !== epoch || command.connectionKey !== this.connectionKey() || controller.signal.aborted) {
+        throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+      }
+    }
+    assertConnection()
+    this.authenticatedControllers.add(controller)
+    this.defaultModelGeneration += 1
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const accessToken = await this.ensureAccess(epoch)
+        assertConnection()
+        const base = this.session?.base
+        if (!base) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+        try {
+          const result = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.defaultModel, {
+            ...this.platformRequestOptions(), method: 'PUT', body: command.request, accessToken, timeoutMs: 10_000, signal: controller.signal
+          })
+          assertConnection()
+          const reply = contract.parseDefaultModelResponse(result.body)
+          if (reply.failure) {
+            // The envelope reports token failures with HTTP 200; refresh once like an HTTP 401.
+            throw new EnterprisePlatformError('Default model could not be saved.', { status: reply.failure.status, code: reply.failure.code })
+          }
+          this.defaultModelGeneration += 1
+          const current = this.defaultModelKey === ownerKey ? this.defaultModel : undefined
+          if (contract.acceptsDefaultModel(reply.state, current, { save: true })) this.setDefaultModelState(reply.state, ownerKey)
+          this.publish()
+          return this.snapshot()
+        } catch (error) {
+          assertConnection()
+          if (error instanceof EnterprisePlatformError && error.status === 401 && attempt === 0) {
+            if (!await this.refreshFor(owner, accessToken)) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+            assertConnection()
+            continue
+          }
+          this.note('default_model_save_failed', noteFromError(error))
+          if (error instanceof EnterprisePlatformError && error.code === contract.DEFAULT_MODEL_CONFLICT) {
+            // Changed elsewhere: read the setting again now, so the page cannot be handed a
+            // catalog read that was already in flight with the older setting.
+            await this.reloadDefaultModel(contract, base, accessToken, controller.signal, assertConnection, ownerKey)
+          }
+          if (error instanceof EnterprisePlatformError) {
+            throw Object.assign(new Error('Default model could not be saved.'), { status: error.status ?? 503, ...(error.code ? { code: error.code } : {}) })
+          }
+          throw error
+        }
+      }
+      throw Object.assign(new Error('Default model could not be saved.'), { status: 503 })
+    } finally {
+      this.authenticatedControllers.delete(controller)
+    }
+  }
+
+  private async reloadDefaultModel(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, base: string, accessToken: string,
+    signal: AbortSignal, assertConnection: () => void, ownerKey: string): Promise<void> {
+    const seq = ++this.catalogRequestSeq
+    try {
+      const result = await requestEnterpriseJson(this.options.fetchImpl, base, contract.API_PATHS.defaultModel, {
+        ...this.platformRequestOptions(), accessToken, timeoutMs: 10_000, signal
+      })
+      assertConnection()
+      const reply = contract.parseDefaultModelResponse(result.body)
+      if (!reply.state) return
+      this.applyDefaultRead(contract, reply.state, ownerKey, seq)
+      this.publish()
+    } catch {
+      // The conflict is still reported; the next catalog read brings the setting.
     }
   }
 
@@ -2430,15 +2745,30 @@ export class EnterpriseService {
       'cache-control': 'no-store',
       ...(requestId ? { 'x-request-id': requestId } : {})
     })
+    response.flushHeaders?.()
     if (!upstream.body) {
       response.end()
       return
     }
     const reader = upstream.body.getReader()
     let totalBytes = 0
+    let frameTail = Buffer.alloc(0)
+    let failed = false
+    const failStream = (code: string, message: string) => {
+      failed = true
+      if (response.writableEnded) return
+      // A partial upstream frame cannot be followed by a valid SSE error frame.
+      if (totalBytes && !frameTail.toString('ascii').endsWith('\n\n') && !frameTail.toString('ascii').endsWith('\r\n\r\n')) {
+        response.destroy()
+        void reader.cancel().catch(() => undefined)
+        return
+      }
+      response.end(`event: error\ndata: ${JSON.stringify({ ...(native ? { type: 'error' } : {}), error: { code, message }, request_id: requestId })}\n\n`)
+      void reader.cancel().catch(() => undefined)
+    }
     const timeout = (code: string, timeoutMs: number) => {
       report('chat_timeout', { code, timeoutMs, requestId, status: upstream.status, bytes: totalBytes })
-      response.destroy()
+      failStream('upstream_timeout', 'Enterprise model response timed out.')
     }
     let idle = setTimeout(() => timeout('first_chunk', CHAT_FIRST_CHUNK_TIMEOUT_MS), CHAT_FIRST_CHUNK_TIMEOUT_MS)
     const resetIdle = () => {
@@ -2455,17 +2785,29 @@ export class EnterpriseService {
     try {
       while (true) {
         if (signal.aborted) break
-        const { value, done } = await reader.read()
+        let next: ReadableStreamReadResult<Uint8Array>
+        try {
+          next = await reader.read()
+        } catch (error) {
+          if (signal.aborted) throw error
+          report('chat_stream_failed', { code: 'network_error', requestId, status: upstream.status, bytes: totalBytes })
+          failStream('network_error', 'Could not reach the BiSheng platform.')
+          return
+        }
+        const { value, done } = next
         if (done) break
         resetIdle()
         const chunk = Buffer.from(value)
+        if (totalBytes === 0) report('chat_first_chunk', { requestId, status: upstream.status })
         totalBytes += chunk.byteLength
+        frameTail = Buffer.concat([frameTail, chunk]).subarray(-4)
         if (native && totalBytes > 32 * 1024 * 1024) throw new Error('Enterprise response is too large.')
         if (!response.write(chunk)) {
           await waitForDrain(response, signal)
         }
       }
       if (!response.writableEnded) response.end()
+      if (!failed && !signal.aborted) report('chat_stream_completed', { requestId, status: upstream.status, bytes: totalBytes })
     } finally {
       clearTimeout(idle)
       callerSignal.removeEventListener('abort', onCallerAbort)
@@ -2488,8 +2830,15 @@ export class EnterpriseService {
     this.publish()
   }
 
+  private clearSessionAuthorization(): void {
+    // Logout and login revoke access before entering the mutation queue. Advancing authEpoch
+    // again during cleanup would invalidate a newer login already waiting behind this one.
+    if (this.authEnabled) this.invalidateAuthSession()
+    this.resumeAfterLogin = false
+  }
+
   private async clearLocalSession(phase: EnterprisePhase): Promise<void> {
-    this.invalidateAuthSession()
+    this.clearSessionAuthorization()
     this.revokeAuditCapability()
     this.epoch += 1
     for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
@@ -2501,6 +2850,9 @@ export class EnterpriseService {
     this.allowPrivateHttpForSession = false
     this.models = []
     this.modelsAvailable = false
+    this.defaultModelAvailable = false
+    this.defaultModelKnown = false
+    this.defaultModel = undefined
     this.usage = undefined
     this.modelUsage = {}
     this.phase = this.options.vault.available ? phase : 'disabled'
@@ -2518,16 +2870,6 @@ export class EnterpriseService {
     this.publish()
   }
 
-  private failCandidateLogin(attempt: number, previousHttp: boolean, error: unknown): void {
-    this.allowPrivateHttpForSession = previousHttp
-    this.candidateBase = undefined
-    this.activeLoginAttempt = undefined
-    this.rememberRequest(error)
-    if (this.loginGeneration === attempt) this.restoreHeldSession()
-    if (!this.session?.access_token) this.phase = this.options.vault.available ? 'idle' : 'disabled'
-    this.publish()
-  }
-
   /** Leave signingIn when this password attempt is no longer current. */
   private finishStalePasswordAttempt(): EnterprisePublicState {
     if (this.phase === 'signingIn') {
@@ -2540,15 +2882,18 @@ export class EnterpriseService {
     return this.snapshot()
   }
 
-  /** Drop the previous account's in-flight work only after a different account is stored. */
-  private retireReplacedAccount(previousUser: string | undefined, previousTenant: string | undefined): void {
-    const user = this.session?.user?.id
-    const tenant = this.session?.tenant?.id
-    if (previousUser === user && previousTenant === tenant) return
-    if (previousUser === undefined && previousTenant === undefined) return
+  private resetLoginCatalog(defaultModelSupported: boolean): void {
     this.models = []
+    this.modelsAvailable = false
     this.usage = undefined
     this.modelUsage = {}
+    this.setDefaultModelState(undefined)
+    this.defaultModelAvailable = defaultModelSupported
+    this.defaultModelKnown = true
+  }
+
+  /** A new sign-in invalidates old model choices even when the account is unchanged. */
+  private advanceLoginEpoch(): void {
     this.epoch += 1
     for (const controller of this.chatControllers) controller.abort(enterpriseSessionChangedAbortReason())
     this.chatControllers.clear()
@@ -2571,9 +2916,94 @@ export class EnterpriseService {
     }
   }
 
+  /** The account the state was requested for: a late reply is marked with that account, not the current one. */
+  private setDefaultModelState(state: DefaultModelState | undefined, ownerKey = this.connectionKey()): void {
+    this.defaultModel = state
+    this.defaultModelKey = state ? ownerKey : ''
+  }
+
+  private applyDefaultRead(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, next: DefaultModelState | undefined,
+    ownerKey: string, seq: number, generation = this.defaultModelGeneration): void {
+    if (!this.defaultModelAvailable) {
+      this.setDefaultModelState(undefined)
+      return
+    }
+    const current = this.defaultModelKey === ownerKey ? this.defaultModel : undefined
+    if (!contract.acceptsDefaultModel(next, current, {
+      inOrder: seq > this.defaultModelAppliedSeq && seq >= this.catalogAppliedSeq,
+      savedSince: generation !== this.defaultModelGeneration
+    })) return
+    this.defaultModelAppliedSeq = seq
+    this.setDefaultModelState(next, ownerKey)
+  }
+
+  /**
+   * The default carried by a catalog reply. A reply of the same account that simply lacks the
+   * field (the server's fallback when it cannot read the setting) keeps the last valid default.
+   */
+  private nextDefaultModel(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, body: unknown, ownerKey: string): DefaultModelState | undefined {
+    const parsed = readDefaultModel(contract, body)
+    if (parsed) return parsed
+    const missing = !hasDefaultModelField(body)
+    return missing && this.defaultModelAvailable && this.defaultModelKey === ownerKey ? this.defaultModel : undefined
+  }
+
+  // An optional field may be missing for many consecutive reads. Probe once per mismatch,
+  // then occasionally retry so a real withdrawal or re-enable cannot go unnoticed forever.
+  private async checkDefaultModelCapability(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, owner: string, present: boolean): Promise<void> {
+    const base = this.session?.base
+    if (!base) return
+    if (this.defaultModelKnown && this.defaultModelAvailable === present) {
+      this.defaultModelProbe = undefined
+      return
+    }
+    const probe = this.defaultModelProbe
+    if (probe?.owner === owner && probe.present === present && this.now() < probe.retryAt) return
+    // A failed startup config left *all* capabilities unknown, not just default_model.
+    if (!this.defaultModelKnown) {
+      await this.refreshAuditCapability()
+      return
+    }
+    this.defaultModelProbe = { owner, present, retryAt: this.now() + DEFAULT_MODEL_RECHECK_MS }
+    // Never supersede a real audit refresh or change its grants on a model-only probe.
+    const generation = this.auditRefreshGeneration
+    try {
+      const config = contract.parseConfig((await requestEnterpriseJson(
+        this.options.fetchImpl, base, contract.API_PATHS.config, { ...this.platformRequestOptions(), timeoutMs: 3_000 }
+      )).body)
+      if (this.catalogOwner() !== owner || this.auditRefreshGeneration !== generation) return
+      this.defaultModelAvailable = config.enabled && config.default_model?.version === 1
+      this.defaultModelKnown = true
+      if (this.defaultModelAvailable === present) this.defaultModelProbe = undefined
+    } catch {
+      this.note('default_model_capability_unavailable')
+    }
+  }
+
+  /** Login generation, credential session and platform account a catalog or default request speaks for. */
+  private catalogOwner(): string {
+    return JSON.stringify([this.epoch, this.authEpoch, this.phase === 'authorizing', this.session?.base, this.session?.user?.id, this.session?.tenant?.id, this.session?.session_id])
+  }
+
+  private resumeLoginAccount(authEpoch: number): void {
+    if (this.authEpoch !== authEpoch) return
+    this.activeLoginAttempt = undefined
+    this.candidateBase = undefined
+    this.authEnabled = this.resumeAfterLogin && Boolean(this.session?.access_token)
+    this.resumeAfterLogin = false
+    this.phase = this.authEnabled ? 'connected' : this.options.vault.available ? 'idle' : 'disabled'
+    if (this.authEnabled && !this.authState().connected) {
+      this.authEnabled = false
+      this.phase = 'reauthRequired'
+    }
+    this.publish()
+    if (this.authEnabled) void this.refreshAuditCapability()
+  }
+
   private pauseSessionForRelogin(): void {
     this.revokeAuditCapability()
-    this.modelsAvailable = false
+    this.defaultModelGeneration += 1
+    this.phase = 'authorizing'
     this.publish()
   }
 
@@ -2622,6 +3052,9 @@ export class EnterpriseService {
       this.auditTitleAvailable = config.enabled && config.audit_conversation_title?.version === 1
       this.auditFeedbackAvailable = config.enabled && config.audit_message_feedback?.version === 1
       this.usageTelemetryAvailable = config.enabled && config.usage_telemetry?.version === 1
+      // Unlike audit, a transient config failure keeps the last answer: new sessions must not flip rules.
+      this.defaultModelAvailable = config.enabled && config.default_model?.version === 1
+      this.defaultModelKnown = true
     } catch {
       // Only optional audit capability is lost; do not replay or reject model calls.
       if (!this.auditRefreshStillCurrent(generation, epoch, base, connectionKey)) return
@@ -2762,6 +3195,13 @@ function publicIdentity(value?: EnterprisePublicIdentity): EnterprisePublicIdent
   return Object.keys(identity).length > 0 ? identity : undefined
 }
 
+function readDefaultModel(contract: Awaited<ReturnType<typeof loadEnterpriseContract>>, body: unknown): DefaultModelState | undefined {
+  // The state rides next to `data`; older servers omit it and keep the previous behavior.
+  return body && typeof body === 'object' && 'default_model' in body
+    ? contract.parseDefaultModelState((body as { default_model?: unknown }).default_model)
+    : undefined
+}
+
 function publicStateSignature(state: EnterprisePublicState): string {
   return JSON.stringify({
     connected: state.connected,
@@ -2776,6 +3216,9 @@ function publicStateSignature(state: EnterprisePublicState): string {
     auditFeedbackEpoch: state.auditFeedbackEpoch,
     usage_telemetry: state.usage_telemetry,
     usageTelemetryEpoch: state.usageTelemetryEpoch,
+    defaultModel: state.defaultModel,
+    defaultModelSupported: state.defaultModelSupported,
+    defaultModelEpoch: state.defaultModelEpoch,
     base: state.base,
     user: state.user,
     tenant: state.tenant,
