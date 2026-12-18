@@ -39,7 +39,7 @@ export const markup = {
       <Button id="passwordLogin" variant="primary" />
       <Button id="reopen" variant="outline" hidden />
       <Button id="retry" variant="outline" hidden disabled />
-      <Button id="cancel" hidden />
+      <Button id="cancel" variant="outline" hidden />
     </div>
   </>),
   confirmation: renderToStaticMarkup(<div id="httpConfirmation" hidden>
