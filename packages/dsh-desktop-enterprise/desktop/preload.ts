@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { installDevSplash } from './dev-splash'
+import { installEnterpriseSplash, installHarnessSplash } from './enterprise-splash'
 import { isEnterpriseAppUrl } from './ipc-policy'
 import type { ChatProjectsState } from './shared/chat-projects'
 import { ENTERPRISE_SETTINGS_SECTIONS, type EnterpriseChatPresentation, type EnterpriseChatViewState, type EnterpriseSettingsSection } from './shared/enterprise-chat-view'
@@ -8,10 +8,11 @@ import { parseDesktopSettingsAction, type DesktopSettingsAction } from './shared
 // 先导入底座主 Preload 逻辑（完成平台标记、存储持久化、安全模式、快捷键、拖拽、更新、PlatformView等初始化）
 import '../../../src/preload/app'
 
-installDevSplash(location, document)
+installEnterpriseSplash(location, document, navigator.language)
 
 // Recovery, import and remote documents must never acquire the account bridge.
 if (isEnterpriseAppUrl(location.href) && !process.argv.includes('--dsh-desktop-safe-mode')) {
+  installHarnessSplash(document, navigator.language)
   const enterpriseLoginListeners = new Set<(url: string) => void>()
   let pendingEnterpriseLoginUrl: string | undefined
 

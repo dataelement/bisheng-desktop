@@ -161,7 +161,7 @@ describe('EnterpriseLoginGateView', () => {
     expect(status?.nextElementSibling?.nextElementSibling?.querySelector('#reopen')).toBeTruthy()
     expect(status?.textContent).toContain('Complete authorization')
     const outline = f.document.getElementById('dismissHttp')!.className
-    for (const id of ['reopen', 'manual']) {
+    for (const id of ['reopen', 'cancel', 'manual']) {
       expect(f.document.getElementById(id)?.className).toBe(outline)
     }
     f.gate.update({ gateState: 'locked', phase: 'idle', mode: 'browser' })

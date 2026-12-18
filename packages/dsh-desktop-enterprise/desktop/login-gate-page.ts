@@ -1,3 +1,4 @@
+import { startupStyle } from './startup-style'
 import controls from '../../../.build/login-controls/markup.json'
 
 const waveRows = Array.from({ length: 30 }, (_, row) =>
@@ -18,17 +19,8 @@ const gateStyle = `
     position: relative; width: min(100%, 320px); min-width: 0; padding-top: 70px;
     align-self: start; margin-top: max(0px, 50vh - 48px - (70px + 42px + 24px + 306px) / 2);
   }
-  #verification { display: grid; justify-items: center; gap: 8px; outline: none; color: var(--dsw-alias-label-secondary); }
-  /* Blend away the GIF's opaque off-white canvas on both themes. */
-  #verification img { width: 120px; filter: contrast(1.15); mix-blend-mode: multiply; }
-  @media (prefers-color-scheme: dark) {
-    #verification img { filter: contrast(1.15) invert(1) brightness(1.7); mix-blend-mode: screen; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    #verification img { display: none; }
-    #verification::before { content: ''; width: 52px; height: 7px; border-radius: 4px;
-      box-shadow: 0 15px, 0 30px, 0 45px; background: currentColor; margin-bottom: 45px; }
-  }
+  #verification { --startup-label: var(--dsw-alias-label-secondary); }
+  ${startupStyle}
   .brand { position: absolute; inset: 0; pointer-events: none; }
   .brand svg { display: block; margin: auto; width: 176px; height: 34px; scale: .85; }
   .side-wave { display: none; }
