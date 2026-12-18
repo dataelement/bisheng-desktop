@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const NS = 'settings.desktopMarketInstaller'
     const MARKET_PACKAGE = 'dshmarket'
     const RECOMMENDED_MARKET_VERSION = '^1.66.47'
+    const MARKET_VERSION_FLOOR = RECOMMENDED_MARKET_VERSION.replace(/^\^/, '')
     const MARKET_REPOSITORY = 'https://github.com/dsh-market/dsh-market'
 
     const productName = typeof window.__DSH_PRODUCT_NAME__ === 'string' && window.__DSH_PRODUCT_NAME__.trim()
@@ -18,7 +19,7 @@ window.__ModuleLoader__.load({
       title: 'Plugin market',
       intro: `Install dsh-market to browse, search, install, and manage community plugins inside ${productName}.`,
       community: `dsh-market is maintained by its community; installing and using community plugins requires network access, those plugins are not reviewed by ${productName}, and after installation dsh-market will notify you when its own updates are available.`,
-      version: 'Recommended version',
+      version: `Installs the latest version at or above ${MARKET_VERSION_FLOOR}`,
       install: 'Install plugin market',
       enable: 'Enable plugin market',
       update: 'Update/reinstall recommended version',
@@ -61,7 +62,7 @@ window.__ModuleLoader__.load({
       title: '插件市场',
       intro: `安装 dsh-market，在 ${productName} 内浏览、搜索、安装并管理社区插件。`,
       community: `dsh-market 由社区维护，安装和使用社区插件需要联网且不由 ${productName} 审核，安装后有新版本时会提示并提供升级。`,
-      version: '推荐版本',
+      version: `安装不低于 ${MARKET_VERSION_FLOOR} 的最新版本`,
       install: '安装插件市场',
       enable: '启用插件市场',
       update: '更新/重新安装推荐版本',
@@ -232,7 +233,7 @@ window.__ModuleLoader__.load({
           const phase = bundle?.availability === 'missing' ? 'incomplete'
             : bundle?.installed || bundle?.availability === 'installation' ? 'installed' : 'absent'
           publish({ status: { ...previous, phase: busy ? previous?.phase : phase,
-            recommendedVersion: RECOMMENDED_MARKET_VERSION, installedVersion: bundle?.version,
+            installedVersion: bundle?.version,
             enabled: bundle?.enabled === true, removable: bundle?.removable === true,
             installed: phase === 'installed', detail: bundle?.error?.diagnostic }, error: undefined })
         } catch (failure) {
@@ -274,7 +275,8 @@ window.__ModuleLoader__.load({
         publish({ status: { ...snapshot.status,
           phase: failure ? 'error' : operation === 'remove' ? 'uninstalled' : 'installed',
           application: failure ? undefined : value.restartRequired ? 'restart-required' : value.application,
-          enabled: operation === 'update' ? selected : !failure && operation !== 'remove',
+          // A rejected remove must keep the previous switch until inventory refresh.
+          enabled: failure || operation === 'update' ? selected : operation !== 'remove',
           installedVersion: value?.version || snapshot.status?.installedVersion } })
         await refresh()
         if (failure) publish({ error: failure })
@@ -614,7 +616,6 @@ window.__ModuleLoader__.load({
       const busy = phase === 'installing'
       const installed = phase === 'installed' && status.enabled && !error
       const failed = phase === 'error' || phase === 'incomplete' || Boolean(error)
-      const version = status?.recommendedVersion || 'latest'
 
       return React.createElement(
         'section',
@@ -642,7 +643,7 @@ window.__ModuleLoader__.load({
               React.createElement(
                 'span',
                 { className: 'dshDesktopMarketVersion' },
-                `${t('version')} · ${version}`
+                t('version')
               )
             )
           ),
@@ -792,8 +793,17 @@ window.__ModuleLoader__.load({
     // switches too; the add-plugin and detail rows stay registered when every
     // door is off, which is how a cold start tells that market from one that
     // has no switches. setSettingsVisible stays unused.
+    //
+    // Disable and uninstall both take down the Plugin market entry in this
+    // session. Drop the browsing doors when the market service leaves, and
+    // also when the inventory says the package is switched off, uninstalled,
+    // or absent after it was installed. A later list drops the removed package
+    // to absent instead of keeping the uninstalled phase. The plugins-tab
+    // management entry stays.
     function installComposedMarket(ctx, t, controller) {
       let market
+      let marketServiceLive = false
+      let marketServiceSeen = false
       let pluginsSeat = false
       let settingsSeat = false
       let sidebarSeat = false
@@ -802,6 +812,19 @@ window.__ModuleLoader__.load({
       let reconciling = false
       let again = false
       const held = { catalog: undefined, repair: undefined, install: undefined, sidebar: undefined }
+      let sawInstalledMarket = false
+      const noteInstalledMarket = () => {
+        if (controller.getSnapshot().status?.installed === true) sawInstalledMarket = true
+      }
+      // Switched off stays closed while enable is installing or has failed.
+      // A later inventory read reports the removed package as absent, not uninstalled.
+      const marketClosed = () => {
+        const status = controller.getSnapshot().status
+        if (status?.phase === 'uninstalled') return true
+        if (status?.installed === true && status.enabled === false) return true
+        return sawInstalledMarket && status?.phase === 'absent'
+      }
+      const browsingSuppressed = () => marketServiceSeen && (!marketServiceLive || marketClosed())
 
       const release = (key) => {
         const dispose = held[key]
@@ -860,6 +883,9 @@ window.__ModuleLoader__.load({
         }
         reconciling = true
         try {
+          noteInstalledMarket()
+          if (marketServiceSeen && !marketServiceLive) market = undefined
+          const suppressed = browsingSuppressed()
           const owns = (name, id) => slotEntries(ctx.slots, name).some((entry) => isMarketOwned(entry, id))
           const reported = typeof market?.settingsVisible === 'function' ? market.settingsVisible() : undefined
           if (reported === false || owns('plugins.tab', MARKET_SIDEBAR_ID) || owns('sidebar.panellist', MARKET_SIDEBAR_ID) || owns('plugins.add.actions', MARKET_ADD_ACTION_ID) || owns('plugins.detail.section', MARKET_DETAIL_SECTION_ID)) {
@@ -867,11 +893,11 @@ window.__ModuleLoader__.load({
           }
           const theirSettings = settingsSeat && owns('settings.section', MARKET_SETTINGS_ID)
           const theirSidebar = sidebarSeat && owns('sidebar.panellist', MARKET_SIDEBAR_ID)
-          const canRender = typeof market?.render === 'function'
+          const canRender = !suppressed && typeof market?.render === 'function'
           const settingsHidden = reported === false
           const showCatalog = settingsSeat && !theirSettings && canRender && !settingsHidden
-          const showRepair = settingsSeat && !theirSettings && !canRender && !settingsHidden
-          const showInstall = settingsSeat && !pluginsSeat && !showRepair && (theirSettings || showCatalog)
+          const showRepair = !suppressed && settingsSeat && !theirSettings && !canRender && !settingsHidden
+          const showInstall = !suppressed && settingsSeat && !pluginsSeat && !showRepair && (theirSettings || showCatalog)
           const showSidebar = sidebarSeat && mainSeat && !theirSidebar && canRender && !marketOwnsDoors
 
           if (showCatalog && !held.catalog) {
@@ -956,10 +982,18 @@ window.__ModuleLoader__.load({
       watch('main', () => { mainSeat = true })
       watch('plugins.add.actions', () => {})
       watch('plugins.detail.section', () => {})
+      if (typeof controller.subscribe === 'function') controller.subscribe(reconcile)
       if (typeof ctx.inject === 'function') {
         ctx.inject(['market'], (scoped) => {
           market = scoped?.market
+          marketServiceSeen = true
+          marketServiceLive = true
           reconcile()
+          return () => {
+            marketServiceLive = false
+            market = undefined
+            reconcile()
+          }
         })
       }
     }
