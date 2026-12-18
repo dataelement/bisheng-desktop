@@ -198,6 +198,8 @@ export interface EnterpriseServiceOptions {
   onStateChange?: (state: EnterprisePublicState) => void
   now?: () => number
   startCallback?: typeof startLoginCallbackServer
+  /** Catalog refresh deadline; transient failures keep the last good catalog and provider route. */
+  modelCatalogTimeoutMs?: number
 }
 
 interface PendingLogin {
@@ -219,6 +221,8 @@ interface PendingLogin {
 const NEED_PERMISSION_MESSAGE = '当前账号没有「插件和工作台 → 使用云端服务」权限，这次没有提交。请联系企业管理员：在管理后台「系统 → 角色管理」里找到你所在的角色，勾上「插件和工作台 → 使用云端服务」并保存；开通后再试。'
 
 const hasDefaultModelField = (body: unknown): boolean => Boolean(body && typeof body === 'object' && 'default_model' in body)
+// Catalog reads can be slow under load; a timeout only degrades refresh state and never discards the last good catalog.
+export const MODEL_CATALOG_TIMEOUT_MS = 60_000
 const DEFAULT_MODEL_RECHECK_MS = 2 * 60_000
 
 export class EnterpriseService {
@@ -449,7 +453,7 @@ export class EnterpriseService {
         capabilities: { ...model.capabilities },
         ...(model.pricing_hint === undefined ? {} : { pricing_hint: { ...model.pricing_hint } })
       })),
-      modelsAvailable: this.modelsAvailable && (this.phase === 'connected' || this.phase === 'refreshing'),
+      modelsAvailable: this.modelsAvailable && (this.phase === 'connected' || this.phase === 'degraded' || this.phase === 'refreshing'),
       ...(this.session?.base ? { base: this.session.base } : this.candidateBase ? { base: this.candidateBase } : {}),
       ...(this.activeLoginAttempt === undefined ? {} : { loginAttempt: this.activeLoginAttempt }),
       ...(connected && this.defaultModelAvailable && this.defaultModel && this.defaultModelKey === this.connectionKey()
@@ -1113,7 +1117,6 @@ export class EnterpriseService {
       }
       if (isTransientPlatformError(error)) {
         this.phase = this.session ? 'degraded' : 'idle'
-        this.modelsAvailable = false
         this.publish()
         this.note('refresh_degraded', noteFromError(error))
         return this.snapshot()
@@ -1233,7 +1236,8 @@ export class EnterpriseService {
         contract.API_PATHS.models,
         {
           accessToken: this.session.access_token,
-          ...this.platformRequestOptions()
+          ...this.platformRequestOptions(),
+          timeoutMs: this.modelCatalogTimeoutMs()
         }
       )
       if (this.epoch !== expectedEpoch) return
@@ -1246,9 +1250,9 @@ export class EnterpriseService {
     } catch (error) {
       if (this.epoch !== expectedEpoch) return
       if (this.catalogOwner() === owner && seq >= this.catalogAppliedSeq) {
-        this.modelsAvailable = false
         this.rememberRequest(error)
         if (isTransientPlatformError(error)) this.phase = 'degraded'
+        else this.modelsAvailable = false
       }
     }
     if (options.includeUsage) await this.refreshUsageCatalog(expectedEpoch)
@@ -1283,7 +1287,8 @@ export class EnterpriseService {
         contract.API_PATHS.models,
         {
           accessToken,
-          ...this.platformRequestOptions()
+          ...this.platformRequestOptions(),
+          timeoutMs: this.modelCatalogTimeoutMs()
         }
       )
       if (this.catalogOwner() !== owner) return
@@ -1314,8 +1319,8 @@ export class EnterpriseService {
         })
         return
       }
-      this.modelsAvailable = false
       this.phase = this.session ? 'degraded' : this.phase
+      if (!isTransientPlatformError(error)) this.modelsAvailable = false
       this.rememberRequest(error)
       this.publish()
     }
@@ -2934,6 +2939,11 @@ export class EnterpriseService {
       allowInsecureLoopback: this.options.allowInsecureLoopback,
       allowInsecurePrivateHttp: this.allowPrivateHttpForSession
     }
+  }
+
+  private modelCatalogTimeoutMs(): number {
+    const value = this.options.modelCatalogTimeoutMs
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : MODEL_CATALOG_TIMEOUT_MS
   }
 
   /** The account the state was requested for: a late reply is marked with that account, not the current one. */

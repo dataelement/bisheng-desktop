@@ -588,6 +588,52 @@ it('keeps a late snapshot away from the LLM adapter as well (P2-3)', async () =>
   }
 })
 
+it('keeps the provider route when the catalog is temporarily unavailable and only removes it on sign-out', async () => {
+  const { createServer } = await import('node:http')
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify(current))
+  })
+  const states = [
+    { connected: true, phase: 'connected', connectionKey: 'a', revision: 1, models: [model(7)], modelsAvailable: true, user: { id: 'a' }, tenant: { id: 't' }, base: BASE },
+    { connected: true, phase: 'degraded', connectionKey: 'a', revision: 2, models: [model(7)], modelsAvailable: false, user: { id: 'a' }, tenant: { id: 't' }, base: BASE },
+    { connected: false, phase: 'idle', connectionKey: 'a', revision: 3, models: [], modelsAvailable: false }
+  ]
+  let current = states[0]
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  const routes = new Map<string, (request: Request) => Promise<Response>>()
+  let adapter: { listModels(provider: string): Promise<Array<{ id: string }>> } | undefined
+  const replace = vi.fn()
+  const registerAdapter = vi.fn((_routes: string[], value: typeof adapter) => {
+    adapter = value
+    return Object.assign(() => undefined, { replace })
+  })
+  const ctx: Record<string, unknown> = {
+    provide: vi.fn(), get: vi.fn(), inject: vi.fn(), on: vi.fn(() => () => undefined), effect: vi.fn(),
+    llm: { registerAdapter },
+    connection: { fetch: { register: (spec: { path: string, fetch: (request: Request) => Promise<Response> }) => { routes.set(spec.path, spec.fetch); return () => undefined } } },
+    loader: {}
+  }
+  try {
+    applyEnterprise(ctx as unknown as Parameters<typeof applyEnterprise>[0], { broker: { origin: `http://127.0.0.1:${port}`, capability: 'cap' } })
+    const read = () => routes.get('/api/enterprise.state')!(new Request('http://127.0.0.1/api/enterprise.state'))
+    expect((await (await read()).json())).toMatchObject({ connected: true, modelsAvailable: true })
+    expect(registerAdapter).toHaveBeenCalledTimes(1)
+    // A degraded catalog read must not unregister the provider: the adapter stays routable.
+    current = states[1]!
+    expect((await (await read()).json())).toMatchObject({ connected: true, phase: 'degraded', modelsAvailable: false })
+    expect(replace.mock.calls.map(args => Array.from(args[0]))).toEqual([['bisheng-enterprise']])
+    expect(adapter).toBeDefined()
+    current = states[2]!
+    expect((await (await read()).json()).connected).toBe(false)
+    expect(replace.mock.calls.map(args => Array.from(args[0]))).toEqual([['bisheng-enterprise'], []])
+    expect(registerAdapter).toHaveBeenCalledTimes(1)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
 it('keeps writes blocked and the previous credentials intact if sign-in cleanup fails (P1-1)', async () => {
   const host = mountHost({ capability: true })
   await host.call('/api/enterprise.refresh', {})
@@ -1111,7 +1157,7 @@ it.each(['offline', 'unavailable', 'invalid'])('preserves a blank’s model on a
   }
   const failed = await host.call('/api/enterprise.models.refresh', {})
   expect(blank.current()).toMatchObject({ model: 'bisheng:7' })
-  expect(failed.body).toMatchObject({ connected: true, phase: 'degraded', modelsAvailable: false })
+  expect(failed.body).toMatchObject({ connected: true, phase: 'degraded', modelsAvailable: true })
   server.modelsReply = undefined
   expect((await host.call('/api/enterprise.models.refresh', {})).body).toMatchObject({ phase: 'connected', modelsAvailable: true })
   server.modelsReply = () => Response.json({ object: 'list', data: [] })
