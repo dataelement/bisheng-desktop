@@ -114,6 +114,20 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
       signal?.throwIfAborted()
     }
   })
+  // A successful start leaves every later step on the shared registry. If the
+  // catalog never became ready (for example a transient start failure), allow a
+  // retry under the same failure backoff; healthy steps still perform no I/O.
+  ctx.on('system-prompt/prepare', async ({ agent, signal }) => {
+    if (ready || !mainSession({ agent }) || !state().connected) return
+    const key = state().connectionKey
+    if (failedSync?.key === key && Date.now() < failedSync.until) return
+    signal?.throwIfAborted()
+    try { await sync() } catch (error) {
+      signal?.throwIfAborted()
+      ctx.logger.warn('Enterprise Work capabilities: %s', error.message)
+    }
+    signal?.throwIfAborted()
+  })
 
   // The picker and submission validator use the same fresh permission-filtered
   // catalog as native registration. References contain an account fingerprint,

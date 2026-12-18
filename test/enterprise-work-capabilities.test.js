@@ -60,7 +60,7 @@ it('synchronizes at startup and on demand without a periodic catalog request', a
   } finally { vi.useRealTimers() }
 })
 
-it('keeps conversation preparation available on catalog failure but rejects stale tool execution', async () => {
+it('keeps agent start available when the catalog fails but rejects stale tool execution', async () => {
   const f = fixture(), events = new Map(), registered = new Map()
   const session = { id: 'main', header: { delegationDepth: 0 } }
   let failing = false

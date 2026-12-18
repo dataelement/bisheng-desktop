@@ -164,6 +164,27 @@ it('clears stale registrations when the start refresh fails and recovers through
   expect((await f.assemble(handle)).tools.map(tool => tool.name)).toContain(name)
 })
 
+it('lets a later step retry after the failure backoff, but not every step', async () => {
+  const f = await fixture()
+  f.setError('catalog unavailable')
+  const handle = await f.create()
+  const reads = f.reads()
+  await f.send(handle)
+  // The failed start cleared the registration; within the backoff a step performs no I/O.
+  expect(f.requests[0].tools?.map(tool => tool.name) ?? []).toEqual([])
+  expect(f.reads()).toBe(reads)
+  f.setError(undefined)
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_001)
+  try {
+    await f.send(handle)
+    // Preparation precedes the tool snapshot, so the retried catalog is visible to this same step.
+    expect(f.reads()).toBe(reads + 1)
+    expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
+    await f.send(handle)
+    expect(f.reads()).toBe(reads + 1)
+  } finally { now.mockRestore() }
+})
+
 it('discards catalog responses after logout or plugin disposal', async () => {
   for (const action of ['logout', 'dispose']) {
     const f = await fixture(), hold = f.holdNext()
