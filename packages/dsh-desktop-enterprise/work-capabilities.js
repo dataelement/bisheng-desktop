@@ -99,7 +99,11 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     if (syncing) await syncing.catch(() => undefined)
     await sync({ force: true })
   }
-  ctx.on('system-prompt/prepare', async ({ agent, signal }) => {
+  // Refresh the shared enterprise tool catalog once when a main Agent starts, not on
+  // every model-step preparation: awaiting it during agent creation lets the first
+  // request observe saved availability without adding an MCP round trip to each step.
+  // Saved availability changes still refresh it explicitly via the work-tools route.
+  ctx.on('agent/created', async ({ agent, signal }) => {
     if (mainSession({ agent }) && state().connected) {
       signal?.throwIfAborted()
       try { await refresh() } catch (error) {

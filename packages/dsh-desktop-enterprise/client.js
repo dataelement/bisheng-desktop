@@ -2122,7 +2122,7 @@ window.__ModuleLoader__.load({
           await response.body?.cancel()
         }).catch(error => {
           if (controller.signal.aborted) return
-          console.warn('Enterprise tool refresh failed; the next model request will retry.', error)
+          console.warn('Enterprise tool refresh failed; the next Work task start will retry.', error)
         })
       })
       return () => { unsubscribe(); controller.abort() }
