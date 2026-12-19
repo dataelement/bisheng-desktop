@@ -93,23 +93,53 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     }).finally(() => { syncing = undefined })
     return syncing
   }
-  // A request already in flight may have read the catalog before a saved toggle.
-  // Join it, then start a fresh read shared by callers at this boundary.
-  const refresh = async () => {
-    if (syncing) await syncing.catch(() => undefined)
-    await sync({ force: true })
-  }
-  ctx.on('system-prompt/prepare', async ({ agent, signal }) => {
-    if (mainSession({ agent }) && state().connected) {
-      signal?.throwIfAborted()
-      try { await refresh() } catch (error) {
-        signal?.throwIfAborted()
-        // Catalog failures do not block unrelated conversations.
-        ctx.logger.warn('Enterprise Work capabilities: %s', error.message)
-      }
-      signal?.throwIfAborted()
+  // A save may race an older tools/list. Drain all saves through one barrier,
+  // coalescing changes during each read into a single trailing request.
+  let pendingSave, dirty = false
+  const refresh = () => {
+    dirty = true
+    if (pendingSave) return pendingSave
+    const key = state().connectionKey
+    const drain = async () => {
+      try {
+        if (syncing) await syncing.catch(() => undefined) // retry even after failed warmup
+        while (dirty) {
+          assertAccount(key)
+          dirty = false
+          try { await sync({ force: true }) } catch (error) {
+            if (!dirty) throw error
+          }
+        }
+      } finally { pendingSave = undefined }
     }
-  })
+    pendingSave = Promise.resolve().then(drain)
+    return pendingSave
+  }
+  const ensureCatalog = async () => {
+    if (!pendingSave) await sync()
+    while (pendingSave) await pendingSave
+  }
+  const prepare = async ({ agent, signal }) => {
+    if (!mainSession({ agent }) || !state().connected) return
+    signal?.throwIfAborted()
+    const key = state().connectionKey
+    if (!pendingSave && ready && connectionKey === key) return
+    if (!pendingSave && failedSync?.key === key && Date.now() < failedSync.until) return
+    try { await ensureCatalog() } catch (error) {
+      signal?.throwIfAborted()
+      ctx.logger.warn('Enterprise Work capabilities: %s', error.message)
+    }
+    signal?.throwIfAborted()
+  }
+  ctx.on('agent/created', prepare)
+  ctx.on('system-prompt/prepare', prepare)
+
+  // Remote changes have no local save event. Never put polling on the step path.
+  const poll = setInterval(() => {
+    if (stopped || syncing || pendingSave || !state().connected) return
+    void sync({ force: true }).catch(error => ctx.logger.warn('Enterprise Work catalog poll: %s', error.message))
+  }, 300_000)
+  poll.unref?.()
 
   // The picker and submission validator use the same fresh permission-filtered
   // catalog as native registration. References contain an account fingerprint,
@@ -125,13 +155,8 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
         if (!['catalog', 'validate', 'refresh'].includes(body.operation)) throw new Error('Unknown tool operation.')
         // Opening the picker repeats the full MCP handshake. Reuse the catalog warmed
         // at sign-in; validation and explicit refresh still read the server again.
-        if (body.operation === 'catalog') {
-          const current = ready && connectionKey === state().connectionKey
-          if (!current) {
-            if (syncing) await syncing
-            if (!(ready && connectionKey === state().connectionKey)) await sync()
-          }
-        } else await refresh()
+        if (body.operation === 'catalog') await ensureCatalog()
+        else await refresh()
         if (body.operation === 'refresh') return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } })
         assertAccount(connectionKey)
         if (!connectionKey) throw new Error('Connect your enterprise account in Settings.')
@@ -149,8 +174,9 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   // Approval follows the shared tool policy; do not turn an allowed call into a prompt.
   void sync().catch(error => ctx.logger.warn('Enterprise Work capabilities: %s', error.message))
   ctx.effect(() => async () => {
+    clearInterval(poll)
     stopped = true; clear()
   })
   // Resolve numeric bundle dependencies against a fresh catalog, never guess an invocation name.
-  return { sync, refresh, clear, resolveToolName: async id => { await sync(); return toolNames.get(id) } }
+  return { sync, refresh, clear, resolveToolName: async id => { await ensureCatalog(); return toolNames.get(id) } }
 }

@@ -37,7 +37,7 @@ function fixture() {
   return { request, messages, skill, catalog, fail: () => { failure = true } }
 }
 
-it('synchronizes at startup and on demand without a periodic catalog request', async () => {
+it('reconciles remote changes in the background after five minutes', async () => {
   vi.useFakeTimers()
   try {
     const f = fixture(), routes = []
@@ -57,10 +57,14 @@ it('synchronizes at startup and on demand without a periodic catalog request', a
     expect(count()).toBe(1)
     await routes[0].fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'refresh' }) }))
     expect(count()).toBe(2)
+    f.catalog.tools = []
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(count()).toBe(3)
+    expect(await api.resolveToolName(7)).toBeUndefined()
   } finally { vi.useRealTimers() }
 })
 
-it('keeps conversation preparation available on catalog failure but rejects stale tool execution', async () => {
+it('keeps agent start available when the catalog fails but rejects stale tool execution', async () => {
   const f = fixture(), events = new Map(), registered = new Map()
   const session = { id: 'main', header: { delegationDepth: 0 } }
   let failing = false
@@ -72,11 +76,12 @@ it('keeps conversation preparation available on catalog failure but rejects stal
   await api.sync()
   const tool = registered.get('mcp__bisheng__customer_query')
   failing = true
-  await expect(events.get('system-prompt/prepare')({ agent: { session } })).resolves.toBeUndefined()
+  await expect(api.refresh()).rejects.toThrow('network unavailable')
+  await expect(events.get('agent/created')({ agent: { session } })).resolves.toBeUndefined()
   expect(registered.size).toBe(0)
   await expect(tool.execute({ query: 'x' }, { agent: { session }, signal: new AbortController().signal })).rejects.toThrow('authorization expired')
   const abort = new AbortController(); abort.abort()
-  await expect(events.get('system-prompt/prepare')({ agent: { session }, signal: abort.signal })).rejects.toThrow()
+  await expect(events.get('agent/created')({ agent: { session }, signal: abort.signal })).rejects.toThrow()
 })
 
 it('does not clear a newer generation when an old refresh fails', async () => {
@@ -209,8 +214,8 @@ it('bounds failed background catalog attempts while allowing explicit refresh an
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'Missing endpoint' })
     expect(request).toHaveBeenCalledTimes(count)
-    await events.get('system-prompt/prepare')({ agent: { session } })
-    expect(request.mock.calls.length).toBeGreaterThan(count)
+    await events.get('agent/created')({ agent: { session } })
+    expect(request).toHaveBeenCalledTimes(count)
     expect(ctx.logger.warn).toHaveBeenCalledWith('Enterprise Work capabilities: %s', 'Missing endpoint')
     await vi.advanceTimersByTimeAsync(30_001)
     await expect(api.sync()).rejects.toThrow('Missing endpoint')

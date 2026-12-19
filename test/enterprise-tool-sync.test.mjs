@@ -24,9 +24,18 @@ async function fixture() {
   contexts.push(ctx)
   for (const plugin of [SessionStore, SessionProjectionRegistry, PersistedSessionDataService, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(plugin)
   const requests = []
+  let nextToolCall = false
   class Model extends LlmAdapter {
     async *stream(request) {
       requests.push(request)
+      if (nextToolCall) {
+        nextToolCall = false
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: 'call-1', name: 'bisheng_tool_38', argumentsDelta: '{}' }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call-1', name: 'bisheng_tool_38', arguments: '{}' } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
       yield { type: 'text-delta', index: 0, text: 'Done' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
@@ -53,7 +62,8 @@ async function fixture() {
             if (hold) { const gate = hold; hold = undefined; gate.started.resolve(); await gate.finish.promise }
             if (catalogError) throw new Error(catalogError)
             result = snapshot
-          } else throw new Error('Unexpected call: ' + message.method)
+          } else if (message.method === 'tools/call') result = { content: [{ type: 'text', text: 'ok' }] }
+          else throw new Error('Unexpected call: ' + message.method)
           return { jsonrpc: '2.0', id: message.id, result }
         }
       })
@@ -67,6 +77,7 @@ async function fixture() {
   return {
     ctx, api, requests, mounted, create, assemble,
     setEnabled(value) { enabled = value }, setError(value) { catalogError = value },
+    toolNext() { nextToolCall = true },
     logout() { account = { connected: false }; api.clear() },
     reads: () => reads,
     holdNext() { hold = { started: deferred(), finish: deferred() }; return hold },
@@ -80,47 +91,117 @@ async function fixture() {
 
 it('uses the saved availability in the first actual model request of a new session', async () => {
   const f = await fixture()
-  expect(f.ctx.tools.getAll().map(tool => tool.name)).toContain(name)
+  f.api.clear()
   f.setEnabled(false)
   const handle = await f.create()
   await f.send(handle)
   expect(f.requests).toHaveLength(1)
   expect(f.requests[0].tools?.map(tool => tool.name) ?? []).toEqual([])
-  f.setEnabled(true)
+})
+
+it('reuses warmup across agents and twenty steps', async () => {
+  const f = await fixture()
+  const before = f.reads()
+  const handle = await f.create()
+  await f.create()
+  expect(f.reads()).toBe(before)
+  for (let i = 0; i < 20; i++) await f.send(handle)
+  expect(f.requests).toHaveLength(20)
+  expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
+  expect(f.reads()).toBe(before)
+  f.setEnabled(false)
+  expect((await f.refresh()).status).toBe(200)
+  await f.send(handle)
+  expect(f.requests[20].tools?.map(tool => tool.name) ?? []).toEqual([])
+  expect(f.reads()).toBe(before + 1)
+})
+
+it('does not refresh the shared catalog between steps of one turn', async () => {
+  const f = await fixture()
+  const handle = await f.create()
+  const before = f.reads()
+  f.toolNext()
   await f.send(handle)
   expect(f.requests).toHaveLength(2)
+  expect(f.requests[0].tools.map(tool => tool.name)).toContain(name)
   expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
+  expect(f.reads()).toBe(before)
+})
+
+it('holds a model request through rapid saves and coalesces trailing reads', async () => {
+  const f = await fixture(), handle = await f.create(), gate = f.holdNext()
+  const first = f.api.refresh()
+  await gate.started.promise
+  const send = f.send(handle)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.requests).toHaveLength(0)
+  const saves = [false, true, false].map(value => {
+    f.setEnabled(value)
+    return f.api.refresh()
+  })
+  gate.finish.resolve()
+  await Promise.all([first, send, ...saves])
+  expect(f.reads()).toBe(3)
+  expect(f.requests[0].tools ?? []).toEqual([])
 })
 
 it('refreshes immediately after save and waits past a pre-save catalog response', async () => {
   const f = await fixture()
+  const handle = await f.create()
   const hold = f.holdNext()
   // The restored V1.3 catalog cache only re-reads on an explicit refresh.
   const background = f.api.sync({ force: true })
   await hold.started.promise
   f.setEnabled(false)
   const refreshed = f.refresh()
-  const handle = await f.create()
-  const assembly = f.assemble(handle)
   hold.finish.resolve()
   await background
   expect((await refreshed).status).toBe(200)
-  expect((await assembly).tools.map(tool => tool.name)).toEqual([])
+  expect((await f.assemble(handle)).tools.map(tool => tool.name)).toEqual([])
   expect(f.ctx.tools.getAll()).toEqual([])
+  // initial sync + background refresh + saved-availability refresh
   expect(f.reads()).toBe(3)
 })
 
-it('clears stale registrations on catalog failure and retries on the next request', async () => {
-  const f = await fixture(), handle = await f.create()
+it('clears stale registrations when the save refresh fails and recovers through an explicit refresh', async () => {
+  const f = await fixture()
+  expect(f.ctx.tools.getAll().map(tool => tool.name)).toContain(name)
   f.setError('catalog unavailable')
-  const assembly = await f.assemble(handle)
-  expect(assembly.tools).toEqual([])
+  expect((await f.refresh()).status).toBe(400)
+  const handle = await f.create()
   expect(f.ctx.tools.getAll()).toEqual([])
+  await f.send(handle)
+  expect(f.requests[0].tools?.map(tool => tool.name) ?? []).toEqual([])
   f.setError(undefined)
+  expect((await f.refresh()).status).toBe(200)
   f.setEnabled(false)
+  expect((await f.refresh()).status).toBe(200)
   expect((await f.assemble(handle)).tools).toEqual([])
   f.setEnabled(true)
+  expect((await f.refresh()).status).toBe(200)
   expect((await f.assemble(handle)).tools.map(tool => tool.name)).toContain(name)
+})
+
+it('lets a later step retry after the failure backoff, but not every step', async () => {
+  const f = await fixture()
+  f.setError('catalog unavailable')
+  expect((await f.refresh()).status).toBe(400)
+  const handle = await f.create()
+  const reads = f.reads()
+  await f.send(handle)
+  // The failed save cleared the registration; within the backoff a step performs no I/O.
+  expect(f.requests[0].tools?.map(tool => tool.name) ?? []).toEqual([])
+  expect(f.reads()).toBe(reads)
+  f.setError(undefined)
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_001)
+  try {
+    await f.send(handle)
+    // Preparation precedes the tool snapshot, so the retried catalog is visible to this same step.
+    expect(f.reads()).toBe(reads + 1)
+    expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
+    await f.send(handle)
+    expect(f.reads()).toBe(reads + 1)
+  } finally { now.mockRestore() }
 })
 
 it('discards catalog responses after logout or plugin disposal', async () => {
@@ -164,10 +245,24 @@ it('refreshes on native notifications and releases the listener and pending requ
   const fetch = vi.fn(async () => ({ ok: true, body: { cancel } }))
   const bind = new Function('window', 'fetch', 'AbortController', 'console', binder + '; return bindWorkToolChanges')(
     { dshEnterpriseChat: { onToolsChanged(callback) { changed = callback; return unsubscribe } } }, fetch, AbortController, { warn })
-  const dispose = bind()
+  let submit
+  const off = vi.fn(), gate = deferred()
+  const dispose = bind({ on(event, fn) {
+    expect(event).toBe('conversation/input-before-submit')
+    submit = fn
+    return off
+  } }, key => key)
+  const input = { signal: new AbortController().signal }
+  await submit(input)
   expect(fetch).toHaveBeenCalledTimes(0)
+  fetch.mockReturnValueOnce(gate.promise)
   changed()
+  const sent = vi.fn()
+  const sending = submit(input).then(sent)
   await new Promise(resolve => setImmediate(resolve))
+  expect(sent).not.toHaveBeenCalled()
+  gate.resolve({ ok: true, body: { cancel } })
+  await sending
   expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/enterprise.work-tools', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ operation: 'refresh' })
   }))
@@ -177,7 +272,12 @@ it('refreshes on native notifications and releases the listener and pending requ
   changed()
   await new Promise(resolve => setImmediate(resolve))
   expect(warn).toHaveBeenCalledOnce()
+  fetch.mockRejectedValueOnce(new Error('offline'))
+  await expect(submit(input)).rejects.toThrow('toolRefreshFailed')
+  await submit(input)
+  expect(fetch).toHaveBeenCalledTimes(4)
   dispose()
+  expect(off).toHaveBeenCalledOnce()
   expect(unsubscribe).toHaveBeenCalledOnce()
   expect(firstSignal.aborted).toBe(true)
 })

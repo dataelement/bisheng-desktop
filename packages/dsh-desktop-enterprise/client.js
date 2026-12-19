@@ -143,6 +143,7 @@ window.__ModuleLoader__.load({
       creditsHelp: 'Chat 和 Work 共用积分，每月重置。',
       ticket: '一次性登录码',
       submitTicket: '完成登录',
+      toolRefreshFailed: '工具列表刷新失败，请重试发送。',
       refresh: '刷新',
       logout: '退出登录',
       models: '可用模型',
@@ -237,6 +238,7 @@ window.__ModuleLoader__.load({
       creditsHelp: 'Chat and Work share credits, reset monthly.',
       ticket: 'One-time code',
       submitTicket: 'Complete sign-in',
+      toolRefreshFailed: 'Could not refresh tools. Please retry sending.',
       refresh: 'Refresh',
       logout: 'Sign out',
       models: 'Available models',
@@ -2109,12 +2111,15 @@ window.__ModuleLoader__.load({
 
     const inject = ['slots', 'locale']
 
-    function bindWorkToolChanges() {
+    function bindWorkToolChanges(ctx, t) {
       const bridge = window.dshEnterpriseChat
       if (!bridge?.onToolsChanged) return undefined
       const controller = new AbortController()
-      const unsubscribe = bridge.onToolsChanged(() => {
-        void fetch('/api/enterprise.work-tools', {
+      const pending = new Set()
+      let retry = false
+      const refresh = () => {
+        retry = false
+        const task = fetch('/api/enterprise.work-tools', {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ operation: 'refresh' }), signal: controller.signal
         }).then(async response => {
@@ -2122,10 +2127,24 @@ window.__ModuleLoader__.load({
           await response.body?.cancel()
         }).catch(error => {
           if (controller.signal.aborted) return
-          console.warn('Enterprise tool refresh failed; the next model request will retry.', error)
-        })
+          console.warn('Enterprise tool refresh failed; retry before sending.', error)
+          retry = true
+        }).finally(() => pending.delete(task))
+        pending.add(task)
+      }
+      const unsubscribe = bridge.onToolsChanged(refresh)
+      // Close the gap between receiving desktop IPC and the host receiving HTTP.
+      const off = ctx.on('conversation/input-before-submit', async ({ signal }) => {
+        while (pending.size) await Promise.all(pending)
+        signal.throwIfAborted()
+        if (retry) {
+          refresh()
+          while (pending.size) await Promise.all(pending)
+          signal.throwIfAborted()
+          if (retry) throw new Error(t('toolRefreshFailed'))
+        }
       })
-      return () => { unsubscribe(); controller.abort() }
+      return () => { off(); unsubscribe(); controller.abort() }
     }
 
     const DESKTOP_SETTINGS_NS = 'desktop.settings'
@@ -3084,7 +3103,6 @@ window.__ModuleLoader__.load({
         if (typeof ctx.inject !== 'function') return undefined
         return ctx.inject(['uiConversation', 'sessions', 'slots'], installClaimedEcho)
       }, 'enterprise: claimed inbox echo')
-      ctx.effect(bindWorkToolChanges, 'enterprise: refresh saved tool availability')
       ctx.effect(bindDesktopSettingsEvents, 'enterprise: desktop settings events')
       ctx.effect(bindWorkbenchDesktopEvents, 'enterprise: local trial install and enterprise replacement')
       installStyles()
@@ -3096,6 +3114,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(SAFETY_NS, safetyCopy), 'enterprise: content safety translations')
       ctx.effect(() => bindContentSafetyLocale(ctx.locale), 'enterprise: current content safety locale')
       const t = ctx.locale.bind(NS)
+      ctx.effect(() => bindWorkToolChanges(ctx, t), 'enterprise: refresh saved tool availability')
       accountTranslate = t
       ctx.effect(() => ctx.locale.register('settings.enterpriseMarket', { zh: marketZh, en: marketEn }), 'enterprise-market: translations')
       marketTranslate = ctx.locale.bind('settings.enterpriseMarket')
