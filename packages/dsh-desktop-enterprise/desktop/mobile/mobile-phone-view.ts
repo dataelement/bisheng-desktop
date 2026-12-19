@@ -273,10 +273,10 @@ function projectEvent(event: Record<string, unknown>): Record<string, unknown> |
     if (reason !== undefined) projected.data = { reason }
     return projected
   }
-  if (type === 'user/message') return projectUserMessage(event)
+  if (type === 'user/message') return visibleTranscriptMessage(event) ? projectUserMessage(event) : undefined
   if (type === 'developer/message') return projectDeveloperMessage(event)
   if (type === 'assistant/chunk') return projectAssistantChunk(event)
-  if (type === 'assistant/message') return projectAssistantMessage(event)
+  if (type === 'assistant/message') return visibleTranscriptMessage(event) ? projectAssistantMessage(event) : undefined
   if (type === 'tool/call') return projectToolCall(event)
   if (type === 'tool/result') return projectToolResult(event)
   if (type === 'deliverables/presented') return projectPresented(event)
@@ -699,9 +699,28 @@ function clipFailure(value: unknown, cap: number): string | undefined {
   return text.length <= cap ? text : text.slice(0, cap)
 }
 
+/**
+ * Chat renders an append-origin message. A replacement stays in the session
+ * log and the trajectory, and is model-only. A page that omits `surfaceOp`
+ * keeps the older phone contract.
+ */
+function visibleTranscriptMessage(event: Record<string, unknown>): boolean {
+  return !Object.prototype.hasOwnProperty.call(event, 'surfaceOp') || event.surfaceOp === 'append'
+}
+
+/** Evolith hides this user bubble in chat. The trajectory still has the text. */
+const INTERVAL_MEMORY_ID_PREFIX = 'dsh-interval-memory:'
+
+function intervalMemoryMessage(data: Record<string, unknown>): boolean {
+  const message = record(data.message)
+  const id = typeof data.id === 'string' ? data.id : typeof message?.id === 'string' ? message.id : ''
+  return id.startsWith(INTERVAL_MEMORY_ID_PREFIX)
+}
+
 function projectUserMessage(event: Record<string, unknown>): Record<string, unknown> | undefined {
   const data = record(event.data)
   if (data === undefined) return undefined
+  if (intervalMemoryMessage(data)) return undefined
   if (!humanUser(data)) return projectContextStatus(event, data)
 
   const projected = copyFields(event, ['type', 'time'])

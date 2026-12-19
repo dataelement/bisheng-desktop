@@ -92,6 +92,78 @@ describe('phone transcript projection', () => {
     })
   })
 
+  it('drops hidden interval memory and replacement messages', () => {
+    const projected = projectTranscriptHistory({
+      events: [
+        {
+          type: 'user/message',
+          surfaceOp: 'append',
+          data: {
+            id: 'prompt-1',
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: '你好' }]
+          }
+        },
+        {
+          type: 'user/message',
+          surfaceOp: 'append',
+          data: {
+            id: 'dsh-interval-memory:1:delivery',
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: 'RETRIEVED HISTORICAL MEMORY' }]
+          }
+        },
+        {
+          type: 'user/message',
+          surfaceOp: 'append',
+          data: {
+            message: {
+              id: 'dsh-interval-memory:v2:owner:delivery',
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: 'nested memory' }]
+            }
+          }
+        },
+        {
+          type: 'user/message',
+          surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 },
+          data: {
+            id: 'dsh-window-pruned:1',
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: 'pruned window' }]
+          }
+        },
+        {
+          type: 'assistant/message',
+          surfaceOp: { op: 'replace', startSeq: 4, endSeq: 5 },
+          data: {
+            turn: 1,
+            step: 1,
+            message: { content: [{ type: 'text', text: 'replaced reply' }] }
+          }
+        }
+      ],
+      hasMore: false
+    })
+    expect(projected).toEqual({
+      events: [
+        {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: '你好' }]
+          }
+        }
+      ],
+      hasMore: false
+    })
+    const encoded = JSON.stringify(projected)
+    expect(encoded).not.toContain('RETRIEVED HISTORICAL MEMORY')
+    expect(encoded).not.toContain('nested memory')
+    expect(encoded).not.toContain('pruned window')
+    expect(encoded).not.toContain('replaced reply')
+  })
+
   it('projects context rows and tool-list counts without their bodies', () => {
     const projected = projectTranscriptHistory({
       events: [
