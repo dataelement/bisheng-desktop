@@ -38,7 +38,6 @@ window.__ModuleLoader__.load({
     const IconCloseOutlineRegular = primitives.IconCloseOutlineRegular || FallbackIcon
     const LAST_BASE_KEY = 'dshDesktopEnterprise.lastBase'
     const MANUAL_FALLBACK_DELAY_MS = 8_000
-    const MODEL_CATALOG_SYNC_TIMEOUT_MS = 90_000
     const ENTERPRISE_SECTION_ID = 'enterprise-account'
     const LEARN_MORE_URL = 'https://dshdesktop.com/zh/enterprise/deployment/'
     const OPEN_SETTINGS_SECTION_EVENT = 'dsh-desktop:open-settings-section'
@@ -1463,7 +1462,7 @@ window.__ModuleLoader__.load({
       const sync = () => {
         if (disposed || document.visibilityState !== 'visible' || pending) return
         const controller = new AbortController()
-        const timeout = window.setTimeout(() => controller.abort(), MODEL_CATALOG_SYNC_TIMEOUT_MS)
+        const timeout = window.setTimeout(() => controller.abort(), 30_000)
         pending = { controller, timeout }
         void api('/api/enterprise.models.refresh', {}, controller.signal).then(state => {
           if (!disposed) onState?.(state)

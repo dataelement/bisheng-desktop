@@ -101,14 +101,6 @@ function allowInsecureLoopback() {
   return process.env.DSH_DESKTOP_ENTERPRISE_ALLOW_INSECURE_LOOPBACK === '1'
 }
 
-const DEFAULT_MODEL_CATALOG_TIMEOUT_MS = 60_000
-function modelCatalogTimeoutMs() {
-  const value = process.env.DSH_DESKTOP_ENTERPRISE_MODEL_CATALOG_TIMEOUT_MS
-  if (!value || !/^\d+$/u.test(value.trim())) return DEFAULT_MODEL_CATALOG_TIMEOUT_MS
-  const parsed = Number(value.trim())
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MODEL_CATALOG_TIMEOUT_MS
-}
-
 function inspectUrlOptions() {
   return {
     allowInsecureLoopback: allowInsecureLoopback(),
@@ -487,10 +479,10 @@ export function apply(ctx, config) {
   const fetchSessionData = async (base, accessToken) => {
     const generation = loginGeneration
     // A failed usage request must not hide a successful model list, or vice versa.
-    const read = async (path, timeoutMs = 15_000) => {
+    const read = async (path) => {
       try {
         const response = await fetch(`${base}${path}`, {
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(15_000),
           headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' }
         })
         if (response.ok) return await response.json()
@@ -503,7 +495,7 @@ export function apply(ctx, config) {
     }
     const usagePromise = read(API_PATHS.usage).then(parseUsageLenient)
     const [catalog, supported] = await Promise.all([
-      read(API_PATHS.models, modelCatalogTimeoutMs()), readDefaultModelCapability(base)
+      read(API_PATHS.models), readDefaultModelCapability(base)
     ])
     const models = parseModelCatalog(catalog)
     const catalogLoaded = models !== undefined
@@ -688,13 +680,10 @@ export function apply(ctx, config) {
           nextDefault = defaultModelState
           defaultModelAppliedSeq = seq
         }
-        // A failed catalog read keeps the last confirmed model list; only an explicitly
-        // loaded (possibly empty) catalog replaces it.
-        const catalogPatch = catalogLoaded ? { models, modelsAvailable: models.length > 0 } : { modelsAvailable: account.modelsAvailable === true }
         publishSessionState({
           ...rest,
           phase: catalogLoaded ? 'connected' : 'degraded',
-          ...catalogPatch,
+          ...(catalogLoaded ? { models, modelsAvailable: models.length > 0 } : {}),
           usage,
           ...(nextDefault ? { defaultModel: nextDefault } : {}),
           ...(supported ? { defaultModelSupported: true } : {}),
@@ -1778,9 +1767,7 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     const nextRevision = Number.isSafeInteger(state.revision) ? state.revision : revision
     models = Array.isArray(state.models) ? state.models : []
     modelsAvailable = state.modelsAvailable === true && models.length > 0
-    // The provider route follows the authenticated session, not catalog refresh health:
-    // a slow or failed refresh keeps the last known models routable instead of unregistering the provider.
-    if (state.connected === true) {
+    if (modelsAvailable) {
       if (!registration) registration = llm.registerAdapter([BISHENG_PROVIDER_ROUTE], adapter)
       else registration.replace([BISHENG_PROVIDER_ROUTE])
     } else if (registration) {

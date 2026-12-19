@@ -493,68 +493,6 @@ it('keeps sign-in focused and shows unified credits without model quotas', async
     }
   })
 
-  it('keeps the last session-mode model list when a catalog refresh fails', async () => {
-    const testDir = join(tmpdir(), `dsh-test-catalog-${Date.now()}`)
-    mkdirSync(testDir, { recursive: true })
-    const prevDshHome = process.env.DSH_HOME
-    process.env.DSH_HOME = testDir
-    try {
-      const sessionFile = join(testDir, 'enterprise-session.json')
-      writeFileSync(sessionFile, JSON.stringify({
-        base: 'https://bisheng.example.com',
-        tokens: {
-          base: 'https://bisheng.example.com', token_type: 'Bearer', access_token: 'access-token',
-          access_expires_at: new Date(Date.now() + 3_600_000).toISOString(), refresh_token: 'refresh-token',
-          refresh_expires_at: new Date(Date.now() + 86_400_000).toISOString(), session_id: 'session',
-          session_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-          user: { id: 'u1', display_name: 'Test User' }, tenant: { id: 't1', display_name: 'Test Tenant' }
-        },
-        user: { id: 'u1', display_name: 'Test User' }, tenant: { id: 't1', display_name: 'Test Tenant' }
-      }), 'utf8')
-      const routes = new Map<string, (req: Request) => Promise<Response>>()
-      const ctx: Record<string, unknown> = {
-        provide: vi.fn(), get: vi.fn(), inject: vi.fn(), on: vi.fn(() => () => undefined), effect: vi.fn(),
-        connection: {
-          fetch: {
-            register: (spec: { path: string, fetch: (req: Request) => Promise<Response> }) => {
-              routes.set(spec.path, spec.fetch)
-              return () => { routes.delete(spec.path) }
-            }
-          }
-        },
-        loader: {}
-      }
-      let failCatalog = false
-      const originalFetch = globalThis.fetch
-      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input)
-        if (url.includes('/api/v1/dsh/models')) {
-          if (failCatalog) return new Response('', { status: 503 })
-          return Response.json({ object: 'list', data: [{ id: 'bisheng/test-model', object: 'model', capabilities: { streaming: true, tools: true, reasoning_content: false } }] })
-        }
-        if (url.includes('/api/v1/dsh/usage')) return Response.json({ used: 1, limit: 100, quota_state: 'available' })
-        return new Response('Not found', { status: 404 })
-      }) as unknown as typeof fetch
-      try {
-        applyEnterprise(ctx as unknown as Parameters<typeof applyEnterprise>[0], {})
-        const stateHandler = routes.get('/api/enterprise.state')!
-        expect(await (await stateHandler(new Request('http://127.0.0.1/api/enterprise.state'))).json()).toMatchObject({ modelsAvailable: true, models: [{ id: 'bisheng/test-model' }] })
-        failCatalog = true
-        const refresh = routes.get('/api/enterprise.models.refresh')!
-        const afterFailure = await refresh(new Request('http://127.0.0.1/api/enterprise.models.refresh', { method: 'POST', body: JSON.stringify({}) }))
-        const failed = await afterFailure.json()
-        expect(failed).toMatchObject({ connected: true, phase: 'degraded', modelsAvailable: true, models: [{ id: 'bisheng/test-model' }] })
-        expect(await (await stateHandler(new Request('http://127.0.0.1/api/enterprise.state'))).json()).toMatchObject({ modelsAvailable: true, models: [{ id: 'bisheng/test-model' }] })
-      } finally {
-        globalThis.fetch = originalFetch
-      }
-    } finally {
-      if (prevDshHome !== undefined) process.env.DSH_HOME = prevDshHome
-      else delete process.env.DSH_HOME
-      rmSync(testDir, { recursive: true, force: true })
-    }
-  })
-
   it('automatically refreshes tokens when access token needs refresh', async () => {
     const testDir = join(tmpdir(), `dsh-test-refresh-${Date.now()}`)
     mkdirSync(testDir, { recursive: true })

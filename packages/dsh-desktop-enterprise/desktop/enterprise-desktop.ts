@@ -100,7 +100,6 @@ export async function startEnterpriseDesktop(options: {
   safeStorage: SafeStorageCryptoAdapter
   fetchImpl: EnterpriseFetch
   allowInsecureLoopback: boolean
-  modelCatalogTimeoutMs?: number
   note?: (line: string) => void
 }): Promise<EnterpriseDesktopRuntime> {
   options.signal?.throwIfAborted()
@@ -142,7 +141,6 @@ export async function startEnterpriseDesktop(options: {
     fetchImpl: options.fetchImpl,
     signal: lifetime.signal,
     allowInsecureLoopback: options.allowInsecureLoopback,
-    modelCatalogTimeoutMs: options.modelCatalogTimeoutMs,
     note: (entry) => {
       const parts = [`[enterprise] ${entry.event}`]
       if (entry.status) parts.push(`status=${entry.status}`)

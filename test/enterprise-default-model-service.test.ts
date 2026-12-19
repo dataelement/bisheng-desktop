@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createEnterpriseFetch, type EnterpriseFetch } from '../packages/dsh-desktop-enterprise/desktop/platform-fetch'
-import { EnterpriseService, MODEL_CATALOG_TIMEOUT_MS, type EnterpriseServiceOptions } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
+import { EnterpriseService, type EnterpriseServiceOptions } from '../packages/dsh-desktop-enterprise/desktop/enterprise-service'
 import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterprise/desktop/credential-broker'
 import {
   ENTERPRISE_VAULT_FILENAME,
@@ -58,10 +58,6 @@ interface ServerShape {
   holdModels?: () => Promise<void>
   /** Replace a /dsh/models reply (for example a failure) after the hold. */
   modelsReply?: () => Response | undefined
-  /** Never answer /dsh/models until the request signal aborts. */
-  hangModels?: boolean
-  /** Override the catalog request deadline. */
-  modelCatalogTimeoutMs?: number
   /** Called when the token exchange of a sign-in is sent. */
   onToken?: () => void | Promise<void>
   /** Replace a token refresh reply. */
@@ -113,11 +109,6 @@ async function connectedService(shape: ServerShape, onStateChange?: EnterpriseSe
       const replaced = shape.configReply?.()
       if (replaced) return replaced
     }
-    if (url.pathname === '/api/v1/dsh/models' && shape.hangModels) {
-      return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
-      })
-    }
     const response = await globalThis.fetch(input, init)
     if (url.pathname === '/api/v1/dsh/models' && shape.holdModels) await shape.holdModels()
     if (url.pathname === '/api/v1/dsh/models') {
@@ -137,7 +128,6 @@ async function connectedService(shape: ServerShape, onStateChange?: EnterpriseSe
   const service = new EnterpriseService({
     onStateChange,
     now: shape.now,
-    modelCatalogTimeoutMs: shape.modelCatalogTimeoutMs,
     vault: new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage()),
     fetchImpl: createEnterpriseFetch(fetchImpl),
     allowInsecureLoopback: true
@@ -603,27 +593,15 @@ it('keeps the last valid default when a catalog reply only lacks the field (P2-2
 it.each(['refreshModels', 'refresh'] as const)('distinguishes an unreadable catalog from an empty one in %s', async operation => {
   const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
   const { service } = await connectedService(shape)
-  const before = service.snapshot()
+  const { models } = service.snapshot()
   for (const invalid of [{}, { object: 'list', data: [{}] }]) {
     shape.modelsReply = () => Response.json(invalid)
     expect(await service[operation]()).toMatchObject({
-      connected: true, phase: 'degraded', modelsAvailable: true, defaultModel: TENANT_DEFAULT,
-      models: before.models
+      connected: true, phase: 'degraded', modelsAvailable: true, models, defaultModel: TENANT_DEFAULT
     })
   }
   shape.modelsReply = () => Response.json({ object: 'list', data: [] })
   expect(await service[operation]()).toMatchObject({ phase: 'connected', modelsAvailable: false, models: [] })
-})
-
-it('uses a configurable catalog deadline and keeps the last catalog when it times out', async () => {
-  const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT, modelCatalogTimeoutMs: 30 }
-  const { service } = await connectedService(shape)
-  expect(MODEL_CATALOG_TIMEOUT_MS).toBe(60_000)
-  const before = service.snapshot()
-  shape.hangModels = true
-  const degraded = await service.refreshModels()
-  shape.hangModels = false
-  expect(degraded).toMatchObject({ phase: 'degraded', modelsAvailable: true, models: before.models })
 })
 
 it('shares a single renewal between profile and catalog on restoring an expiring login', async () => {

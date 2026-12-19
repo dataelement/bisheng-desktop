@@ -202,22 +202,6 @@ describe('enterprise desktop product runtime', () => {
     expect(window.focus).toHaveBeenCalledOnce()
   })
 
-  it('passes a validated catalog timeout from the environment to the enterprise service', async () => {
-    const previous = process.env.DSH_DESKTOP_ENTERPRISE_MODEL_CATALOG_TIMEOUT_MS
-    try {
-      process.env.DSH_DESKTOP_ENTERPRISE_MODEL_CATALOG_TIMEOUT_MS = '90000'
-      await startRuntime()
-      expect(mocks.start).toHaveBeenLastCalledWith(expect.objectContaining({ modelCatalogTimeoutMs: 90_000 }))
-      await runtimes.pop().dispose()
-      process.env.DSH_DESKTOP_ENTERPRISE_MODEL_CATALOG_TIMEOUT_MS = 'not-a-number'
-      await startRuntime()
-      expect(mocks.start.mock.calls.at(-1)[0].modelCatalogTimeoutMs).toBeUndefined()
-    } finally {
-      if (previous === undefined) delete process.env.DSH_DESKTOP_ENTERPRISE_MODEL_CATALOG_TIMEOUT_MS
-      else process.env.DSH_DESKTOP_ENTERPRISE_MODEL_CATALOG_TIMEOUT_MS = previous
-    }
-  })
-
   it.each(['DSH_DESKTOP_ENTERPRISE_BROKER_URL', 'DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY'])('rejects a missing %s and stops the partial runtime', async key => {
     delete mocks.environment[key]
     await expect(createRuntime(context)).rejects.toThrow('broker failed to initialize')

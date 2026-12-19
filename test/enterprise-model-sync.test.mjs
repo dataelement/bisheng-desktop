@@ -20,8 +20,7 @@ function fixture(realApi = false) {
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) }))
   const apiEnd = source.indexOf('    function usageText(', end)
   const bind = vm.runInNewContext(`${realApi ? shippedFixture(source).declarations('bindEnterpriseModelSync') : source.slice(start, end)}; bindEnterpriseModelSync`, {
-    window, document, ...(realApi ? { fetch, CustomEvent: class extends Event {} } : { api }), AbortController, ACCOUNT_CHANGED_EVENT: accountChanged, console: { warn },
-    MODEL_CATALOG_SYNC_TIMEOUT_MS: 90_000
+    window, document, ...(realApi ? { fetch, CustomEvent: class extends Event {} } : { api }), AbortController, ACCOUNT_CHANGED_EVENT: accountChanged, console: { warn }
   })
   return { window, document, api, fetch, warn, start(onState) { dispose = bind(onState) } }
 }
@@ -72,7 +71,7 @@ it('retries after a failed refresh and bounds each request lifetime', async () =
   }))
   f.window.dispatchEvent(new Event('focus'))
   const signal = f.api.mock.calls[1][2]
-  await vi.advanceTimersByTimeAsync(90_000)
+  await vi.advanceTimersByTimeAsync(30_000)
   expect(signal.aborted).toBe(true)
   f.window.dispatchEvent(new Event('focus'))
   expect(f.api).toHaveBeenCalledTimes(3)

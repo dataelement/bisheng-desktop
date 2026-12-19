@@ -16,12 +16,6 @@ import { handleWorkbenchLink } from './workbench-link'
 import type { WorkbenchDeepLink } from 'dsh-desktop-enterprise/deep-link'
 import { appendWindowLayoutLog, startWindowLayoutProbe } from './window-layout-probe'
 
-function parsePositiveTimeoutMs(value: string | undefined): number | undefined {
-  if (!value || !/^\d+$/u.test(value.trim())) return undefined
-  const parsed = Number(value.trim())
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
-}
-
 export interface EnterpriseProductContext {
   userDataPath: string
   dshHome: string
@@ -57,7 +51,6 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     safeStorage,
     fetchImpl: createElectronEnterpriseFetch(net.fetch.bind(net)),
     allowInsecureLoopback: allowInsecureEnterpriseLoopback(),
-    modelCatalogTimeoutMs: parsePositiveTimeoutMs(process.env.DSH_DESKTOP_ENTERPRISE_MODEL_CATALOG_TIMEOUT_MS),
     note: line => console.info(line)
   })
   if (context.signal?.aborted) {
