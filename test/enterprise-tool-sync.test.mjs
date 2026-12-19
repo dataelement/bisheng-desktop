@@ -91,6 +91,7 @@ async function fixture() {
 
 it('uses the saved availability in the first actual model request of a new session', async () => {
   const f = await fixture()
+  f.api.clear()
   f.setEnabled(false)
   const handle = await f.create()
   await f.send(handle)
@@ -98,22 +99,21 @@ it('uses the saved availability in the first actual model request of a new sessi
   expect(f.requests[0].tools?.map(tool => tool.name) ?? []).toEqual([])
 })
 
-it('queries the catalog once when a main agent starts and never during its steps', async () => {
+it('reuses warmup across agents and twenty steps', async () => {
   const f = await fixture()
   const before = f.reads()
   const handle = await f.create()
-  expect(f.reads()).toBe(before + 1)
-  await f.send(handle)
-  await f.send(handle)
-  expect(f.requests).toHaveLength(2)
+  await f.create()
+  expect(f.reads()).toBe(before)
+  for (let i = 0; i < 20; i++) await f.send(handle)
+  expect(f.requests).toHaveLength(20)
   expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
-  // Steps reuse the catalog loaded at agent start; only an explicit saved-availability refresh touches it again.
-  expect(f.reads()).toBe(before + 1)
+  expect(f.reads()).toBe(before)
   f.setEnabled(false)
   expect((await f.refresh()).status).toBe(200)
   await f.send(handle)
-  expect(f.requests[2].tools?.map(tool => tool.name) ?? []).toEqual([])
-  expect(f.reads()).toBe(before + 2)
+  expect(f.requests[20].tools?.map(tool => tool.name) ?? []).toEqual([])
+  expect(f.reads()).toBe(before + 1)
 })
 
 it('does not refresh the shared catalog between steps of one turn', async () => {
@@ -126,6 +126,23 @@ it('does not refresh the shared catalog between steps of one turn', async () => 
   expect(f.requests[0].tools.map(tool => tool.name)).toContain(name)
   expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
   expect(f.reads()).toBe(before)
+})
+
+it('holds a model request through rapid saves and coalesces trailing reads', async () => {
+  const f = await fixture(), handle = await f.create(), gate = f.holdNext()
+  const first = f.api.refresh()
+  await gate.started.promise
+  const send = f.send(handle)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.requests).toHaveLength(0)
+  const saves = [false, true, false].map(value => {
+    f.setEnabled(value)
+    return f.api.refresh()
+  })
+  gate.finish.resolve()
+  await Promise.all([first, send, ...saves])
+  expect(f.reads()).toBe(3)
+  expect(f.requests[0].tools ?? []).toEqual([])
 })
 
 it('refreshes immediately after save and waits past a pre-save catalog response', async () => {
@@ -142,14 +159,15 @@ it('refreshes immediately after save and waits past a pre-save catalog response'
   expect((await refreshed).status).toBe(200)
   expect((await f.assemble(handle)).tools.map(tool => tool.name)).toEqual([])
   expect(f.ctx.tools.getAll()).toEqual([])
-  // initial sync + agent start + background refresh + saved-availability refresh
-  expect(f.reads()).toBe(4)
+  // initial sync + background refresh + saved-availability refresh
+  expect(f.reads()).toBe(3)
 })
 
-it('clears stale registrations when the start refresh fails and recovers through an explicit refresh', async () => {
+it('clears stale registrations when the save refresh fails and recovers through an explicit refresh', async () => {
   const f = await fixture()
   expect(f.ctx.tools.getAll().map(tool => tool.name)).toContain(name)
   f.setError('catalog unavailable')
+  expect((await f.refresh()).status).toBe(400)
   const handle = await f.create()
   expect(f.ctx.tools.getAll()).toEqual([])
   await f.send(handle)
@@ -167,10 +185,11 @@ it('clears stale registrations when the start refresh fails and recovers through
 it('lets a later step retry after the failure backoff, but not every step', async () => {
   const f = await fixture()
   f.setError('catalog unavailable')
+  expect((await f.refresh()).status).toBe(400)
   const handle = await f.create()
   const reads = f.reads()
   await f.send(handle)
-  // The failed start cleared the registration; within the backoff a step performs no I/O.
+  // The failed save cleared the registration; within the backoff a step performs no I/O.
   expect(f.requests[0].tools?.map(tool => tool.name) ?? []).toEqual([])
   expect(f.reads()).toBe(reads)
   f.setError(undefined)
@@ -226,10 +245,24 @@ it('refreshes on native notifications and releases the listener and pending requ
   const fetch = vi.fn(async () => ({ ok: true, body: { cancel } }))
   const bind = new Function('window', 'fetch', 'AbortController', 'console', binder + '; return bindWorkToolChanges')(
     { dshEnterpriseChat: { onToolsChanged(callback) { changed = callback; return unsubscribe } } }, fetch, AbortController, { warn })
-  const dispose = bind()
+  let submit
+  const off = vi.fn(), gate = deferred()
+  const dispose = bind({ on(event, fn) {
+    expect(event).toBe('conversation/input-before-submit')
+    submit = fn
+    return off
+  } }, key => key)
+  const input = { signal: new AbortController().signal }
+  await submit(input)
   expect(fetch).toHaveBeenCalledTimes(0)
+  fetch.mockReturnValueOnce(gate.promise)
   changed()
+  const sent = vi.fn()
+  const sending = submit(input).then(sent)
   await new Promise(resolve => setImmediate(resolve))
+  expect(sent).not.toHaveBeenCalled()
+  gate.resolve({ ok: true, body: { cancel } })
+  await sending
   expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/enterprise.work-tools', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ operation: 'refresh' })
   }))
@@ -239,7 +272,12 @@ it('refreshes on native notifications and releases the listener and pending requ
   changed()
   await new Promise(resolve => setImmediate(resolve))
   expect(warn).toHaveBeenCalledOnce()
+  fetch.mockRejectedValueOnce(new Error('offline'))
+  await expect(submit(input)).rejects.toThrow('toolRefreshFailed')
+  await submit(input)
+  expect(fetch).toHaveBeenCalledTimes(4)
   dispose()
+  expect(off).toHaveBeenCalledOnce()
   expect(unsubscribe).toHaveBeenCalledOnce()
   expect(firstSignal.aborted).toBe(true)
 })
