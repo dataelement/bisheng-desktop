@@ -94,5 +94,6 @@ it('also protects a rightbar native surface starting under its handle and clamps
 })
 
 it('applies the clearance to the bounds sent to native presentation', () => {
-  expect(source).toContain('const bounds = reserveSidebarResizeBounds(remote ? remote.bounds :')
+  expect(source).toContain('const chatBounds = reserveSidebarResizeBounds({ x, y,')
+  expect(source).toContain('const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds')
 })

@@ -10,7 +10,7 @@ import { chatLandingGeometryScript } from '../packages/dsh-desktop-enterprise/de
 import { chatLandingTextMotionScript } from '../packages/dsh-desktop-enterprise/desktop/chat-landing-text-motion'
 
 const { EventEmitter: HoistedEventEmitter } = await vi.hoisted(async () => await import('node:events'))
-const browser = vi.hoisted(() => ({ current: '', session: {
+const browser = vi.hoisted(() => ({ current: '', settings: Object.assign(new HoistedEventEmitter(), { mainFrame: {}, url: '' }), session: {
   webRequest: { onCompleted: vi.fn() }, cookies: { set: vi.fn(async () => {}) },
   fetch: vi.fn(async () => Response.json({ data: [] })), clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}),
   setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn()
@@ -23,7 +23,11 @@ vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   return { app: Object.assign(new EventEmitter(), { getAppPath: () => process.cwd() }), shell: { openExternal: vi.fn() },
     session: { fromPartition: () => browser.session }, WebContentsView: class {
-      webContents = Object.assign(browser.contents, { session: browser.session, getURL: () => browser.current,
+      webContents = browser.current ? Object.assign(browser.settings, {
+        session: browser.session, getURL: () => browser.settings.url, setWindowOpenHandler: vi.fn(), isDestroyed: () => false, close: vi.fn(),
+        getZoomFactor: () => 1, executeJavaScript: vi.fn(async () => false), insertCSS: vi.fn(async () => 'key'),
+        loadURL: vi.fn(async (url: string) => { browser.settings.url = url; browser.settings.emit('did-finish-load') })
+      }) : Object.assign(browser.contents, { session: browser.session, getURL: () => browser.current,
         loadURL: vi.fn(async (url: string) => { browser.current = url; browser.contents.emit('did-finish-load') }) })
       setVisible = vi.fn(); getVisible = () => false; setBounds = vi.fn(); getBounds = () => ({ x: 0, y: 0, width: 1, height: 1 }); setBackgroundColor = vi.fn()
     }
@@ -70,6 +74,17 @@ describe('enterprise deployment prefixes', () => {
     const runtime = {
       snapshot: () => ({ connected: true, connectionKey: 'tenant', secureStorageAvailable: true, phase: 'connected' as const, revision: 1, models: [], modelsAvailable: true }),
       subscribe: () => () => {},
+      authGateState: () => 'open' as const,
+      subscribeAuthGateState: () => () => {},
+      retryAuthGate: async () => 'open' as const,
+      passwordLogin: vi.fn(),
+      loadCaptcha: vi.fn(),
+      invalidateCaptcha: vi.fn(),
+      abandonLoginAttempt: vi.fn(),
+      refreshIfExpiring: vi.fn(),
+      startLogin: vi.fn<EnterpriseDesktopRuntime['startLogin']>(),
+      submitManualTicket: vi.fn<EnterpriseDesktopRuntime['submitManualTicket']>(),
+      cancelLogin: vi.fn<EnterpriseDesktopRuntime['cancelLogin']>(),
       webSession: vi.fn(async () => ({ base, connectionKey: 'tenant', cookie: 'prefixed-cookie-value-for-chat', cookieName: 'access_token_cookie', expiresAt: Date.now() + 300000 })),
       readMobileAccessAccount: vi.fn<EnterpriseDesktopRuntime['readMobileAccessAccount']>(),
       subscribeMobileAccessAccount: vi.fn<EnterpriseDesktopRuntime['subscribeMobileAccessAccount']>(),
@@ -103,9 +118,9 @@ describe('enterprise deployment prefixes', () => {
       expect(host.snapshot()).toMatchObject({ path: '/c/new', landing: true })
       host.present(owner as BrowserWindow, { ...presentation, settings: 'desktop-usage' })
       for (let i = 0; i < 30; i++) await Promise.resolve()
-      expect(browser.current).toContain(base + '/workspace/settings/desktop-usage?dshSettings=1')
-      browser.contents.emit('ipc-message', { senderFrame: browser.contents.mainFrame }, 'enterprise-chat:settings-ready', { path: '/workspace/settings/desktop-usage', section: 'desktop-usage' })
-      expect(host.snapshot().settingsReady).toBe(true)
+      expect(browser.settings.url).toContain(base + '/workspace/settings/desktop-usage?dshSettings=1')
+      browser.settings.emit('ipc-message', { senderFrame: browser.settings.mainFrame }, 'enterprise-chat:settings-ready', { path: '/workspace/settings/desktop-usage', section: 'desktop-usage' })
+      expect(host.snapshot()).toMatchObject({ settingsReady: true, path: '/c/new', landing: true })
     } finally { host.dispose() }
   })
 })

@@ -1,0 +1,404 @@
+diff --git a/node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js b/node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js
+index 6b6c352..f882136 100755
+--- a/node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js
++++ b/node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js
+@@ -6,7 +6,7 @@ import { closeSync, constants, createWriteStream, lstatSync, readSync, readdirSy
+ import { copyFile, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+ import { homedir, tmpdir } from "node:os";
+ import { Worker } from "node:worker_threads";
+-import { spawn } from "node:child_process";
++import { execFile, spawn } from "node:child_process";
+ import { EventEmitter } from "node:events";
+ import { Readable } from "node:stream";
+ import { finished } from "node:stream/promises";
+@@ -1065,9 +1065,26 @@ function plan(ready, request) {
+ 		})
+ 	};
+ }
++/** Await consumer backpressure within the converter cancellation/deadline lifetime. */
++function notifyImage(onImage, image, pageCount, signal) {
++	if (onImage === void 0) return;
++	signal.throwIfAborted();
++	return new Promise((resolve, reject) => {
++		const finish = (settle, value) => {
++			signal.removeEventListener("abort", abort);
++			settle(value);
++		};
++		const abort = () => finish(reject, signal.reason);
++		signal.addEventListener("abort", abort, { once: true });
++		Promise.resolve().then(() => {
++			signal.throwIfAborted();
++			return onImage(image, pageCount);
++		}).then(value => finish(resolve, value), error => finish(reject, error));
++	});
++}
+ /** Run one native image batch and write final PNGs only after each bounded paint succeeds. */
+ async function renderImagesWithNative(request) {
+-	const { engine, options, source, scratch, profile, fonts, substitutions, missingFonts, operation, signal } = request;
++	const { engine, options, source, scratch, profile, fonts, substitutions, missingFonts, operation, signal, onImage } = request;
+ 	signal.throwIfAborted();
+ 	await mkdir(profile, { mode: 448 });
+ 	await prepareNativeFontProfile(profile, substitutions);
+@@ -1237,6 +1254,8 @@ async function renderImagesWithNative(request) {
+ 					rectangle: region.rectangle,
+ 					byteLength: png.byteLength
+ 				});
++				signal.throwIfAborted();
++				await notifyImage(onImage, images.at(-1), planned.count, signal);
+ 			}
+ 			child.stdin.end("DONE\n");
+ 			if ((await response()).kind !== "done") throw new Error("LibreOffice native renderer did not finish.");
+@@ -1568,7 +1587,8 @@ const ENGINE_PREFIX = "@deepseek-ai/libreoffice-kit";
+ * @returns true when at least one resolution directory holds the package.
+ */
+ function installedPackageExists(name) {
+-	return (require.resolve.paths(name) ?? []).some((directory) => lstatSync(join(directory, name), { throwIfNoEntry: false }) !== void 0);
++	// Electron ASAR returns null for missing entries; Node returns undefined.
++	return (require.resolve.paths(name) ?? []).some((directory) => lstatSync(join(directory, name), { throwIfNoEntry: false }) != null);
+ }
+ /**
+ * Return the optional package target for the current process ABI.
+@@ -1619,6 +1639,27 @@ function resolvedManifest(packageFile, name) {
+ 	if (!file) throw new Error(`Engine package resolver returned a path that is not a file for ${name}: ${packageFile}`);
+ 	return packageFile;
+ }
++// The pinned helper answers an empty request before opening a document. A
++// missing VC runtime exits in the Windows loader, before this reply is possible.
++async function windowsHelperStarts(engine) {
++	return new Promise((resolve, reject) => {
++		execFile(engine.executable, [], {
++			windowsHide: true,
++			timeout: 5000,
++			maxBuffer: 65536,
++			env: nativeEnvironment(tmpdir(), engine.programDirectory)
++		}, (error, stdout) => {
++			try {
++				const reply = JSON.parse(stdout);
++				if (error?.code === 1 && reply.ok === false && reply.error === "Exactly one document input is required") return resolve(true);
++			} catch { /* A loader failure has no helper response. */ }
++			reject(error ?? new Error("Unexpected helper response"));
++		});
++	}).catch((error) => {
++		console.warn("LibreOfficeKit: Windows helper startup probe failed; selecting WASM", error.code ?? error.message);
++		return false;
++	});
++}
+ /**
+ * Whether a resolver failure reports the named package as absent rather than broken.
+ * Node resolution also raises MODULE_NOT_FOUND for other modules, so the default resolver must name this package; a
+@@ -1656,7 +1697,9 @@ async function resolveEngine(resolvePackage = installedEnginePackage, packageExi
+ 			const engine = await readEngine(packageFile, "native", target);
+ 			const minimum = glibcVersion(engine.glibcMinimum);
+ 			const host = glibcVersion(details.header?.glibcVersionRuntime);
+-			if (!(minimum && host && minimum.some((part, index) => part > (host[index] ?? 0) && minimum.slice(0, index).every((prior, priorIndex) => prior === host[priorIndex])))) return engine;
++			if (!(minimum && host && minimum.some((part, index) => part > (host[index] ?? 0) && minimum.slice(0, index).every((prior, priorIndex) => prior === host[priorIndex])))) {
++				if (platform !== "win32" || await windowsHelperStarts(engine)) return engine;
++			}
+ 			reason = `${name} requires glibc ${engine.glibcMinimum} or newer; this host has glibc ${details.header?.glibcVersionRuntime}`;
+ 		}
+ 	}
+@@ -1669,7 +1712,7 @@ async function resolveEngine(resolvePackage = installedEnginePackage, packageExi
+ 		if (packageExists(wasm)) throw new Error(`Installed LibreOfficeKit package is incomplete: ${wasm}`, { cause: error });
+ 		throw new Error(`No usable native LibreOfficeKit engine is available on this host (${reason}), and the portable WASM engine is not installed. Install it with: npm install ${wasm}@${ENGINE_VERSIONS.wasm}`, { cause: error });
+ 	}
+-	return readEngine(resolvedManifest(wasmFile, wasm), "wasm", "wasm");
++	return readEngine(resolvedManifest(wasmFile, wasm), "wasm", "wasm", platform);
+ }
+ async function engineAsset(root, value, name, kind) {
+ 	const path = asset(root, value);
+@@ -1678,8 +1721,8 @@ async function engineAsset(root, value, name, kind) {
+ 	if (name === "executable" && process.platform !== "win32" && !(status.mode & 73)) throw new Error("Installed LibreOfficeKit executable is not executable.");
+ 	return path;
+ }
+-async function readEngine(packageFile, backend, target) {
+-	const root = dirname(packageFile);
++async function readEngine(packageFile, backend, target, platform) {
++	let root = dirname(packageFile);
+ 	const [pkg, manifest] = await Promise.all([readFile(packageFile, "utf8").then((text) => JSON.parse(text)), readFile(resolve(root, "prebuilds.json"), "utf8").then((text) => JSON.parse(text))]);
+ 	const engine = manifest.engine;
+ 	if (pkg.name !== `${ENGINE_PREFIX}-${target}` || pkg.version !== ENGINE_VERSIONS[target] || manifest.version !== pkg.version || manifest.schemaVersion !== 1 || manifest.status !== "built" || engine === void 0 || engine.kind !== backend || manifest.platform !== target) throw new Error(`Installed LibreOfficeKit ${backend} package has an incompatible or incomplete manifest.`);
+@@ -1696,6 +1739,11 @@ async function readEngine(packageFile, backend, target) {
+ 			...glibcFloor
+ 		};
+ 	}
++	const archive = resolve(import.meta.dirname, "../../../..");
++	if (platform === "win32" && archive.endsWith(sep + "app.asar")) {
++		const { ensureOfficeWasm } = require(join(archive, "build/office-wasm-cache.cjs"));
++		root = await ensureOfficeWasm(dirname(archive), manifest);
++	}
+ 	return {
+ 		backend,
+ 		root,
+@@ -2233,7 +2281,7 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 			}
+ 		}
+ 	}
+-	async function executeImages(request, signal) {
++	async function executeImages(request, signal, onImage) {
+ 		await acquire(signal);
+ 		const deadline = new AbortController();
+ 		const stopped = AbortSignal.any([signal, deadline.signal]);
+@@ -2259,7 +2307,13 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 				fontCache: [...shared.fontCache.values()]
+ 			}, stopped, (entries) => mergeCache(fonts.generation, entries));
+ 			let images;
+-			if ("images" in result) images = result.images;
++			if ("images" in result) {
++				images = result.images;
++				for (const image of images.images) {
++					stopped.throwIfAborted();
++					await notifyImage(onImage, image, images.pageCount, stopped);
++				}
++			}
+ 			else if ("fonts" in result) {
+ 				const profile = join(scratch, "profile");
+ 				images = await renderImagesWithNative({
+@@ -2272,6 +2326,7 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 					substitutions: result.substitutions,
+ 					missingFonts: result.missingFonts,
+ 					operation: request,
++					onImage,
+ 					signal: stopped
+ 				});
+ 			} else throw new ConversionError("failed", "Image worker did not return its manifest.");
+@@ -2312,8 +2367,9 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 	const converter = {
+ 		backend: engine.backend,
+ 		render: (request, signal) => submit(request, "render", signal),
+-		async renderImages(request, signal) {
+-			const task = executeImages(resolveImageRender(request), signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal);
++		async renderImages(request, signal, onImage) {
++			if (onImage !== void 0 && typeof onImage !== "function") throw new TypeError("Image progress must be a function.");
++			const task = executeImages(resolveImageRender(request), signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, onImage);
+ 			active.add(task);
+ 			task.finally(() => active.delete(task)).catch(() => {});
+ 			return task;
+diff --git a/node_modules/@deepseek-ai/libreoffice-kit/lib/editor.js b/node_modules/@deepseek-ai/libreoffice-kit/lib/editor.js
+index 1706515..80a488a 100644
+--- a/node_modules/@deepseek-ai/libreoffice-kit/lib/editor.js
++++ b/node_modules/@deepseek-ai/libreoffice-kit/lib/editor.js
+@@ -502,7 +502,8 @@ const ENGINE_PREFIX = "@deepseek-ai/libreoffice-kit";
+ * @returns true when at least one resolution directory holds the package.
+ */
+ function installedPackageExists(name) {
+-	return (require.resolve.paths(name) ?? []).some((directory) => lstatSync(join(directory, name), { throwIfNoEntry: false }) !== void 0);
++	// Electron ASAR returns null for missing entries; Node returns undefined.
++	return (require.resolve.paths(name) ?? []).some((directory) => lstatSync(join(directory, name), { throwIfNoEntry: false }) != null);
+ }
+ /**
+ * Return the optional package target for the current process ABI.
+diff --git a/node_modules/@deepseek-ai/libreoffice-kit/lib/index.js b/node_modules/@deepseek-ai/libreoffice-kit/lib/index.js
+index 44c1256..d0884ff 100644
+--- a/node_modules/@deepseek-ai/libreoffice-kit/lib/index.js
++++ b/node_modules/@deepseek-ai/libreoffice-kit/lib/index.js
+@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, unl
+ import { homedir, tmpdir } from "node:os";
+ import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+ import { Worker } from "node:worker_threads";
+-import { spawn } from "node:child_process";
++import { execFile, spawn } from "node:child_process";
+ import { EventEmitter } from "node:events";
+ import { Readable } from "node:stream";
+ import { finished } from "node:stream/promises";
+@@ -1063,9 +1063,26 @@ function plan(ready, request) {
+ 		})
+ 	};
+ }
++/** Await consumer backpressure within the converter cancellation/deadline lifetime. */
++function notifyImage(onImage, image, pageCount, signal) {
++	if (onImage === void 0) return;
++	signal.throwIfAborted();
++	return new Promise((resolve, reject) => {
++		const finish = (settle, value) => {
++			signal.removeEventListener("abort", abort);
++			settle(value);
++		};
++		const abort = () => finish(reject, signal.reason);
++		signal.addEventListener("abort", abort, { once: true });
++		Promise.resolve().then(() => {
++			signal.throwIfAborted();
++			return onImage(image, pageCount);
++		}).then(value => finish(resolve, value), error => finish(reject, error));
++	});
++}
+ /** Run one native image batch and write final PNGs only after each bounded paint succeeds. */
+ async function renderImagesWithNative(request) {
+-	const { engine, options, source, scratch, profile, fonts, substitutions, missingFonts, operation, signal } = request;
++	const { engine, options, source, scratch, profile, fonts, substitutions, missingFonts, operation, signal, onImage } = request;
+ 	signal.throwIfAborted();
+ 	await mkdir(profile, { mode: 448 });
+ 	await prepareNativeFontProfile(profile, substitutions);
+@@ -1235,6 +1252,8 @@ async function renderImagesWithNative(request) {
+ 					rectangle: region.rectangle,
+ 					byteLength: png.byteLength
+ 				});
++				signal.throwIfAborted();
++				await notifyImage(onImage, images.at(-1), planned.count, signal);
+ 			}
+ 			child.stdin.end("DONE\n");
+ 			if ((await response()).kind !== "done") throw new Error("LibreOffice native renderer did not finish.");
+@@ -1566,7 +1585,8 @@ const ENGINE_PREFIX = "@deepseek-ai/libreoffice-kit";
+ * @returns true when at least one resolution directory holds the package.
+ */
+ function installedPackageExists(name) {
+-	return (require.resolve.paths(name) ?? []).some((directory) => lstatSync(join(directory, name), { throwIfNoEntry: false }) !== void 0);
++	// Electron ASAR returns null for missing entries; Node returns undefined.
++	return (require.resolve.paths(name) ?? []).some((directory) => lstatSync(join(directory, name), { throwIfNoEntry: false }) != null);
+ }
+ /**
+ * Return the optional package target for the current process ABI.
+@@ -1617,6 +1637,27 @@ function resolvedManifest(packageFile, name) {
+ 	if (!file) throw new Error(`Engine package resolver returned a path that is not a file for ${name}: ${packageFile}`);
+ 	return packageFile;
+ }
++// The pinned helper answers an empty request before opening a document. A
++// missing VC runtime exits in the Windows loader, before this reply is possible.
++async function windowsHelperStarts(engine) {
++	return new Promise((resolve, reject) => {
++		execFile(engine.executable, [], {
++			windowsHide: true,
++			timeout: 5000,
++			maxBuffer: 65536,
++			env: nativeEnvironment(tmpdir(), engine.programDirectory)
++		}, (error, stdout) => {
++			try {
++				const reply = JSON.parse(stdout);
++				if (error?.code === 1 && reply.ok === false && reply.error === "Exactly one document input is required") return resolve(true);
++			} catch { /* A loader failure has no helper response. */ }
++			reject(error ?? new Error("Unexpected helper response"));
++		});
++	}).catch((error) => {
++		console.warn("LibreOfficeKit: Windows helper startup probe failed; selecting WASM", error.code ?? error.message);
++		return false;
++	});
++}
+ /**
+ * Whether a resolver failure reports the named package as absent rather than broken.
+ * Node resolution also raises MODULE_NOT_FOUND for other modules, so the default resolver must name this package; a
+@@ -1654,7 +1695,9 @@ async function resolveEngine(resolvePackage = installedEnginePackage, packageExi
+ 			const engine = await readEngine(packageFile, "native", target);
+ 			const minimum = glibcVersion(engine.glibcMinimum);
+ 			const host = glibcVersion(details.header?.glibcVersionRuntime);
+-			if (!(minimum && host && minimum.some((part, index) => part > (host[index] ?? 0) && minimum.slice(0, index).every((prior, priorIndex) => prior === host[priorIndex])))) return engine;
++			if (!(minimum && host && minimum.some((part, index) => part > (host[index] ?? 0) && minimum.slice(0, index).every((prior, priorIndex) => prior === host[priorIndex])))) {
++				if (platform !== "win32" || await windowsHelperStarts(engine)) return engine;
++			}
+ 			reason = `${name} requires glibc ${engine.glibcMinimum} or newer; this host has glibc ${details.header?.glibcVersionRuntime}`;
+ 		}
+ 	}
+@@ -1667,7 +1710,7 @@ async function resolveEngine(resolvePackage = installedEnginePackage, packageExi
+ 		if (packageExists(wasm)) throw new Error(`Installed LibreOfficeKit package is incomplete: ${wasm}`, { cause: error });
+ 		throw new Error(`No usable native LibreOfficeKit engine is available on this host (${reason}), and the portable WASM engine is not installed. Install it with: npm install ${wasm}@${ENGINE_VERSIONS.wasm}`, { cause: error });
+ 	}
+-	return readEngine(resolvedManifest(wasmFile, wasm), "wasm", "wasm");
++	return readEngine(resolvedManifest(wasmFile, wasm), "wasm", "wasm", platform);
+ }
+ async function engineAsset(root, value, name, kind) {
+ 	const path = asset(root, value);
+@@ -1676,8 +1719,8 @@ async function engineAsset(root, value, name, kind) {
+ 	if (name === "executable" && process.platform !== "win32" && !(status.mode & 73)) throw new Error("Installed LibreOfficeKit executable is not executable.");
+ 	return path;
+ }
+-async function readEngine(packageFile, backend, target) {
+-	const root = dirname(packageFile);
++async function readEngine(packageFile, backend, target, platform) {
++	let root = dirname(packageFile);
+ 	const [pkg, manifest] = await Promise.all([readFile(packageFile, "utf8").then((text) => JSON.parse(text)), readFile(resolve(root, "prebuilds.json"), "utf8").then((text) => JSON.parse(text))]);
+ 	const engine = manifest.engine;
+ 	if (pkg.name !== `${ENGINE_PREFIX}-${target}` || pkg.version !== ENGINE_VERSIONS[target] || manifest.version !== pkg.version || manifest.schemaVersion !== 1 || manifest.status !== "built" || engine === void 0 || engine.kind !== backend || manifest.platform !== target) throw new Error(`Installed LibreOfficeKit ${backend} package has an incompatible or incomplete manifest.`);
+@@ -1694,6 +1737,11 @@ async function readEngine(packageFile, backend, target) {
+ 			...glibcFloor
+ 		};
+ 	}
++	const archive = resolve(import.meta.dirname, "../../../..");
++	if (platform === "win32" && archive.endsWith(sep + "app.asar")) {
++		const { ensureOfficeWasm } = require(join(archive, "build/office-wasm-cache.cjs"));
++		root = await ensureOfficeWasm(dirname(archive), manifest);
++	}
+ 	return {
+ 		backend,
+ 		root,
+@@ -2231,7 +2279,7 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 			}
+ 		}
+ 	}
+-	async function executeImages(request, signal) {
++	async function executeImages(request, signal, onImage) {
+ 		await acquire(signal);
+ 		const deadline = new AbortController();
+ 		const stopped = AbortSignal.any([signal, deadline.signal]);
+@@ -2257,7 +2305,13 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 				fontCache: [...shared.fontCache.values()]
+ 			}, stopped, (entries) => mergeCache(fonts.generation, entries));
+ 			let images;
+-			if ("images" in result) images = result.images;
++			if ("images" in result) {
++				images = result.images;
++				for (const image of images.images) {
++					stopped.throwIfAborted();
++					await notifyImage(onImage, image, images.pageCount, stopped);
++				}
++			}
+ 			else if ("fonts" in result) {
+ 				const profile = join(scratch, "profile");
+ 				images = await renderImagesWithNative({
+@@ -2270,6 +2324,7 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 					substitutions: result.substitutions,
+ 					missingFonts: result.missingFonts,
+ 					operation: request,
++					onImage,
+ 					signal: stopped
+ 				});
+ 			} else throw new ConversionError("failed", "Image worker did not return its manifest.");
+@@ -2310,8 +2365,9 @@ function createConverterWith(resolvedOptions, engine, shared, onDispose) {
+ 	const converter = {
+ 		backend: engine.backend,
+ 		render: (request, signal) => submit(request, "render", signal),
+-		async renderImages(request, signal) {
+-			const task = executeImages(resolveImageRender(request), signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal);
++		async renderImages(request, signal, onImage) {
++			if (onImage !== void 0 && typeof onImage !== "function") throw new TypeError("Image progress must be a function.");
++			const task = executeImages(resolveImageRender(request), signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, onImage);
+ 			active.add(task);
+ 			task.finally(() => active.delete(task)).catch(() => {});
+ 			return task;
+diff --git a/node_modules/@deepseek-ai/libreoffice-kit/lib/types/index.d.ts b/node_modules/@deepseek-ai/libreoffice-kit/lib/types/index.d.ts
+index 3cccf0e..7c5d8c2 100644
+--- a/node_modules/@deepseek-ai/libreoffice-kit/lib/types/index.d.ts
++++ b/node_modules/@deepseek-ai/libreoffice-kit/lib/types/index.d.ts
+@@ -1,4 +1,4 @@
+-import type { RenderImagesRequest, RenderImagesResult } from './image-operations.ts';
++import type { RenderImagesRequest, RenderImagesResult, RenderedImage } from './image-operations.ts';
+ export { IMAGE_FORMATS } from './image-operations.ts';
+ export type { RenderImagesRequest, RenderImagesResult, RenderedImage } from './image-operations.ts';
+ import type { EnginePackageResolver } from './engine.ts';
+@@ -77,8 +77,10 @@ export interface Converter {
+     /** Render Office directly to PNG, or PDF through PDFium, in one fresh output directory.
+      * Worksheets use sheet/A1 coordinates; page selections are one-based for documents and slides.
+      * Failure/cancellation removes the complete batch. The manifest describes one saved input snapshot.
++     * Desktop progress runs after each validated PNG write (native), or after worker completion (WASM).
++     * Await the complete result before treating the batch as successful; callback errors fail the batch.
+      */
+-    renderImages(request: RenderImagesRequest, signal?: AbortSignal): Promise<RenderImagesResult>;
++    renderImages(request: RenderImagesRequest, signal?: AbortSignal, onImage?: (image: RenderedImage, pageCount: number) => void | Promise<void>): Promise<RenderImagesResult>;
+     /** Convert to the output extension; CSV requires a sheet for multi-sheet inputs. PDF results include `pageCount`. */
+     convert(request: ConversionRequest, signal?: AbortSignal): Promise<RenderResult>;
+     /**
+diff --git a/node_modules/@deepseek-ai/libreoffice-kit/lib/types/native-image-renderer.d.ts b/node_modules/@deepseek-ai/libreoffice-kit/lib/types/native-image-renderer.d.ts
+index eb4ab0d..d6675b4 100644
+--- a/node_modules/@deepseek-ai/libreoffice-kit/lib/types/native-image-renderer.d.ts
++++ b/node_modules/@deepseek-ai/libreoffice-kit/lib/types/native-image-renderer.d.ts
+@@ -1,4 +1,4 @@
+-import { type ImageRenderSpec, type RenderImagesResult } from './image-operations.ts';
++import { type ImageRenderSpec, type RenderImagesResult, type RenderedImage } from './image-operations.ts';
+ import type { FontSubstitution } from './font-loader.ts';
+ import type { NativeEngine } from './engine.ts';
+ import type { ResolvedOptions } from './options.ts';
+@@ -14,5 +14,6 @@ export declare function renderImagesWithNative(request: {
+     readonly missingFonts: string[];
+     readonly operation: ImageRenderSpec;
+     readonly signal: AbortSignal;
++    readonly onImage?: (image: RenderedImage, pageCount: number) => void | Promise<void>;
+ }): Promise<RenderImagesResult>;
+ //# sourceMappingURL=native-image-renderer.d.ts.map
+\ No newline at end of file

@@ -83,6 +83,7 @@ export const collectionStyles = `
 .bishengWorkbenchAuthor{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:18px}
 .bishengWorkbenchDescription{margin:0;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;height:66px;min-height:66px;max-height:66px;overflow-wrap:anywhere}
 .bishengWorkbenchActions{display:flex;margin-top:auto;flex-shrink:0;min-height:36px;gap:8px;padding-top:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+.bishengWorkbenchActionHint{order:-1;flex:1 0 100%;margin:0;font-size:12px;line-height:18px;font-weight:500;text-align:right;color:var(--dsw-alias-label-primary)}
 .bishengWorkbenchActions details{max-width:100%;font-size:12px;position:relative}
 .bishengWorkbenchActions details[open]{position:absolute;inset:16px;z-index:2;overflow:auto;padding:12px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:8px}
 .bishengWorkbenchMedia{position:relative;aspect-ratio:3/1;max-height:120px;flex-shrink:0;margin:16px 16px 0;border-radius:6px;overflow:hidden}
