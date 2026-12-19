@@ -593,10 +593,11 @@ it('keeps the last valid default when a catalog reply only lacks the field (P2-2
 it.each(['refreshModels', 'refresh'] as const)('distinguishes an unreadable catalog from an empty one in %s', async operation => {
   const shape: ServerShape = { capability: true, modelsState: TENANT_DEFAULT }
   const { service } = await connectedService(shape)
+  const { models } = service.snapshot()
   for (const invalid of [{}, { object: 'list', data: [{}] }]) {
     shape.modelsReply = () => Response.json(invalid)
     expect(await service[operation]()).toMatchObject({
-      connected: true, phase: 'degraded', modelsAvailable: false, defaultModel: TENANT_DEFAULT
+      connected: true, phase: 'degraded', modelsAvailable: true, models, defaultModel: TENANT_DEFAULT
     })
   }
   shape.modelsReply = () => Response.json({ object: 'list', data: [] })

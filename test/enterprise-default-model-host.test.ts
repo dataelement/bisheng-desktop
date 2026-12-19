@@ -1102,7 +1102,7 @@ it.each(['offline', 'unavailable', 'invalid'])('preserves a blank’s model on a
   const host = mountHost(server)
   const local = { provider: 'local', model: 'mine' }
   await host.service.saveSelection(local)
-  await host.call('/api/enterprise.refresh', {})
+  const before = await host.call('/api/enterprise.refresh', {})
   const blank = await host.openSession()
   expect(blank.current()).toMatchObject({ model: 'bisheng:7' })
   server.modelsReply = () => {
@@ -1111,7 +1111,7 @@ it.each(['offline', 'unavailable', 'invalid'])('preserves a blank’s model on a
   }
   const failed = await host.call('/api/enterprise.models.refresh', {})
   expect(blank.current()).toMatchObject({ model: 'bisheng:7' })
-  expect(failed.body).toMatchObject({ connected: true, phase: 'degraded', modelsAvailable: false })
+  expect(failed.body).toMatchObject({ connected: true, phase: 'degraded', modelsAvailable: true, models: before.body.models })
   server.modelsReply = undefined
   expect((await host.call('/api/enterprise.models.refresh', {})).body).toMatchObject({ phase: 'connected', modelsAvailable: true })
   server.modelsReply = () => Response.json({ object: 'list', data: [] })

@@ -449,7 +449,7 @@ export class EnterpriseService {
         capabilities: { ...model.capabilities },
         ...(model.pricing_hint === undefined ? {} : { pricing_hint: { ...model.pricing_hint } })
       })),
-      modelsAvailable: this.modelsAvailable && (this.phase === 'connected' || this.phase === 'refreshing'),
+      modelsAvailable: connected && this.modelsAvailable,
       ...(this.session?.base ? { base: this.session.base } : this.candidateBase ? { base: this.candidateBase } : {}),
       ...(this.activeLoginAttempt === undefined ? {} : { loginAttempt: this.activeLoginAttempt }),
       ...(connected && this.defaultModelAvailable && this.defaultModel && this.defaultModelKey === this.connectionKey()
@@ -1246,9 +1246,8 @@ export class EnterpriseService {
     } catch (error) {
       if (this.epoch !== expectedEpoch) return
       if (this.catalogOwner() === owner && seq >= this.catalogAppliedSeq) {
-        this.modelsAvailable = false
         this.rememberRequest(error)
-        if (isTransientPlatformError(error)) this.phase = 'degraded'
+        this.phase = 'degraded'
       }
     }
     if (options.includeUsage) await this.refreshUsageCatalog(expectedEpoch)
@@ -1314,7 +1313,6 @@ export class EnterpriseService {
         })
         return
       }
-      this.modelsAvailable = false
       this.phase = this.session ? 'degraded' : this.phase
       this.rememberRequest(error)
       this.publish()

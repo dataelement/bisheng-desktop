@@ -683,8 +683,7 @@ export function apply(ctx, config) {
         publishSessionState({
           ...rest,
           phase: catalogLoaded ? 'connected' : 'degraded',
-          models,
-          modelsAvailable: models.length > 0,
+          ...(catalogLoaded ? { models, modelsAvailable: models.length > 0 } : {}),
           usage,
           ...(nextDefault ? { defaultModel: nextDefault } : {}),
           ...(supported ? { defaultModelSupported: true } : {}),
