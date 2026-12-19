@@ -6,6 +6,7 @@ import { PublishTracker, type TrackerEvent } from './publish-tracker'
 import { startEnterpriseDesktop } from './enterprise-desktop'
 import { EnterpriseChatView } from './chat-view'
 import { createElectronEnterpriseFetch } from './platform-fetch'
+import { createEnterpriseDiagnosticLog } from './enterprise-diagnostic-log'
 import { assertEnterpriseSender, isEnterpriseAppUrl } from './ipc-policy'
 import { parseDesktopSettingsAction } from './shared/desktop-settings'
 import { bundledHarnessVersion } from '../../../src/main/version-info'
@@ -37,16 +38,25 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   let disposed = false
   let actions: EnterpriseHostActions | undefined
   const channels = new Set<string>()
+  const diagnosticLog = createEnterpriseDiagnosticLog(join(app.getPath('logs'), 'enterprise-network.log'))
+  const note = (line: string) => {
+    diagnosticLog.note(line)
+    try { console.info(line) } catch {
+      // Disk diagnostics remain available when the optional console sink fails.
+    }
+  }
+  const diagnosticVersion = /^[A-Za-z0-9._-]{1,64}$/.test(context.version) ? context.version : 'unknown'
+  note('[enterprise] diagnostics_ready schemaVersion=1 desktopVersion=' + diagnosticVersion)
   const enterpriseDesktop = await startEnterpriseDesktop({
     userDataPath: context.userDataPath,
     desktopVersion: context.version,
     productName: app.getName(),
     activateDesktop: () => { mainWindow?.show(); mainWindow?.focus() },
     safeStorage,
-    fetchImpl: createElectronEnterpriseFetch(net.fetch.bind(net)),
+    fetchImpl: createElectronEnterpriseFetch(net.fetch.bind(net), note),
     allowInsecureLoopback: allowInsecureEnterpriseLoopback(),
-    note: line => console.info(line)
-  })
+    note
+  }).catch(async error => { await diagnosticLog.close(); throw error })
   // F009 F1: follow in-flight publishes and applications; notify on change; hand "online" to the Harness for the version swap.
   const chinese = () => app.getLocale().startsWith('zh')
   const pendingOnline: Array<{ path: string; packageName: string }> = []
@@ -94,11 +104,16 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     void tracker.track(path, progress.action, progress.state, { ...(progress.slug ? { name: progress.slug } : {}), ...(progress.packageName ? { packageName: progress.packageName } : {}) })
   })
   void tracker.restore()
+  async function stopDesktop(): Promise<void> {
+    unsubscribePublish()
+    tracker.stop()
+    try { await enterpriseDesktop.stop() } finally { await diagnosticLog.close() }
+  }
+
   // A missing broker must not silently activate Web/session authentication in Desktop.
   const environment = enterpriseDesktop.harnessEnvironment()
   if (!environment.DSH_DESKTOP_ENTERPRISE_BROKER_URL || !environment.DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY) {
-    unsubscribePublish(); tracker.stop()
-    await enterpriseDesktop.stop()
+    await stopDesktop()
     throw new Error('Enterprise desktop broker failed to initialize.')
   }
   function requireChat(): EnterpriseChatView {
@@ -265,8 +280,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     if (workbenchLink) pendingWorkbenchLinks.push(workbenchLink)
   } catch (error) {
     for (const channel of channels) ipcMain.removeHandler(channel)
-    unsubscribePublish(); tracker.stop()
-    await enterpriseDesktop.stop()
+    await stopDesktop()
     throw error
   }
   const onLogin = (): void => { deliverPendingEnterpriseLogin() }
@@ -302,8 +316,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       for (const channel of channels) ipcMain.removeHandler(channel)
       releaseMainWindow(mainWindow)
       closeWindow()
-      unsubscribePublish(); tracker.stop()
-      await enterpriseDesktop.stop()
+      await stopDesktop()
     }
   }
 }

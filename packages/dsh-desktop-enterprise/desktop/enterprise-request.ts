@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createEnterpriseFetch, type EnterpriseFetch } from './platform-fetch'
+import { createEnterpriseFetch, enterpriseNetworkFailure, enterpriseResponseTrace, safeEnterpriseTraceId, type EnterpriseFetch } from './platform-fetch'
+import { isEnterpriseUuid } from './enterprise-chat'
 
 export const ENTERPRISE_REQUEST_MAX_BYTES = 2 * 1024 * 1024
 
@@ -8,6 +9,8 @@ export class EnterprisePlatformError extends Error {
   code?: string
   type?: string
   requestId?: string
+  clientTrace?: string
+  networkCode?: string
   uncertain: boolean
 
   constructor(
@@ -39,6 +42,7 @@ export interface EnterpriseStreamRequestOptions {
   allowInsecurePrivateHttp?: boolean
   attribution?: Record<string, string>
   requestId?: string
+  traceId?: string
 }
 
 export interface EnterpriseJsonRequestOptions {
@@ -127,7 +131,8 @@ export async function requestEnterpriseStream(
     ])
     : options.signal
   const requestId = options.requestId ?? randomUUID()
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+  const traceId = options.traceId ?? requestId
+  if (!isEnterpriseUuid(requestId) || !isEnterpriseUuid(traceId)) {
     throw new EnterprisePlatformError('Invalid enterprise request ID.', { code: 'invalid_request' })
   }
   const fetchEnterprise = createEnterpriseFetch(fetchImpl)
@@ -140,6 +145,7 @@ export async function requestEnterpriseStream(
         accept: 'text/event-stream',
         'content-type': 'application/json',
         'x-request-id': requestId,
+        'x-trace-id': traceId,
         authorization: `Bearer ${options.accessToken}`,
         ...Object.fromEntries(['user-agent', 'x-dsh-conversation-id', 'x-dsh-request-purpose']
           .flatMap((key) => options.attribution?.[key] ? [[key, options.attribution[key]]] : []))
@@ -148,10 +154,11 @@ export async function requestEnterpriseStream(
     })
   } catch (error) {
     if (options.signal?.aborted) throw error
-    console.warn('[enterprise] platform request failed', { path, requestId }, error)
-    throw new EnterprisePlatformError('Could not reach the BiSheng platform.', {
-      code: 'network_error'
-    })
+    // The transport logs only safe network codes; retain the correlation ID for state transitions.
+    throw Object.assign(new EnterprisePlatformError('Could not reach the BiSheng platform.', {
+      code: 'network_error',
+      requestId
+    }), { clientTrace: traceId, ...enterpriseNetworkFailure(error) })
   }
 }
 
@@ -193,6 +200,7 @@ export async function requestEnterpriseJson(
       headers: {
         accept: 'application/json',
         'x-request-id': requestId,
+        'x-trace-id': requestId,
         ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
         ...(options.accessToken ? { authorization: `Bearer ${options.accessToken}` } : {})
       },
@@ -200,14 +208,27 @@ export async function requestEnterpriseJson(
     })
   } catch (error) {
     if (options.signal?.aborted) throw error
-    console.warn('[enterprise] platform request failed', { path, requestId }, error)
+    // The transport logs only safe network codes; retain the correlation ID for state transitions.
     throw new EnterprisePlatformError('Could not reach the BiSheng platform.', {
       code: 'network_error',
+      requestId,
       uncertain: options.uncertainOnTransport === true
     })
   }
-  const upstreamRequestId = response.headers.get('x-request-id') ?? requestId
-  const text = await response.text()
+  const upstreamRequestId = safeEnterpriseTraceId(response.headers.get('x-request-id')) ?? requestId
+  let text: string
+  try {
+    text = await response.text()
+  } catch (error) {
+    console.warn('[enterprise-http]', JSON.stringify({ event: 'http_body_failed',
+      ...enterpriseResponseTrace(response), requestId: upstreamRequestId,
+      status: response.status, ...enterpriseNetworkFailure(error) }))
+    if (options.signal?.aborted) throw error
+    throw new EnterprisePlatformError('Could not read the BiSheng platform response.', {
+      code: 'network_error', requestId: upstreamRequestId,
+      uncertain: options.uncertainOnTransport === true
+    })
+  }
   if (Buffer.byteLength(text) > ENTERPRISE_REQUEST_MAX_BYTES) {
     throw new EnterprisePlatformError('BiSheng response is too large.', {
       status: response.status,

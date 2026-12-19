@@ -18,12 +18,13 @@ let createRuntime, mocks, runtimes
 beforeEach(async () => {
   vi.resetModules()
   runtimes = []
-  const app = Object.assign(new EventEmitter(), { getAppPath: vi.fn(() => '/fixture/app'), getLocale: () => 'en', getName: () => 'Example Dev' })
+  const app = Object.assign(new EventEmitter(), { getAppPath: vi.fn(() => '/fixture/app'), getPath: vi.fn(() => '/fixture/logs'), getLocale: () => 'en', getName: () => 'Example Dev' })
   const handlers = new Map()
   const views = []
   const environment = { DSH_DESKTOP_ENTERPRISE_BROKER_URL: 'http://127.0.0.1:1', DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY: 'test-only-capability' }
   const accountListeners = new Set()
-  const desktop = { snapshot: () => ({ connected: true, connectionKey: 'account' }), cloudPublish: vi.fn(async () => ({})), onCloudPublish: vi.fn(() => () => {}), subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) }, harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {}) }
+  const unsubscribePublish = vi.fn()
+  const desktop = { snapshot: () => ({ connected: true, connectionKey: 'account' }), cloudPublish: vi.fn(async () => ({})), onCloudPublish: vi.fn(() => unsubscribePublish), subscribe: listener => { accountListeners.add(listener); return () => accountListeners.delete(listener) }, harnessEnvironment: vi.fn(() => ({ ...environment })), stop: vi.fn(async () => {}) }
   const start = vi.fn(async () => desktop)
   const ipcMain = {
     handle: vi.fn((channel, handler) => { if (handlers.has(channel)) throw new Error('duplicate handler'); handlers.set(channel, handler) }),
@@ -56,6 +57,8 @@ beforeEach(async () => {
   vi.doMock(root + 'enterprise-desktop', () => ({ startEnterpriseDesktop: start }))
   vi.doMock(root + 'chat-view', () => ({ EnterpriseChatView: Chat }))
   vi.doMock(root + 'platform-fetch', () => ({ createElectronEnterpriseFetch: () => vi.fn() }))
+  const diagnosticLog = { note: vi.fn(), close: vi.fn(async () => {}) }
+  vi.doMock(root + 'enterprise-diagnostic-log', () => ({ createEnterpriseDiagnosticLog: () => diagnosticLog }))
   const parseWorkbench = vi.fn(async value => { const url = new URL(value); if (url.hostname !== 'workbench') throw new Error('not a workbench link'); return { url: value, action: url.pathname.slice(1), path: url.searchParams.get('path') } })
   const workbenchArgv = vi.fn(async () => undefined)
   const handleWorkbench = vi.fn(async () => ({ outcome: 'done' }))
@@ -63,7 +66,7 @@ beforeEach(async () => {
   vi.doMock(root + 'workbench-link', () => ({ handleWorkbenchLink: handleWorkbench }))
   vi.doMock('../src/main/version-info', () => ({ bundledHarnessVersion: harnessVersion }))
   createRuntime = (await import('../packages/dsh-desktop-enterprise/desktop/runtime')).createEnterpriseProductRuntime
-  mocks = { handleWorkbench, parseWorkbench, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
+  mocks = { diagnosticLog, unsubscribePublish, handleWorkbench, parseWorkbench, accountListeners, app, handlers, views, desktop, start, ipcMain, environment, argvLink, parseLink, protocol, harnessVersion }
 })
 afterEach(async () => {
   for (const runtime of runtimes) await runtime.dispose()
@@ -88,6 +91,18 @@ function attach(runtime, window = fakeWindow()) {
 }
 
 describe('enterprise desktop product runtime', () => {
+  it('persists enterprise notes and drains pending diagnostics on disposal', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const runtime = await startRuntime()
+    expect(mocks.diagnosticLog.note).toHaveBeenCalledWith('[enterprise] diagnostics_ready schemaVersion=1 desktopVersion=1.2.3')
+    console.info.mockImplementation(() => { throw new Error('console unavailable') })
+    expect(() => mocks.start.mock.calls[0][0].note('[enterprise] catalog_unavailable requestId=fixture-trace')).not.toThrow()
+    expect(mocks.diagnosticLog.note).toHaveBeenCalledWith('[enterprise] catalog_unavailable requestId=fixture-trace')
+    await runtime.dispose()
+    expect(mocks.unsubscribePublish).toHaveBeenCalledOnce()
+    expect(mocks.diagnosticLog.close).toHaveBeenCalledTimes(1)
+  })
+
   it('awaits broker initialization and returns Host environment without mutating process.env', async () => {
     const started = deferred()
     mocks.start.mockReturnValue(started.promise)
@@ -115,6 +130,8 @@ describe('enterprise desktop product runtime', () => {
     delete mocks.environment[key]
     await expect(createRuntime(context)).rejects.toThrow('broker failed to initialize')
     expect(mocks.desktop.stop).toHaveBeenCalledOnce()
+    expect(mocks.unsubscribePublish).toHaveBeenCalledOnce()
+    expect(mocks.diagnosticLog.close).toHaveBeenCalledOnce()
     expect(mocks.handlers.size).toBe(0)
     expect(mocks.protocol).not.toHaveBeenCalled()
   })
@@ -122,6 +139,7 @@ describe('enterprise desktop product runtime', () => {
   it('propagates startup failure without registering IPC', async () => {
     mocks.start.mockRejectedValue(new Error('fixture startup failed'))
     await expect(createRuntime(context)).rejects.toThrow('fixture startup failed')
+    expect(mocks.diagnosticLog.close).toHaveBeenCalledOnce()
     expect(mocks.handlers.size).toBe(0)
   })
 
@@ -142,6 +160,8 @@ describe('enterprise desktop product runtime', () => {
     await expect(createRuntime(context)).rejects.toThrow('fixture login initialization failed')
     expect(mocks.handlers.size).toBe(0)
     expect(mocks.desktop.stop).toHaveBeenCalledOnce()
+    expect(mocks.unsubscribePublish).toHaveBeenCalledOnce()
+    expect(mocks.diagnosticLog.close).toHaveBeenCalledOnce()
   })
 
   it('starts no broker, creates no view and registers no IPC in Safe Mode', async () => {
@@ -278,12 +298,16 @@ describe('enterprise desktop product runtime', () => {
     expect(window.webContents.listenerCount('did-finish-load')).toBe(0)
     expect(mocks.views[0].dispose).toHaveBeenCalledOnce()
     expect(mocks.desktop.stop).toHaveBeenCalledOnce()
+    expect(mocks.unsubscribePublish).toHaveBeenCalledOnce()
+    expect(mocks.diagnosticLog.close).toHaveBeenCalledOnce()
     expect(runtime.hostEnvironment()).toEqual({})
     expect(() => state(event)).toThrow('stopping')
     await expect(action(event, 'safe-mode')).rejects.toThrow('stopping')
     expect(() => runtime.attachWindow(window, actions)).toThrow('stopping')
     await runtime.dispose()
     expect(mocks.desktop.stop).toHaveBeenCalledOnce()
+    expect(mocks.unsubscribePublish).toHaveBeenCalledOnce()
+    expect(mocks.diagnosticLog.close).toHaveBeenCalledOnce()
   })
 
   it('queues login links until a trusted application page is attached, then releases once', async () => {
