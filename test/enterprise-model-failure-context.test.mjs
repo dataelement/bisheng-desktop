@@ -2,6 +2,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LlmError } from '@deepseek-ai/dsh-llm'
+import { apply as applyRetry } from '@deepseek-ai/dsh-llm-retry'
 import { normalizeLlmFailure } from '@deepseek-ai/dsh-llm/src/adapter-failure.ts'
 import { EnterpriseLlmAdapter, pickAttributionHeaders, streamAttributionHeaders } from '../packages/dsh-desktop-enterprise/openai.js'
 
@@ -39,7 +40,97 @@ it('accepts only UUID v4 trace attribution without changing ordinary attribution
   expect(streamAttributionHeaders('session', 'chat', [])['x-trace-id']).toBeUndefined()
 })
 
+it('uses Harness retry events, cancellable backoff and a single bounded step budget', async () => {
+  vi.useFakeTimers()
+  let recover, dispose, projection, state
+  const events = []
+  const session = { append(type, data) {
+    events.push(type)
+    state = projection.apply(state, { type, data })
+  } }
+  try {
+    await applyRetry({
+      fiber: { uid: 1 },
+      sessionProjections: { register(spec) {
+        projection = spec
+        state = spec.init()
+        return Promise.resolve({ stateOf: () => state })
+      } },
+      on(name, handler) {
+        expect(name).toBe('agent/request-error')
+        recover = handler
+        return () => {}
+      },
+      effect(cleanup) { dispose = cleanup }
+    }, {}, { random: () => 0.5 })
+    const { adapter } = fixture(false, async () => Response.json({ errorCode: 'upstream_timeout' }, { status: 504 }))
+    const retryPolicy = adapter.providerRetryPolicy()
+    const observed = normalizeLlmFailure(await failure(adapter.stream(input)))
+    const controller = new AbortController()
+    const next = vi.fn()
+    const attempt = code => recover({ agent: { session }, turn: 1, step: 1, provider: 'enterprise',
+      failure: { ...observed, code }, retryPolicy, signal: controller.signal }, next)
+    for (const [index, code] of [observed.code, 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT', 'SERVER'].entries()) {
+      const pending = attempt(code)
+      await vi.advanceTimersByTimeAsync(500 * 2 ** index - 1)
+      expect(events.at(-1)).toBe('llm/retry')
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(pending).resolves.toEqual({ kind: 'retry' })
+      expect(events.at(-1)).toBe('llm/retry-started')
+    }
+    await attempt(observed.code)
+    expect(next).toHaveBeenCalledTimes(1)
+    state = projection.apply(state, { type: 'step/start' })
+    await attempt('monthly_token_limit_exceeded')
+    expect(next).toHaveBeenCalledTimes(2)
+    const pending = attempt('network_error')
+    await vi.advanceTimersByTimeAsync(1)
+    controller.abort()
+    await expect(pending).resolves.toBeUndefined()
+    expect(events.at(-1)).toBe('llm/retry')
+  } finally {
+    await dispose?.()
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  [{ type: 'error', code: 'upstream_timeout', message: 'Enterprise model response timed out.' }, 'upstream_timeout', true],
+  [{ type: 'response.failed', response: { error: { code: 'server_error' } } }, 'server_error', true],
+  [{ type: 'response.failed', response: { error: { code: 'insufficient_quota' } } }, 'insufficient_quota', false],
+  [{ type: 'response.failed', response: { error: { code: 'content_blocked' } } }, 'CONTENT_FILTERED', false]
+])('classifies Responses %j before SDK wrapping', async (event, code, retry) => {
+  const payload = { ...event, sequence_number: 0, request_id: 'gateway-id' }
+  const { adapter } = fixture(true, async () => new Response(`event: ${event.type}\ndata: ${JSON.stringify(payload)}\n\n`, {
+    headers: { 'content-type': 'text/event-stream' }
+  }))
+  const observed = normalizeLlmFailure(await failure(adapter.stream(input)))
+  expect(observed).toMatchObject({ code, status: 200, requestId: 'gateway-id' })
+  expect(adapter.providerRetryPolicy().retryableCodes.includes(code)).toBe(retry)
+})
+
 describe.each([false, true])('failure context (responses=%s)', responses => {
+  it.each([
+    [408, {}, true], [429, {}, true], [503, {}, true],
+    [504, { errorCode: 'upstream_timeout' }, true],
+    [400, { errorCode: 'network_error' }, true],
+    [429, { error: { code: 'rate_limit_exceeded' } }, true],
+    [503, { error: { code: 'upstream_error' } }, true],
+    [500, { error: { code: 'internal_error' } }, true],
+    [429, { errorCode: 'enterprise_chat_busy' }, true],
+    [400, {}, false], [401, {}, false], [403, {}, false],
+    [429, { code: 'insufficient_quota' }, false],
+    [429, { errorCode: 'insufficient_quota' }, false],
+    [429, { errorCode: 'monthly_token_limit_exceeded' }, false],
+    [503, { errorCode: 'quota_unavailable' }, false],
+    [503, { error: { code: 'check_unavailable' } }, false],
+    [400, { error: { code: 'context_length_exceeded' } }, false]
+  ])('routes HTTP %i %j to retry=%s', async (status, payload, retry) => {
+    const { adapter } = fixture(responses, async () => Response.json(payload, { status }))
+    const observed = normalizeLlmFailure(await failure(adapter.stream(input)))
+    expect(adapter.providerRetryPolicy().retryableCodes.includes(observed.code)).toBe(retry)
+  })
+
   it('normalizes a ReadableStream socket failure with server IDs and safe cause', async () => {
     const native = new TypeError('terminated', { cause: Object.assign(new Error('private socket body'), { code: 'UND_ERR_SOCKET', socket: { remoteAddress: 'private' } }) })
     const { adapter, records } = fixture(responses, async () => brokenResponse(responses, native, { 'x-request-id': 'server-request', 'x-trace-id': 'server-trace' }))
@@ -122,6 +213,8 @@ describe.each([false, true])('failure context (responses=%s)', responses => {
     if (responses) observed = normalizeLlmFailure(await failure(adapter.stream(input)))
     else observed = (await collect(adapter.stream(input))).at(-1).reason.failure
     expect(observed).toMatchObject({ code: 'upstream_timeout', requestId: records[0].operationId })
+    expect(adapter.providerRetryPolicy().retryableCodes).toContain(observed.code)
+    expect(observed.message).not.toMatch(/manually|手动/)
     expect(observed.status).toBe(200)
   })
 
@@ -142,13 +235,13 @@ describe.each([false, true])('failure context (responses=%s)', responses => {
     expect(records.at(-1)).toMatchObject({ event: 'model_failed', requestId: 'local-attempt', diagnosticRequestId: 'gateway-body' })
   })
 
-  it('carries only known broker network causes alongside the original provider error', async () => {
+  it('retains the broker network code with only known native causes', async () => {
     for (const networkCode of ['UND_ERR_CONNECT_TIMEOUT', 'private-detail']) {
       const { adapter, records } = fixture(responses, async () => Response.json({
         error: 'Could not reach the BiSheng platform.', errorCode: 'network_error', networkCode
       }, { status: 400 }))
       const error = await failure(adapter.stream(input))
-      expect(normalizeLlmFailure(error)).toMatchObject({ code: 'PROVIDER_ERROR', status: 400 })
+      expect(normalizeLlmFailure(error)).toMatchObject({ code: 'network_error', status: 400 })
       if (networkCode === 'private-detail') {
         expect(error.cause).toBeUndefined()
         expect(records.at(-1).networkCategory).toBeUndefined()

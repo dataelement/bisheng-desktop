@@ -151,11 +151,18 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
           }
           if (terminal || !Number.isSafeInteger(payload.sequence_number) || payload.sequence_number <= sequence) throw new LlmError('Invalid Responses event sequence.', 'INVALID_RESPONSE')
           sequence = payload.sequence_number
+          // Preserve the structured reason before the SDK collapses failed responses into a generic error.
+          if (payload.type === 'response.failed') {
+            throw requestFailure(200, response.headers.get('x-request-id') ?? undefined, {
+              error: payload.response?.error ?? payload.error,
+              request_id: payload.request_id ?? payload.response?.request_id
+            }, localizeContentSafety)
+          }
           if (payload.type === 'response.function_call_arguments.done' && !completeToolArguments(payload.arguments)) invalidToolArguments = true
           if (payload.type === 'response.output_item.done' && payload.item?.type === 'function_call' && !completeToolArguments(payload.item.arguments)) {
             invalidToolArguments = true
           }
-          if (['response.completed', 'response.failed', 'response.incomplete'].includes(payload.type)) {
+          if (['response.completed', 'response.incomplete'].includes(payload.type)) {
             terminal = payload.response
             terminalUsage = terminal?.usage
             if (payload.type === 'response.completed' && (terminal?.status !== 'completed' || !Array.isArray(terminal.output))) {

@@ -10,6 +10,7 @@ import {
   contentHasImage,
   projectImagesForTextModel,
   requestImageHandleText,
+  resolveRetryPolicy,
   textOnlyImageText
 } from '@deepseek-ai/dsh-llm'
 import {
@@ -86,9 +87,9 @@ function modelFailure(error, context) {
   const category = timeout ? 'TIMEOUT' : context.phase === 'stream_read' ? 'STREAM_CLOSED' : 'TRANSPORT'
   const zh = isChineseLocale(readUiLanguage())
   const summaries = {
-    TIMEOUT: zh ? '模型响应超时，请稍后手动重试。' : 'The model response timed out. Try again manually later.',
-    STREAM_CLOSED: zh ? '模型连接在响应完成前中断，请稍后手动重试。' : 'The model connection closed before the response completed. Try again manually later.',
-    TRANSPORT: zh ? '无法连接模型服务，请检查网络后手动重试。' : 'Could not connect to the model service. Check your network and try again manually.'
+    TIMEOUT: zh ? '模型响应超时。' : 'The model response timed out.',
+    STREAM_CLOSED: zh ? '模型连接在响应完成前中断。' : 'The model connection closed before the response completed.',
+    TRANSPORT: zh ? '无法连接模型服务，请检查网络。' : 'Could not connect to the model service. Check your network.'
   }
   const requestId = ProviderRequestId(diagnosticId(error?.requestId) ?? context.requestId ?? context.traceId ?? context.operationId)
   return new LlmError(summaries[category] + (zh ? ' 诊断 ID：' : ' Diagnostic ID: ') + requestId, category, {
@@ -104,7 +105,7 @@ function diagnosticFailure(error) {
     code: diagnosticId(failure?.code),
     ...(diagnosticId(failure?.requestId) ? { requestId: diagnosticId(failure.requestId) } : {}),
     networkCode: causeCode,
-    ...(causeCode && failure?.code === 'PROVIDER_ERROR'
+    ...(causeCode && ['PROVIDER_ERROR', 'network_error'].includes(failure?.code)
       ? { networkCategory: TIMEOUT_CODES.has(causeCode) ? 'TIMEOUT' : 'TRANSPORT' } : {}),
     ...(Number.isInteger(failure?.status) && failure.status >= 400 && failure.status <= 599 ? { status: failure.status } : {})
   }
@@ -357,8 +358,8 @@ const LOCAL_CHAT_FAILURES = Object.freeze({
     en: 'Enterprise session changed.'
   },
   'Enterprise model response timed out.': {
-    zh: '模型响应超时，请稍后手动重试。',
-    en: 'The model response timed out. Try again manually later.'
+    zh: '模型响应超时。',
+    en: 'The model response timed out.'
   }
 })
 
@@ -375,6 +376,10 @@ function readUiLanguage() {
 const CHAT_PLATFORM_CODES = new Set([
   'upstream_error',
   'upstream_timeout',
+  'network_error',
+  'rate_limit_exceeded',
+  'server_error',
+  'insufficient_quota',
   'monthly_token_limit_exceeded',
   'quota_unavailable',
   'usage_unavailable',
@@ -439,6 +444,7 @@ function payloadError(payload) {
 function rawChatMessage(payload) {
   const objectMessage = payloadError(payload)?.message
   if (typeof objectMessage === 'string' && objectMessage.length > 0) return objectMessage
+  if (typeof payload?.message === 'string' && !payload.error) return payload.message
   return payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.error === 'string'
     ? payload.error
     : ''
@@ -480,7 +486,7 @@ function platformChatCode(payload) {
     ? payload.errorCode.trim()
     : ''
   if (carried && carried !== 'request_failed' && CHAT_PLATFORM_CODES.has(carried)) return carried
-  const code = payloadError(payload)?.code
+  const code = payloadError(payload)?.code ?? payload?.code
   if (typeof code === 'string' && code.trim() && code.trim() !== 'request_failed') return code.trim()
   const phrase = normalizeChatPhrase(rawChatMessage(payload))
   return LEGACY_CHAT_PHRASES[phrase] || LOCAL_CHAT_PHRASES[phrase] || 'request_failed'
@@ -491,6 +497,7 @@ function classifyChatFailure(code, status) {
   if (code === 'context_length_exceeded') return 'CONTEXT_WINDOW_EXCEEDED'
   if (CHAT_PLATFORM_CODES.has(code)) return code
   if (code !== 'request_failed') return code
+  if (status === 408) return 'TIMEOUT'
   if (status >= 500) return 'SERVER'
   if (status === 429) return 'RATE_LIMIT'
   return 'PROVIDER_ERROR'
@@ -540,7 +547,7 @@ export function requestFailure(status, requestId, payload, localizeContentSafety
     ?? resolveContentSafetyError(payload?.errorCode, rawChatMessage(payload))
   const safetyBodyId = typeof payload?.request_id === 'string' && payload.request_id.trim() ? payload.request_id : undefined
   const resolvedId = safety ? safetyBodyId ?? requestIdFrom(requestId, null) : requestIdFrom(requestId, payload)
-  // A broker transport diagnostic must not change the public HTTP or retry contract.
+  // Retain only allowlisted native causes, never the raw broker error.
   const causeCode = payload?.errorCode === 'network_error' && NETWORK_CODES.has(payload.networkCode) ? payload.networkCode : undefined
   const language = readUiLanguage().toLowerCase()
   const locale = language.startsWith('zh') ? 'zh' : language.startsWith('ja') ? 'ja' : 'en'
@@ -630,6 +637,17 @@ function finishReason(value, payload, requestId, localizeContentSafety) {
   return undefined
 }
 
+// The agent loop owns backoff, cancellation and the per-step budget. Keep gateway
+// codes intact for diagnostics instead of retrying every provider or 429 business error.
+const defaults = resolveRetryPolicy(undefined, 'bisheng-enterprise')
+const enterpriseRetryPolicy = resolveRetryPolicy({
+  mode: 'normal',
+  retryableCodes: [...new Set([
+    ...defaults.retryableCodes, 'STREAM_CLOSED', 'network_error', 'upstream_timeout',
+    'upstream_error', 'internal_error', 'server_error', 'enterprise_chat_busy', 'rate_limit_exceeded'
+  ])]
+}, 'bisheng-enterprise')
+
 export class EnterpriseLlmAdapter extends LlmAdapter {
   /**
    * @param {object} options
@@ -652,7 +670,7 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
   }
 
   providerRetryPolicy() {
-    return { mode: 'normal', maxRetries: 0, retryableCodes: ['TRANSPORT'] }
+    return enterpriseRetryPolicy
   }
 
   imageRequestTarget(_provider, _model, image) {

@@ -1,6 +1,6 @@
 # 企业模型网络与 adapter 诊断
 
-企业层已增加请求追踪、持久日志、模型流失败归一化和按ID汇总事件的本地工具；不改变 adapter 路由撤销、鉴权、目录可用性或自动重试策略。结构化网络失败通过既有 LlmError.failure.requestId 传到终止事件，不依赖修改公共底座。已核对源码存在以下机制，但历史故障的唯一触发原因仍需要对应时段日志证明：
+企业层已增加请求追踪、持久日志、模型流失败归一化和按ID汇总事件的本地工具；不改变 adapter 路由撤销、鉴权或目录可用性。结构化网络失败通过既有 LlmError.failure.requestId 传到终止事件，不依赖修改公共底座。已核对源码存在以下机制，但历史故障的唯一触发原因仍需要对应时段日志证明：
 
 模型目录请求或 Token 刷新失败 → modelsAvailable=false / degraded → 企业状态发布 → registration.replace([]) → 后续会话可能在进入 adapter 前报 NO_ADAPTER。
 
@@ -32,14 +32,18 @@ model_first_event 表示第一个 adapter 输出事件，可为 block-start、us
 - Desktop broker 的 SSE 响应保留本地逻辑 trace。服务端返回的 trace 单独记为 upstreamTraceId。Web 直连将服务端 trace 写入 adapter 调用上下文，operationId 仍保留最初的本地值。
 - 普通 SSE 业务错误优先使用服务端 x-request-id，其次使用正文 request_id。安全拦截继续优先使用正文 request_id。服务端没有返回请求头编号时，broker 用单独的 x-dsh-client-request-id 传递本次尝试编号，仅在服务端两处编号都缺失时兜底。终态日志用 diagnosticRequestId 记录最终交付给用户的编号，保留与本次请求的关联。
 - adapter 直接遇到原生网络异常时区分 STREAM_CLOSED、TRANSPORT 和 TIMEOUT。只有明确的超时证据才归为 TIMEOUT。
-- instanceId / registrationId仅代表插件/注册句柄；诊断工具不会用它们扩张到同实例全部模型调用。已有401重试会记录attempt，未引入OpenTelemetry或自动重放。
+- instanceId / registrationId仅代表插件/注册句柄；诊断工具不会用它们扩张到同实例全部模型调用。已有401重试会记录attempt，未引入OpenTelemetry。
 - 自定义 provider 的网络追踪、Harness 通用 adapter_lookup_miss、注册表实例 ID、服务端日志接收与 trace 回显不在本次实现范围。
 
 ## 流错误与用户反馈
 
 模型请求返回 401 后，刷新接口的业务拒绝保留原 HTTP 状态、业务码、消息和请求编号。例如账号被禁用时返回 403 和 user_disabled，停止本次重试。SSE 内的业务错误保留原有 failure.status=200，终态由 failure 和事件类型判断。
 
-Desktop broker 在响应头前遇到原生网络错误时，保持原有 HTTP 400 和 PROVIDER_ERROR。model_failed 另记白名单内的 networkCode 和 networkCategory。ETIMEDOUT、UND_ERR_HEADERS_TIMEOUT 等明确超时归为 TIMEOUT，ECONNRESET 等连接故障归为 TRANSPORT。分类仅用于诊断，不参与重试决策。broker 自身的响应头计时器到期仍返回 504 和 upstream_timeout。
+Desktop broker 在响应头前遇到原生网络错误时，HTTP 状态仍为 400，但适配器保留 `network_error`，不再归为普通 `PROVIDER_ERROR`。`model_failed` 另记白名单内的 networkCode 和 networkCategory。broker 自身的响应头计时器到期仍返回 504 和 `upstream_timeout`。
+
+Chat 与 Responses 由 Harness 的 `llm-retry` 在同一步内统一退避，当前首次约 500 ms、最多重试 5 次。除底座默认码外，企业策略允许断流、网关超时、网络错误、上游及内部服务故障、并发繁忙和临时限流。无明确业务码的 HTTP 408、429 和 5xx 分别按超时、限流和服务端故障处理。额度、鉴权、内容安全、参数拒绝不因 HTTP 状态而重放；用户取消会中止等待。
+
+每次重试是新的模型请求，不是断点续传，可能产生额外用量。每次调用都有独立 trace；用会话中的 `llm/retry` 和 `llm/retry-started` 关联同一步的尝试。不要在 broker 或 Responses SDK 再叠加生成重试。
 
 新网络错误使用可读摘要并附“诊断 ID”，既有失败对象公开requestId不会在Harness归一化中消失；中英文摘要沿现有运行时语言读取。暂不新增专用错误详情面板或复制按钮，也不扩展公共LlmFailure的trace/cause字段。正常输出和原有安全/额度/鉴权错误分类保留，用户取消维持原行为。
 

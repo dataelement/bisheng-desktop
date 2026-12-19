@@ -291,16 +291,16 @@ it('preserves the refresh denial after a model 401 and does not retry a disabled
 
 it.each([
   ['ETIMEDOUT', 'TIMEOUT'], ['UND_ERR_HEADERS_TIMEOUT', 'TIMEOUT'], ['ECONNRESET', 'TRANSPORT']
-])('diagnoses %s across broker HTTP without changing the public failure', async (networkCode, networkCategory) => {
+])('preserves retryable network_error and diagnoses %s across broker HTTP', async (networkCode, networkCategory) => {
   const test = await fixture({ networkFailure: networkCode })
   const sink = vi.spyOn(console, 'info').mockImplementation(() => {})
   try {
     await expect(runAdapter(test)).rejects.toMatchObject({
-      failure: { status: 400, code: 'PROVIDER_ERROR', message: 'Could not reach the BiSheng platform.' }
+      failure: { status: 400, code: 'network_error', message: 'Could not reach the BiSheng platform.' }
     })
     const requestId = test.requests[0]?.get('x-request-id')
     const records = sink.mock.calls.filter(([tag]) => tag === '[enterprise-model]').map(([, json]) => JSON.parse(String(json)))
-    expect(records.at(-1)).toMatchObject({ event: 'model_failed', requestId, networkCode, networkCategory, status: 400, code: 'PROVIDER_ERROR' })
+    expect(records.at(-1)).toMatchObject({ event: 'model_failed', requestId, networkCode, networkCategory, status: 400, code: 'network_error' })
     expect(JSON.stringify(records)).not.toContain('secret-token-and-url')
     expect(test.requests).toHaveLength(1)
   } finally { sink.mockRestore() }
