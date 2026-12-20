@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import vm from 'node:vm'
 import { afterEach, expect, it, vi } from 'vitest'
+import { brokerChat } from '../packages/dsh-desktop-enterprise/model-transport.js'
 
 const source = readFileSync(new URL('../packages/dsh-desktop-enterprise/index.js', import.meta.url), 'utf8')
 const block = source.slice(source.indexOf('function startEnterpriseLlm('))
@@ -65,18 +66,17 @@ it('preserves the adapter trace on both direct Web protocols', async () => {
   f.handle.dispose()
 })
 
-it('keeps local trace and cause on broker connection failure without dumping the error', async () => {
-  const start = source.indexOf('async function brokerChat(')
-  const fragment = source.slice(start, source.indexOf('async function requestBrokerJson(', start))
-  const original = new TypeError('private endpoint', { cause: Object.assign(new Error('private secret'), { code: 'ECONNREFUSED' }) })
-  const log = vi.fn()
-  const chat = vm.runInNewContext(fragment + '; brokerChat', {
-    fetch: async () => { throw original }, URL, Error, console: { warn: log }
-  })
-  const trace = '12345678-1234-4123-8123-123456789abc'
-  await expect(chat({ origin: 'http://127.0.0.1:1', capability: 'private-token' }, {}, undefined, { 'x-trace-id': trace }))
-    .rejects.toMatchObject({ code: 'network_error', requestId: trace, cause: original })
-  expect(log).not.toHaveBeenCalled()
+it('keeps the broker request ID without leaking raw network errors', async () => {
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const fetch = vi.fn(async () => { throw new TypeError('private endpoint', { cause: { code: 'ECONNREFUSED' } }) })
+  vi.stubGlobal('fetch', fetch)
+  try {
+    const response = await brokerChat({ origin: 'http://127.0.0.1:1', capability: 'private-token' }, {}, undefined, {})
+    const requestId = fetch.mock.calls[0][1].headers['x-request-id']
+    expect(await response.json()).toMatchObject({ request_id: requestId, error: { code: 'network_error' } })
+    expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ requestId, code: 'ECONNREFUSED' }))
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+  } finally { log.mockRestore(); vi.unstubAllGlobals() }
 })
 
 it('logs register/remove/restore only for diagnostic changes and preserves route operations', () => {

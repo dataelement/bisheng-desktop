@@ -35,7 +35,7 @@ it.each(['json', 'sse'] as const)('forwards independent trace and request IDs th
   }
 })
 
-it('correlates catalog loss and recovery, deduplicates unchanged catalogs and omits private state', async () => {
+it('correlates failed refreshes and recovery without dropping the last catalog or logging private state', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-diagnostics-'))
   const platform = createMockEnterpriseServer({ port: 0 })
   const origin = await platform.listen()
@@ -76,11 +76,12 @@ it('correlates catalog loss and recovery, deduplicates unchanged catalogs and om
     await service.refreshModels()
     await service.refreshModels()
     expect(transitions()).toHaveLength(initialCount)
+    const models = service.snapshot().models
     failModels = 'http'
     const degraded = await service.refreshModels()
-    expect(degraded).toMatchObject({ phase: 'degraded', modelsAvailable: false })
+    expect(degraded).toMatchObject({ phase: 'degraded', modelsAvailable: true, models })
     expect(transitions().at(-1)).toMatchObject({
-      oldPhase: 'connected', newPhase: 'degraded', oldModelsAvailable: true, newModelsAvailable: false,
+      oldPhase: 'connected', newPhase: 'degraded', oldModelsAvailable: true, newModelsAvailable: true,
       oldModelCount: degraded.models.length, newModelCount: degraded.models.length,
       revision: degraded.revision, requestId: 'req-catalog-down', errorCode: 'catalog_down'
     })
@@ -91,10 +92,10 @@ it('correlates catalog loss and recovery, deduplicates unchanged catalogs and om
     failModels = false
     const recovered = await service.refreshModels()
     expect(recovered.modelsAvailable).toBe(true)
-    expect(transitions().at(-1)).toMatchObject({ oldPhase: 'degraded', newPhase: 'connected', oldModelsAvailable: false, newModelsAvailable: true, revision: recovered.revision })
+    expect(transitions().at(-1)).toMatchObject({ oldPhase: 'degraded', newPhase: 'connected', oldModelsAvailable: true, newModelsAvailable: true, revision: recovered.revision })
     failModels = 'network'
     const offline = await service.refreshModels()
-    expect(offline).toMatchObject({ phase: 'degraded', modelsAvailable: false })
+    expect(offline).toMatchObject({ phase: 'degraded', modelsAvailable: true, models })
     expect(offline.requestId).toMatch(/^[a-f0-9-]{36}$/)
     expect(entries.at(-1)).toMatchObject({ event: 'catalog_unavailable', requestId: offline.requestId })
     expect(transitions().at(-1)).toMatchObject({ revision: offline.revision, requestId: offline.requestId })

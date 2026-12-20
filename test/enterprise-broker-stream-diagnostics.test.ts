@@ -296,11 +296,11 @@ it.each([
   const sink = vi.spyOn(console, 'info').mockImplementation(() => {})
   try {
     await expect(runAdapter(test)).rejects.toMatchObject({
-      failure: { status: 400, code: 'network_error', message: 'Could not reach the BiSheng platform.' }
+      failure: { status: 502, code: 'network_error', message: 'Could not reach the enterprise platform. Check the service address and your network.' }
     })
     const requestId = test.requests[0]?.get('x-request-id')
     const records = sink.mock.calls.filter(([tag]) => tag === '[enterprise-model]').map(([, json]) => JSON.parse(String(json)))
-    expect(records.at(-1)).toMatchObject({ event: 'model_failed', requestId, networkCode, networkCategory, status: 400, code: 'network_error' })
+    expect(records.at(-1)).toMatchObject({ event: 'model_failed', requestId, networkCode, networkCategory, status: 502, code: 'network_error' })
     expect(JSON.stringify(records)).not.toContain('secret-token-and-url')
     expect(test.requests).toHaveLength(1)
   } finally { sink.mockRestore() }

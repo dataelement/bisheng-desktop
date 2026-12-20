@@ -137,7 +137,7 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
       throw error
     }
     context.phase = 'stream_read'
-    frames = parseSseEvents(response.body, signal, LIMITS)
+    frames = parseSseEvents(response.body, signal, LIMITS, response.headers.get('x-request-id') ?? undefined)
     return new Response(new ReadableStream({
       async pull(out) {
         try {

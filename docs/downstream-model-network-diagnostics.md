@@ -2,7 +2,7 @@
 
 企业层已增加请求追踪、持久日志、模型流失败归一化和按ID汇总事件的本地工具；不改变 adapter 路由撤销、鉴权或目录可用性。结构化网络失败通过既有 LlmError.failure.requestId 传到终止事件，不依赖修改公共底座。已核对源码存在以下机制，但历史故障的唯一触发原因仍需要对应时段日志证明：
 
-模型目录请求或 Token 刷新失败 → modelsAvailable=false / degraded → 企业状态发布 → registration.replace([]) → 后续会话可能在进入 adapter 前报 NO_ADAPTER。
+同一登录会话的模型目录读取失败会保留上次成功列表；成功返回空列表仍会撤销路由。排查 NO_ADAPTER 时需区分模型目录同步和登录凭据刷新失败。
 
 ## 事件与用途
 
@@ -39,7 +39,7 @@ model_first_event 表示第一个 adapter 输出事件，可为 block-start、us
 
 模型请求返回 401 后，刷新接口的业务拒绝保留原 HTTP 状态、业务码、消息和请求编号。例如账号被禁用时返回 403 和 user_disabled，停止本次重试。SSE 内的业务错误保留原有 failure.status=200，终态由 failure 和事件类型判断。
 
-Desktop broker 在响应头前遇到原生网络错误时，HTTP 状态仍为 400，但适配器保留 `network_error`，不再归为普通 `PROVIDER_ERROR`。`model_failed` 另记白名单内的 networkCode 和 networkCategory。broker 自身的响应头计时器到期仍返回 504 和 `upstream_timeout`。
+Desktop broker 在响应头前遇到原生网络错误时，HTTP 状态为 502，但适配器保留 `network_error`，不再归为普通 `PROVIDER_ERROR`。`model_failed` 另记白名单内的 networkCode 和 networkCategory。broker 自身的响应头计时器到期仍返回 504 和 `upstream_timeout`。
 
 Chat 与 Responses 由 Harness 的 `llm-retry` 在同一步内统一退避，当前首次约 500 ms、最多重试 5 次。除底座默认码外，企业策略允许断流、网关超时、网络错误、上游及内部服务故障、并发繁忙和临时限流。无明确业务码的 HTTP 408、429 和 5xx 分别按超时、限流和服务端故障处理。额度、鉴权、内容安全、参数拒绝不因 HTTP 状态而重放；用户取消会中止等待。
 

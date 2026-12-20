@@ -176,6 +176,8 @@ export function moduleThemePaletteCss(palette: EnterprisePalette): string {
     ...(palette.composer ? [`html[data-dsh-host-theme=dark] body[data-dsh-chat-theme=dark] .dsh-web-chat{--dsh-composer-bg:${palette.composer.join(' ')}}`] : []),
     // Chat's pane-local text ramp shadows the host palette. Share Work's batch action ink in both themes.
     `:root[data-bisheng-surface="desktop"] .dsh-chat-surface .chat-welcome-examples-next{color:rgb(${labelSecondary.join(' ')})}`,
+    // Resolve the platform's own live theme, not the desktop's action color.
+    'html[data-dsh-host-theme] .bs-tick-spinner{color:hsl(var(--primary))}',
     // The tab row and each Square banner share this upstream tint utility.
     ...(palette.squareBanner ? [`html[data-dsh-page="square"] .dsh-web-chat [class~="bg-blue-500/[0.05]"]{background-color:rgb(${palette.squareBanner.join(' ')})}`] : [])
   ].join('\n')

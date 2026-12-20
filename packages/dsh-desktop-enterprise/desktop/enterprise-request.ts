@@ -156,7 +156,7 @@ export async function requestEnterpriseStream(
     if (options.signal?.aborted) throw error
     // The transport logs only safe network codes; retain the correlation ID for state transitions.
     throw Object.assign(new EnterprisePlatformError('Could not reach the BiSheng platform.', {
-      code: 'network_error',
+      code: 'network_error', status: 502,
       requestId
     }), { clientTrace: traceId, ...enterpriseNetworkFailure(error) })
   }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { normalizeAuditContext } from './contract.js'
-import { CONTENT_SAFETY_ERROR_COPY, resolveContentSafetyError } from './error-copy.js'
+import { ACCOUNT_ERROR_COPY, CONTENT_SAFETY_ERROR_COPY, resolveContentSafetyError } from './error-copy.js'
 import {
   LlmAdapter,
   LlmError,
@@ -301,7 +301,7 @@ export function serializeEnterpriseRequest(options, model, images = new Map(), o
   }
 }
 
-export async function* parseSseEvents(body, signal, limits) {
+export async function* parseSseEvents(body, signal, limits, requestId) {
   if (!body) throw new LlmError('BiSheng returned an empty event stream.', 'STREAM_CLOSED')
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -341,6 +341,11 @@ export async function* parseSseEvents(body, signal, limits) {
     if (buffer.trim() && !buffer.trimStart().startsWith(':')) {
       throw new LlmError('BiSheng event stream ended with an incomplete frame.', 'STREAM_CLOSED')
     }
+  } catch (error) {
+    if (signal?.aborted || error?.name === 'AbortError' || error instanceof LlmError) throw error
+    // Preserve native causes for the adapter's timeout and disconnect diagnostics.
+    if (networkCode(error) || error?.name === 'TimeoutError' || error?.message === 'terminated') throw error
+    throw requestFailure(502, requestId, { error: { code: 'network_error', message: 'Could not reach the BiSheng platform.' } })
   } finally {
     signal?.removeEventListener('abort', onAbort)
     await reader.cancel().catch(() => undefined)
@@ -470,6 +475,7 @@ function sanitizeChatMessage(value) {
 function formatEnterpriseChatFailure(status, payload, language) {
   if (platformChatCode(payload) === 'context_length_exceeded') return 'Model context length exceeded'
   const zh = isChineseLocale(language)
+  if (platformChatCode(payload) === 'network_error') return ACCOUNT_ERROR_COPY.network_error[zh ? 'zh' : 'en']
   const raw = rawChatMessage(payload)
   const local = LOCAL_CHAT_FAILURES[raw]
   if (local) return zh ? local.zh : local.en
@@ -853,7 +859,7 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
       return block
     }
 
-    for await (const event of parseSseEvents(response.body, options.signal)) {
+    for await (const event of parseSseEvents(response.body, options.signal, undefined, response.headers.get('x-request-id') ?? undefined)) {
       if (event.data === '[DONE]') {
         done = true
         break

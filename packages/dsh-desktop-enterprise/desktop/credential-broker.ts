@@ -14,6 +14,7 @@ export const ENTERPRISE_ALLOW_INSECURE_LOOPBACK_ENV = 'DSH_DESKTOP_ENTERPRISE_AL
 
 const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/state', 'GET'],
+  ['/v1/audit/policy', 'GET'],
   ['/v1/profile/refresh', 'POST'],
   ['/v1/workbench-cloud/context', 'POST'],
   ['/v1/cloud-publish', 'POST'],
@@ -21,6 +22,7 @@ const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/login/manual', 'POST'],
   ['/v1/refresh', 'POST'],
   ['/v1/models/refresh', 'POST'],
+  ['/v1/default-model', 'POST'],
   ['/v1/logout', 'POST'],
   ['/v1/chat', 'POST'],
   ['/v1/responses', 'POST'],
@@ -113,6 +115,14 @@ export async function startEnterpriseCredentialBroker(
         sendJson(response, 200, await service.readState())
         return
       }
+      if (path === '/v1/audit/policy') {
+        const controller = new AbortController()
+        const abort = () => { if (!response.writableFinished) controller.abort() }
+        response.on('close', abort)
+        try { sendJson(response, 200, await service.readAuditPolicy(controller.signal)) }
+        finally { response.off('close', abort) }
+        return
+      }
       if (path === '/v1/cloud-publish') {
         // F009 C1: packaging and the deploy upload take a while; let a closed client abort them.
         const body = await readJsonBody(request, ENTERPRISE_BROKER_JSON_LIMIT)
@@ -137,8 +147,10 @@ export async function startEnterpriseCredentialBroker(
         request.on('aborted', abortIfClientGone)
         response.on('close', abortIfClientGone)
         try {
-          if (path === '/v1/chat') await service.proxyChat(body, response, controller.signal)
-          else await service.proxyResponses(body, response, controller.signal)
+          const rawId = request.headers['x-request-id']
+          const requestId = typeof rawId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId) ? rawId : undefined
+          if (path === '/v1/chat') await service.proxyChat(body, response, controller.signal, requestId)
+          else await service.proxyResponses(body, response, controller.signal, requestId)
         } finally {
           request.off('aborted', abortIfClientGone)
           response.off('close', abortIfClientGone)
@@ -268,6 +280,14 @@ export async function startEnterpriseCredentialBroker(
           return
         }
         sendJson(response, 200, path === '/v1/models/refresh' ? await service.refreshModels(includeUsage) : await service.refresh())
+        return
+      }
+      if (path === '/v1/default-model') {
+        if (!refreshLimit.allow()) {
+          sendJson(response, 429, { error: 'Too many default model changes.' })
+          return
+        }
+        sendJson(response, 200, await service.setDefaultModel(body))
         return
       }
       if (path === '/v1/logout') {

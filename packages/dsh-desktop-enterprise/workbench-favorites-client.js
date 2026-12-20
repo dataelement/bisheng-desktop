@@ -4,7 +4,7 @@
 export async function readCombinedCatalog(request, accountKey, signal) {
   const result = await request('/api/enterprise.workbenches/catalog', undefined, signal)
   signal?.throwIfAborted()
-  if (result.accountKey !== accountKey) throw new Error('Enterprise account changed.')
+  if (result.accountKey !== accountKey) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
   if (!Array.isArray(result.data)) throw new Error('Invalid workbench catalog.')
   return { accountKey, data: result.data.map(item => ({ ...item, kind: 'enterprise' })), failedSources: [] }
 }
@@ -23,7 +23,7 @@ export async function importLegacyFavorites(storage, saved, catalog, request, si
   }
   const result = items.length === saved.items.length ? saved : await request('/api/enterprise.workbenches/favorites/write', { accountKey: saved.accountKey, revision: saved.revision, items }, signal)
   signal?.throwIfAborted()
-  if (result.accountKey !== saved.accountKey) throw new Error('Enterprise account changed.')
+  if (result.accountKey !== saved.accountKey) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
   if (storage.getItem(key) === raw) storage.removeItem(key)
   return result
 }
