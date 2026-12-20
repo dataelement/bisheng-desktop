@@ -548,3 +548,51 @@ it('bounds failed background catalog attempts while allowing explicit refresh an
     expect(f.messages.length).toBeGreaterThan(before)
   } finally { vi.useRealTimers() }
 })
+
+function workToolsRequest(body) {
+  return new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify(body) })
+}
+
+it('joins one catalog read when refreshing state synchronously requests another sync', async () => {
+  const f = fixture(), routes = []
+  const ctx = { connection: { fetch: { register: route => routes.push(route) } }, logger: { warn: vi.fn() },
+    sessions: { get: () => undefined }, tools: { register: () => () => {}, guard: vi.fn() },
+    on: vi.fn(), effect: fn => cleanups.push(fn()) }
+  let api
+  // Web readBrokerState starts a catalog warmup before its first await.
+  const refreshState = async () => { void api?.sync().catch(() => undefined) }
+  api = applyWorkCapabilities(ctx, { request: f.request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState })
+  await api.sync()
+  const count = () => f.messages.filter(message => message.method === 'tools/list').length
+  expect(count()).toBe(1)
+  api.clear()
+  await api.sync()
+  expect(count()).toBe(2)
+  expect((await routes[0].fetch(workToolsRequest({ operation: 'refresh' }))).status).toBe(200)
+  expect(count()).toBe(3)
+})
+
+it('lets a ready session prepare while another session validates a selected tool', async () => {
+  const f = fixture(), routes = [], handlers = new Map()
+  let gate, started
+  const request = async input => {
+    if (gate && input.message.method === 'tools/list') { started.resolve(); await gate.promise }
+    return f.request(input)
+  }
+  const session = { id: 'session-b', header: {} }
+  const ctx = { connection: { fetch: { register: route => routes.push(route) } }, logger: { warn: vi.fn() },
+    sessions: { get: id => id === session.id ? session : undefined }, tools: { register: () => () => {}, guard: vi.fn() },
+    on: (name, handler) => handlers.set(name, handler), effect: fn => cleanups.push(fn()) }
+  const api = applyWorkCapabilities(ctx, { request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
+  await api.sync()
+  gate = Promise.withResolvers(); started = Promise.withResolvers()
+  const validating = routes[0].fetch(workToolsRequest({ operation: 'validate', connectionKey: 'account-a', names: ['mcp__bisheng__customer_query'] }))
+  try {
+    await started.promise
+    const prepared = handlers.get('system-prompt/prepare')({ agent: { session } }).then(() => 'prepared')
+    const blocked = new Promise(resolve => setTimeout(resolve, 100, 'blocked'))
+    expect(await Promise.race([prepared, blocked])).toBe('prepared')
+  } finally { gate.resolve() }
+  expect((await validating).status).toBe(200)
+  expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2)
+})

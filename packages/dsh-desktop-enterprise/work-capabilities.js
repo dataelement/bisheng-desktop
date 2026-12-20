@@ -135,7 +135,9 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     if (!force && failedSync && failedSync.key === key && Date.now() < failedSync.until) return Promise.reject(failedSync.error)
     const attempt = { generation }
     const task = { key, generation, deadline: Date.now() + COLD_CATALOG_WAIT_MS }
-    task.promise = synchronize(attempt).then(() => {
+    // Web refreshState can call sync() before its first await. Publish the task
+    // first so that nested call joins this read instead of recursing.
+    task.promise = Promise.resolve().then(() => synchronize(attempt)).then(() => {
       resetPollRetry()
       failedSync = undefined
     }).catch(error => {
@@ -163,17 +165,15 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   }
   // A save may race an older tools/list. Drain all saves through one barrier,
   // coalescing changes during each read into a single trailing request.
-  const startRefresh = ({ invalidate = true } = {}) => {
+  const startRefresh = () => {
     const key = state().connectionKey
     // Revoke before waiting for an older poll or the new MCP handshake. Keep
     // the read queue alive so rapid saves still coalesce into one trailing read.
-    if (invalidate) unpublish()
+    unpublish()
     if (pendingSave && pendingSave.key === key) {
-      if (invalidate) {
-        pendingSave.dirty = true
-        // Only an actual new toggle gets a fresh budget, never a model step.
-        pendingSave.foreground = foregroundWait(pendingSave.done, Date.now() + SAVE_CATALOG_WAIT_MS)
-      }
+      pendingSave.dirty = true
+      // Only an actual new toggle gets a fresh budget, never a model step.
+      pendingSave.foreground = foregroundWait(pendingSave.done, Date.now() + SAVE_CATALOG_WAIT_MS)
       return pendingSave
     }
     // A different login must not inherit the previous save's failure or dirty flag.
@@ -285,9 +285,10 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
         }
         if (body.operation === 'catalog') await ensureCatalog()
         else {
-          // Validation can join a save, but is not a new toggle. Never queue a
-          // second MCP read or invalidate other sessions just to check a pick.
-          const result = await startRefresh({ invalidate: false }).foreground
+          // Validation waits for a real toggle, but is not one itself. A plain read
+          // keeps the current catalog ready, so other sessions' model steps never wait on it.
+          const save = pendingSave?.key === state().connectionKey ? pendingSave : undefined
+          const result = await (save ? save.foreground : foregroundWait(sync({ force: true }), Date.now() + SAVE_CATALOG_WAIT_MS))
           if (result.pending) return Response.json({ code: 'TOOL_CATALOG_REFRESHING', error: 'Tool catalog refresh in progress. Please retry.' }, { status: 400 })
           if (result.error) throw result.error
         }
