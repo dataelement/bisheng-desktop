@@ -47,6 +47,13 @@ export async function sendWorkMcp(options: {
     headers: { cookie: `${credential.cookieName}=${credential.cookie}`, 'content-type': 'application/json',
       accept: 'application/json, text/event-stream', ...(request.protocolVersion ? { 'mcp-protocol-version': request.protocolVersion } : {}) },
     body: JSON.stringify(request.message)
+  }).catch((error: unknown) => {
+    // The broker otherwise flattens transport failures into a non-retryable 400.
+    assertCurrent()
+    if (error && typeof error === 'object' && 'status' in error) throw error
+    throw Object.assign(new Error('Enterprise MCP transport failed.', { cause: error }), {
+      status: timeout.aborted ? 504 : 502
+    })
   })
   assertCurrent()
   if (!response.ok) {

@@ -64,6 +64,91 @@ it('reconciles remote changes in the background after five minutes', async () =>
   } finally { vi.useRealTimers() }
 })
 
+async function pollFixture() {
+  const f = fixture(), tools = new Map(), session = { id: 'main' }
+  const account = { connected: true, connectionKey: 'account-a' }
+  const ctx = { connection: { fetch: { register: vi.fn() } }, logger: { warn: vi.fn() },
+    sessions: { get: () => session }, tools: { guard: vi.fn(), register(tool) {
+      tools.set(tool.name, tool)
+      return () => tools.delete(tool.name)
+    } }, on: vi.fn(), effect: fn => cleanups.push(fn()) }
+  const api = applyWorkCapabilities(ctx, { request: f.request, state: () => account, refreshState: async () => {} })
+  await api.sync()
+  const fail = status => f.request.mockRejectedValueOnce(Object.assign(new Error('catalog unavailable'), { status }))
+  return { ...f, api, tools, session, account, fail }
+}
+
+it('retains the catalog and live calls on transient polls, retries after 30s then 60s and applies an empty result', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await pollFixture()
+    const tool = f.tools.get('mcp__bisheng__customer_query')
+    const started = Promise.withResolvers(), finish = Promise.withResolvers()
+    const original = f.request.getMockImplementation()
+    f.request.mockImplementation(async (body, signal) => {
+      if (body.message.method === 'tools/call') {
+        started.resolve(signal)
+        await finish.promise
+      }
+      return original(body, signal)
+    })
+    await vi.advanceTimersByTimeAsync(299_000)
+    const call = tool.execute({ query: 'test' }, { agent: { session: f.session }, signal: new AbortController().signal })
+    const signal = await started.promise
+    f.fail(503)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(signal.aborted).toBe(false)
+    finish.resolve()
+    expect((await call).content[0].text).toBe('customer result')
+    expect(f.tools.get(tool.name)).toBe(tool)
+    const calls = f.request.mock.calls.length
+    expect(await f.api.resolveToolName(7)).toBe(tool.name)
+    f.fail(502)
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(f.request).toHaveBeenCalledTimes(calls)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(f.request).toHaveBeenCalledTimes(calls + 1)
+    expect(f.tools.size).toBe(1)
+    f.catalog.tools = []
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.tools.size).toBe(0)
+    expect(await f.api.resolveToolName(7)).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+it.each([401, 403, 409])('invalidates the catalog on poll status %i', async status => {
+  vi.useFakeTimers()
+  try {
+    const f = await pollFixture()
+    f.fail(status)
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(f.tools.size).toBe(0)
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['logout', 'switch', 'save', 'dispose'])('cancels scheduled catalog retry on %s', async action => {
+  vi.useFakeTimers()
+  try {
+    const f = await pollFixture()
+    f.fail(503)
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(f.tools.size).toBe(1)
+    if (action === 'dispose') await cleanups.pop()()
+    else if (action === 'save') {
+      f.fail(503)
+      await expect(f.api.refresh()).rejects.toThrow('catalog unavailable')
+    } else {
+      f.account.connected = action === 'switch'
+      f.account.connectionKey = 'account-b'
+      f.api.clear()
+    }
+    expect(f.tools.size).toBe(0)
+    const calls = f.request.mock.calls.length
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(f.request).toHaveBeenCalledTimes(calls)
+  } finally { vi.useRealTimers() }
+})
+
 it('keeps agent start available when the catalog fails but rejects stale tool execution', async () => {
   const f = fixture(), events = new Map(), registered = new Map()
   const session = { id: 'main', header: { delegationDepth: 0 } }
@@ -158,6 +243,13 @@ it('registers native tools without overriding approval policy, isolates children
   expect(events.has('tools/pre-execute')).toBe(false)
   expect((await tool.execute({ query: 'customer' }, exec)).content[0].text).toBe('customer result')
   expect(f.messages.find(row => row.method === 'tools/call').params.name).toBe('customer_query')
+  const catalog = f.catalog.tools
+  f.catalog.tools = []
+  await api.refresh()
+  await expect(tool.execute({ query: 'customer' }, exec)).rejects.toThrow('authorization expired')
+  expect(f.messages.filter(row => row.method === 'tools/call')).toHaveLength(1)
+  f.catalog.tools = catalog
+  await api.refresh()
   f.fail()
   await expect(tool.execute({ query: 'customer' }, exec)).rejects.toThrow('denied')
   account = { connected: true, connectionKey: 'account-b' }

@@ -2114,37 +2114,66 @@ window.__ModuleLoader__.load({
     function bindWorkToolChanges(ctx, t) {
       const bridge = window.dshEnterpriseChat
       if (!bridge?.onToolsChanged) return undefined
-      const controller = new AbortController()
+      let controller = new AbortController()
       const pending = new Set()
-      let retry = false
+      let retry = false, scope, revision = 0
+      const account = state => {
+        if (typeof state?.connected !== 'boolean') return
+        const next = state.connected ? state.projectScope : null
+        if (next === undefined || scope === next) return
+        if (scope !== undefined || next === null) {
+          controller.abort()
+          controller = new AbortController()
+          pending.clear()
+          retry = false
+          revision++
+        }
+        scope = next
+      }
+      const unsubscribeAccount = bridge.subscribe?.(account)
+      // A late initial snapshot must not overwrite a newer native notification.
+      if (bridge.state) void bridge.state().then(state => {
+        if (scope === undefined && !controller.signal.aborted) account(state)
+      }).catch(error => console.warn('Enterprise tool account state unavailable.', error))
       const refresh = () => {
+        if (scope === null || controller.signal.aborted) return
+        const current = ++revision
         retry = false
         const task = fetch('/api/enterprise.work-tools', {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ operation: 'refresh' }), signal: controller.signal
+          body: JSON.stringify({ operation: 'refresh' }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
         }).then(async response => {
           if (!response.ok) throw new Error(`HTTP ${response.status}`)
           await response.body?.cancel()
         }).catch(error => {
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || current !== revision) return
           console.warn('Enterprise tool refresh failed; retry before sending.', error)
           retry = true
         }).finally(() => pending.delete(task))
         pending.add(task)
       }
       const unsubscribe = bridge.onToolsChanged(refresh)
-      // Close the gap between receiving desktop IPC and the host receiving HTTP.
+      // Cancel only this waiter, not the refresh shared by other submissions.
       const off = ctx.on('conversation/input-before-submit', async ({ signal }) => {
-        while (pending.size) await Promise.all(pending)
-        signal.throwIfAborted()
-        if (retry) {
-          refresh()
-          while (pending.size) await Promise.all(pending)
+        let retried = false
+        while (pending.size || retry) {
           signal.throwIfAborted()
-          if (retry) throw new Error(t('toolRefreshFailed'))
+          if (!pending.size) {
+            if (retried) throw new Error(t('toolRefreshFailed'))
+            retried = true
+            refresh()
+            if (!pending.size) throw new Error(t('toolRefreshFailed'))
+          }
+          const wake = AbortSignal.any([signal, controller.signal])
+          const interrupted = Promise.withResolvers()
+          wake.addEventListener('abort', interrupted.resolve, { once: true })
+          try { await Promise.race([Promise.all(pending), interrupted.promise]) }
+          finally { wake.removeEventListener('abort', interrupted.resolve) }
         }
+        signal.throwIfAborted()
       })
-      return () => { off(); unsubscribe(); controller.abort() }
+      return () => { off(); unsubscribe(); unsubscribeAccount?.(); pending.clear(); retry = false; controller.abort() }
     }
 
     const DESKTOP_SETTINGS_NS = 'desktop.settings'

@@ -79,6 +79,7 @@ async function fixture() {
     setEnabled(value) { enabled = value }, setError(value) { catalogError = value },
     toolNext() { nextToolCall = true },
     logout() { account = { connected: false }; api.clear() },
+    switchAccount() { account = { connected: true, connectionKey: 'account-b' }; api.clear() },
     reads: () => reads,
     holdNext() { hold = { started: deferred(), finish: deferred() }; return hold },
     refresh: () => route.fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'refresh' }) })),
@@ -231,7 +232,19 @@ it('preserves scope restrictions and avoids enterprise refresh for child agents'
 })
 
 
-it('refreshes on native notifications and releases the listener and pending request on unload', async () => {
+it('starts a separate save when a new login replaces an in-flight save', async () => {
+  const f = await fixture(), gate = f.holdNext()
+  const old = f.refresh()
+  await gate.started.promise
+  f.switchAccount()
+  const next = f.refresh()
+  gate.finish.resolve()
+  expect((await old).status).toBe(400)
+  expect((await next).status).toBe(200)
+  expect(f.ctx.tools.getAll().map(tool => tool.name)).toContain(name)
+})
+
+function clientFixture() {
   const source = readFileSync('packages/dsh-desktop-enterprise/client.js', 'utf8')
   const ast = ts.createSourceFile('client.js', source, ts.ScriptTarget.Latest, true)
   let binder
@@ -240,19 +253,30 @@ it('refreshes on native notifications and releases the listener and pending requ
     ts.forEachChild(node, visit)
   }
   visit(ast)
-  let changed
+  let changed, account
+  const initial = deferred(), unsubscribeAccount = vi.fn()
   const unsubscribe = vi.fn(), cancel = vi.fn(), warn = vi.fn()
   const fetch = vi.fn(async () => ({ ok: true, body: { cancel } }))
   const bind = new Function('window', 'fetch', 'AbortController', 'console', binder + '; return bindWorkToolChanges')(
-    { dshEnterpriseChat: { onToolsChanged(callback) { changed = callback; return unsubscribe } } }, fetch, AbortController, { warn })
+    { dshEnterpriseChat: {
+      state: () => initial.promise,
+      subscribe(callback) { account = callback; return unsubscribeAccount },
+      onToolsChanged(callback) { changed = callback; return unsubscribe }
+    } }, fetch, AbortController, { warn })
   let submit
-  const off = vi.fn(), gate = deferred()
+  const off = vi.fn()
   const dispose = bind({ on(event, fn) {
     expect(event).toBe('conversation/input-before-submit')
     submit = fn
     return off
   } }, key => key)
   const input = { signal: new AbortController().signal }
+  return { changed, account, initial, fetch, submit, input, dispose, off, unsubscribe, unsubscribeAccount, cancel, warn }
+}
+
+it('refreshes on native notifications and releases the listener and pending request on unload', async () => {
+  const { changed, fetch, submit, input, dispose, off, unsubscribe, unsubscribeAccount, cancel, warn } = clientFixture()
+  const gate = deferred()
   await submit(input)
   expect(fetch).toHaveBeenCalledTimes(0)
   fetch.mockReturnValueOnce(gate.promise)
@@ -279,7 +303,78 @@ it('refreshes on native notifications and releases the listener and pending requ
   dispose()
   expect(off).toHaveBeenCalledOnce()
   expect(unsubscribe).toHaveBeenCalledOnce()
+  expect(unsubscribeAccount).toHaveBeenCalledOnce()
   expect(firstSignal.aborted).toBe(true)
+})
+
+it('drops failed retries on logout, ignores late snapshots and resumes after login', async () => {
+  const f = clientFixture()
+  f.account({ connected: true, projectScope: 'a' })
+  f.fetch.mockRejectedValueOnce(new Error('offline'))
+  f.changed()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.warn).toHaveBeenCalledOnce()
+  f.account({ connected: false })
+  f.initial.resolve({ connected: true, projectScope: 'a' })
+  await f.submit(f.input)
+  f.changed()
+  await f.submit(f.input)
+  expect(f.fetch).toHaveBeenCalledTimes(1)
+  f.account({ connected: true, projectScope: 'b' })
+  f.changed()
+  await f.submit(f.input)
+  expect(f.fetch).toHaveBeenCalledTimes(2)
+  f.dispose()
+})
+
+it('wakes waiters on account switch and ignores late errors from the old login', async () => {
+  const f = clientFixture(), gate = deferred()
+  f.initial.resolve({ connected: true, projectScope: 'a' })
+  await Promise.resolve()
+  f.fetch.mockReturnValueOnce(gate.promise)
+  f.changed()
+  const sending = f.submit(f.input)
+  f.account({ connected: true, projectScope: 'a', accountRevision: 2 })
+  expect(f.fetch.mock.calls[0][1].signal.aborted).toBe(false)
+  f.account({ connected: true, projectScope: 'b' })
+  await sending
+  expect(f.fetch.mock.calls[0][1].signal.aborted).toBe(true)
+  gate.resolve({ ok: false, status: 503 })
+  await new Promise(resolve => setImmediate(resolve))
+  await f.submit(f.input)
+  expect(f.fetch).toHaveBeenCalledOnce()
+  f.dispose()
+})
+
+it('holds concurrent submissions through one shared retry after a timeout', async () => {
+  const f = clientFixture(), gate = deferred()
+  f.fetch.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError')).mockReturnValueOnce(gate.promise)
+  f.changed()
+  await new Promise(resolve => setImmediate(resolve))
+  const sent = vi.fn()
+  const submissions = [f.submit(f.input).then(sent), f.submit(f.input).then(sent)]
+  await new Promise(resolve => setImmediate(resolve))
+  expect(sent).not.toHaveBeenCalled()
+  expect(f.fetch).toHaveBeenCalledTimes(2)
+  gate.resolve({ ok: true })
+  await Promise.all(submissions)
+  expect(sent).toHaveBeenCalledTimes(2)
+  f.dispose()
+})
+
+it('cancels one submission promptly without cancelling a shared refresh', async () => {
+  const f = clientFixture(), gate = deferred(), abort = new AbortController()
+  f.fetch.mockReturnValueOnce(gate.promise)
+  f.changed()
+  const first = f.submit({ signal: abort.signal })
+  const second = f.submit(f.input)
+  abort.abort()
+  await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+  expect(f.fetch.mock.calls[0][1].signal.aborted).toBe(false)
+  gate.resolve({ ok: true })
+  await second
+  expect(f.fetch).toHaveBeenCalledOnce()
+  f.dispose()
 })
 
 it('runs preparation before tool providers and respects preparation failure and cancellation', async () => {

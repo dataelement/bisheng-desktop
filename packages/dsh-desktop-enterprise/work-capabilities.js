@@ -2,6 +2,13 @@ import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client'
 import { withWorkMcp, readMcpPages } from './work-mcp.js'
 
 const PREFIX = 'mcp__bisheng__'
+const POLL_MS = 300_000
+
+function transientCatalogError(error) {
+  if (error?.status != null) return [408, 429, 500, 502, 503, 504].includes(error.status)
+  return error?.name === 'TimeoutError' || error?.message === 'fetch failed' ||
+    ['NETWORK_ERROR', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN'].includes(error?.code ?? error?.cause?.code)
+}
 
 /** Account-bound enterprise tools; no credential reaches Agent context. */
 export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
@@ -10,6 +17,12 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   const toolNames = new Map()
   let lifetime = new AbortController()
   let failedSync
+  let retryTimer, retryDelay = 30_000
+  const resetPollRetry = () => {
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+    retryDelay = 30_000
+  }
   const assertAccount = key => {
     const account = state()
     if (stopped || !account.connected || account.connectionKey !== key) throw new Error('Enterprise account changed.')
@@ -19,6 +32,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     return session && (session.header?.delegationDepth ?? 0) === 0 && ctx.sessions.get(session.id) === session
   }
   const clear = () => {
+    resetPollRetry()
     failedSync = undefined
     generation++
     lifetime.abort()
@@ -56,7 +70,10 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
         call: async (args, exec) => {
           if (!mainSession(exec)) throw new Error('An active main Work task is required.')
           await refreshState()
-          if (generation !== epoch) throw new Error('Enterprise capability authorization expired.')
+          // A model step may still hold a definition removed by a save or poll.
+          if (generation !== epoch || !pickerTools.some(entry => entry.name === PREFIX + tool.name)) {
+            throw new Error('Enterprise capability authorization expired.')
+          }
           return rpc(key, exec.signal, client => client.callTool({ name: tool.name, arguments: args }, { signal: exec.signal, timeout: 65_000 }))
         }
       })
@@ -73,7 +90,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     pickerTools = catalog.tools.map(tool => ({ name: PREFIX + tool.name, label: tool.title || tool.name, description: tool.description || '' }))
     connectionKey = key; signature = nextSignature; ready = true
   }
-  const sync = ({ force = false } = {}) => {
+  const sync = ({ force = false, background = false } = {}) => {
     // State reads and the Work screen can ask repeatedly. Only an explicit refresh
     // downloads the catalog again after the current account is ready.
     if (!force && ready && connectionKey === state().connectionKey) return Promise.resolve()
@@ -83,9 +100,24 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     const key = state().connectionKey
     if (!force && failedSync && failedSync.key === key && Date.now() < failedSync.until) return Promise.reject(failedSync.error)
     const attempt = { generation }
-    syncing = synchronize(attempt).catch(error => {
+    syncing = synchronize(attempt).then(() => {
+      resetPollRetry()
+      failedSync = undefined
+    }).catch(error => {
       // An expired attempt must not clear a later account's state.
       if (generation === attempt.generation) {
+        // Only a transient poll failure can retain the last verified catalog.
+        // Explicit saves and authorization failures must still invalidate it.
+        if (background && ready && key === connectionKey && state().connected &&
+            state().connectionKey === key && transientCatalogError(error)) {
+          retryTimer = setTimeout(() => {
+            retryTimer = undefined
+            if (state().connectionKey === key) pollCatalog()
+          }, retryDelay)
+          retryTimer.unref?.()
+          retryDelay = Math.min(retryDelay * 2, POLL_MS)
+          throw error
+        }
         clear()
         failedSync = { key, error, until: Date.now() + 30_000 }
       }
@@ -95,29 +127,35 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   }
   // A save may race an older tools/list. Drain all saves through one barrier,
   // coalescing changes during each read into a single trailing request.
-  let pendingSave, dirty = false
+  let pendingSave
   const refresh = () => {
-    dirty = true
-    if (pendingSave) return pendingSave
     const key = state().connectionKey
+    if (pendingSave && pendingSave.key === key) {
+      pendingSave.dirty = true
+      return pendingSave.done
+    }
+    // A different login must not inherit the previous save's failure or dirty flag.
+    const save = { key, dirty: true }
     const drain = async () => {
       try {
         if (syncing) await syncing.catch(() => undefined) // retry even after failed warmup
-        while (dirty) {
+        while (save.dirty) {
           assertAccount(key)
-          dirty = false
+          save.dirty = false
           try { await sync({ force: true }) } catch (error) {
-            if (!dirty) throw error
+            if (!save.dirty) throw error
           }
         }
-      } finally { pendingSave = undefined }
+      } finally { if (pendingSave === save) pendingSave = undefined }
     }
-    pendingSave = Promise.resolve().then(drain)
-    return pendingSave
+    save.done = Promise.resolve().then(drain)
+    pendingSave = save
+    return save.done
   }
   const ensureCatalog = async () => {
+    if (pendingSave && pendingSave.key !== state().connectionKey) return refresh()
     if (!pendingSave) await sync()
-    while (pendingSave) await pendingSave
+    while (pendingSave) await pendingSave.done
   }
   const prepare = async ({ agent, signal }) => {
     if (!mainSession({ agent }) || !state().connected) return
@@ -135,10 +173,11 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   ctx.on('system-prompt/prepare', prepare)
 
   // Remote changes have no local save event. Never put polling on the step path.
-  const poll = setInterval(() => {
-    if (stopped || syncing || pendingSave || !state().connected) return
-    void sync({ force: true }).catch(error => ctx.logger.warn('Enterprise Work catalog poll: %s', error.message))
-  }, 300_000)
+  function pollCatalog() {
+    if (stopped || syncing || pendingSave || retryTimer || !state().connected) return
+    void sync({ force: true, background: true }).catch(error => ctx.logger.warn('Enterprise Work catalog poll: %s', error.message))
+  }
+  const poll = setInterval(pollCatalog, POLL_MS)
   poll.unref?.()
 
   // The picker and submission validator use the same fresh permission-filtered
