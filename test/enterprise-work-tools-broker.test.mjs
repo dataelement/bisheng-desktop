@@ -4,8 +4,16 @@ import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterpr
 import { withWorkMcp } from '../packages/dsh-desktop-enterprise/work-mcp.js'
 import { sendWorkMcp } from '../packages/dsh-desktop-enterprise/desktop/work-mcp'
 
-it('distinguishes network failure from permission denial through the Desktop broker', async () => {
-  const fetchImpl = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValueOnce(new Response(null, { status: 403 }))
+it.each([
+  ['fetch failure', () => Promise.reject(new TypeError('fetch failed')), 502],
+  ['response stream reset', () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"jsonrpc":')) },
+    pull(controller) { controller.error(new TypeError('terminated', { cause: { code: 'ECONNRESET' } })) }
+  }), { headers: { 'content-type': 'application/json' } }), 502],
+  ['invalid JSON', () => new Response('{', { headers: { 'content-type': 'application/json' } }), 400],
+  ['permission denial', () => new Response(null, { status: 403 }), 403]
+])('classifies %s through the Desktop broker', async (_, response, status) => {
+  const fetchImpl = async () => response()
   const broker = await startEnterpriseCredentialBroker({ workMcp: (request, signal) => sendWorkMcp({
     request, signal, fetchImpl, assertCurrent: vi.fn(), allowInsecureLoopback: true,
     credential: { base: 'http://127.0.0.1:8080', cookieName: 'fixture', cookie: 'fixture' }
@@ -13,8 +21,7 @@ it('distinguishes network failure from permission denial through the Desktop bro
   try {
     const client = new EnterpriseClient({ getBroker: () => ({ origin: broker.url, capability: broker.capability }) })
     const body = { connectionKey: 'fixture', message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }
-    await expect(client.handleWorkCapabilities(body)).rejects.toMatchObject({ status: 502 })
-    await expect(client.handleWorkCapabilities(body)).rejects.toMatchObject({ status: 403 })
+    await expect(client.handleWorkCapabilities(body)).rejects.toMatchObject({ status })
   } finally { await broker.stop() }
 })
 

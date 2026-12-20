@@ -1,4 +1,5 @@
 import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client'
+import { SdkErrorCode } from '@modelcontextprotocol/client'
 import { withWorkMcp, readMcpPages } from './work-mcp.js'
 
 const PREFIX = 'mcp__bisheng__'
@@ -6,8 +7,11 @@ const POLL_MS = 300_000
 
 function transientCatalogError(error) {
   if (error?.status != null) return [408, 429, 500, 502, 503, 504].includes(error.status)
+  const code = error?.code ?? error?.cause?.code
+  // MCP Client times out at 60s, before the Desktop broker's 65s HTTP limit.
   return error?.name === 'TimeoutError' || error?.message === 'fetch failed' ||
-    ['NETWORK_ERROR', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN'].includes(error?.code ?? error?.cause?.code)
+    code === SdkErrorCode.RequestTimeout ||
+    ['NETWORK_ERROR', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN'].includes(code)
 }
 
 /** Account-bound enterprise tools; no credential reaches Agent context. */
@@ -16,7 +20,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   let signature = '', disposeTools = [], pickerTools = []
   const toolNames = new Map()
   let lifetime = new AbortController()
-  let failedSync
+  let failedSync, pendingSave
   let retryTimer, retryDelay = 30_000
   const resetPollRetry = () => {
     clearTimeout(retryTimer)
@@ -31,7 +35,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     const session = exec.agent?.session
     return session && (session.header?.delegationDepth ?? 0) === 0 && ctx.sessions.get(session.id) === session
   }
-  const clear = () => {
+  const clearCatalog = () => {
     resetPollRetry()
     failedSync = undefined
     generation++
@@ -40,6 +44,12 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     for (const dispose of disposeTools) dispose()
     disposeTools = []; pickerTools = []; signature = ''; connectionKey = undefined; ready = false
     toolNames.clear()
+  }
+  const clear = () => {
+    // A new login can reuse the same account key. Only a login reset detaches
+    // the save queue; a failed catalog read must preserve queued changes.
+    pendingSave = undefined
+    clearCatalog()
   }
   const rpc = async (key, signal, use) => {
     assertAccount(key)
@@ -81,7 +91,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     for (const dispose of disposeTools) dispose()
     disposeTools = []
     try { for (const definition of definitions) disposeTools.push(ctx.tools.register(definition)) }
-    catch (error) { clear(); throw error }
+    catch (error) { clearCatalog(); throw error }
     toolNames.clear()
     for (const tool of catalog.tools) {
       const id = tool._meta?.['bisheng.tool_id']
@@ -90,17 +100,20 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     pickerTools = catalog.tools.map(tool => ({ name: PREFIX + tool.name, label: tool.title || tool.name, description: tool.description || '' }))
     connectionKey = key; signature = nextSignature; ready = true
   }
+  const currentSync = key => syncing?.key === key && syncing?.generation === generation ? syncing : undefined
   const sync = ({ force = false, background = false } = {}) => {
     // State reads and the Work screen can ask repeatedly. Only an explicit refresh
     // downloads the catalog again after the current account is ready.
     if (!force && ready && connectionKey === state().connectionKey) return Promise.resolve()
-    if (syncing) return syncing
+    const key = state().connectionKey
+    const current = currentSync(key)
+    if (current) return current.promise
     // Ordinary account reads can be frequent. Retain a failed attempt briefly
     // so unsupported servers cannot trigger a request loop; explicit refresh retries.
-    const key = state().connectionKey
     if (!force && failedSync && failedSync.key === key && Date.now() < failedSync.until) return Promise.reject(failedSync.error)
     const attempt = { generation }
-    syncing = synchronize(attempt).then(() => {
+    const task = { key, generation }
+    task.promise = synchronize(attempt).then(() => {
       resetPollRetry()
       failedSync = undefined
     }).catch(error => {
@@ -118,16 +131,16 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
           retryDelay = Math.min(retryDelay * 2, POLL_MS)
           throw error
         }
-        clear()
+        clearCatalog()
         failedSync = { key, error, until: Date.now() + 30_000 }
       }
       throw error
-    }).finally(() => { syncing = undefined })
-    return syncing
+    }).finally(() => { if (syncing === task) syncing = undefined })
+    syncing = task
+    return task.promise
   }
   // A save may race an older tools/list. Drain all saves through one barrier,
   // coalescing changes during each read into a single trailing request.
-  let pendingSave
   const refresh = () => {
     const key = state().connectionKey
     if (pendingSave && pendingSave.key === key) {
@@ -136,11 +149,17 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     }
     // A different login must not inherit the previous save's failure or dirty flag.
     const save = { key, dirty: true }
+    const assertCurrentSave = () => {
+      if (pendingSave !== save) throw new Error('Enterprise capability synchronization expired.')
+      assertAccount(key)
+    }
     const drain = async () => {
       try {
-        if (syncing) await syncing.catch(() => undefined) // retry even after failed warmup
+        assertCurrentSave()
+        const current = currentSync(key)
+        if (current) await current.promise.catch(() => undefined) // retry even after failed warmup
         while (save.dirty) {
-          assertAccount(key)
+          assertCurrentSave()
           save.dirty = false
           try { await sync({ force: true }) } catch (error) {
             if (!save.dirty) throw error
@@ -174,7 +193,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
 
   // Remote changes have no local save event. Never put polling on the step path.
   function pollCatalog() {
-    if (stopped || syncing || pendingSave || retryTimer || !state().connected) return
+    if (stopped || currentSync(state().connectionKey) || pendingSave || retryTimer || !state().connected) return
     void sync({ force: true, background: true }).catch(error => ctx.logger.warn('Enterprise Work catalog poll: %s', error.message))
   }
   const poll = setInterval(pollCatalog, POLL_MS)

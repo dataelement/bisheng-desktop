@@ -126,6 +126,229 @@ it.each([401, 403, 409])('invalidates the catalog on poll status %i', async stat
   } finally { vi.useRealTimers() }
 })
 
+it('retains the catalog and live calls when a background poll hits the MCP SDK timeout', async () => {
+  vi.useFakeTimers()
+  const releases = []
+  try {
+    const f = await pollFixture()
+    const tool = f.tools.get('mcp__bisheng__customer_query')
+    const callStarted = Promise.withResolvers(), finishCall = Promise.withResolvers()
+    const listStarted = Promise.withResolvers()
+    let hangList = true
+    const original = f.request.getMockImplementation()
+    f.request.mockImplementation(async (body, signal) => {
+      if (body.message.method === 'tools/call') {
+        callStarted.resolve(signal)
+        await finishCall.promise
+      }
+      if (hangList && body.message.method === 'tools/list') {
+        listStarted.resolve()
+        await new Promise(resolve => releases.push(resolve))
+      }
+      return original(body, signal)
+    })
+    const call = tool.execute({ query: 'test' }, { agent: { session: f.session }, signal: new AbortController().signal })
+    const signal = await callStarted.promise
+    const poll = f.api.sync({ force: true, background: true })
+    const timedOut = expect(poll).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' })
+    await listStarted.promise
+    await vi.advanceTimersByTimeAsync(60_000)
+    await timedOut
+    expect(signal.aborted).toBe(false)
+    expect(f.tools.get(tool.name)).toBe(tool)
+    finishCall.resolve()
+    expect((await call).content[0].text).toBe('customer result')
+    hangList = false
+    f.catalog.tools = [{ ...f.catalog.tools[0], name: 'customer_detail', title: 'Customer detail', _meta: { 'bisheng.tool_id': 8 } }]
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(f.tools.has('mcp__bisheng__customer_detail')).toBe(true)
+    expect(f.tools.has(tool.name)).toBe(false)
+    expect(await f.api.resolveToolName(8)).toBe('mcp__bisheng__customer_detail')
+  } finally {
+    for (const release of releases) release()
+    vi.useRealTimers()
+  }
+})
+
+function requestGate() {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers()
+  return {
+    started: started.promise,
+    release: finish.resolve,
+    async wait(signal) {
+      started.resolve()
+      const abort = () => finish.reject(signal.reason)
+      signal?.throwIfAborted()
+      signal?.addEventListener('abort', abort, { once: true })
+      try { await finish.promise }
+      finally { signal?.removeEventListener('abort', abort) }
+    }
+  }
+}
+
+function accountSwitchFixture({ onList } = {}) {
+  const beforeList = vi.fn(onList)
+  const catalogs = {
+    'account-a': { tools: [{ name: 'account_a_tool', title: 'Account A', _meta: { 'bisheng.tool_id': 7 }, description: 'A tools',
+      inputSchema: { type: 'object', properties: {} } }] },
+    'account-b': { tools: [{ name: 'account_b_tool', title: 'Account B', _meta: { 'bisheng.tool_id': 9 }, description: 'B tools',
+      inputSchema: { type: 'object', properties: {} } }] }
+  }
+  const tools = new Map(), lists = [], events = new Map()
+  const session = { id: 'main', header: { delegationDepth: 0 } }
+  const account = { connected: true, connectionKey: 'account-a' }
+  const refreshState = vi.fn(async () => {})
+  const request = async ({ message, connectionKey }, signal) => {
+    if (message.method.startsWith('notifications/')) return null
+    let result
+    if (message.method === 'initialize') {
+      result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'bisheng', version: '1' } }
+    } else if (message.method === 'tools/list') {
+      lists.push(connectionKey)
+      if (connectionKey === 'account-a') await beforeList(signal)
+      result = catalogs[connectionKey]
+    } else throw new Error(`Unexpected method ${message.method}`)
+    return { jsonrpc: '2.0', id: message.id, result }
+  }
+  let route
+  const ctx = { connection: { fetch: { register: value => { route = value } } }, logger: { warn: vi.fn() },
+    sessions: { get: () => session }, tools: { guard: vi.fn(), register(tool) {
+      tools.set(tool.name, tool)
+      return () => tools.delete(tool.name)
+    } }, on: (name, fn) => events.set(name, fn), effect: fn => cleanups.push(fn()) }
+  const api = applyWorkCapabilities(ctx, { request, state: () => account, refreshState })
+  const catalog = () => route.fetch(new Request('http://localhost/api/enterprise.work-tools', {
+    method: 'POST', body: JSON.stringify({ operation: 'catalog' })
+  }))
+  function switchToB() {
+    account.connectionKey = 'account-b'
+    api.clear()
+  }
+  function relogin() {
+    account.connected = false
+    api.clear()
+    account.connected = true
+    api.clear()
+  }
+  return { api, tools, lists, events, session, catalog, switchToB, relogin, refreshState, beforeList }
+}
+
+async function expectAccountBCatalog(f) {
+  const response = await f.catalog()
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual({
+    tools: [{ name: 'mcp__bisheng__account_b_tool', label: 'Account B', description: 'B tools' }],
+    connectionKey: 'account-b'
+  })
+  expect(f.lists).toEqual(['account-a', 'account-b'])
+}
+
+async function expectOnlyAccountB(f) {
+  expect([...f.tools.keys()]).toEqual(['mcp__bisheng__account_b_tool'])
+  expect(await f.api.resolveToolName(9)).toBe('mcp__bisheng__account_b_tool')
+}
+
+it('loads the new account catalog after switching away from an in-flight warmup', async () => {
+  const gate = requestGate()
+  const f = accountSwitchFixture({ onList: gate.wait })
+  await gate.started
+  f.switchToB()
+  const warmup = f.api.sync()
+  await expectAccountBCatalog(f)
+  await warmup
+  await expectOnlyAccountB(f)
+})
+
+it('prepares the new account after switching away from an in-flight background poll', async () => {
+  const f = accountSwitchFixture()
+  await f.api.sync()
+  expect(f.tools.has('mcp__bisheng__account_a_tool')).toBe(true)
+  const gate = requestGate()
+  f.beforeList.mockImplementationOnce(gate.wait)
+  const poll = f.api.sync({ force: true, background: true })
+  await gate.started
+  f.switchToB()
+  await f.events.get('agent/created')({ agent: { session: f.session } })
+  await expectOnlyAccountB(f)
+  await expect(poll).rejects.toThrow()
+})
+
+it('loads the new account catalog without waiting for the previous refreshState', async () => {
+  const f = accountSwitchFixture()
+  await f.api.sync()
+  const gate = requestGate()
+  f.refreshState.mockImplementationOnce(gate.wait)
+  const refreshA = f.api.refresh()
+  await gate.started
+  f.switchToB()
+  try {
+    await expectAccountBCatalog(f)
+    expect(f.tools.has('mcp__bisheng__account_b_tool')).toBe(true)
+  } finally {
+    gate.release()
+    await expect(refreshA).rejects.toThrow()
+  }
+  await expectOnlyAccountB(f)
+})
+
+it('ignores a pending save after signing back into the same account', async () => {
+  const f = accountSwitchFixture()
+  await f.api.sync()
+  const gate = requestGate()
+  f.refreshState.mockImplementationOnce(gate.wait)
+  const old = f.api.refresh()
+  await gate.started
+  // A queued second save must not start a trailing read in the new login.
+  expect(f.api.refresh()).toBe(old)
+  f.relogin()
+  try {
+    await f.api.sync()
+    const response = await f.catalog()
+    expect(response.status).toBe(200)
+    expect((await response.json()).connectionKey).toBe('account-a')
+    await f.api.refresh()
+  } finally {
+    gate.release()
+    await expect(old).rejects.toThrow()
+  }
+  expect(f.lists).toEqual(['account-a', 'account-a', 'account-a'])
+  expect(await f.api.resolveToolName(7)).toBe('mcp__bisheng__account_a_tool')
+})
+
+it('retries a queued save after a failed read within the same login', async () => {
+  const f = accountSwitchFixture()
+  await f.api.sync()
+  const gate = requestGate()
+  f.beforeList.mockImplementationOnce(async signal => {
+    await gate.wait(signal)
+    throw new Error('catalog unavailable')
+  })
+  const first = f.api.refresh()
+  await gate.started
+  expect(f.api.refresh()).toBe(first)
+  gate.release()
+  await first
+  expect(f.lists).toHaveLength(3)
+  expect(f.tools.has('mcp__bisheng__account_a_tool')).toBe(true)
+})
+
+it('keeps the new account catalog when the previous account request finishes later', async () => {
+  const gate = requestGate()
+  // Simulate a transport that ignores cancellation and returns after B is ready.
+  const f = accountSwitchFixture({ onList: () => gate.wait() })
+  await gate.started
+  const stale = f.api.sync()
+  f.switchToB()
+  try {
+    await expectAccountBCatalog(f)
+    expect(f.tools.has('mcp__bisheng__account_b_tool')).toBe(true)
+  } finally {
+    gate.release()
+    await expect(stale).rejects.toThrow()
+  }
+  await expectOnlyAccountB(f)
+})
+
 it.each(['logout', 'switch', 'save', 'dispose'])('cancels scheduled catalog retry on %s', async action => {
   vi.useFakeTimers()
   try {
