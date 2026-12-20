@@ -2689,8 +2689,8 @@ function installDesktopModes(ctx) {
 const RESOURCE_NS = 'desktop-work-resources';
 
 const RESOURCE_COPY = {
-      zh: { tools: '工具', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', skillGroupUploaded: '已上传技能', skillGroupProvided: '企业与内置技能', skillGroupLocal: '本地技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', selectKnowledge: '选择知识空间', unavailable: '已从输入框移除不可用的知识空间。', limit: '最多选择 50 个空间' },
-      en: { tools: 'Tools', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', skillGroupUploaded: 'Uploaded skills', skillGroupProvided: 'Enterprise and built-in skills', skillGroupLocal: 'Local skills', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', selectKnowledge: 'Select knowledge spaces', unavailable: 'Unavailable knowledge spaces were removed from the draft.', limit: 'Select up to 50 spaces' }
+      zh: { tools: '工具', toolRefreshing: '工具列表正在刷新，请稍后重试。', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', skillGroupUploaded: '已上传技能', skillGroupProvided: '企业与内置技能', skillGroupLocal: '本地技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', selectKnowledge: '选择知识空间', unavailable: '已从输入框移除不可用的知识空间。', limit: '最多选择 50 个空间' },
+      en: { tools: 'Tools', toolRefreshing: 'The tool list is refreshing. Please try again shortly.', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', skillGroupUploaded: 'Uploaded skills', skillGroupProvided: 'Enterprise and built-in skills', skillGroupLocal: 'Local skills', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', selectKnowledge: 'Select knowledge spaces', unavailable: 'Unavailable knowledge spaces were removed from the draft.', limit: 'Select up to 50 spaces' }
     };
 
 async function workResourceRequest(operation, sessionId, spaceIds, signal) {
@@ -2714,11 +2714,12 @@ async function workSkillRequest(body, signal) {
       return data
     }
 
-async function workToolRequest(body, signal) {
+async function workToolRequest(body, signal, t) {
       const response = await fetch('/api/enterprise.work-tools', {
         method: 'POST', headers: { 'content-type': 'application/json' }, signal, body: JSON.stringify(body)
       })
       const result = await response.json()
+      if (!response.ok && result.code === 'TOOL_CATALOG_REFRESHING' && t) throw new Error(t('toolRefreshing'))
       if (!response.ok) throw new Error(result.error || 'Tool request failed.')
       return result
     }
@@ -2735,18 +2736,18 @@ const decodeToolReference = ref => {
       return tool
     };
 
-const toolReferenceSource = {
+const createToolReferenceSource = (t = key => RESOURCE_COPY.zh[key]) => ({
       trigger: '/', name: TOOL_REFERENCE_SOURCE, candidates: async () => [], onPick: () => undefined, openReference: () => false,
       selectReferenceBeforeDelete: true,
       codec: {
         clipboardText: ref => `/${decodeToolReference(ref).label}`,
         serialize: async (ref, signal) => {
           const tool = decodeToolReference(ref)
-          await workToolRequest({ operation: 'validate', names: [tool.name], connectionKey: tool.connectionKey }, signal)
+          await workToolRequest({ operation: 'validate', names: [tool.name], connectionKey: tool.connectionKey }, signal, t)
           return ` [Selected tool: ${tool.name}; label: ${JSON.stringify(tool.label)}] `
         }
       }
-    };
+    });
 
 const workToolMessageRule = {
       id: TOOL_REFERENCE_SOURCE, order: 20,
@@ -3086,7 +3087,7 @@ function installWorkResources(ctx) {
       } })
       ctx.effect(() => ctx.inputTriggers.registerSource(knowledge.source), 'desktop knowledge references')
       ctx.effect(() => ctx.inputTriggers.registerSource(skillReferenceSource), 'desktop skill references')
-      ctx.effect(() => ctx.inputTriggers.registerSource(toolReferenceSource), 'desktop tool references')
+      ctx.effect(() => ctx.inputTriggers.registerSource(createToolReferenceSource(t)), 'desktop tool references')
       ctx.on('conversation/input-before-submit', knowledge.prepare)
       const available = session => ctx.sessions.subagentAddress(session.sessionId) === undefined
       ctx.commandUi.register({ name: 'skills', label: () => t('skills'), description: () => t('skillsHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'skills' }), available,
@@ -3220,5 +3221,5 @@ function apply(ctx) {
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', id: 'enterprise-welcome-mark', priority: -100, inject: () => ({ navigation }) }, ConversationBrandMark))
   ctx.slots.inject('conversation.hero.brand.title', () => ctx.slots.register({ name: 'conversation.hero.brand.title', id: 'enterprise-welcome-title', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, ConversationBrandTitle))
 }
-return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource, installWorkCompletionNotifications }
+return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource: createToolReferenceSource(), installWorkCompletionNotifications }
 }

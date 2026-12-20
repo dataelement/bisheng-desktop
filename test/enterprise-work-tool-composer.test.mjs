@@ -21,6 +21,18 @@ it('serializes the actual selected tool identity after checking availability for
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ operation: 'validate', names: ['mcp__bisheng__bisheng_tool_7'], connectionKey: 'account-a' })
   fetch.mockResolvedValueOnce(Response.json({ error: 'Tool disabled' }, { status: 400 }))
   await expect(source.codec.serialize(ref)).rejects.toThrow('Tool disabled')
+  fetch.mockResolvedValueOnce(Response.json({ code: 'TOOL_CATALOG_REFRESHING', error: 'Still loading' }, { status: 400 }))
+  await expect(source.codec.serialize(ref)).rejects.toThrow('工具列表正在刷新，请稍后重试。')
+})
+
+it('localizes the pending catalog validation error for a selected tool', async () => {
+  const source = readFileSync('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
+  const resources = source.slice(source.indexOf('const RESOURCE_COPY ='), source.indexOf('const workToolMessageRule ='))
+  const fetch = async () => Response.json({ code: 'TOOL_CATALOG_REFRESHING', error: 'Internal error text' }, { status: 400 })
+  const create = new Function('fetch', `${resources}; return lang => createToolReferenceSource(key => RESOURCE_COPY[lang][key])`)(fetch)
+  const ref = JSON.stringify({ name: 'mcp__bisheng__example', label: 'Example', connectionKey: 'account-a' })
+  await expect(create('zh').codec.serialize(ref)).rejects.toThrow('工具列表正在刷新，请稍后重试。')
+  await expect(create('en').codec.serialize(ref)).rejects.toThrow('The tool list is refreshing. Please try again shortly.')
 })
 
 it('rejects forged references and propagates cancellation instead of submitting', async () => {
