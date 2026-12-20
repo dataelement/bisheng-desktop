@@ -41,7 +41,7 @@ async function fixture() {
     }
   }
   ctx.llm.registerAdapter(['fixture'], new Model())
-  let enabled = true, catalogError, hold, account = { connected: true, connectionKey: 'account-a' }
+  let enabled = true, extraTools = [], catalogError, hold, account = { connected: true, connectionKey: 'account-a' }
   let api, route, reads = 0
   const mounted = ctx.plugin({
     inject: ['tools', 'sessions'],
@@ -58,7 +58,7 @@ async function fixture() {
           if (message.method === 'initialize') result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
           else if (message.method === 'tools/list') {
             reads++
-            const snapshot = { tools: enabled ? [tool] : [] }
+            const snapshot = { tools: enabled ? [tool, ...extraTools] : extraTools }
             if (hold) { const gate = hold; hold = undefined; gate.started.resolve(); await gate.finish.promise }
             if (catalogError) throw new Error(catalogError)
             result = snapshot
@@ -77,12 +77,15 @@ async function fixture() {
   return {
     ctx, api, requests, mounted, create, assemble,
     setEnabled(value) { enabled = value }, setError(value) { catalogError = value },
+    setExtraTools(value) { extraTools = value },
+    fetch: (path, options) => route.fetch(new Request('http://localhost' + path, options)),
     toolNext() { nextToolCall = true },
     logout() { account = { connected: false }; api.clear() },
-    switchAccount() { account = { connected: true, connectionKey: 'account-b' }; api.clear() },
+    switchAccount({ clear = true } = {}) { account = { connected: true, connectionKey: 'account-b' }; if (clear) api.clear() },
     reads: () => reads,
     holdNext() { hold = { started: deferred(), finish: deferred() }; return hold },
     refresh: () => route.fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'refresh' }) })),
+    validate: () => route.fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'validate', connectionKey: 'account-a', names: [name] }) })),
     async send(handle) {
       handle.agent.send(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '北京天气' }] }), 'next-turn', true)
       await handle.agent.whenIdle()
@@ -239,7 +242,9 @@ it('starts a separate save when a new login replaces an in-flight save', async (
   f.switchAccount()
   const next = f.refresh()
   gate.finish.resolve()
-  expect((await old).status).toBe(400)
+  const expired = await old
+  expect(expired.status).toBe(400)
+  expect((await expired.json()).catalogCleared).toBeUndefined()
   expect((await next).status).toBe(200)
   expect(f.ctx.tools.getAll().map(tool => tool.name)).toContain(name)
 })
@@ -265,13 +270,17 @@ function clientFixture() {
     } }, fetch, AbortController, { warn })
   let submit
   const off = vi.fn()
-  const dispose = bind({ on(event, fn) {
+  const notify = vi.fn()
+  const dispose = bind({ inject(_deps, apply) {
+    const dispose = apply({ sessions: { scope: id => id }, conversation: { input: { for: () => ({ notify }) } } })
+    return { dispose }
+  }, on(event, fn) {
     expect(event).toBe('conversation/input-before-submit')
     submit = fn
     return off
   } }, key => key)
-  const input = { signal: new AbortController().signal }
-  return { changed, account, initial, fetch, submit, input, dispose, off, unsubscribe, unsubscribeAccount, cancel, warn }
+  const input = { sessionId: 'fixture-1', signal: new AbortController().signal }
+  return { changed, account, initial, fetch, submit, input, dispose, off, unsubscribe, unsubscribeAccount, cancel, warn, notify }
 }
 
 it('refreshes on native notifications and releases the listener and pending request on unload', async () => {
@@ -305,6 +314,199 @@ it('refreshes on native notifications and releases the listener and pending requ
   expect(unsubscribe).toHaveBeenCalledOnce()
   expect(unsubscribeAccount).toHaveBeenCalledOnce()
   expect(firstSignal.aborted).toBe(true)
+})
+
+it('admits ordinary turns without stale tools during a catalog outage but requires recovery for selected tools', async () => {
+  const host = await fixture(), handle = await host.create(), client = clientFixture()
+  client.fetch.mockImplementation(host.fetch)
+  const selected = { ...client.input, references: [{ source: 'desktop-tool', ref: JSON.stringify({ name, label: 'Weather', connectionKey: 'account-a' }) }] }
+  expect(host.ctx.tools.getAll().map(tool => tool.name)).toContain(name)
+  host.setError('catalog unavailable')
+  client.changed()
+  for (const references of [[], [{ source: 'desktop-knowledge' }], []]) {
+    await client.submit({ ...client.input, references })
+    expect(host.ctx.tools.getAll()).toEqual([])
+    await host.send(handle)
+  }
+  expect(host.requests).toHaveLength(3)
+  for (const request of host.requests) expect(request.tools ?? []).toEqual([])
+  expect(client.notify).toHaveBeenCalledExactlyOnceWith('info', 'toolRefreshUnavailable')
+  expect(client.fetch.mock.calls.map(([, options]) => JSON.parse(options.body).operation)).toEqual(['refresh', 'refresh-status'])
+  expect(host.reads()).toBe(2) // warmup and failed save, not one retry per message
+  await expect(client.submit(selected)).rejects.toThrow('toolRefreshFailed')
+  await client.submit(client.input)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(client.notify).toHaveBeenCalledTimes(2)
+  expect(client.fetch).toHaveBeenCalledTimes(4)
+  host.setError(undefined)
+  await client.submit(selected)
+  await host.send(handle)
+  expect(host.requests.at(-1).tools.map(tool => tool.name)).toContain(name)
+  client.dispose()
+})
+
+it.each([8_000, 13_000])('uses the saved tools on the first turn after a normal %i ms catalog read', async delay => {
+  const host = await fixture(), client = clientFixture(), handle = await host.create()
+  const other = { ...tool, name: 'retained' }
+  if (delay === 8_000) {
+    host.setEnabled(false)
+    await host.api.refresh()
+    host.setEnabled(true)
+  } else {
+    host.setExtraTools([other])
+    await host.api.refresh()
+    host.setEnabled(false)
+  }
+  const gate = host.holdNext()
+  client.fetch.mockImplementation(host.fetch)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  try {
+    client.changed()
+    await gate.started.promise
+    const admitted = vi.fn()
+    const sending = client.submit(client.input).then(admitted).then(() => host.send(handle))
+    const prepared = vi.fn()
+    const assembling = host.assemble(handle).then(prepared)
+    await vi.advanceTimersByTimeAsync(delay)
+    expect(admitted).not.toHaveBeenCalled()
+    expect(prepared).not.toHaveBeenCalled()
+    gate.finish.resolve()
+    await Promise.all([sending, assembling])
+    expect(host.requests[0].tools.map(entry => entry.name)).toEqual([delay === 8_000 ? name : 'mcp__bisheng__retained'])
+    expect(client.notify).not.toHaveBeenCalled()
+  } finally {
+    gate.finish.resolve()
+    vi.useRealTimers()
+    client.dispose()
+  }
+})
+
+it('sends two turns without tools before a stalled save finishes and restores the catalog when it completes', async () => {
+  const host = await fixture(), client = clientFixture(), gate = host.holdNext()
+  const old = host.ctx.tools.getAll().find(tool => tool.name === name)
+  const handle = await host.create()
+  client.fetch.mockImplementation(host.fetch)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  try {
+    client.changed()
+    await gate.started.promise
+    expect(host.ctx.tools.getAll()).toEqual([])
+    await expect(old.execute({}, { agent: handle.agent, signal: client.input.signal })).rejects.toThrow('authorization expired')
+    const admitted = vi.fn()
+    const first = client.submit(client.input).then(admitted)
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(admitted).not.toHaveBeenCalled()
+    expect(client.notify).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(admitted).toHaveBeenCalledOnce()
+    await first
+    await host.send(handle)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await client.submit(client.input)
+    await host.send(await host.create())
+    expect(host.requests).toHaveLength(2)
+    for (const request of host.requests) expect(request.tools ?? []).toEqual([])
+    const validation = await host.validate()
+    expect(validation.status).toBe(400)
+    expect((await validation.json()).code).toBe('TOOL_CATALOG_REFRESHING')
+    expect(client.notify).toHaveBeenCalledExactlyOnceWith('info', 'toolRefreshPending')
+    expect(client.fetch.mock.calls.map(([, options]) => JSON.parse(options.body).operation)).toEqual(['refresh', 'refresh-status'])
+    const completed = host.api.sync()
+    gate.finish.resolve()
+    await completed
+    await host.send(handle)
+    expect(host.requests[2].tools.map(tool => tool.name)).toContain(name)
+    expect(host.reads()).toBe(2)
+  } finally {
+    gate.finish.resolve()
+    vi.useRealTimers()
+    client.dispose()
+  }
+})
+
+it('does not show a stale 202 notice when the catalog recovers before submission', async () => {
+  const client = clientFixture(), checked = deferred()
+  client.fetch.mockResolvedValueOnce(Response.json({ catalogCleared: true }, { status: 202 }))
+    .mockReturnValueOnce(checked.promise)
+  client.changed()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(client.fetch).toHaveBeenCalledOnce()
+  expect(client.notify).not.toHaveBeenCalled()
+  await client.submit(client.input) // The status request does not gate submission.
+  expect(client.fetch).toHaveBeenCalledTimes(2)
+  checked.resolve(Response.json({ pending: false }))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(client.notify).not.toHaveBeenCalled()
+  client.dispose()
+})
+
+it('shares the cold catalog wait budget between agent creation and model preparation', async () => {
+  const host = await fixture(), gate = host.holdNext()
+  host.api.clear()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  try {
+    const read = host.api.sync()
+    await gate.started.promise
+    const creating = host.create()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await host.send(await creating)
+    expect(host.requests).toHaveLength(1)
+    expect(host.requests[0].tools ?? []).toEqual([])
+    gate.finish.resolve()
+    await read
+    expect(host.reads()).toBe(2)
+  } finally {
+    gate.finish.resolve()
+    vi.useRealTimers()
+  }
+})
+
+it('publishes the new account even when the old dirty save has not been cleared yet', async () => {
+  const host = await fixture(), gate = host.holdNext()
+  const saving = host.api.refresh()
+  await gate.started.promise
+  expect(host.api.refresh()).toBe(saving)
+  host.switchAccount({ clear: false })
+  try {
+    await host.api.sync()
+    expect(host.ctx.tools.getAll().map(entry => entry.name)).toEqual([name])
+  } finally {
+    gate.finish.resolve()
+    await expect(saving).rejects.toThrow('account changed')
+  }
+  expect(host.ctx.tools.getAll().map(entry => entry.name)).toEqual([name])
+})
+
+it('never republishes a superseded catalog while a trailing save is stalled', async () => {
+  const host = await fixture(), handle = await host.create(), first = host.holdNext()
+  const saving = host.api.refresh()
+  await first.started.promise
+  host.setEnabled(false)
+  const trailing = host.holdNext()
+  expect(host.api.refresh()).toBe(saving)
+  first.finish.resolve()
+  await trailing.started.promise
+  try {
+    expect(host.ctx.tools.getAll()).toEqual([])
+  } finally {
+    trailing.finish.resolve()
+    await saving
+  }
+  await host.send(handle)
+  expect(host.requests[0].tools ?? []).toEqual([])
+  expect(host.reads()).toBe(3)
+})
+
+it('does not treat an unrelated HTTP error or an obsolete acknowledgement as proof of invalidation', async () => {
+  const f = clientFixture(), gate = deferred()
+  f.fetch.mockReturnValueOnce(gate.promise).mockImplementation(async () => Response.json({ error: 'bad request' }, { status: 400 }))
+  f.changed()
+  f.changed()
+  await new Promise(resolve => setImmediate(resolve))
+  gate.resolve(Response.json({ catalogCleared: true }, { status: 400 }))
+  await expect(f.submit({ ...f.input, references: [] })).rejects.toThrow('toolRefreshFailed')
+  expect(f.fetch).toHaveBeenCalledTimes(3)
+  f.dispose()
 })
 
 it('drops failed retries on logout, ignores late snapshots and resumes after login', async () => {

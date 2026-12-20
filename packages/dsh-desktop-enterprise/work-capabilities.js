@@ -4,6 +4,20 @@ import { withWorkMcp, readMcpPages } from './work-mcp.js'
 
 const PREFIX = 'mcp__bisheng__'
 const POLL_MS = 300_000
+const COLD_CATALOG_WAIT_MS = 1_500
+// A saved toggle needs a full MCP handshake and paginated list (normally 8–13s).
+const SAVE_CATALOG_WAIT_MS = 15_000
+
+// One deadline per read, not per waiter or model step. Never cancel the shared
+// read when the foreground budget expires: its result can serve later turns.
+function foregroundWait(promise, deadline) {
+  let timer
+  const elapsed = new Promise(resolve => {
+    timer = setTimeout(() => resolve({ pending: true }), Math.max(0, deadline - Date.now()))
+  })
+  return Promise.race([promise.then(() => ({ pending: false }), error => ({ error })), elapsed])
+    .finally(() => clearTimeout(timer))
+}
 
 function transientCatalogError(error) {
   // 500 can report a persistent server fault, and retaining the last catalog would
@@ -38,15 +52,18 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     const session = exec.agent?.session
     return session && (session.header?.delegationDepth ?? 0) === 0 && ctx.sessions.get(session.id) === session
   }
+  const unpublish = () => {
+    for (const dispose of disposeTools) dispose()
+    disposeTools = []; pickerTools = []; signature = ''; connectionKey = undefined; ready = false
+    toolNames.clear()
+  }
   const clearCatalog = () => {
     resetPollRetry()
     failedSync = undefined
     generation++
     lifetime.abort()
     lifetime = new AbortController()
-    for (const dispose of disposeTools) dispose()
-    disposeTools = []; pickerTools = []; signature = ''; connectionKey = undefined; ready = false
-    toolNames.clear()
+    unpublish()
   }
   const clear = () => {
     // A new login can reuse the same account key. Only a login reset detaches
@@ -71,6 +88,8 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     const key = account.connectionKey, epoch = generation
     const catalog = await rpc(key, undefined, async client => ({ tools: await readMcpPages(params => client.listTools(params), 'tools') }))
     if (generation !== epoch || stopped) throw new Error('Enterprise capability synchronization expired.')
+    // A later toggle superseded this snapshot. Only the trailing read may publish.
+    if (pendingSave?.key === key && pendingSave.dirty) return
     const nextSignature = JSON.stringify([key, catalog])
     if (signature === nextSignature) { ready = true; return }
     const names = new Set()
@@ -115,13 +134,13 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     // so unsupported servers cannot trigger a request loop; explicit refresh retries.
     if (!force && failedSync && failedSync.key === key && Date.now() < failedSync.until) return Promise.reject(failedSync.error)
     const attempt = { generation }
-    const task = { key, generation }
+    const task = { key, generation, deadline: Date.now() + COLD_CATALOG_WAIT_MS }
     task.promise = synchronize(attempt).then(() => {
       resetPollRetry()
       failedSync = undefined
     }).catch(error => {
       // An expired attempt must not clear a later account's state.
-      if (generation === attempt.generation) {
+      if (generation === attempt.generation && state().connectionKey === key) {
         // Only a transient poll failure can retain the last verified catalog.
         // Explicit saves and authorization failures must still invalidate it.
         if (background && ready && key === connectionKey && state().connected &&
@@ -144,11 +163,18 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   }
   // A save may race an older tools/list. Drain all saves through one barrier,
   // coalescing changes during each read into a single trailing request.
-  const refresh = () => {
+  const startRefresh = ({ invalidate = true } = {}) => {
     const key = state().connectionKey
+    // Revoke before waiting for an older poll or the new MCP handshake. Keep
+    // the read queue alive so rapid saves still coalesce into one trailing read.
+    if (invalidate) unpublish()
     if (pendingSave && pendingSave.key === key) {
-      pendingSave.dirty = true
-      return pendingSave.done
+      if (invalidate) {
+        pendingSave.dirty = true
+        // Only an actual new toggle gets a fresh budget, never a model step.
+        pendingSave.foreground = foregroundWait(pendingSave.done, Date.now() + SAVE_CATALOG_WAIT_MS)
+      }
+      return pendingSave
     }
     // A different login must not inherit the previous save's failure or dirty flag.
     const save = { key, dirty: true }
@@ -171,9 +197,15 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
       } finally { if (pendingSave === save) pendingSave = undefined }
     }
     save.done = Promise.resolve().then(drain)
+    save.foreground = foregroundWait(save.done, Date.now() + SAVE_CATALOG_WAIT_MS)
+    // The caller may already have received a 202 when the read fails.
+    save.done.catch(error => {
+      ctx.logger.warn('Enterprise Work catalog refresh: %s', error.message)
+    })
     pendingSave = save
-    return save.done
+    return save
   }
+  const refresh = () => startRefresh().done
   const ensureCatalog = async () => {
     if (pendingSave && pendingSave.key !== state().connectionKey) return refresh()
     if (!pendingSave) await sync()
@@ -183,9 +215,21 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     if (!mainSession({ agent }) || !state().connected) return
     signal?.throwIfAborted()
     const key = state().connectionKey
-    if (!pendingSave && ready && connectionKey === key) return
-    if (!pendingSave && failedSync?.key === key && Date.now() < failedSync.until) return
-    try { await ensureCatalog() } catch (error) {
+    const save = pendingSave?.key === key ? pendingSave : undefined
+    if (!save && ready && connectionKey === key) return
+    if (!save && failedSync?.key === key && Date.now() < failedSync.until) return
+    try {
+      if (save) await save.foreground
+      else {
+        const read = sync()
+        const task = currentSync(key)
+        if (task) {
+          task.foreground ??= foregroundWait(read, task.deadline)
+          const result = await task.foreground
+          if (result.error) throw result.error
+        } else await read
+      }
+    } catch (error) {
       signal?.throwIfAborted()
       ctx.logger.warn('Enterprise Work capabilities: %s', error.message)
     }
@@ -213,12 +257,40 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
         if (text.length > 16384) throw new Error('Tool selection is too large.')
         const body = JSON.parse(text)
         if (!body || typeof body !== 'object' || Object.keys(body).some(key => !['operation', 'names', 'connectionKey'].includes(key))) throw new Error('Invalid tool request.')
+        if (body.operation === 'refresh-status') {
+          // Local snapshot only: checking whether a notice is needed must not queue another read.
+          const account = state()
+          return Response.json({
+            pending: Boolean(account.connected && !ready && pendingSave && pendingSave.key === account.connectionKey),
+            failed: Boolean(account.connected && !ready && failedSync && failedSync.key === account.connectionKey)
+          })
+        }
         if (!['catalog', 'validate', 'refresh'].includes(body.operation)) throw new Error('Unknown tool operation.')
         // Opening the picker repeats the full MCP handshake. Reuse the catalog warmed
         // at sign-in; validation and explicit refresh still read the server again.
+        if (body.operation === 'refresh') {
+          const save = startRefresh()
+          const result = await save.foreground
+          if (result.pending) {
+            assertAccount(save.key)
+            if (pendingSave !== save) throw new Error('Enterprise capability synchronization expired.')
+            return Response.json({ catalogCleared: true }, { status: 202 })
+          }
+          if (result.error) {
+            const { error } = result
+            if (!failedSync || failedSync.error !== error || failedSync.key !== state().connectionKey || ready) throw error
+            return Response.json({ error: error.message, catalogCleared: true }, { status: 400 })
+          }
+          return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } })
+        }
         if (body.operation === 'catalog') await ensureCatalog()
-        else await refresh()
-        if (body.operation === 'refresh') return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } })
+        else {
+          // Validation can join a save, but is not a new toggle. Never queue a
+          // second MCP read or invalidate other sessions just to check a pick.
+          const result = await startRefresh({ invalidate: false }).foreground
+          if (result.pending) return Response.json({ code: 'TOOL_CATALOG_REFRESHING', error: 'Tool catalog refresh in progress. Please retry.' }, { status: 400 })
+          if (result.error) throw result.error
+        }
         assertAccount(connectionKey)
         if (!connectionKey) throw new Error('Connect your enterprise account in Settings.')
         if (body.operation === 'validate') {
