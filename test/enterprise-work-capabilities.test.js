@@ -116,13 +116,17 @@ it('retains the catalog and live calls on transient polls, retries after 30s the
   } finally { vi.useRealTimers() }
 })
 
-it.each([401, 403, 409])('invalidates the catalog on poll status %i', async status => {
+it.each([401, 403, 409, 500])('invalidates the catalog on poll status %i', async status => {
   vi.useFakeTimers()
   try {
     const f = await pollFixture()
     f.fail(status)
     await vi.advanceTimersByTimeAsync(300_000)
     expect(f.tools.size).toBe(0)
+    // An invalidated catalog recovers through the next poll, never through the transient backoff.
+    const calls = f.request.mock.calls.length
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(f.request).toHaveBeenCalledTimes(calls)
   } finally { vi.useRealTimers() }
 })
 

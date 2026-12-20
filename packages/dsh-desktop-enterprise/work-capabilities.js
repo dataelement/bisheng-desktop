@@ -6,7 +6,10 @@ const PREFIX = 'mcp__bisheng__'
 const POLL_MS = 300_000
 
 function transientCatalogError(error) {
-  if (error?.status != null) return [408, 429, 500, 502, 503, 504].includes(error.status)
+  // 500 can report a persistent server fault, and retaining the last catalog would
+  // keep tools callable after an administrator disabled them. Only report a timeout,
+  // throttling or a gateway-level failure as transient.
+  if (error?.status != null) return [408, 429, 502, 503, 504].includes(error.status)
   const code = error?.code ?? error?.cause?.code
   // MCP Client times out at 60s, before the Desktop broker's 65s HTTP limit.
   return error?.name === 'TimeoutError' || error?.message === 'fetch failed' ||
