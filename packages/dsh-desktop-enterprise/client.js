@@ -2672,9 +2672,13 @@ window.__ModuleLoader__.load({
           epochConnected = key
           if (revision !== undefined) accountRevision = revision
           // Show signed out before the read. A failed read must not keep the previous name.
+          // A connected login still waiting for that read must not keep the signed-out label.
           if (!next.connected) {
             lifetime.current.identity = undefined
             setAccount({ connected: false })
+          } else if (!lifetime.current.identity) {
+            setError(false)
+            setAccount(undefined)
           }
           if (same && (!next.connected || lifetime.current.identity)) return
           void refresh()
@@ -2817,7 +2821,7 @@ window.__ModuleLoader__.load({
         if (identity.account?.connected === false) { setApprovalsOpen(false); setLogoutOpen(false) }
       }, [identity.account?.connected])
       const name = [identity.account?.user?.display_name, identity.account?.user?.username, identity.account?.user?.id].find(value => typeof value === 'string' && value.trim())
-      const label = name || t(identity.account ? 'signedOut' : identity.error ? 'identityError' : 'identityLoading')
+      const label = name || t(identity.account?.connected === false ? 'signedOut' : identity.error ? 'identityError' : 'identityLoading')
       const connected = identity.account?.connected === true
       const quota = identity.account?.usage
       const credits = !identity.error && quota && quota.source !== 'unavailable' && quota.quota_state !== 'unavailable'

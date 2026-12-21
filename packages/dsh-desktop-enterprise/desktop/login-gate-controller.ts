@@ -46,13 +46,21 @@ export class LoginGateController {
   }
 
   setBase(base: string): void {
+    const previous = this.base
     this.httpConfirmation = undefined
     this.pendingPassword = undefined
     this.captchaImage = undefined
     this.base = base
     this.passwordBridge.clearPasswordSubmissions?.()
     this.desktop.invalidateCaptcha()
-    this.desktop.abandonLoginAttempt()
+    // The browser return link restates the server already being authorized.
+    // Abandoning that attempt invalidates the ticket exchange and leaves the
+    // gate on the checking screen. A different server still replaces it.
+    const state = this.desktop.snapshot()
+    const phase = state.phase
+    const inFlight = phase === 'authorizing' || phase === 'refreshing' || phase === 'signingIn'
+    const sameServer = base === previous || base === state.base
+    if (!inFlight || !sameServer) this.desktop.abandonLoginAttempt()
     this.publish()
   }
 
