@@ -143,9 +143,6 @@ window.__ModuleLoader__.load({
       creditsHelp: 'Chat 和 Work 共用积分，每月重置。',
       ticket: '一次性登录码',
       submitTicket: '完成登录',
-      toolRefreshFailed: '工具列表刷新失败，请重试发送。',
-      toolRefreshUnavailable: '工具列表刷新失败，本次请求可能无法使用企业工具。',
-      toolRefreshPending: '工具列表仍在刷新，本次请求可能无法使用企业工具。刷新完成后将自动恢复。',
       refresh: '刷新',
       logout: '退出登录',
       models: '可用模型',
@@ -240,9 +237,6 @@ window.__ModuleLoader__.load({
       creditsHelp: 'Chat and Work share credits, reset monthly.',
       ticket: 'One-time code',
       submitTicket: 'Complete sign-in',
-      toolRefreshFailed: 'Could not refresh tools. Please retry sending.',
-      toolRefreshUnavailable: 'The tool list could not be refreshed. Enterprise tools may be unavailable for this request.',
-      toolRefreshPending: 'The tool list is still refreshing. Enterprise tools may be unavailable for this request and will return automatically.',
       refresh: 'Refresh',
       logout: 'Sign out',
       models: 'Available models',
@@ -2115,122 +2109,6 @@ window.__ModuleLoader__.load({
 
     const inject = ['slots', 'locale']
 
-    function bindWorkToolChanges(ctx, t) {
-      const bridge = window.dshEnterpriseChat
-      if (!bridge?.onToolsChanged) return undefined
-      let controller = new AbortController()
-      const pending = new Set()
-      let retry = false, scope, revision = 0
-      let noticeRevision, notify
-      const stopNotices = ctx.inject?.(['sessions', 'conversation'], scoped => {
-        notify = (sessionId, key) => {
-          const session = scoped.sessions.scope(sessionId)
-          if (session) scoped.conversation.input.for(session).notify('info', t(key))
-        }
-        return () => { notify = undefined }
-      })
-      const checkNotice = async (sessionId, current) => {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2_000)])
-        try {
-          const response = await fetch('/api/enterprise.work-tools', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ operation: 'refresh-status' }), signal
-          })
-          if (!response.ok) return
-          const status = await response.json()
-          if (current !== revision || signal.aborted) return
-          if (status.pending) notify?.(sessionId, 'toolRefreshPending')
-          else if (status.failed) notify?.(sessionId, 'toolRefreshUnavailable')
-        } catch (error) {
-          if (!signal.aborted) console.warn('Enterprise tool refresh status unavailable.', error)
-        }
-      }
-      const account = state => {
-        if (typeof state?.connected !== 'boolean') return
-        const next = state.connected ? state.projectScope : null
-        if (next === undefined || scope === next) return
-        if (scope !== undefined || next === null) {
-          controller.abort()
-          controller = new AbortController()
-          pending.clear()
-          retry = false
-          revision++
-        }
-        scope = next
-      }
-      const unsubscribeAccount = bridge.subscribe?.(account)
-      // A late initial snapshot must not overwrite a newer native notification.
-      if (bridge.state) void bridge.state().then(state => {
-        if (scope === undefined && !controller.signal.aborted) account(state)
-      }).catch(error => console.warn('Enterprise tool account state unavailable.', error))
-      const refresh = () => {
-        if (scope === null || controller.signal.aborted) return
-        const current = ++revision
-        retry = false
-        const task = fetch('/api/enterprise.work-tools', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ operation: 'refresh' }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
-        }).then(async response => {
-          if (response.status === 202) {
-            // Acknowledged revocation, not a completed MCP read. Explicit picks
-            // still go through the host's validation when serialized.
-            if ((await response.json()).catalogCleared !== true) throw new Error('Unconfirmed tool catalog reset.')
-            if (current === revision) noticeRevision = current
-            return
-          }
-          if (!response.ok) {
-            if (response.status === 400 && (await response.json()).catalogCleared === true) {
-              if (current === revision) {
-                retry = 'cleared'
-                noticeRevision = current
-              }
-              return
-            }
-            throw new Error(`HTTP ${response.status}`)
-          }
-          await response.body?.cancel()
-        }).catch(error => {
-          if (controller.signal.aborted || current !== revision) return
-          console.warn('Enterprise tool refresh failed; retry before sending.', error)
-          retry = 'unconfirmed'
-        }).finally(() => pending.delete(task))
-        pending.add(task)
-      }
-      const unsubscribe = bridge.onToolsChanged(refresh)
-      // Cancel only this waiter, not the refresh shared by other submissions.
-      const off = ctx.on('conversation/input-before-submit', async ({ sessionId, signal, references = [] }) => {
-        const selected = references.some(item => item.source === 'desktop-tool')
-        let retried = false
-        while (pending.size || retry) {
-          signal.throwIfAborted()
-          if (!pending.size) {
-            // The host has revoked the old tools. Let normal turns use its retry
-            // backoff; a selected tool still requires a fresh, validated catalog.
-            if (retry === 'cleared' && !selected) break
-            if (retried) throw new Error(t('toolRefreshFailed'))
-            retried = true
-            refresh()
-            if (!pending.size) throw new Error(t('toolRefreshFailed'))
-          }
-          const wake = AbortSignal.any([signal, controller.signal])
-          const interrupted = Promise.withResolvers()
-          wake.addEventListener('abort', interrupted.resolve, { once: true })
-          try { await Promise.race([Promise.all(pending), interrupted.promise]) }
-          finally { wake.removeEventListener('abort', interrupted.resolve) }
-        }
-        signal.throwIfAborted()
-        if (noticeRevision === revision && !selected) {
-          noticeRevision = undefined
-          void checkNotice(sessionId, revision)
-        }
-      })
-      return () => {
-        off(); unsubscribe(); unsubscribeAccount?.(); pending.clear(); retry = false; controller.abort()
-        return stopNotices?.dispose()
-      }
-    }
-
     const DESKTOP_SETTINGS_NS = 'desktop.settings'
     const DESKTOP_SETTINGS_COPY = {
       zh: {
@@ -3202,7 +3080,6 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(SAFETY_NS, safetyCopy), 'enterprise: content safety translations')
       ctx.effect(() => bindContentSafetyLocale(ctx.locale), 'enterprise: current content safety locale')
       const t = ctx.locale.bind(NS)
-      ctx.effect(() => bindWorkToolChanges(ctx, t), 'enterprise: refresh saved tool availability')
       accountTranslate = t
       ctx.effect(() => ctx.locale.register('settings.enterpriseMarket', { zh: marketZh, en: marketEn }), 'enterprise-market: translations')
       marketTranslate = ctx.locale.bind('settings.enterpriseMarket')
