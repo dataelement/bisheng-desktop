@@ -4,9 +4,10 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { app, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
+import { app, session, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
+import { HostedAppWindows } from './hosted-app-window'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
 import { ChatDialogBacking } from './chat-dialog-backing'
@@ -153,6 +154,7 @@ export class EnterpriseChatView {
   private running: string[] = []
   private view?: WebContentsView
   private isolated?: Session
+  private readonly hostedApps = new HostedAppWindows(line => this.note(line))
   private owner?: BrowserWindow
   private key?: string
   private generation = 0
@@ -873,7 +875,10 @@ export class EnterpriseChatView {
         view.setVisible(false)
         view.setBackgroundColor(this.presentation?.theme === 'dark' ? '#141416' : '#ffffff')
         view.webContents.setWindowOpenHandler(({ url }) => {
-          if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
+          if (generation === this.generation && this.view === view) {
+            if (!this.owner || this.owner.isDestroyed()) return { action: 'deny' }
+            this.hostedApps.open(view.webContents.getURL(), url, credential.base, isolated, this.owner)
+          }
           return { action: 'deny' }
         })
         const allowNavigation = (event: Electron.Event, url: string): void => {
@@ -1272,6 +1277,7 @@ export class EnterpriseChatView {
     const isolated = this.isolated
     this.view = undefined
     this.isolated = undefined
+    this.hostedApps.clear()
     if (view) {
       if (this.owner && !this.owner.isDestroyed()) this.owner.contentView.removeChildView(view)
       liveWebContents(view)?.close()
