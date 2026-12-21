@@ -6,7 +6,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'docs/desktop-deep-links.md', oid: '28d640560366021e4b2f1cca57eb42bc4e114392', reason: 'downstream deep-link contract' },
   { file: 'docs/desktop-product-identity.md', oid: 'd0764cc748db650fca5e3bab674a88f69230c7c9', reason: 'upstream candidate: configurable product deep-link protocol documentation' },
   { file: 'docs/enterprise-workbench-offline-install.md', oid: '6398c7ad1b65465b4817a26985b52da765b2b7ad', reason: 'enterprise workbench install guide' },
-  { file: 'packages/dsh-desktop-workbenches/client.js', oid: '9e1306b85af42583df19e423e7aecb64c69c51e8', reason: 'downstream workbench UI integration; F009 "make my workbench" opens a conversation with the cloud workbench guide' },
+  { file: 'packages/dsh-desktop-workbenches/client.js', oid: 'c3c247e4e3e5c6612cb21138d07e7c29a13bb300', reason: 'downstream workbench UI integration; F009 "make my workbench" opens a conversation with the cloud workbench guide' },
   { file: 'src/main/shell/app.ts', oid: 'c7d2c77b90c7e0a859faf9dac269914beadde60b', reason: 'BiSheng login finishes before web import and Host launch' },
   { file: 'src/main/shell/backend/backend-controller.ts', oid: '6c3cef1112bccf5657ce2c9aa8a465831e4b2ab9', reason: 'BiSheng startup can cancel Host preparation' },
   { file: 'src/main/shell/deep-links.ts', oid: '773bac89cc2bb952c2c7098fb2d5ec77eca3d12b', reason: 'enterprise deep-link routing' },
