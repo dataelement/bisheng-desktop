@@ -136,7 +136,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   const subscribers = new Set()
   let state = { rows: [], loading: false }
   let lifetime = new AbortController()
-  let revision = 0
+  let scanning = false, followUp = false
+  let pendingCards = new Set()
+  const misses = new Map()
   const publish = patch => {
     state = { ...state, ...patch }
     for (const notify of subscribers) notify()
@@ -146,9 +148,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   const useFiles = () => React.useSyncExternalStore(subscribe, snapshot)
   let refreshTimer
   const scheduleRefresh = () => {
-    if (refreshTimer === undefined && navigation.snapshot().connected) {
-      refreshTimer = setTimeout(refresh, 50)
-    }
+    if (!navigation.snapshot().connected) return
+    if (scanning) followUp = true
+    else if (refreshTimer === undefined) refreshTimer = setTimeout(refresh, 50)
   }
   const cancelRefresh = () => {
     clearTimeout(refreshTimer)
@@ -157,18 +159,49 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   const refresh = async () => {
     cancelRefresh()
     if (!navigation.snapshot().connected) return
-    const current = ++revision
+    if (scanning) {
+      followUp = true
+      return
+    }
+    scanning = true
+    const signal = lifetime.signal
+    const batch = pendingCards
+    pendingCards = new Set()
     publish({ loading: !state.rows.length, error: null })
     try {
-      const result = await request({ operation: 'list' }, lifetime.signal)
-      if (current === revision) publish({ rows: combine(result), loading: false, error: result.cloud.unavailable ? 'unavailable' : null })
+      const result = await request({ operation: 'list' }, signal)
+      if (signal.aborted) return
+      const rows = combine(result)
+      // Suppress only repeated mounts of URLs actually covered by this scan.
+      // A completion, explicit refresh or new URL must still reach the host.
+      const found = new Set(rows.map(row => row.url))
+      const now = Date.now()
+      for (const [url, until] of misses) if (until <= now || found.has(url)) misses.delete(url)
+      for (const url of batch) {
+        if (misses.size >= 512) break
+        if (!found.has(url)) misses.set(url, now + 2000)
+      }
+      publish({ rows, loading: false, error: result.cloud.unavailable ? 'unavailable' : null })
     } catch (error) {
-      if (current === revision) publish({ rows: [], loading: false, error: errorKey(error) })
+      if (signal.aborted) return
+      // A changed owner also returns 409. Never retain prior identity data.
+      if ([401, 403, 409].includes(error.status)) reset()
+      publish({ loading: false, error: errorKey(error) })
+    } finally {
+      if (!signal.aborted) {
+        scanning = false
+        if (followUp) {
+          followUp = false
+          scheduleRefresh()
+        }
+      }
     }
   }
   function reset() {
     cancelRefresh()
-    ++revision
+    scanning = followUp = false
+    pendingCards.clear()
+    misses.clear()
     lifetime.abort()
     lifetime = new AbortController()
     publish({ rows: [], dialog: null, loading: false, message: null, error: null, failed: null })
@@ -351,7 +384,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     // A completed turn can mount before its list projection arrives. Batch the
     // cards and let the host wait for its pending index writes and check ownership.
     React.useEffect(() => {
-      if (!state.rows.some(item => item.url === actionUrl)) scheduleRefresh()
+      if (state.rows.some(item => item.url === actionUrl) || misses.get(actionUrl) > Date.now()) return
+      pendingCards.add(actionUrl)
+      scheduleRefresh()
     }, [actionUrl])
     if (!row) return null
     const status = row.unavailable ? [t('unavailableFile'), row.remote && t('synced')].filter(Boolean).join(' · ')
@@ -380,7 +415,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       }
     }
     // A conversation card may be visible even when the library is unmounted.
-    const onFocus = () => { if (!state.dialog) void refresh() }
+    const onFocus = () => { if (!state.dialog && !scanning) void refresh() }
     window.addEventListener('focus', onFocus)
     const unsub = ctx.sessions.list.subscribe(update)
     scheduleRefresh()

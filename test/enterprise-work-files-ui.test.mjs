@@ -222,3 +222,76 @@ it('refreshes newly mounted delivery actions as one batch without opening the li
   expect(buttons()).toEqual([])
   expect(calls).toHaveLength(3)
 })
+
+it('serializes slow scans, coalesces late cards and forgets misses on a completion or account change', async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const slots = {}, cleanup = [], scans = []
+  let messages, changeAccount, complete, epoch = 1, seq = 0
+  vi.stubGlobal('fetch', (_, init) => new Promise(resolve => scans.push({ resolve, signal: init.signal })))
+  onTestFinished(() => {
+    act(() => root.unmount())
+    cleanup.forEach(stop => stop?.())
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  installWorkFiles({
+    slots: { inject: (_, fn) => fn(), register: ({ name }, view) => { slots[name] = view } },
+    locale: { bind: () => key => messages[key], register: (_, dict) => { messages = dict.zh } },
+    sessions: { list: {
+      subscribe: fn => { complete = fn; return () => {} },
+      getSnapshot: () => ({ projectionsBySession: { s: { values: { desktopWorkCompletion: { seq } } } } })
+    } },
+    effect: fn => cleanup.push(fn())
+  }, React, {}, { snapshot: () => ({ connected: true, epoch }), subscribe: fn => { changeAccount = fn; return () => {} } })
+  const render = count => act(async () => root.render(React.createElement(React.Fragment, null,
+    ...Array.from({ length: count }, (_, index) => React.createElement(slots['deliverables.file.actions'], {
+      key: index, actionUrl: 'api/present.open?sessionId=s&seq=1&index=' + index
+    })))))
+  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  const focus = () => act(async () => window.dispatchEvent(new Event('focus')))
+  const row = { filename: 'A.docx', index: 0, sessionId: 's', sourceId: 'src', seq: 1, size: 42 }
+  const reply = (index, local = [], status = 200) => act(async () => {
+    scans[index].resolve(Response.json({ local, cloud: { items: [] } }, { status }))
+  })
+  await tick()
+  for (const count of [10, 40, 100]) {
+    await render(count)
+    await tick()
+    await focus()
+  }
+  expect(scans).toHaveLength(1)
+  await reply(0)
+  await tick()
+  expect(scans).toHaveLength(2)
+  await reply(1)
+  await render(0)
+  await render(100)
+  await tick()
+  expect(scans).toHaveLength(2)
+  complete()
+  await tick()
+  expect(scans).toHaveLength(3)
+  await reply(2, [row])
+  expect(host.querySelector('.bsUpload')).toBeTruthy()
+  await focus()
+  await reply(3, [], 503)
+  expect(host.querySelector('.bsUpload')).toBeTruthy()
+  await focus()
+  await reply(4, [], 403)
+  expect(host.querySelector('.bsUpload')).toBeNull()
+  await focus()
+  seq++
+  complete()
+  epoch++
+  await act(async () => changeAccount())
+  await tick()
+  expect(scans[5].signal.aborted).toBe(true)
+  await reply(6)
+  await reply(5, [row])
+  await tick()
+  expect(scans).toHaveLength(7)
+  expect(host.querySelector('.bsUpload')).toBeNull()
+})
