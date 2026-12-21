@@ -887,6 +887,7 @@ export class EnterpriseService {
     this.stopCaptchaRequest()
     this.activeLoginAttempt = undefined
     this.finishStalePasswordAttempt()
+    this.releaseRefreshingLogin()
   }
 
   async cancelLogin(): Promise<EnterprisePublicState> {
@@ -1016,6 +1017,7 @@ export class EnterpriseService {
     }
     this.phase = 'refreshing'
     this.publish()
+    let stored = false
     try {
       const contract = await loadEnterpriseContract()
       const token = contract.parseToken(
@@ -1035,19 +1037,46 @@ export class EnterpriseService {
         pending.base,
         this.now()
       )
-      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) return
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) {
+        this.releaseRefreshingLogin()
+        return
+      }
+      const previousSession = this.session
       const committed = await this.commitSession(token as EnterpriseCredentialSession, expectedEpoch, this.vaultGeneration, 'login')
-      if (committed !== 'committed' || this.loginGeneration !== expectedAttempt) return
+      stored = this.session !== previousSession && Boolean(this.session?.access_token)
+      if (committed === 'storageFailed') {
+        this.releaseRefreshingLogin()
+        return
+      }
+      // Cancel and logout invalidate the account before their cleanup runs. A stored
+      // token from this attempt must not sign that account back in.
+      const keepStoredLogin = stored && this.authEpoch === pending.authEpoch
+      if (keepStoredLogin) this.allowPrivateHttpForSession = pending.allowPrivateHttp
+      if (committed !== 'committed' || this.loginGeneration !== expectedAttempt) {
+        if (keepStoredLogin) await this.openStoredLogin()
+        else this.releaseRefreshingLogin()
+        return
+      }
+      // Logout changes the account epoch without changing the login generation.
+      if (!keepStoredLogin) {
+        this.releaseRefreshingLogin()
+        return
+      }
       this.candidateBase = undefined
-      this.allowPrivateHttpForSession = pending.allowPrivateHttp
       // The previous catalog was hidden while suspended. Discard it only once the replacement
       // credentials are committed, so cancellation restores a consistent session immediately.
       this.resetLoginCatalog(pending.defaultModelSupported)
-      if (this.authEpoch !== pending.authEpoch) return
       this.resumeAfterLogin = false
       this.authEnabled = true
       await this.syncCatalog(expectedEpoch, { includeUsage: true })
-      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) return
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt || this.authEpoch !== pending.authEpoch) {
+        if (this.authEpoch !== pending.authEpoch) this.releaseRefreshingLogin()
+        else if (this.phase === 'refreshing') {
+          this.phase = 'connected'
+          this.publish()
+        }
+        return
+      }
       void this.refreshProfile()
       this.note('login_committed', { originHash: hashEnterpriseOrigin(pending.base) })
       try {
@@ -1057,7 +1086,11 @@ export class EnterpriseService {
         this.note('desktop_activation_failed')
       }
     } catch (error) {
-      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt) return
+      if (this.epoch !== expectedEpoch || this.loginGeneration !== expectedAttempt) {
+        if (stored && this.authEpoch === pending.authEpoch) await this.openStoredLogin()
+        else this.releaseRefreshingLogin()
+        return
+      }
       this.rememberRequest(error)
       this.resumeLoginAccount(pending.authEpoch)
       this.note('login_failed', noteFromError(error))
@@ -2886,6 +2919,37 @@ export class EnterpriseService {
       this.errorCode = undefined
     }
     this.publish()
+  }
+
+  /** A cancelled ticket exchange must not leave the gate on the verifying screen. */
+  private releaseRefreshingLogin(): void {
+    // An enabled session owns this refreshing phase, including token refresh.
+    if (this.phase !== 'refreshing' || this.pendingLogin || this.authEnabled) return
+    this.activeLoginAttempt = undefined
+    this.candidateBase = undefined
+    this.authEnabled = false
+    this.phase = this.options.vault.available ? 'idle' : 'disabled'
+    this.publish()
+  }
+
+  /** The vault already has this login. Open it instead of showing signed out. */
+  private async openStoredLogin(): Promise<void> {
+    this.resumeAfterLogin = false
+    this.candidateBase = undefined
+    this.activeLoginAttempt = undefined
+    this.authEnabled = true
+    // Abandoning during the vault write can already have released the verifying phase.
+    if (this.phase === 'idle' || this.phase === 'disabled') {
+      this.phase = 'refreshing'
+      this.publish()
+    }
+    const epoch = this.epoch
+    await this.syncCatalog(epoch, { includeUsage: true })
+    if (this.phase === 'refreshing') {
+      this.phase = 'connected'
+      this.publish()
+    }
+    void this.refreshProfile()
   }
 
   /** Leave signingIn when this password attempt is no longer current. */

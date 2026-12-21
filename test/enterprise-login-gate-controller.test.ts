@@ -303,6 +303,26 @@ describe('LoginGateController', () => {
     expect(fixture.startLogin).not.toHaveBeenCalled()
   })
 
+  it('keeps an in-flight browser login when the return link only restates the server', async () => {
+    const fixture = setup()
+    await fixture.controller.action('login', BASE)
+    fixture.publishState({ phase: 'authorizing' })
+    fixture.controller.setBase(BASE)
+    expect(fixture.abandonLoginAttempt).not.toHaveBeenCalled()
+    fixture.publishState({ phase: 'refreshing' })
+    fixture.controller.setBase(BASE)
+    expect(fixture.abandonLoginAttempt).not.toHaveBeenCalled()
+    expect(fixture.render).toHaveBeenLastCalledWith(expect.objectContaining({ base: BASE, phase: 'refreshing' }))
+  })
+
+  it('abandons an in-flight browser login when the return link names another server', async () => {
+    const fixture = setup()
+    await fixture.controller.action('login', BASE)
+    fixture.publishState({ phase: 'authorizing', base: BASE })
+    fixture.controller.setBase('https://other.example')
+    expect(fixture.abandonLoginAttempt).toHaveBeenCalledOnce()
+  })
+
   it('starts browser login with a trimmed base and reopens only while authorizing', async () => {
     const fixture = setup()
     fixture.controller.setBase('https://configured.example')

@@ -301,6 +301,29 @@ describe('enterprise client desktop bridge behavior', () => {
     client.hooks.dispose()
   })
 
+  it('shows loading while a connected login is still waiting for the account', async () => {
+    const listeners = new Set()
+    const client = loadClient({ dshEnterpriseChat: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, state: async () => ({ connected: false }) } })
+    let pending
+    let releasePending
+    client.fetch.mockImplementation(() => pending ?? Promise.resolve({ ok: true, json: async () => ({ connected: false }) }))
+    const view = () => render(client, client.component('desktop-account-menu'), { wide: true, openSettings: vi.fn() })
+    view()
+    await tick()
+    expect(text(view())).toContain('signedOut')
+    pending = new Promise(resolve => { releasePending = resolve })
+    for (const listener of listeners) listener({ epoch: 1, connected: true, accountRevision: 1 })
+    const loading = text(view())
+    expect(loading).toContain('identityLoading')
+    expect(loading).not.toContain('signedOut')
+    releasePending({ ok: true, json: async () => ({ connected: true, user: { id: '7', username: 'alice', display_name: 'Alice' } }) })
+    await tick()
+    const signedIn = text(view())
+    expect(signedIn).toContain('Alice')
+    expect(signedIn).not.toContain('identityLoading')
+    client.hooks.dispose()
+  })
+
   it('opens general settings on older shells without a section callback and publishes actual visibility', async () => {
     const client = loadClient()
     const Launcher = client.component('desktop-account-menu')

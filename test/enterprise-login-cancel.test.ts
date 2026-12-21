@@ -85,6 +85,150 @@ it('closes a cancelled callback, rejects its late result and allows a new login 
   expect(requests.filter(path => path.endsWith('/logout'))).toEqual([])
 })
 
+it('leaves the verifying state when a ticket exchange is abandoned', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(() => platform.close())
+  let release: (() => void) | undefined
+  const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+    const response = await fetch(input, init)
+    if (new URL(input).pathname.endsWith('/token')) await new Promise<void>(resolve => { release = resolve })
+    return response
+  }))
+  await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+  expect(service.snapshot().phase).toBe('refreshing')
+  service.abandonLoginAttempt()
+  expect(service.snapshot().phase).not.toBe('refreshing')
+  release?.()
+  await service['mutation']
+  expect(service.snapshot().phase).not.toBe('refreshing')
+  expect(service.authState().connected).toBe(false)
+})
+
+it('finishes login when the ticket exchange is left running', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(() => platform.close())
+  let release: (() => void) | undefined
+  const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+    const response = await fetch(input, init)
+    if (new URL(input).pathname.endsWith('/token')) await new Promise<void>(resolve => { release = resolve })
+    return response
+  }))
+  await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+  expect(service.snapshot().phase).toBe('refreshing')
+  release?.()
+  await vi.waitFor(() => expect(service.snapshot().phase).toBe('connected'))
+  expect(service.authState().connected).toBe(true)
+})
+
+it('keeps a confirmed private HTTP login when the write is abandoned', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(() => platform.close())
+  const base = 'http://10.0.0.8'
+  let releaseWrite: (() => void) | undefined
+  const { service, vault } = await createService(createEnterpriseFetch(async (input, init) => {
+    const url = new URL(input)
+    const target = url.hostname === '10.0.0.8' ? new URL(url.pathname + url.search, origin).toString() : input
+    const response = await fetch(target, init)
+    if (!new URL(target).pathname.endsWith('/authorizations')) return response
+    const body = await response.json() as { authorize_url?: unknown }
+    if (typeof body.authorize_url === 'string') {
+      const authorize = new URL(body.authorize_url)
+      body.authorize_url = `${base}${authorize.pathname}${authorize.search}`
+    }
+    return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } })
+  }))
+  const replace = vault.replace.bind(vault)
+  vault.replace = async (expectedGeneration, session) => {
+    await new Promise<void>(resolve => { releaseWrite = resolve })
+    return replace(expectedGeneration, session)
+  }
+  await completeBrowserLogin(origin, (await service.startLogin(base, { confirmInsecurePrivateHttp: true })).authorizationUrl)
+  await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'))
+  service.abandonLoginAttempt()
+  releaseWrite?.()
+  await vi.waitFor(() => expect(service.snapshot().phase).toBe('connected'))
+  expect(service.authState().connected).toBe(true)
+  expect(service['allowPrivateHttpForSession']).toBe(true)
+})
+
+it('does not reopen a login cancelled while its session write is in progress', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(() => platform.close())
+  let releaseWrite: (() => void) | undefined
+  const { service, vault } = await createService(createEnterpriseFetch(async (input, init) => fetch(input, init)))
+  const replace = vault.replace.bind(vault)
+  vault.replace = async (expectedGeneration, session) => {
+    await new Promise<void>(resolve => { releaseWrite = resolve })
+    return replace(expectedGeneration, session)
+  }
+  await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+  await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'))
+  const cancelling = service.cancelLogin()
+  releaseWrite?.()
+  expect(await cancelling).toMatchObject({ phase: 'idle', connected: false, modelsAvailable: false })
+  expect(service.authState().connected).toBe(false)
+  expect(service['authEnabled']).toBe(false)
+})
+
+it('does not reopen a login when logout arrives during the session write', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(() => platform.close())
+  let releaseWrite: (() => void) | undefined
+  let releaseLogout: (() => void) | undefined
+  const { service, vault } = await createService(createEnterpriseFetch(async (input, init) => {
+    if (new URL(input).pathname.endsWith('/logout')) await new Promise<void>(resolve => { releaseLogout = resolve })
+    return fetch(input, init)
+  }))
+  const replace = vault.replace.bind(vault)
+  vault.replace = async (expectedGeneration, session) => {
+    await new Promise<void>(resolve => { releaseWrite = resolve })
+    return replace(expectedGeneration, session)
+  }
+  await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+  await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'))
+  const loggingOut = service.logout()
+  releaseWrite?.()
+  await vi.waitFor(() => expect(releaseLogout).toBeTypeOf('function'))
+  expect(service.snapshot().connected).toBe(false)
+  expect(service['authEnabled']).toBe(false)
+  releaseLogout?.()
+  expect(await loggingOut).toMatchObject({ phase: 'idle', connected: false })
+  expect(service.authState().connected).toBe(false)
+})
+
+it('leaves an enabled session refresh running when a login attempt is abandoned', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(() => platform.close())
+  let holdRefresh = false
+  let release: (() => void) | undefined
+  const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+    const response = await fetch(input, init)
+    if (holdRefresh && new URL(input).pathname.endsWith('/token')) await new Promise<void>(resolve => { release = resolve })
+    return response
+  }))
+  await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+  await vi.waitFor(() => expect(service.snapshot().phase).toBe('connected'))
+  holdRefresh = true
+  const pending = service.refresh()
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+  expect(service.snapshot().phase).toBe('refreshing')
+  service.abandonLoginAttempt()
+  expect(service.snapshot().phase).toBe('refreshing')
+  expect(service.authState().connected).toBe(true)
+  release?.()
+  await pending
+  expect(service.snapshot().phase).toBe('connected')
+  expect(service.authState().connected).toBe(true)
+})
+
 it('keeps the original vault session and rejects an in-flight token exchange immediately on cancel', async () => {
   const platform = createMockEnterpriseServer({ port: 0 })
   const origin = await platform.listen()
