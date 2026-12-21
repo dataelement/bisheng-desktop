@@ -19,6 +19,8 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
       #workspace-sidebar{position:fixed;left:8px;top:100px;width:260px}
       #workspace-row{display:block;width:100%;height:32px}
       .dshModes,.dshModeStage,.dshModeBody{width:100%;height:100%}
+      .dshModeBody{position:relative}
+      ${source.split('\n').filter(line => line.includes('#dsh-panel-chat::')).join('\n')}
       [hidden]{display:none!important}
     </style>`)
     const executable = createRequire(import.meta.url)('electron')
@@ -110,9 +112,11 @@ function renderer() {
   window.eval(readFileSync(bundle, 'utf8'))
   const { HoverCard, HoverCardGroup } = primitives
   const empty = { subscribe: () => () => {}, getSnapshot: () => null }
-  const state = { mode: 'chat', phase: 'ready', connected: true, epoch: 1, conversationId: 'existing' }
+  document.documentElement.dataset.platform = process.platform
+  let state = { mode: 'chat', phase: 'ready', connected: true, epoch: 1, conversationId: 'existing' }
   const project = { editor: null }
-  const navigation = { snapshot: () => state, subscribe: () => () => {}, start: () => () => {}, projects: { snapshot: () => project, subscribe: () => () => {} }, deletion: empty, renaming: empty }
+  const listeners = new Set()
+  const navigation = { snapshot: () => state, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, start: () => () => {}, projects: { snapshot: () => project, subscribe: () => () => {} }, deletion: empty, renaming: empty }
   const locale = { getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} }
   const root = createRoot(document.getElementById('root'))
   root.render(React.createElement(DesktopModes, { work: null, navigation, t: key => key, locale }))
@@ -171,6 +175,19 @@ function renderer() {
     await waitFor('workspace preview restores native Chat', visible(true))
     document.querySelector('.dshModes').hidden = true; await waitFor('host seat hides', visible(false))
     document.querySelector('.dshModes').hidden = false; await waitFor('host seat restores', visible(true))
+    if (process.platform === 'darwin') {
+      state = { ...state, path: '/knowledge' }
+      for (const notify of listeners) notify()
+      await waitFor('module below macOS drag strip', async () => (await ipcRenderer.invoke('overlay:bounds')).y === 48)
+      const strip = () => getComputedStyle(document.getElementById('dsh-panel-chat'), '::after')
+      if (strip().webkitAppRegion !== 'drag' || strip().height !== '48px' || parseFloat(strip().width) !== innerWidth - 268) {
+        throw new Error('Module drag strip does not cover the reserved title bar')
+      }
+      document.body.append(modal)
+      await waitFor('modal disables module drag strip', () => strip().width === '0px')
+      modal.remove()
+      await waitFor('module drag strip restored', () => parseFloat(strip().width) > 0)
+    }
     workspace.unmount()
     root.unmount(); await waitFor('unmount', visible(false))
     ipcRenderer.send('overlay:result')

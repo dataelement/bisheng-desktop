@@ -1931,23 +1931,14 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
           // The panel follows the grid edge while the clipped sidebar holds its old width during collapse.
           const chrome = leading?.getBoundingClientRect()
           const overlapsLeading = chrome && chrome.bottom > rect.y && chrome.left < rect.right && chrome.right > rect.x
-          // Square keeps its tab height while the buttons move. Its banner paints the
-          // reserved strip in both states. Other module pages only reserve it on overlap.
-          // Chat uses the inline title row and still needs horizontal clearance.
+          // Keep the macOS drag strip in the host, above the native view even with the
+          // sidebar expanded. Chat has its own inline header and only needs horizontal clearance.
           const x = overlapsLeading && !macModuleFrame ? chrome.right : rect.x
-          const reserveTitlebar = macModuleFrame && (squarePage || overlapsLeading)
-          const titlebarHeight = reserveTitlebar ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')) || 48 : 0
-          const y = reserveTitlebar ? Math.min(rect.bottom, Math.max(rect.y, titlebarHeight, overlapsLeading ? chrome.bottom : 0)) : rect.y
+          const titlebarHeight = macModuleFrame ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')) || 48 : 0
+          const y = macModuleFrame ? Math.min(rect.bottom, Math.max(rect.y, titlebarHeight, overlapsLeading ? chrome.bottom : 0)) : rect.y
           const palette = hostPalette()
           // Paint behind the original native controls. The web view stays below them for input.
-          const squareBanner = squarePage && reserveTitlebar ? palette?.squareBanner : undefined
-          for (const [property, value] of [
-            ['--dsh-square-chrome-height', squareBanner ? String(y - rect.y) + 'px' : ''],
-            ['--dsh-square-chrome-fill', squareBanner ? 'rgb(' + squareBanner.join(' ') + ')' : '']
-          ]) {
-            // Visibility observes this seat's style; do not feed it unchanged chrome.
-            if (panel.current.style.getPropertyValue(property) !== value) panel.current.style.setProperty(property, value)
-          }
+          const squareBanner = squarePage && macModuleFrame ? palette?.squareBanner : undefined
           const surfaceOpen = settingsOpen || state.approvalsOpen || state.accountDialogOpen
           const remote = surfaceOpen && state.settingsProtocolVersion === 1 && settingsSurface
 const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mode-page')
@@ -1965,6 +1956,18 @@ observeSeatVisibility(seat || panel.current)
 const seatVisible = seat?.isConnected && seat.checkVisibility({ checkVisibilityCSS: true }) && bounds.width > 0 && bounds.height > 0
 const visible = Boolean(seatVisible && !hostModalOpen && (remote ? state.connected : chatVisible))
 const occluded = overlays.intersects(bounds, surface)
+          // Exclude the sidebar opener and resize handles from native hit testing.
+          const draggable = macModuleFrame && visible && !remote && y > rect.y &&
+            !overlays.intersects({ x: rect.x, y: rect.y, width: rect.width, height: y - rect.y }, surface)
+          for (const [property, value] of [
+            ['--dsh-module-chrome-height', macModuleFrame ? (y - rect.y) + 'px' : ''],
+            ['--dsh-square-chrome-fill', squareBanner ? 'rgb(' + squareBanner.join(' ') + ')' : ''],
+            ['--dsh-module-drag-left', draggable ? (Math.max(bounds.x, overlapsLeading ? chrome.right : rect.x) - rect.x) + 'px' : ''],
+            ['--dsh-module-drag-right', draggable ? (rect.right - bounds.x - bounds.width) + 'px' : '']
+          ]) {
+            // Visibility observes this seat's style; do not feed it unchanged chrome.
+            if (panel.current.style.getPropertyValue(property) !== value) panel.current.style.setProperty(property, value)
+          }
 const revealChat = visible && !remote && !occluded && mode === 'chat' &&
   (chatHandoff && landingHandoff === true || !morph && enterChatCases.current)
 if (revealChat) enterChatCases.current = false
@@ -2244,7 +2247,8 @@ function installDesktopModes(ctx) {
           .dshModes button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
           .dshModeStage{flex:1;min-width:0;min-height:0;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr)}
           .dshModeBody{grid-area:1/1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}.dshModeBody[hidden]{display:none}
-          #dsh-panel-chat::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-square-chrome-height,0px);background:var(--dsh-square-chrome-fill,transparent);pointer-events:none}
+          #dsh-panel-chat::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-module-chrome-height,0px);background:var(--dsh-square-chrome-fill,transparent);pointer-events:none}
+          html[data-platform=darwin] #dsh-panel-chat::after{content:'';position:absolute;inset:0 var(--dsh-module-drag-right,0px) auto var(--dsh-module-drag-left,100%);height:var(--dsh-module-chrome-height,0px);-webkit-app-region:drag}
           .dshWorkContent{display:grid;grid-template-rows:minmax(0,1fr);isolation:isolate}.dshWorkContent[hidden]{display:none}
           /* The contributed handle keeps frame coordinates; anchor it to the nested right track. */
           .dshWorkContent > [data-side="rightbar"]{grid-column:2;left:0!important}
