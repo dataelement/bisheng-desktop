@@ -1,9 +1,16 @@
+import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { MobileProductTransport, MobileRpcResult } from '../../../../src/main/mobile/product-extension'
 import { isWorkRpcMethod, MobileWorkUploads, parseWorkDispatch, readUploadResult, readWorkEnvelope, readWorkJson } from './mobile-work-rpc'
 import { readWorkspaceImage, workspaceDirectoryForSession } from './mobile-session-image'
 import { projectChangesSummary, projectMobileOfficeCatalog, projectMobilePpt, projectSessionList, projectSessionRow, projectLiveAssistantFrame, projectTranscriptFrame, projectTranscriptHistory } from './mobile-phone-view'
 import { projectMobileTemplatePage, projectMobileTemplatePreview, cachedMobileTemplatePreview } from './mobile-template-page'
+const key = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/)
+const listFiles = z.strictObject({ sessionId: key.optional(), cursor: key.optional() })
+const requestUpload = z.strictObject({
+  sessionId: key, sourceId: key, sourceVersion: key, requestId: key, grant: key,
+  expectedVersion: key.nullable(), confirmed: z.literal(true)
+})
 const PERMISSION_PRESET_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /** Enterprise gateway protocol adapter. Host auth, mux and native pairing remain upstream-owned. */
@@ -11,11 +18,29 @@ export class EnterpriseMobileRpc {
   private readonly workUploads = new MobileWorkUploads()
   private readonly now = Date.now
   private stopped = false
-  constructor(private readonly transport: MobileProductTransport) {}
+  constructor(private readonly transport: MobileProductTransport, private readonly owner?: () => string | undefined) {}
+  private async workFiles(method: string, input: unknown): Promise<MobileRpcResult> {
+    const account = this.owner?.()
+    const list = method === 'work.listDeliverables'
+    const parsed = (list ? listFiles : requestUpload).safeParse(input)
+    if (!account || !parsed.success) return { ok: false, error: 'Invalid Work file request.' }
+    try {
+      const response = await this.transport.request('/api/enterprise.work-files', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify({ ...parsed.data, account, operation: list ? 'mobileList' : 'mobileUpload' })
+      })
+      const result = readWorkJson(response.status, await response.text())
+      if (!this.stopped && this.owner?.() === account) return result
+    } catch { /* No offline queue or implicit resend. */ }
+    return { ok: false, error: 'Work files unavailable. Check the source computer and retry.' }
+  }
   dispose(): void { this.stopped = true }
   async dispatch(input: { method?: unknown; payload?: unknown }): Promise<MobileRpcResult | undefined> {
     if (this.stopped) return { ok: false, error: 'Mobile connection closed.' }
     if (typeof input.method !== 'string' || input.method.startsWith('interaction.')) return undefined
+    if (input.method === 'work.listDeliverables' || input.method === 'work.requestUpload') {
+      return this.workFiles(input.method, input.payload ?? {})
+    }
     if (isWorkRpcMethod(input.method)) return this.forwardWork(input.method, input.payload ?? {})
     if (input.method === 'session.changes') return this.forwardChanges(input.payload ?? {})
     if (input.method === 'session.image') return this.forwardSessionImage(input.payload ?? {})

@@ -12,8 +12,8 @@ let root
 let host
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 afterEach(() => { if (root) act(() => root.unmount()); root = undefined; document.body.replaceChildren() })
-function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, primitives = {} } = {}) {
-  const state = { mode: 'work', connected, epoch: 1, activePanelId: 'tools', navigation: { entries } }
+function mount({ workFiles = false, panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, primitives = {} } = {}) {
+  const state = { mode: 'work', workFiles, connected, epoch: 1, activePanelId: 'tools', navigation: { entries } }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
   const context = vm.createContext({ React, window, CustomEvent,
@@ -144,4 +144,24 @@ it('places the More launcher in the shipped navigation grid seat rather than the
   const enterpriseRule = source.match(/\.dshPrimaryNavigation\{([^}]+)\}/)[1]
   expect(enterpriseRule).toContain(`grid-area:${nativeSeat};`)
   expect(enterpriseRule).toContain('min-width:0;')
+})
+
+
+it('exposes Library and the granted Knowledge entry side by side without duplicating More actions', () => {
+  const { open, selectPanel, navigation } = mount({ workFiles: true })
+  const links = [...host.querySelectorAll('[data-navigation-id]')]
+  expect(links.map(b => b.dataset.navigationId)).toEqual(['library', 'knowledge', 'more'])
+  act(() => links[0].click())
+  expect(selectPanel).toHaveBeenCalledWith('enterprise-work-files')
+  act(() => links[1].click())
+  expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
+  open()
+  expect(host.querySelector('[data-id="web:knowledge"]')).toBeNull()
+  expect(host.querySelector('[data-id="local:enterprise-work-files"]')).toBeNull()
+})
+
+it.each([true,false])('does not invent a missing Knowledge grant, connected=%s', connected => {
+  mount({ workFiles: true, connected, entries: [], wide: false })
+  expect(!!host.querySelector('[data-navigation-id="library"]')).toBe(connected)
+  expect(host.querySelector('[data-navigation-id="knowledge"]')).toBeNull()
 })

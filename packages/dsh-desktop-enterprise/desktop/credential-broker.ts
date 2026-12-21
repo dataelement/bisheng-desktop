@@ -30,6 +30,7 @@ const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/workbench/verify', 'POST'],
   ['/v1/workbench/materialize', 'POST'],
   ['/v1/workbench/release', 'POST'],
+  ['/v1/work-files', 'POST'],
   ['/v1/work-resources', 'POST'],
   ['/v1/work-skills', 'POST'],
   ['/v1/work-mcp', 'POST']
@@ -175,12 +176,13 @@ export async function startEnterpriseCredentialBroker(
         } finally { request.off('aborted', abort); response.off('close', abort) }
         return
       }
-      if (path === '/v1/work-resources' || path === '/v1/work-mcp') {
+      if (path === '/v1/work-files' || path === '/v1/work-resources' || path === '/v1/work-mcp') {
         const controller = new AbortController()
         const abort = () => { if (!response.writableFinished) controller.abort() }
         request.on('aborted', abort)
         response.on('close', abort)
-        try { sendJson(response, 200, await (path === '/v1/work-mcp'
+        try { sendJson(response, 200, await (path === '/v1/work-files'
+          ? service.workFiles(body, controller.signal) : path === '/v1/work-mcp'
           ? service.workMcp(body, controller.signal) : service.workResources(body, controller.signal))) }
         finally { request.off('aborted', abort); response.off('close', abort) }
         return

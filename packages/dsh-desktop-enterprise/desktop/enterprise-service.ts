@@ -4,6 +4,8 @@ import { EnterpriseAuthError as AppAuthError } from 'dsh-desktop-enterprise/auth
 import { EnterpriseProfileState, type ProfileRefreshReason } from './profile-state'
 import type { MobileAccessAccount } from './shared/mobile-access-account'
 import { parseWorkSkillRequest, readSkillBytes } from './work-skills'
+import { WorkFiles, workFileRequest } from './work-files'
+import { mobileAccessStorePath, readMobileAccessRecord } from './mobile/mobile-access-store'
 import { parseWorkResourceRequest, readResourceJson } from './work-resources'
 import { parseWorkMcpRequest, sendWorkMcp } from './work-mcp'
 import { parseWebSession, type EnterpriseWebSession } from './web-session'
@@ -168,6 +170,7 @@ export interface EnterpriseServiceNote {
 }
 
 export interface EnterpriseServiceOptions {
+  userDataPath?: string
   productName?: string
   desktopVersion?: string
   activateDesktop?: () => Promise<void> | void
@@ -343,13 +346,13 @@ export class EnterpriseService {
     }
   }
 
-  async readState(): Promise<EnterprisePublicState> {
+  async readState(): Promise<EnterprisePublicState & { sessionVersion: string }> {
     await this.expirePendingLoginIfDue()
-    return this.snapshot()
+    return { ...this.snapshot(), sessionVersion: this.authState().sessionVersion }
   }
 
   snapshot(): EnterprisePublicState {
-    const connected = Boolean(this.session?.access_token) && (this.phase === 'connected' || this.phase === 'degraded' || this.phase === 'refreshing')
+    const connected = this.authState().connected
     return {
       connected,
       ...(connected && this.auditFields.length ? { audit_context: { fields: [...this.auditFields] } } : {}),
@@ -360,7 +363,7 @@ export class EnterpriseService {
       phase: this.phase,
       revision: this.revision,
       desktopVersion: this.options.desktopVersion,
-      ...(this.session?.access_token ? { connectionKey: this.connectionKey() } : {}),
+      ...(connected ? { connectionKey: this.connectionKey() } : {}),
       ...(this.session?.session_expires_at ? { sessionExpiresAt: this.session.session_expires_at } : {}),
       models: this.models.map((model) => ({
         id: model.id,
@@ -374,7 +377,7 @@ export class EnterpriseService {
         capabilities: { ...model.capabilities },
         ...(model.pricing_hint === undefined ? {} : { pricing_hint: { ...model.pricing_hint } })
       })),
-      modelsAvailable: this.modelsAvailable && (this.phase === 'connected' || this.phase === 'refreshing'),
+      modelsAvailable: connected && this.modelsAvailable && (this.phase === 'connected' || this.phase === 'refreshing'),
       ...(this.session?.base ? { base: this.session.base } : {}),
       ...(publicIdentity(this.profile.user ?? this.session?.user) ? { user: publicIdentity(this.profile.user ?? this.session?.user) } : {}),
       ...(publicIdentity(this.session?.tenant) ? { tenant: publicIdentity(this.session?.tenant) } : {}),
@@ -591,6 +594,8 @@ export class EnterpriseService {
 
   async logout(): Promise<EnterprisePublicState> {
     this.invalidateAuthSession()
+    // Keep the credential for the remote logout, but revoke local views synchronously.
+    this.publishPublicState()
     return this.enqueueMutation(async () => {
       const current = this.session
       await this.cancelPendingLogin()
@@ -1938,6 +1943,64 @@ export class EnterpriseService {
     } finally { this.authenticatedControllers.delete(controller) }
   }
 
+  private readonly files = new WorkFiles()
+
+  async workFiles(input: unknown, signal: AbortSignal): Promise<unknown> {
+    if (!input || typeof input !== 'object' || !('connectionKey' in input)) throw new Error('Missing account.')
+    const { connectionKey, ...body } = input
+    const request = workFileRequest.parse(body)
+    const epoch = this.authEpoch
+    const controller = new AbortController()
+    const transfer = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)])
+    let lifetime = AbortSignal.any([signal, transfer])
+    let background = false
+    const check = () => {
+      lifetime.throwIfAborted()
+      if (!this.authState().connected || epoch !== this.authEpoch || connectionKey !== this.connectionKey()) {
+        throw Object.assign(new Error('Enterprise account changed.'), { status: 401 })
+      }
+    }
+    check()
+    this.authenticatedControllers.add(controller)
+    try {
+      if (request.operation === 'compare') {
+        const result = await this.files.compare(request, check)
+        check()
+        return result
+      }
+      const credential = await this.webSession(this.connectionKey())
+      const desktopId = this.options.userDataPath
+        ? readMobileAccessRecord(mobileAccessStorePath(this.options.userDataPath)).desktopId : undefined
+      const result = await this.files.run(request, {
+        account: this.connectionKey() + ':' + epoch, desktopId: desktopId ?? '', check,
+        track: task => {
+          background = true
+          lifetime = transfer
+          void task.catch(() => console.warn('[work-files] Mobile transfer failed'))
+            .finally(() => this.authenticatedControllers.delete(controller))
+        },
+        enterprise: this.snapshot().tenant?.name || new URL(credential.base).host,
+        call: async (path, method = 'GET', payload, headers) => {
+          const { endpoint } = await resolveEnterpriseEndpoint(credential.base, path, this.options.allowInsecureLoopback)
+          check()
+          const binary = payload instanceof Blob
+          const response = await createEnterpriseFetch(this.options.fetchImpl)(endpoint.toString(), {
+            method, signal: lifetime, headers: {
+              cookie: credential.cookieName + '=' + credential.cookie, ...headers,
+              ...(payload ? { 'content-type': binary ? 'application/octet-stream' : 'application/json' } : {})
+            },
+            body: binary ? payload : payload ? JSON.stringify(payload) : undefined
+          })
+          const data = await readResourceJson(response, true)
+          check()
+          return data
+        }
+      })
+      check()
+      return result
+    } finally { if (!background) this.authenticatedControllers.delete(controller) }
+  }
+
   async workResources(input: unknown, signal?: AbortSignal): Promise<unknown> {
     const request = parseWorkResourceRequest(input)
     const epoch = this.epoch
@@ -2443,6 +2506,10 @@ export class EnterpriseService {
   private publish(): void {
     // Credential changes are independent of the token-free public signature.
     this.publishMobileAccessAccount()
+    this.publishPublicState()
+  }
+
+  private publishPublicState(): void {
     const snapshot = this.snapshot()
     const signature = publicStateSignature(snapshot)
     if (signature === this.lastPublicSignature) return

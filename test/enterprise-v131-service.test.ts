@@ -895,6 +895,8 @@ describe('enterprise mobile access authorization', () => {
     expect(session?.session_expires_at).toBeTruthy()
     const validNow = now
     now = Date.parse(session?.session_expires_at ?? '') + 1
+    expect(service.snapshot().connected).toBe(false)
+    expect(service.snapshot().connectionKey).toBeUndefined()
     expect(service.readMobileAccessAccount()).toEqual({})
     const expiredEvents: Array<ReturnType<EnterpriseService['readMobileAccessAccount']>> = []
     const unsubscribeExpired = service.subscribeMobileAccessAccount(value => { expiredEvents.push(value) })
@@ -905,9 +907,14 @@ describe('enterprise mobile access authorization', () => {
     const logout = service.logout()
     // Local revocation is synchronous; it must not depend on the logout server.
     expect(service.readMobileAccessAccount()).toEqual({})
-    await waitFor(() => finishLogout !== undefined)
-    finishLogout?.()
-    await logout
+    try {
+      await waitFor(() => finishLogout !== undefined)
+      expect(service.snapshot()).toMatchObject({ connected: false, modelsAvailable: false })
+      expect((await service.readState()).connectionKey).toBeUndefined()
+    } finally {
+      finishLogout?.()
+      await logout
+    }
     expect(service.readMobileAccessAccount()).toEqual({})
   })
 })

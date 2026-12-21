@@ -118,6 +118,7 @@ describe('BiSheng compatible client API mock', () => {
       '/api/enterprise.market.catalog',
       '/api/enterprise.market.action',
       '/api/enterprise.workbenches/work-ui-client.js',
+      '/api/enterprise.workbenches/work-files-client.js',
       '/api/enterprise.workbenches/welcome-cases-client.js',
       '/api/enterprise.workbenches/welcome-cases.json',
       '/api/enterprise.workbenches/workbench-favorites-client.js',

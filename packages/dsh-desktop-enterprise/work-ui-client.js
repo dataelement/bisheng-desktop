@@ -513,8 +513,8 @@ const MODES_NS = 'desktop.chatWork';
 const UNGROUPED_COPY = { zh: { ungrouped: '未分组' }, en: { ungrouped: 'Ungrouped' } }
 
 const MODES_COPY = {
-      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
-      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
+      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', library: '资料库', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
+      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', library: 'Library', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
     };
 
 const PALETTE_TOKENS = {
@@ -716,6 +716,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         } catch { /* Keep the last host snapshot. A missed read is not a dead session. */ }
       }
       return {
+        enableWorkFiles: () => publish({ workFiles: true }),
         snapshot: () => value,
         subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
         select, open, refreshHistory, deletion, renaming, projects,
@@ -2094,7 +2095,8 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
 
 const NAV_ICON_PATHS = {
       new: 'M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7M16 16v6m-3-3h6M7 8h10M7 12h5',
-      knowledge: 'M5 3h14v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 14h14M7 6h8',
+      library: 'M4 5h4v15H4zM10 5h4v15h-4zm6 1 3-1 4 14-3 1z',
+      knowledge: 'M3.5 5.5h6A2.5 2.5 0 0 1 12 8v12a3 3 0 0 0-2.5-1.5h-6Zm17 0h-6A2.5 2.5 0 0 0 12 8v12a3 3 0 0 1 2.5-1.5h6ZM6 9h3m6 0h3',
       channel: 'M5 3h14v18l-7-4-7 4V3Zm7 3v8m-4-4h8',
       apps: 'M8 5V3h8v2M3 7h18v14H3V7Zm0 5h18M9 10v5h6v-5',
       tools: 'M14.7 6.3a5.5 5.5 0 0 0-7 7L3 18a2.1 2.1 0 0 0 3 3l4.7-4.7a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3 3.5-3.5Z',
@@ -2157,16 +2159,33 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
-      const active = Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId))
+      const library = state.connected && state.workFiles
+      // Only promote an entry that the platform actually grants to this account.
+      const knowledge = library && entries.find(entry => entry.id === 'knowledge')
+      const extraEntries = entries.filter(entry => entry !== knowledge)
+      const extraPanels = panels.filter(panel => panel.id !== 'enterprise-work-files')
+      const active = extraEntries.some(entry => entry.id === activeId) ||
+        (state.mode === 'work' && extraPanels.some(panel => panel.id === state.activePanelId))
+      const shortcut = (id, label, current, onClick) => React.createElement(Tooltip, {
+        label, delayMs: 500, side: 'right', disabled: wide
+      }, React.createElement('button', {
+        type: 'button', className: 'dshNavigationTrigger dshLibraryLink', 'data-navigation-id': id,
+        'aria-label': label, 'aria-current': current ? 'page' : undefined,
+        onClick: () => { setMenuOpen(false); onClick() }
+      }, React.createElement(NavigationIcon, { id, size: 17 }),
+      wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
       const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
       const hasPluginPanel = panels.some(panel => panel.id === 'plugins')
       const items = [
-        ...entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) })),
+        ...extraEntries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) })),
         ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(PanelNavigationIcon, { id: 'plugins' }) }] : []),
-        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
+        ...extraPanels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
       ]
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
+        library && shortcut('library', t('library'), state.mode === 'work' && state.activePanelId === 'enterprise-work-files',
+          () => { navigation.select('work'); selectPanel('enterprise-work-files') }),
+        knowledge && shortcut('knowledge', knowledge.label, activeId === knowledge.id, () => navigation.openPage(knowledge.id)),
         items.length > 0 && React.createElement(Menu, {
           open: menuOpen, onClose: () => setMenuOpen(false), items, autoFocus: true, dense: true,
           className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
@@ -2221,6 +2240,10 @@ function installDesktopModes(ctx) {
             border:0;border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;border-radius:var(--dsw-radius-md);
             background:transparent;background-clip:padding-box;color:var(--dsw-alias-label-primary);font:inherit;line-height:22px;text-align:start;cursor:pointer;
           }
+          .dshPrimaryNavigation[data-wide=true] .dshLibraryLink{gap:8px;min-height:38px;border-radius:7px}
+          body:not([data-ds-dark-theme]) .dshLibraryLink{color:#334054}
+          .dshPrimaryNavigation .dshLibraryLink[aria-current=page]{background-color:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-state-business-primary)}
+          body:not([data-ds-dark-theme]) .dshPrimaryNavigation .dshLibraryLink[aria-current=page]{color:#2d4fa9;background-color:#e0e8fc}
           .dshNavigationTrigger>svg{flex:none}
           .dshNavigationTriggerLabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
           @media(prefers-reduced-motion:no-preference){
@@ -2977,6 +3000,7 @@ function apply(ctx) {
   ctx.inject(['commandUi', 'inputTriggers', 'conversation', 'remote.skills'], installWorkResources)
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', id: 'enterprise-welcome-mark', priority: -100, inject: () => ({ navigation }) }, ConversationBrandMark))
   ctx.slots.inject('conversation.hero.brand.title', () => ctx.slots.register({ name: 'conversation.hero.brand.title', id: 'enterprise-welcome-title', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, ConversationBrandTitle))
+  return navigation
 }
 return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource, installWorkCompletionNotifications }
 }

@@ -844,7 +844,13 @@ window.__ModuleLoader__.load({
       return ctx.inject?.(['slots', 'locale', 'remote', 'remote.session', 'sessions', 'uiWorkspace', 'layout'], scoped => {
         let disposed = false
         import('/api/enterprise.workbenches/work-ui-client.js').then(module => {
-          if (!disposed) module.createWorkUi(React, primitives).apply(scoped)
+          if (disposed) return
+          const navigation = module.createWorkUi(React, primitives).apply(scoped)
+          if (window.dshEnterpriseChat && navigation) return import('/api/enterprise.workbenches/work-files-client.js').then(files => {
+            if (disposed) return
+            files.installWorkFiles(scoped, React, primitives, navigation)
+            navigation.enableWorkFiles()
+          })
         }).catch(error => { if (!disposed) console.error('[enterprise-work-ui] Client module failed to load', error) })
         return () => { disposed = true }
       })

@@ -51,6 +51,7 @@ export async function startEnterpriseDesktop(options: {
   )
   const listeners = new Set<(state: EnterprisePublicState) => void>()
   const service = new EnterpriseService({
+    userDataPath: options.userDataPath,
     onStateChange: (state) => {
       for (const listener of listeners) {
         try { listener(state) }

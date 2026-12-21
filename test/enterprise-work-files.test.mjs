@@ -1,0 +1,230 @@
+import { describe, expect, it, vi, onTestFinished } from 'vitest'
+import { createHash } from 'node:crypto'
+import { readResourceJson } from '../packages/dsh-desktop-enterprise/desktop/work-resources.ts'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { applyWorkFiles, observeWorkTurns } from '../packages/dsh-desktop-enterprise/work-files.js'
+import { WorkFiles, workFileRequest } from '../packages/dsh-desktop-enterprise/desktop/work-files.ts'
+
+const session = { id: 'session1', header: {} }
+const event = (type, seq, data = {}) => ({ type, seq, time: 1000 + seq, data: { turn: 1, ...data } })
+const start = event('turn/start', 1)
+const presented = paths => event('deliverables/presented', 2, { callId: 'call', files: paths.map(path => ({ path })) })
+const end = event('turn/end', 3, { reason: { kind: 'completed' } })
+
+describe('Work library registration', () => {
+  it('only records explicit completed Office deliveries from one owner and one main turn', () => {
+    const receive = vi.fn()
+    const emit = observeWorkTurns(receive)
+    const child = { ...session, header: { origin: 'subagent' } }
+    const delivery = presented(['/a/a.docx','/a/a.docx','/b/a.docx','/b/notes.md'])
+    for (const item of [start, delivery, end]) emit(child, item, 'a')
+    for (const item of [start, delivery, event('turn/end', 3, { reason: { kind: 'cancelled' } })]) emit(session, item, 'a')
+    for (const item of [start, event('workspace/changes', 2), event('user/message', 3), end]) emit(session, item, 'a')
+    emit(session, start, 'a')
+    emit(session, delivery, 'a')
+    emit(session, end, 'b')
+    expect(receive).not.toHaveBeenCalled()
+    for (const item of [start, delivery, end]) emit(session, item, 'a')
+    expect(receive.mock.calls[0][1].map(row => row.index)).toEqual([1, 2])
+  })
+
+  it('keeps offline rows only while the same login still owns the completed list', async ({ onTestFinished }) => {
+    const root = await mkdtemp(join(tmpdir(), 'work-logout-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const events = [null, start, presented(['/team/private.pptx']), end]
+    const cached = { connected: true, connectionKey: 'alice', sessionVersion: 's1' }
+    let current = cached, emit, route, onStat
+    const request = vi.fn(async () => ({ items: [] }))
+    applyWorkFiles({
+      on: (_, fn) => { emit = fn }, effect: fn => fn(),
+      connection: { fetch: { register: spec => { route = spec.fetch } } },
+      sessionQuery: { readEvent: async ({ seq }) => ({ target: events[seq] }) },
+      workspaceFiles: {
+        scopeOf: async () => ({ workspaceRoot: '/team' }),
+        stat: async (_, absolutePath) => { onStat?.(); return { absolutePath } }
+      }
+    }, {
+      root, state: () => cached, refreshState: async () => cached,
+      readSession: async () => current, request
+    })
+    const list = () => route(new Request('http://localhost', { method: 'POST', body: JSON.stringify({ operation: 'list' }) }))
+    for (const item of events.slice(1)) emit(session, item)
+    request.mockRejectedValueOnce(Object.assign(new Error('offline'), { status: 503 }))
+    expect(await (await list()).json()).toMatchObject({
+      local: [{ filename: 'private.pptx' }], cloud: { unavailable: true, items: [] }
+    })
+    for (const status of [401, 403, 409]) {
+      request.mockRejectedValueOnce(Object.assign(new Error('session'), { status }))
+      const response = await list()
+      expect(response.status).toBe(status)
+      expect(await response.json()).not.toHaveProperty('local')
+    }
+    for (const next of [
+      { connected: false },
+      { ...cached, connectionKey: 'bob' },
+      { ...cached, sessionVersion: 's2' }
+    ]) {
+      current = cached
+      onStat = () => { current = next }
+      const response = await list()
+      expect(response.status).toBe(409)
+      expect(await response.text()).not.toContain('private.pptx')
+    }
+  })
+
+  it('uses persisted coordinates, scopes by owner and never accepts renderer paths', async ({ onTestFinished }) => {
+    const root = await mkdtemp(join(tmpdir(), 'work-files-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const events = [null, start, presented(['/a/a.pptx','/b/a.pptx']), end]
+    let emit, route, owner = 'alice'
+    const broker = vi.fn(async () => ({ items: [] }))
+    const install = () => applyWorkFiles({
+      on: (_, fn) => { emit = fn }, effect: fn => fn(),
+      connection: { fetch: { register: spec => { route = spec.fetch } } },
+      sessionQuery: { readEvent: async ({ seq }) => ({ target: events[seq] }) },
+      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: '/' }), stat: async (_, absolutePath) => ({ absolutePath }) }
+    }, { root, state: () => ({ connected: true, connectionKey: owner }), refreshState: async () => {}, readSession: async () => ({ connected: true, connectionKey: owner }), request: broker })
+    install()
+    const post = body => route(new Request('http://localhost', { method: 'POST', body: JSON.stringify(body) }))
+    const list = async () => (await (await post({ operation: 'list' })).json()).local
+    for (const item of events.slice(1)) emit(session, item)
+    const rows = await list()
+    expect(rows).toHaveLength(2)
+    expect(rows.map(row => row.folder)).toEqual(['a', 'b'])
+    expect(JSON.stringify(rows)).not.toContain('/a/')
+    expect(rows[0].sourceId).not.toEqual(rows[1].sourceId)
+    install()
+    for (const item of events.slice(1)) emit(session, item)
+    expect(await list()).toEqual(rows)
+    const prepare = { operation: 'prepare', sourceId: rows[0].sourceId }
+    expect((await post({ ...prepare, path: '/secret' })).status).toBe(400)
+    expect((await post(prepare)).status).toBe(200)
+    expect(broker.mock.calls.at(-1)[0].path).toBe('/a/a.pptx')
+    owner = 'bob'
+    expect(await list()).toEqual([])
+    expect((await post(prepare)).status).toBe(404)
+    owner = 'alice'
+    events[2] = presented(['/a/different.pptx'])
+    expect((await post(prepare)).status).toBe(409)
+    expect((await list())[0].unavailable).toBe(true)
+  })
+})
+
+async function fixture(onTestFinished) {
+  const root = await mkdtemp(join(tmpdir(), 'work-source-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'source.xlsx')
+  await writeFile(path, 'workbook')
+  const files = new WorkFiles()
+  const source = { sourceId: 'src', sessionId: 'session', root, path }
+  const call = vi.fn(async (url, method) => {
+    if (!method) return { items: [] }
+    if (method === 'POST') return { task_id: 'task' }
+    return { status: 'committed', version_id: 'v1', file_id: 'file' }
+  })
+  const ctx = { call, check() {}, enterprise: 'Test', desktopId: 'device', account: 'account1' }
+  const run = body => files.run(workFileRequest.parse(body), ctx)
+  const prepare = () => run({ operation: 'prepare', ...source })
+  const upload = ticket => run({ operation: 'upload', ...source, ticket, confirmed: true })
+  return { ctx, run, call, source, prepare, upload }
+}
+
+describe('Work file transfer', () => {
+  it('requires platform grant verification before sending bytes for a phone request', async ({ onTestFinished }) => {
+    const { run, source, call } = await fixture(onTestFinished)
+    const summary = await run({ operation: 'describe', ...source })
+    expect(summary).not.toHaveProperty('path')
+    const body = { operation: 'mobileUpload', ...source, sourceVersion: summary.sourceVersion,
+      confirmed: true, grant: 'secret', requestId: 'mobile', expectedVersion: null }
+    await expect(run(body)).rejects.toMatchObject({ status: 403 })
+    expect(call.mock.calls.some(row => row[1] === 'PUT')).toBe(false)
+    call.mockResolvedValueOnce({ task_id: 'task', grant_verified: true })
+    expect(await run(body)).toMatchObject({ version_id: 'v1' })
+    expect(call.mock.calls.at(-1)[1]).toBe('PUT')
+  })
+  it('requires explicit, single-use confirmation and sends only the selected bytes', async ({ onTestFinished }) => {
+    const { call, prepare, upload, source } = await fixture(onTestFinished)
+    const { ticket } = await prepare()
+    expect(call.mock.calls).toEqual([['/api/v1/dsh/work-files']])
+    expect(workFileRequest.safeParse({ operation: 'upload', ...source, ticket }).success).toBe(false)
+    expect(await upload(ticket)).toMatchObject({ version_id: 'v1' })
+    expect(call.mock.calls[1][2]).toMatchObject({ request_id: ticket, filename: 'source.xlsx', size: 8, expected_version: null })
+    expect(JSON.stringify(call.mock.calls)).not.toContain(source.root)
+    expect(await call.mock.calls[2][2].text()).toEqual('workbook')
+    await expect(upload(ticket)).rejects.toMatchObject({ status: 409 })
+    expect(call).toHaveBeenCalledTimes(3)
+  })
+  it.each(['changed','expired','other account','other device','symlink'])('rejects %s before creating a task', async condition => {
+    const { source, call, ctx, prepare, upload } = await fixture(onTestFinished)
+    const { ticket } = await prepare()
+    if (condition === 'changed') await writeFile(source.path, 'new data')
+    if (condition === 'expired') {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000)
+      onTestFinished(() => vi.restoreAllMocks())
+    }
+    if (condition === 'other account') ctx.account = 'account2'
+    if (condition === 'other device') ctx.desktopId = 'device2'
+    if (condition === 'symlink') {
+      await rm(source.path)
+      await symlink(import.meta.filename, source.path)
+    }
+    await expect(upload(ticket)).rejects.toThrow()
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+  it('checks the committed task after a lost PUT response without resending bytes', async ({ onTestFinished }) => {
+    const { prepare, upload, call } = await fixture(onTestFinished)
+    const { ticket } = await prepare()
+    call.mockResolvedValueOnce({ task_id: 'task' }).mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce({ status: 'committed', file_id: 'file', version_id: 'v2' })
+    expect(await upload(ticket)).toMatchObject({ version_id: 'v2' })
+    expect(call.mock.calls.at(-1)[0]).toMatch(/tasks\/task$/)
+  })
+  it('limits destination actions to writable spaces and pins copy and removal to a version', async ({ onTestFinished }) => {
+    const { run, call, source } = await fixture(onTestFinished)
+    call.mockImplementation(async (path, method, body) => {
+      if (!method) return [{ id: 1, name: 'read' },{ id: 2, name: 'write' }]
+      if (path.endsWith('/check')) return { allowed: body.action === 'upload_file' && body.resource_id === '2' }
+      if (method === 'DELETE') return { removed_at: 'today' }
+      return { file_id: 45, pending_approval: false, processing_status: 5 }
+    })
+    expect((await run({ operation: 'destinations' })).items).toEqual([{ id: 2, name: 'write', group: 'department' }])
+    const ref = { requestId: 'req', fileId: 'file', versionId: 'v1', confirmed: true }
+    const copy = { ...ref, operation: 'copy', spaceId: 2, parentId: 9 }
+    expect(await run(copy)).toEqual({ file_id: 45, pending_approval: false, processing_status: 5 })
+    const pending = { file_id: -101, pending_approval: true, processing_status: 5 }
+    call.mockResolvedValueOnce(pending)
+    expect(await run(copy)).toEqual(pending)
+    expect(call.mock.calls.at(-1)[2]).toMatchObject({ version_id: 'v1', space_id: 2, parent_id: 9 })
+    await run({ ...ref, operation: 'remove' })
+    expect(call.mock.calls.at(-1)[3]).toEqual({ 'If-Match': 'v1', 'Idempotency-Key': 'req' })
+    expect(await readFile(source.path, 'utf8')).toBe('workbook')
+  })
+})
+
+
+it('compares content locally without issuing a ticket or sending bytes, even for same-size edits', async () => {
+  const { run, source, call } = await fixture(onTestFinished)
+  const compare = text => run({ operation: 'compare', ...source, sha256: createHash('sha256').update(text).digest('hex') })
+  expect(await compare('workbook')).toEqual({ changed: false })
+  expect(await compare('old')).toEqual({ changed: true })
+  await writeFile(source.path, 'replaced')
+  expect(await compare('workbook')).toEqual({ changed: true })
+  expect(await compare('replaced')).toEqual({ changed: false })
+  expect(call).not.toHaveBeenCalled()
+})
+
+it.each(['personal_quota', 'tenant_quota', 'file_too_large'])('propagates only safe Work limit causes through both API formats: %s', async code => {
+  const direct = Response.json({ detail: { code } }, { status: 413 })
+  const platform = Response.json({ status_code: 413, data: { code } })
+  for (const response of [direct, platform]) {
+    await expect(readResourceJson(response, true)).rejects.toMatchObject({ status: 413, code })
+  }
+})
+
+it('does not forward arbitrary error details or accept a failure envelope as success', async () => {
+  await expect(readResourceJson(Response.json({ status_code: 413, data: { code: 'private' } }), true))
+    .rejects.toMatchObject({ status: 413, code: undefined })
+  await expect(readResourceJson(Response.json({ status_code: 403, data: null }), true)).rejects.toMatchObject({ status: 403 })
+})

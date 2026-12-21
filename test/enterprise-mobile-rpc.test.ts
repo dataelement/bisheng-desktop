@@ -232,3 +232,20 @@ it('returns one workspace image and refuses a document or a path that leaves the
     await rm(outside, { recursive: true, force: true })
   }
 })
+
+it('limits Work delivery RPC to account-bound coordinates and rejects file paths', async () => {
+  let owner = 'alice'
+  const transport = { port: () => 0, channelToken: () => 'fixture', forward: vi.fn(), invoke: vi.fn(),
+    request: vi.fn(async (_path: string, _init: RequestInit) => Response.json({ items: [] })) }
+  const adapter = new EnterpriseMobileRpc(transport, () => owner)
+  const method = 'work.listDeliverables'
+  expect((await adapter.dispatch({ method, payload: { path: '/private' } }))?.ok).toBe(false)
+  expect((await adapter.dispatch({ method: 'work.requestUpload', payload: { confirmed: true } }))?.ok).toBe(false)
+  expect(transport.request).not.toHaveBeenCalled()
+  expect((await adapter.dispatch({ method, payload: { sessionId: 'session' } }))?.ok).toBe(true)
+  expect(JSON.parse(String(transport.request.mock.calls[0]?.[1].body))).toEqual({
+    operation: 'mobileList', account: 'alice', sessionId: 'session'
+  })
+  transport.request.mockImplementationOnce(async () => { owner = 'bob'; return Response.json({ items: [] }) })
+  expect((await adapter.dispatch({ method }))?.ok).toBe(false)
+})
