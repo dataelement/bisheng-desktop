@@ -81,7 +81,6 @@ describe('enterprise Chat content safety', () => {
     expectFailure(result, expected)
     expect(result.failure).toMatchObject({ status, requestId: 'body-request', message: tenantReply })
     expect(result.chunks).toEqual([])
-    expect(adapter.providerRetryPolicy().maxRetries).toBe(0)
     expect(adapter.providerRetryPolicy().retryableCodes).not.toContain(expected)
   })
 

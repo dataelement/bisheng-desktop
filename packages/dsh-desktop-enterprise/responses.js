@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { stream as streamResponses } from '@earendil-works/pi-ai/api/openai-responses'
 import { LlmError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { normalizeAuditContext } from './contract.js'
-import { contentSafetyFormatterForStream, parseSseEvents, projectEnterpriseMessagesForTextModel, requestFailure, responseFailure, streamAttributionHeaders } from './openai.js'
+import { contentSafetyFormatterForStream, parseSseEvents, projectEnterpriseMessagesForTextModel, recordModelResponse, requestFailure, responseFailure, streamAttributionHeaders } from './openai.js'
 import { enforceEnterpriseRequestSize, projectEnterpriseOffloadedImages, readEnterpriseRequestImages } from './request-images.js'
 
 const TRANSPORT_URL = 'https://enterprise.invalid/v1/responses'
@@ -88,7 +88,7 @@ export function serializeResponsesRequest(options, model, images, connectionKey,
 }
 
 /** Use pi-ai's public Responses engine with a transport owned by the enterprise broker. */
-export async function* streamEnterpriseResponses(options, model, hooks, connectionKey, session) {
+export async function* streamEnterpriseResponses(options, model, hooks, connectionKey, session, diagnostic, operationId, context) {
   const localizeContentSafety = contentSafetyFormatterForStream(options, hooks)
   if (!connectionKey || !hooks.requestResponses) throw new LlmError('Enterprise models are unavailable.', 'MISSING_CREDENTIAL')
   const assertAccount = () => {
@@ -98,7 +98,7 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
   assertAccount()
   const history = model.capabilities.vision ? projectEnterpriseOffloadedImages(options.messages) : projectEnterpriseMessagesForTextModel(options.messages)
   const images = model.capabilities.vision ? await readEnterpriseRequestImages(history, hooks.readImage, options.signal) : new Map()
-  const headers = streamAttributionHeaders(options.sessionId, options.purpose)
+  const headers = { ...streamAttributionHeaders(options.sessionId, options.purpose), 'x-trace-id': operationId }
   const auditContext = normalizeAuditContext({
     conversation_id: options.sessionId,
     request_kind: options.purpose ?? 'chat',
@@ -124,7 +124,10 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
     assertAccount()
     let response
     try {
+      context.phase = 'response_headers'
+      context.transportActive = true
       response = await hooks.requestResponses(request, signal, headers, connectionKey)
+      recordModelResponse(response, diagnostic, context)
       assertAccount()
       if (!response.ok) throw await responseFailure(response, localizeContentSafety)
       if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) throw new LlmError('Expected enterprise SSE response.', 'INVALID_RESPONSE')
@@ -133,6 +136,7 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
       failure = error
       throw error
     }
+    context.phase = 'stream_read'
     frames = parseSseEvents(response.body, signal, LIMITS, response.headers.get('x-request-id') ?? undefined)
     return new Response(new ReadableStream({
       async pull(out) {
@@ -147,11 +151,18 @@ export async function* streamEnterpriseResponses(options, model, hooks, connecti
           }
           if (terminal || !Number.isSafeInteger(payload.sequence_number) || payload.sequence_number <= sequence) throw new LlmError('Invalid Responses event sequence.', 'INVALID_RESPONSE')
           sequence = payload.sequence_number
+          // Preserve the structured reason before the SDK collapses failed responses into a generic error.
+          if (payload.type === 'response.failed') {
+            throw requestFailure(200, response.headers.get('x-request-id') ?? undefined, {
+              error: payload.response?.error ?? payload.error,
+              request_id: payload.request_id ?? payload.response?.request_id
+            }, localizeContentSafety)
+          }
           if (payload.type === 'response.function_call_arguments.done' && !completeToolArguments(payload.arguments)) invalidToolArguments = true
           if (payload.type === 'response.output_item.done' && payload.item?.type === 'function_call' && !completeToolArguments(payload.item.arguments)) {
             invalidToolArguments = true
           }
-          if (['response.completed', 'response.failed', 'response.incomplete'].includes(payload.type)) {
+          if (['response.completed', 'response.incomplete'].includes(payload.type)) {
             terminal = payload.response
             terminalUsage = terminal?.usage
             if (payload.type === 'response.completed' && (terminal?.status !== 'completed' || !Array.isArray(terminal.output))) {
