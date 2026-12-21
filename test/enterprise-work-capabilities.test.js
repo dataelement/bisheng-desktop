@@ -37,141 +37,94 @@ function fixture() {
   return { request, messages, skill, catalog, fail: () => { failure = true } }
 }
 
-it('reconciles remote changes in the background after five minutes', async () => {
+it('does not poll an idle catalog and reuses it in the picker until an explicit refresh', async () => {
   vi.useFakeTimers()
   try {
-    const f = fixture(), routes = []
+    const f = fixture(), routes = [], tools = new Map()
     const ctx = { connection: { fetch: { register: route => routes.push(route) } }, logger: { warn: vi.fn() },
-      sessions: { get: () => undefined }, tools: { register: () => () => {}, guard: vi.fn() },
+      sessions: { get: () => undefined }, tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) }, guard: vi.fn() },
       on: vi.fn(), effect: fn => cleanups.push(fn()) }
     const api = applyWorkCapabilities(ctx, { request: f.request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
     await api.sync()
     const count = () => f.messages.filter(message => message.method === 'tools/list').length
+    const original = tools.get('mcp__bisheng__customer_query')
+    f.catalog.tools = []
+    await vi.advanceTimersByTimeAsync(900_000)
     expect(count()).toBe(1)
-    await api.sync()
+    expect(tools.get(original.name)).toBe(original)
+    const response = await routes[0].fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'catalog' }) }))
+    expect(response.status).toBe(200)
+    expect((await response.json()).tools.map(tool => tool.name)).toEqual([original.name])
     expect(count()).toBe(1)
-    await vi.advanceTimersByTimeAsync(120_000)
-    expect(count()).toBe(1)
-    const catalog = await (await routes[0].fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'catalog' }) }))).json()
-    expect(catalog.tools).toEqual([{ name: 'mcp__bisheng__customer_query', label: 'Customer lookup', description: 'Search customers' }])
-    expect(count()).toBe(1)
-    await routes[0].fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'refresh' }) }))
+    await api.refresh()
     expect(count()).toBe(2)
-    f.catalog.tools = []
-    await vi.advanceTimersByTimeAsync(180_000)
-    expect(count()).toBe(3)
-    expect(await api.resolveToolName(7)).toBeUndefined()
+    expect(tools.has(original.name)).toBe(false)
   } finally { vi.useRealTimers() }
 })
 
-async function pollFixture() {
-  const f = fixture(), tools = new Map(), session = { id: 'main' }
-  const account = { connected: true, connectionKey: 'account-a' }
+it.each(['clear', 'compact'])('does not read the catalog for agent recreation due to %s', async source => {
+  const f = fixture(), handlers = new Map(), session = { id: 'main', header: {} }
   const ctx = { connection: { fetch: { register: vi.fn() } }, logger: { warn: vi.fn() },
-    sessions: { get: () => session }, tools: { guard: vi.fn(), register(tool) {
-      tools.set(tool.name, tool)
-      return () => tools.delete(tool.name)
-    } }, on: vi.fn(), effect: fn => cleanups.push(fn()) }
-  const api = applyWorkCapabilities(ctx, { request: f.request, state: () => account, refreshState: async () => {} })
+    sessions: { get: id => id === session.id ? session : undefined }, tools: { register: () => () => {}, guard: vi.fn() },
+    on: (name, fn) => handlers.set(name, fn), effect: fn => cleanups.push(fn()) }
+  const api = applyWorkCapabilities(ctx, { request: f.request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
   await api.sync()
-  const fail = status => f.request.mockRejectedValueOnce(Object.assign(new Error('catalog unavailable'), { status }))
-  return { ...f, api, tools, session, account, fail }
-}
-
-it('retains the catalog and live calls on transient polls, retries after 30s then 60s and applies an empty result', async () => {
-  vi.useFakeTimers()
-  try {
-    const f = await pollFixture()
-    const tool = f.tools.get('mcp__bisheng__customer_query')
-    const started = Promise.withResolvers(), finish = Promise.withResolvers()
-    const original = f.request.getMockImplementation()
-    f.request.mockImplementation(async (body, signal) => {
-      if (body.message.method === 'tools/call') {
-        started.resolve(signal)
-        await finish.promise
-      }
-      return original(body, signal)
-    })
-    await vi.advanceTimersByTimeAsync(299_000)
-    const call = tool.execute({ query: 'test' }, { agent: { session: f.session }, signal: new AbortController().signal })
-    const signal = await started.promise
-    f.fail(503)
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(signal.aborted).toBe(false)
-    finish.resolve()
-    expect((await call).content[0].text).toBe('customer result')
-    expect(f.tools.get(tool.name)).toBe(tool)
-    const calls = f.request.mock.calls.length
-    expect(await f.api.resolveToolName(7)).toBe(tool.name)
-    f.fail(502)
-    await vi.advanceTimersByTimeAsync(29_999)
-    expect(f.request).toHaveBeenCalledTimes(calls)
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(f.request).toHaveBeenCalledTimes(calls + 1)
-    expect(f.tools.size).toBe(1)
-    f.catalog.tools = []
-    await vi.advanceTimersByTimeAsync(1)
-    expect(f.tools.size).toBe(0)
-    expect(await f.api.resolveToolName(7)).toBeUndefined()
-  } finally { vi.useRealTimers() }
+  f.catalog.tools = []
+  expect(handlers.get('agent/created')({ agent: { session }, source })).toBeUndefined()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(1)
+  expect(await api.resolveToolName(7)).toBe('mcp__bisheng__customer_query')
 })
 
-it.each([401, 403, 409, 500])('invalidates the catalog on poll status %i', async status => {
-  vi.useFakeTimers()
-  try {
-    const f = await pollFixture()
-    f.fail(status)
-    await vi.advanceTimersByTimeAsync(300_000)
-    expect(f.tools.size).toBe(0)
-    // An invalidated catalog recovers through the next poll, never through the transient backoff.
-    const calls = f.request.mock.calls.length
-    await vi.advanceTimersByTimeAsync(31_000)
-    expect(f.request).toHaveBeenCalledTimes(calls)
-  } finally { vi.useRealTimers() }
+it('shares a refresh across agent events that arrive before the read starts', async () => {
+  const f = fixture(), handlers = new Map(), session = { id: 'main', header: {} }
+  const ctx = { connection: { fetch: { register: vi.fn() } }, logger: { warn: vi.fn() },
+    sessions: { get: id => id === session.id ? session : undefined }, tools: { register: () => () => {}, guard: vi.fn() },
+    on: (name, fn) => handlers.set(name, fn), effect: fn => cleanups.push(fn()) }
+  const api = applyWorkCapabilities(ctx, { request: f.request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
+  await api.sync()
+  handlers.get('agent/created')({ agent: { session }, source: 'startup' })
+  handlers.get('agent/created')({ agent: { session }, source: 'resume' })
+  await vi.waitFor(() => expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2)
 })
 
-it('retains the catalog and live calls when a background poll hits the MCP SDK timeout', async () => {
-  vi.useFakeTimers()
-  const releases = []
-  try {
-    const f = await pollFixture()
-    const tool = f.tools.get('mcp__bisheng__customer_query')
-    const callStarted = Promise.withResolvers(), finishCall = Promise.withResolvers()
-    const listStarted = Promise.withResolvers()
-    let hangList = true
-    const original = f.request.getMockImplementation()
-    f.request.mockImplementation(async (body, signal) => {
-      if (body.message.method === 'tools/call') {
-        callStarted.resolve(signal)
-        await finishCall.promise
-      }
-      if (hangList && body.message.method === 'tools/list') {
-        listStarted.resolve()
-        await new Promise(resolve => releases.push(resolve))
-      }
-      return original(body, signal)
-    })
-    const call = tool.execute({ query: 'test' }, { agent: { session: f.session }, signal: new AbortController().signal })
-    const signal = await callStarted.promise
-    const poll = f.api.sync({ force: true, background: true })
-    const timedOut = expect(poll).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' })
-    await listStarted.promise
-    await vi.advanceTimersByTimeAsync(60_000)
-    await timedOut
-    expect(signal.aborted).toBe(false)
-    expect(f.tools.get(tool.name)).toBe(tool)
-    finishCall.resolve()
-    expect((await call).content[0].text).toBe('customer result')
-    hangList = false
-    f.catalog.tools = [{ ...f.catalog.tools[0], name: 'customer_detail', title: 'Customer detail', _meta: { 'bisheng.tool_id': 8 } }]
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect(f.tools.has('mcp__bisheng__customer_detail')).toBe(true)
-    expect(f.tools.has(tool.name)).toBe(false)
-    expect(await f.api.resolveToolName(8)).toBe('mcp__bisheng__customer_detail')
-  } finally {
-    for (const release of releases) release()
-    vi.useRealTimers()
+it('coalesces created and restored agents behind an older in-flight refresh', async () => {
+  const f = fixture(), handlers = new Map(), tools = new Map()
+  const sessions = [{ id: 'created', header: {} }, { id: 'restored', header: {} }, { id: 'restored2', header: {} }]
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  let stall = false
+  const request = async input => {
+    if (stall && input.message.method === 'tools/list') {
+      started.resolve()
+      await release.promise
+    }
+    return f.request(input)
   }
+  const ctx = { connection: { fetch: { register: vi.fn() } }, logger: { warn: vi.fn() },
+    sessions: { get: id => sessions.find(session => session.id === id) },
+    tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) }, guard: vi.fn() },
+    on: (name, fn) => handlers.set(name, fn), effect: fn => cleanups.push(fn()) }
+  const api = applyWorkCapabilities(ctx, { request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
+  await api.sync()
+  const old = tools.get('mcp__bisheng__customer_query')
+  f.catalog.tools = []
+  stall = true
+  const created = handlers.get('agent/created')({ agent: { session: sessions[0] }, source: 'startup' })
+  await started.promise
+  try {
+    // Both agent creation and restoration complete before the stalled list request.
+    expect(created).toBeUndefined()
+    expect(handlers.get('agent/created')({ agent: { session: sessions[1] }, source: 'resume' })).toBeUndefined()
+    expect(handlers.get('agent/created')({ agent: { session: sessions[2] }, source: 'resume' })).toBeUndefined()
+    expect(tools.get(old.name)).toBe(old)
+    expect(f.messages.filter(message => message.method === 'initialize')).toHaveLength(2)
+  } finally { release.resolve() }
+  // The second and third events share one trailing read, which starts after
+  // the older request. It is the final authority on the catalog.
+  await vi.waitFor(() => expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(3))
+  expect(tools.has(old.name)).toBe(false)
 })
 
 function requestGate() {
@@ -263,7 +216,7 @@ it('loads the new account catalog after switching away from an in-flight warmup'
   await expectOnlyAccountB(f)
 })
 
-it('prepares the new account after switching away from an in-flight background poll', async () => {
+it('prepares the new account after switching away from an in-flight refresh', async () => {
   const f = accountSwitchFixture()
   await f.api.sync()
   expect(f.tools.has('mcp__bisheng__account_a_tool')).toBe(true)
@@ -272,7 +225,8 @@ it('prepares the new account after switching away from an in-flight background p
   const poll = f.api.sync({ force: true, background: true })
   await gate.started
   f.switchToB()
-  await f.events.get('agent/created')({ agent: { session: f.session } })
+  await f.events.get('agent/created')({ agent: { session: f.session }, source: 'startup' })
+  await f.api.sync()
   await expectOnlyAccountB(f)
   await expect(poll).rejects.toThrow()
 })
@@ -295,15 +249,13 @@ it('loads the new account catalog without waiting for the previous refreshState'
   await expectOnlyAccountB(f)
 })
 
-it('ignores a pending save after signing back into the same account', async () => {
+it('ignores an in-flight refresh after signing back into the same account', async () => {
   const f = accountSwitchFixture()
   await f.api.sync()
   const gate = requestGate()
   f.refreshState.mockImplementationOnce(gate.wait)
   const old = f.api.refresh()
   await gate.started
-  // A queued second save must not start a trailing read in the new login.
-  expect(f.api.refresh()).toBe(old)
   f.relogin()
   try {
     await f.api.sync()
@@ -317,23 +269,6 @@ it('ignores a pending save after signing back into the same account', async () =
   }
   expect(f.lists).toEqual(['account-a', 'account-a', 'account-a'])
   expect(await f.api.resolveToolName(7)).toBe('mcp__bisheng__account_a_tool')
-})
-
-it('retries a queued save after a failed read within the same login', async () => {
-  const f = accountSwitchFixture()
-  await f.api.sync()
-  const gate = requestGate()
-  f.beforeList.mockImplementationOnce(async signal => {
-    await gate.wait(signal)
-    throw new Error('catalog unavailable')
-  })
-  const first = f.api.refresh()
-  await gate.started
-  expect(f.api.refresh()).toBe(first)
-  gate.release()
-  await first
-  expect(f.lists).toHaveLength(3)
-  expect(f.tools.has('mcp__bisheng__account_a_tool')).toBe(true)
 })
 
 it('keeps the new account catalog when the previous account request finishes later', async () => {
@@ -353,30 +288,7 @@ it('keeps the new account catalog when the previous account request finishes lat
   await expectOnlyAccountB(f)
 })
 
-it.each(['logout', 'switch', 'save', 'dispose'])('cancels scheduled catalog retry on %s', async action => {
-  vi.useFakeTimers()
-  try {
-    const f = await pollFixture()
-    f.fail(503)
-    await vi.advanceTimersByTimeAsync(300_000)
-    expect(f.tools.size).toBe(1)
-    if (action === 'dispose') await cleanups.pop()()
-    else if (action === 'save') {
-      f.fail(503)
-      await expect(f.api.refresh()).rejects.toThrow('catalog unavailable')
-    } else {
-      f.account.connected = action === 'switch'
-      f.account.connectionKey = 'account-b'
-      f.api.clear()
-    }
-    expect(f.tools.size).toBe(0)
-    const calls = f.request.mock.calls.length
-    await vi.advanceTimersByTimeAsync(31_000)
-    expect(f.request).toHaveBeenCalledTimes(calls)
-  } finally { vi.useRealTimers() }
-})
-
-it('keeps agent start available when the catalog fails but rejects stale tool execution', async () => {
+it('retains a ready catalog and its tool execution when an explicit refresh fails', async () => {
   const f = fixture(), events = new Map(), registered = new Map()
   const session = { id: 'main', header: { delegationDepth: 0 } }
   let failing = false
@@ -389,11 +301,52 @@ it('keeps agent start available when the catalog fails but rejects stale tool ex
   const tool = registered.get('mcp__bisheng__customer_query')
   failing = true
   await expect(api.refresh()).rejects.toThrow('network unavailable')
-  await expect(events.get('agent/created')({ agent: { session } })).resolves.toBeUndefined()
-  expect(registered.size).toBe(0)
-  await expect(tool.execute({ query: 'x' }, { agent: { session }, signal: new AbortController().signal })).rejects.toThrow('authorization expired')
-  const abort = new AbortController(); abort.abort()
-  await expect(events.get('agent/created')({ agent: { session }, signal: abort.signal })).rejects.toThrow()
+  expect(events.get('agent/created')({ agent: { session }, source: 'startup' })).toBeUndefined()
+  expect(registered.get(tool.name)).toBe(tool)
+  failing = false
+  expect((await tool.execute({ query: 'x' }, { agent: { session }, signal: new AbortController().signal })).content[0].text).toBe('customer result')
+  expect(events.has('system-prompt/prepare')).toBe(false)
+})
+
+it.each([false, true])('restores the old catalog after partial registration failure (rollback failure: %s)', async rollbackFails => {
+  const f = fixture(), tools = new Map(), session = { id: 'main', header: {} }
+  const original = f.catalog.tools[0]
+  f.catalog.tools = [original, { ...original, name: 'account_detail', title: 'Account detail', _meta: { 'bisheng.tool_id': 8 } }]
+  let route, replacing = false
+  const ctx = { connection: { fetch: { register: value => { route = value } } }, logger: { warn: vi.fn() },
+    sessions: { get: id => id === session.id ? session : undefined }, tools: {
+      guard: vi.fn(), register(tool) {
+        if (replacing && (tool.name === 'mcp__bisheng__new_second' || (rollbackFails && tool.name === 'mcp__bisheng__account_detail'))) {
+          throw new Error('registration failed: ' + tool.name)
+        }
+        tools.set(tool.name, tool)
+        return () => tools.delete(tool.name)
+      }
+    }, on: vi.fn(), effect: fn => cleanups.push(fn()) }
+  const api = applyWorkCapabilities(ctx, { request: f.request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
+  await api.sync()
+  const captured = tools.get('mcp__bisheng__customer_query')
+  f.catalog.tools = [
+    { ...original, name: 'new_first', _meta: { 'bisheng.tool_id': 10 } },
+    { ...original, name: 'new_second', _meta: { 'bisheng.tool_id': 11 } }
+  ]
+  replacing = true
+  const error = await api.refresh().catch(error => error)
+  if (rollbackFails) {
+    expect(error).toBeInstanceOf(AggregateError)
+    expect(error.errors).toHaveLength(2)
+    expect(tools.size).toBe(0)
+    await expect(captured.execute({ query: 'x' }, { agent: { session }, signal: new AbortController().signal })).rejects.toThrow('authorization expired')
+  } else {
+    expect(error.message).toContain('new_second')
+    expect([...tools.keys()].sort()).toEqual(['mcp__bisheng__account_detail', 'mcp__bisheng__customer_query'])
+    expect(await api.resolveToolName(7)).toBe('mcp__bisheng__customer_query')
+    expect(await api.resolveToolName(8)).toBe('mcp__bisheng__account_detail')
+    expect(await api.resolveToolName(10)).toBeUndefined()
+    const response = await route.fetch(workToolsRequest({ operation: 'catalog' }))
+    expect((await response.json()).tools.map(tool => tool.name)).toEqual(['mcp__bisheng__customer_query', 'mcp__bisheng__account_detail'])
+    expect((await captured.execute({ query: 'x' }, { agent: { session }, signal: new AbortController().signal })).content[0].text).toBe('customer result')
+  }
 })
 
 it('does not clear a newer generation when an old refresh fails', async () => {
@@ -473,8 +426,9 @@ it('registers native tools without overriding approval policy, isolates children
   const catalog = f.catalog.tools
   f.catalog.tools = []
   await api.refresh()
-  await expect(tool.execute({ query: 'customer' }, exec)).rejects.toThrow('authorization expired')
-  expect(f.messages.filter(row => row.method === 'tools/call')).toHaveLength(1)
+  // An already captured definition remains usable; server authorization is checked per call.
+  expect((await tool.execute({ query: 'customer' }, exec)).content[0].text).toBe('customer result')
+  expect(f.messages.filter(row => row.method === 'tools/call')).toHaveLength(2)
   f.catalog.tools = catalog
   await api.refresh()
   f.fail()
@@ -533,8 +487,9 @@ it('bounds failed background catalog attempts while allowing explicit refresh an
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'Missing endpoint' })
     expect(request).toHaveBeenCalledTimes(count)
-    await events.get('agent/created')({ agent: { session } })
-    expect(request).toHaveBeenCalledTimes(count)
+    events.get('agent/created')({ agent: { session }, source: 'startup' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(request).toHaveBeenCalledTimes(count + 1)
     expect(ctx.logger.warn).toHaveBeenCalledWith('Enterprise Work capabilities: %s', 'Missing endpoint')
     await vi.advanceTimersByTimeAsync(30_001)
     await expect(api.sync()).rejects.toThrow('Missing endpoint')
@@ -572,7 +527,7 @@ it('joins one catalog read when refreshing state synchronously requests another 
   expect(count()).toBe(3)
 })
 
-it('lets a ready session prepare while another session validates a selected tool', async () => {
+it('does not gate session creation while another session validates a selected tool', async () => {
   const f = fixture(), routes = [], handlers = new Map()
   let gate, started
   const request = async input => {
@@ -589,10 +544,9 @@ it('lets a ready session prepare while another session validates a selected tool
   const validating = routes[0].fetch(workToolsRequest({ operation: 'validate', connectionKey: 'account-a', names: ['mcp__bisheng__customer_query'] }))
   try {
     await started.promise
-    const prepared = handlers.get('system-prompt/prepare')({ agent: { session } }).then(() => 'prepared')
-    const blocked = new Promise(resolve => setTimeout(resolve, 100, 'blocked'))
-    expect(await Promise.race([prepared, blocked])).toBe('prepared')
+    expect(handlers.has('system-prompt/prepare')).toBe(false)
+    expect(handlers.get('agent/created')({ agent: { session }, source: 'startup' })).toBeUndefined()
   } finally { gate.resolve() }
   expect((await validating).status).toBe(200)
-  expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2)
+  expect(f.messages.filter(message => message.method === 'tools/list').length).toBeGreaterThanOrEqual(2)
 })

@@ -1861,11 +1861,6 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const squarePage = /^\/square\/?$/u.test(state.path ?? '')
       const usesModuleFrame = squarePage || /^\/(?:knowledge|channel)(?:\/|$)|^\/(?:apps|skills|capabilities)\/?$/u.test(state.path ?? '')
       React.useEffect(() => navigation.start(), [navigation])
-      React.useEffect(() => {
-        if (mode !== 'work') return
-        // Start the enterprise tool handshake before the plus menu opens it.
-        fetch('/api/enterprise.work-tools', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'catalog' }) }).catch(() => {})
-      }, [mode])
       const panel = React.useRef(null)
       const workPanel = React.useRef(null)
       const surfacePresenter = React.useRef(null)
