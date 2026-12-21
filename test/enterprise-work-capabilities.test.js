@@ -70,27 +70,54 @@ it.each(['clear', 'compact'])('does not read the catalog for agent recreation du
   const api = applyWorkCapabilities(ctx, { request: f.request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
   await api.sync()
   f.catalog.tools = []
+  vi.useFakeTimers({ toFake: ['Date'] })
+  cleanups.push(() => vi.useRealTimers())
+  vi.setSystemTime(Date.now() + 300_000)
   expect(handlers.get('agent/created')({ agent: { session }, source })).toBeUndefined()
   await new Promise(resolve => setImmediate(resolve))
   expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(1)
   expect(await api.resolveToolName(7)).toBe('mcp__bisheng__customer_query')
 })
 
-it('shares a refresh across agent events that arrive before the read starts', async () => {
-  const f = fixture(), handlers = new Map(), session = { id: 'main', header: {} }
-  const ctx = { connection: { fetch: { register: vi.fn() } }, logger: { warn: vi.fn() },
-    sessions: { get: id => id === session.id ? session : undefined }, tools: { register: () => () => {}, guard: vi.fn() },
-    on: (name, fn) => handlers.set(name, fn), effect: fn => cleanups.push(fn()) }
-  const api = applyWorkCapabilities(ctx, { request: f.request, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState: async () => {} })
-  await api.sync()
-  handlers.get('agent/created')({ agent: { session }, source: 'startup' })
-  handlers.get('agent/created')({ agent: { session }, source: 'resume' })
-  await vi.waitFor(() => expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2))
-  await new Promise(resolve => setImmediate(resolve))
-  expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2)
+it('limits startup and resume reads per login, including warmup and explicit refresh', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = accountSwitchFixture()
+    await f.api.sync()
+    const announce = source => f.events.get('agent/created')({ agent: { session: f.session }, source })
+    for (let i = 0; i < 50; i++) {
+      announce('resume')
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    await vi.advanceTimersByTimeAsync(49_999)
+    announce('startup')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.lists).toHaveLength(1)
+    announce('startup')
+    announce('resume')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.lists).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(240_000)
+    await f.api.refresh()
+    await vi.advanceTimersByTimeAsync(60_000)
+    announce('resume')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.lists).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(900_000)
+    expect(f.lists).toHaveLength(3)
+    announce('resume')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.lists).toHaveLength(4)
+    f.relogin()
+    announce('startup')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.lists).toHaveLength(5)
+  } finally { vi.useRealTimers() }
 })
 
-it('coalesces created and restored agents behind an older in-flight refresh', async () => {
+it('does not queue a trailing read even if a refresh lasts over five minutes', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  cleanups.push(() => vi.useRealTimers())
   const f = fixture(), handlers = new Map(), tools = new Map()
   const sessions = [{ id: 'created', header: {} }, { id: 'restored', header: {} }, { id: 'restored2', header: {} }]
   const started = Promise.withResolvers(), release = Promise.withResolvers()
@@ -110,10 +137,12 @@ it('coalesces created and restored agents behind an older in-flight refresh', as
   await api.sync()
   const old = tools.get('mcp__bisheng__customer_query')
   f.catalog.tools = []
+  vi.setSystemTime(Date.now() + 300_000)
   stall = true
   const created = handlers.get('agent/created')({ agent: { session: sessions[0] }, source: 'startup' })
   await started.promise
   try {
+    vi.setSystemTime(Date.now() + 300_001)
     // Both agent creation and restoration complete before the stalled list request.
     expect(created).toBeUndefined()
     expect(handlers.get('agent/created')({ agent: { session: sessions[1] }, source: 'resume' })).toBeUndefined()
@@ -121,9 +150,9 @@ it('coalesces created and restored agents behind an older in-flight refresh', as
     expect(tools.get(old.name)).toBe(old)
     expect(f.messages.filter(message => message.method === 'initialize')).toHaveLength(2)
   } finally { release.resolve() }
-  // The second and third events share one trailing read, which starts after
-  // the older request. It is the final authority on the catalog.
-  await vi.waitFor(() => expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(3))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2)
+  expect(f.messages.filter(message => message.method === 'initialize')).toHaveLength(2)
   expect(tools.has(old.name)).toBe(false)
 })
 
@@ -489,9 +518,12 @@ it('bounds failed background catalog attempts while allowing explicit refresh an
     expect(request).toHaveBeenCalledTimes(count)
     events.get('agent/created')({ agent: { session }, source: 'startup' })
     await vi.advanceTimersByTimeAsync(0)
-    expect(request).toHaveBeenCalledTimes(count + 1)
+    expect(request).toHaveBeenCalledTimes(count)
     expect(ctx.logger.warn).toHaveBeenCalledWith('Enterprise Work capabilities: %s', 'Missing endpoint')
-    await vi.advanceTimersByTimeAsync(30_001)
+    await vi.advanceTimersByTimeAsync(299_999)
+    await expect(api.sync()).rejects.toThrow('Missing endpoint')
+    expect(request).toHaveBeenCalledTimes(count)
+    await vi.advanceTimersByTimeAsync(1)
     await expect(api.sync()).rejects.toThrow('Missing endpoint')
     expect(request.mock.calls.length).toBeGreaterThan(count)
     failing = false
@@ -548,5 +580,6 @@ it('does not gate session creation while another session validates a selected to
     expect(handlers.get('agent/created')({ agent: { session }, source: 'startup' })).toBeUndefined()
   } finally { gate.resolve() }
   expect((await validating).status).toBe(200)
-  expect(f.messages.filter(message => message.method === 'tools/list').length).toBeGreaterThanOrEqual(2)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.messages.filter(message => message.method === 'tools/list')).toHaveLength(2)
 })

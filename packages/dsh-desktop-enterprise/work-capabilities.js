@@ -2,6 +2,7 @@ import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client'
 import { withWorkMcp, readMcpPages } from './work-mcp.js'
 
 const PREFIX = 'mcp__bisheng__'
+const CATALOG_REFRESH_INTERVAL_MS = 5 * 60_000
 // Explicit selection validation is bounded even if the shared read continues.
 const VALIDATE_CATALOG_WAIT_MS = 15_000
 
@@ -22,7 +23,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   let signature = '', publishedTools = new Map(), pickerTools = []
   const toolNames = new Map()
   let lifetime = new AbortController()
-  let failedSync
+  let lastRead
   const assertAccount = key => {
     const account = state()
     if (stopped || !account.connected || account.connectionKey !== key) throw new Error('Enterprise account changed.')
@@ -37,7 +38,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     toolNames.clear()
   }
   const clearCatalog = () => {
-    failedSync = undefined
+    lastRead = undefined
     generation++
     lifetime.abort()
     lifetime = new AbortController()
@@ -129,6 +130,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     connectionKey = key; signature = nextSignature; ready = true
   }
   const currentSync = key => syncing?.key === key && syncing?.generation === generation ? syncing : undefined
+  const recentRead = key => lastRead && lastRead.key === key && Date.now() < lastRead.until
   const sync = ({ force = false } = {}) => {
     // State reads and the Work screen can ask repeatedly. Only an explicit refresh
     // downloads the catalog again after the current account is ready.
@@ -138,22 +140,23 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     if (current) return current.promise
     // Ordinary account reads can be frequent. Retain a failed attempt briefly
     // so unsupported servers cannot trigger a request loop; explicit refresh retries.
-    if (!force && failedSync && failedSync.key === key && Date.now() < failedSync.until) return Promise.reject(failedSync.error)
+    if (!force && recentRead(key) && lastRead.error) return Promise.reject(lastRead.error)
     const attempt = { generation }
+    // Count warmup and explicit reads too. Reserve the window before any async work.
+    const read = { key, until: Date.now() + CATALOG_REFRESH_INTERVAL_MS }
+    lastRead = read
     const task = { key, generation, started: false }
     // Web refreshState can call sync() before its first await. Publish the task
     // first so that nested call joins this read instead of recursing.
     task.promise = Promise.resolve().then(() => {
       task.started = true
       return synchronize(attempt)
-    }).then(() => {
-      if (generation === attempt.generation && state().connectionKey === key) failedSync = undefined
     }).catch(error => {
       // Keep a verified snapshot for this account when a later read fails. Account
       // changes still clear the snapshot and abort its in-flight calls via clear().
       if (generation === attempt.generation && state().connectionKey === key) {
         if (ready && (!state().connected || connectionKey !== key)) clearCatalog()
-        failedSync = { key, error, until: Date.now() + 30_000 }
+        read.error = error
       }
       throw error
     }).finally(() => { if (syncing === task) syncing = undefined })
@@ -183,7 +186,10 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   // catalog. Do not hold its startup or model steps on a network round trip.
   ctx.on('agent/created', ({ agent, source }) => {
     if (!['startup', 'resume'].includes(source) || !mainSession({ agent }) || !state().connected) return
-    void refresh().catch(error => ctx.logger.warn('Enterprise Work capabilities: %s', error.message))
+    const key = state().connectionKey
+    // Never queue a trailing request for a batch of restored sessions.
+    if (!key || currentSync(key) || recentRead(key)) return
+    void sync({ force: true }).catch(error => ctx.logger.warn('Enterprise Work capabilities: %s', error.message))
   })
 
   // The picker and submission validator use the same fresh permission-filtered

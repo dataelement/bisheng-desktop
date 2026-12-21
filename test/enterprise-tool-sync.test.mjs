@@ -13,6 +13,11 @@ import { LlmRuntime, LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { applyWorkCapabilities } from '../packages/dsh-desktop-enterprise/work-capabilities.js'
 
 const contexts = []
+function expireCatalog() {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.now() + 300_000)
+}
+afterEach(() => { vi.useRealTimers() })
 afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.dispose() })
 const name = 'mcp__bisheng__bisheng_tool_38'
 const tool = { name: 'bisheng_tool_38', description: 'Weather fixture', inputSchema: { type: 'object', properties: {} } }
@@ -135,6 +140,7 @@ it('continues running sessions while a new session refreshes the catalog in the 
   expect(f.requests[0].tools.map(entry => entry.name)).toContain(name)
   expect((await previous.execute({}, { agent: first.agent, signal: new AbortController().signal })).content[0].text).toBe('ok')
   const gate = f.holdNext()
+  expireCatalog()
   const second = await f.create()
   await gate.started.promise
   try {
@@ -153,7 +159,7 @@ it('continues running sessions while a new session refreshes the catalog in the 
   expect(f.reads()).toBe(before + 1)
 })
 
-it('reads again when a new session starts after an older request captured its catalog', async () => {
+it('shares an in-flight read and picks up later changes on the next eligible session', async () => {
   const f = await fixture(), before = f.reads(), gate = f.holdNext()
   const oldRead = f.api.sync({ force: true })
   await gate.started.promise
@@ -164,7 +170,11 @@ it('reads again when a new session starts after an older request captured its ca
   expect(f.requests[0].tools.map(entry => entry.name)).toContain(name)
   gate.finish.resolve()
   await oldRead
-  await vi.waitFor(() => expect(f.reads()).toBe(before + 2))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.reads()).toBe(before + 1)
+  expireCatalog()
+  await f.create()
+  expect(f.reads()).toBe(before + 2)
   await vi.waitFor(() => expect(f.ctx.tools.getAll()).toEqual([]))
   await f.send(handle)
   expect(f.requests[1].tools ?? []).toEqual([])
@@ -181,6 +191,7 @@ it('executes a captured unchanged tool after a background refresh changes, remov
   await gate.started.promise
   try {
     f.setExtraTools([{ ...tool, name: 'another_tool', description: 'Changed description' }, { ...tool, name: 'new_tool' }])
+    expireCatalog()
     const refresh = await f.create()
     expect(refresh).toBeDefined()
     await vi.waitFor(() => expect(f.ctx.tools.getAll().map(entry => entry.name)).toContain('mcp__bisheng__new_tool'))
@@ -237,10 +248,11 @@ it('preserves scope restrictions and avoids enterprise refresh for child agents'
   const f = await fixture()
   const parent = await f.create({ setup: async scoped => { scoped.tools.restrict({ allow: [] }) } })
   expect((await f.assemble(parent)).tools).toEqual([])
+  const reads = f.reads()
+  expireCatalog()
   const child = await f.create({ parentAgent: parent.agent, meta: { origin: 'subagent', delegationDepth: 1 }, setup: async scoped => {
     scoped.tools.restrict({ allow: [] })
   } })
-  const reads = f.reads()
   expect((await f.assemble(child)).tools).toEqual([])
   expect(f.reads()).toBe(reads)
 })
