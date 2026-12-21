@@ -40,13 +40,13 @@ export class HostedAppWindows {
     this.windows.add(child)
     child.once('closed', () => this.windows.delete(child))
     // The application's Close Page menu command only targets the main workspace.
-    if (process.platform === 'darwin') {
-      child.webContents.on('before-input-event', (event, input) => {
-        if (input.type !== 'keyDown' || !input.meta || input.control || input.alt || input.shift || input.key.toLowerCase() !== 'w') return
-        event.preventDefault()
-        if (!input.isAutoRepeat) child.close()
-      })
-    }
+    const isMac = process.platform === 'darwin'
+    child.webContents.on('before-input-event', (event, input) => {
+      const closeModifier = isMac ? input.meta && !input.control : input.control && !input.meta
+      if (input.type !== 'keyDown' || !closeModifier || input.alt || input.shift || input.key.toLowerCase() !== 'w') return
+      event.preventDefault()
+      if (!input.isAutoRepeat) child.close()
+    })
     const guard = (event: Electron.Event, destination: string): void => {
       try { resolveEnterpriseUrl(destination, root.href) }
       catch { event.preventDefault() }

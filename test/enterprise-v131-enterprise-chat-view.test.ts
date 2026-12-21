@@ -132,10 +132,14 @@ describe('enterprise Chat host boundary', () => {
     } finally { f.host.dispose() }
   })
 
-  it('handles macOS Command+W only in the receiving hosted window', async () => {
+  it.each([
+    { os: 'darwin', meta: true, control: false },
+    { os: 'win32', meta: false, control: true },
+    { os: 'linux', meta: false, control: true }
+  ])('handles the close shortcut only in the receiving hosted window on $os', async ({ os, meta, control }) => {
     const f = fixture()
     const platform = process.platform
-    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    Object.defineProperty(process, 'platform', { value: os })
     try {
       f.host.present(f.owner, presentation)
       await flush()
@@ -146,8 +150,12 @@ describe('enterprise Chat host boundary', () => {
       const [first, second] = fake.windows
       if (!first || !second) throw new Error('Missing hosted app windows')
       const event = { preventDefault: vi.fn() }
-      const input = { type: 'keyDown', meta: true, key: 'w' }
-      for (const extra of [{ meta: false }, { shift: true }, { alt: true }, { control: true }, { key: 'q' }, { type: 'keyUp' }]) {
+      const input = { type: 'keyDown', meta, control, key: 'w' }
+      for (const extra of [
+        { meta: false, control: false }, { meta: !meta, control: !control }, { meta: true, control: true },
+        { shift: true }, { alt: true }, { key: 'q' }, { type: 'keyUp' },
+        { meta: false, control: false, alt: true, key: 'F4' }
+      ]) {
         second.webContents.emit('before-input-event', event, { ...input, ...extra })
       }
       expect(event.preventDefault).not.toHaveBeenCalled()
