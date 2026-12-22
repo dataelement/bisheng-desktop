@@ -16,7 +16,7 @@ interface AppWindowFixture {
   close: () => void
   destroy: () => void
 }
-const fake = vi.hoisted(() => ({ windows: [] as AppWindowFixture[], views: [] as any[], sessions: [] as any[], hangLoads: false, loadFailures: 0, loadErrorCode: 'ERR_CONNECTION_RESET', emitCloseAsGone: false, loadLanding: undefined as string | undefined }))
+const fake = vi.hoisted(() => ({ windows: [] as AppWindowFixture[], views: [] as any[], sessions: [] as any[], appFailures: 0, hangLoads: false, loadFailures: 0, loadErrorCode: 'ERR_CONNECTION_RESET', emitCloseAsGone: false, loadLanding: undefined as string | undefined }))
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   return {
@@ -34,7 +34,13 @@ vi.mock('electron', async () => {
         fake.windows.push(this)
       }
       webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
-      loadURL = vi.fn(async () => {})
+      loadURL = vi.fn(async (url: string) => {
+        if (fake.appFailures && url.startsWith('https:')) {
+          fake.appFailures -= 1
+          throw new Error('offline')
+        }
+        Object.assign(this.webContents, { getURL: () => url })
+      })
       isDestroyed = () => false
       close = vi.fn(() => this.emit('closed'))
       destroy = vi.fn(() => this.emit('closed'))
@@ -63,7 +69,7 @@ vi.mock('electron', async () => {
   }
 })
 
-afterEach(() => { fake.windows.length = 0; fake.views.length = 0; fake.sessions.length = 0; fake.hangLoads = false; fake.loadFailures = 0; fake.loadErrorCode = 'ERR_CONNECTION_RESET'; fake.emitCloseAsGone = false; fake.loadLanding = undefined })
+afterEach(() => { fake.appFailures = 0; fake.windows.length = 0; fake.views.length = 0; fake.sessions.length = 0; fake.hangLoads = false; fake.loadFailures = 0; fake.loadErrorCode = 'ERR_CONNECTION_RESET'; fake.emitCloseAsGone = false; fake.loadLanding = undefined })
 const networkError = () => new EnterprisePlatformError('Could not reach the BiSheng platform.', { code: 'network_error' })
 const elapse = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await flush() }
 const presentation = { visible: true, theme: 'dark', bounds: { x: 0, y: 56, width: 1100, height: 700 } }
@@ -114,6 +120,99 @@ describe('enterprise Chat host boundary', () => {
       expect(fake.windows).toHaveLength(1)
       f.change({ connected: false, connectionKey: '' })
       expect(child.destroy).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it.each(['retry', 'crash', 'network retry'])('preserves the hosted document and refreshes its session on Chat %s', async reason => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      open({ url: 'https://enterprise.example/apps/editor/' })
+      const child = fake.windows[0]
+      if (!child) throw new Error('Missing editor')
+      if (reason === 'crash') {
+        contents.emit('render-process-gone')
+        expect(f.host.snapshot().phase).toBe('error')
+      }
+      if (reason === 'network retry') {
+        fake.loadFailures = 1
+        f.host.retry()
+        await flush()
+      }
+      f.host.retry()
+      await flush()
+      expect(f.host.snapshot().phase).toBe('ready')
+      expect(contents.close).toHaveBeenCalledOnce()
+      expect(fake.views.at(-1).webContents.session).toBe(contents.session)
+      expect(contents.session.cookies.set.mock.calls.length).toBeGreaterThan(1)
+      expect(contents.session.clearStorageData).not.toHaveBeenCalled()
+      expect(contents.session.closeAllConnections).not.toHaveBeenCalled()
+      expect(child.destroy).not.toHaveBeenCalled()
+      expect(child.loadURL).toHaveBeenCalledOnce()
+      open({ url: 'https://enterprise.example/apps/stale/' })
+      expect(fake.windows).toHaveLength(1)
+      f.change({ connected: false, connectionKey: '' })
+      await flush()
+      expect(child.destroy).toHaveBeenCalledOnce()
+      expect(contents.session.clearStorageData).toHaveBeenCalledOnce()
+      expect(contents.session.closeAllConnections).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it('drops the retained session if the account changes before Chat recovers', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      contents.setWindowOpenHandler.mock.calls[0][0]({ url: 'https://enterprise.example/apps/editor/' })
+      contents.emit('render-process-gone')
+      expect(fake.windows[0]?.destroy).not.toHaveBeenCalled()
+      f.enterprise.webSession.mockResolvedValue({ ...await f.enterprise.webSession(), connectionKey: 'tenant-b' })
+      f.change({ connected: true, connectionKey: 'tenant-b' })
+      await flush()
+      expect(fake.windows[0]?.destroy).toHaveBeenCalledOnce()
+      expect(contents.session.clearStorageData).toHaveBeenCalledOnce()
+      expect(fake.views[1].webContents.session).not.toBe(contents.session)
+    } finally { f.host.dispose() }
+  })
+
+  it('shows offline artwork and retries the original hosted URL in the same window', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      const url = 'https://enterprise.example/apps/editor/?draft=private#tab'
+      fake.appFailures = 2
+      contents.setWindowOpenHandler.mock.calls[0][0]({ url })
+      await flush()
+      const child = fake.windows[0]
+      if (!child) throw new Error('Missing editor')
+      const loads = vi.mocked(child.loadURL)
+      const page = decodeURIComponent(loads.mock.lastCall?.[0] ?? '')
+      expect(page).toContain('<svg')
+      expect(page).toContain('重新加载')
+      expect(page).toContain('class="dark"')
+      expect(page).not.toContain('private')
+      const retry = page.match(/<a href="([^"]+)"/u)?.[1]
+      if (!retry) throw new Error('Missing retry link')
+      const event = { preventDefault: vi.fn() }
+      for (let i = 0; i < 3; i++) {
+        child.webContents.emit('will-navigate', event, retry)
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      expect(event.preventDefault).toHaveBeenCalledTimes(3)
+      expect(loads).toHaveBeenCalledTimes(5)
+      expect(loads).toHaveBeenLastCalledWith(url)
+      expect(fake.windows).toHaveLength(1)
+      expect(child.destroy).not.toHaveBeenCalled()
     } finally { f.host.dispose() }
   })
 

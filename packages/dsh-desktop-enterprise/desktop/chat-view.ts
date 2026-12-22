@@ -408,7 +408,7 @@ export class EnterpriseChatView {
     }
   }
 
-  retry(): void { this.clear(); void this.connect() }
+  retry(): void { this.clear('chat'); void this.connect() }
 
   private isSettingsReady(): boolean {
     if (!this.view || !this.settingsSection || !this.settingsReady) return false
@@ -849,7 +849,7 @@ export class EnterpriseChatView {
         const origin = new URL(credential.base).origin
         this.origin = origin
         this.base = credential.base
-        const isolated = session.fromPartition(`enterprise-chat-${randomUUID()}`)
+        const isolated = this.isolated ?? session.fromPartition(`enterprise-chat-${randomUUID()}`)
         isolated.setPermissionRequestHandler((_contents, permission, callback, details) => {
           callback(permission === 'clipboard-sanitized-write' && details.requestingUrl.startsWith(origin + '/'))
         })
@@ -877,7 +877,7 @@ export class EnterpriseChatView {
         view.webContents.setWindowOpenHandler(({ url }) => {
           if (generation === this.generation && this.view === view) {
             if (!this.owner || this.owner.isDestroyed()) return { action: 'deny' }
-            this.hostedApps.open(view.webContents.getURL(), url, credential.base, isolated, this.owner)
+            this.hostedApps.open(view.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation)
           }
           return { action: 'deny' }
         })
@@ -1022,7 +1022,7 @@ export class EnterpriseChatView {
         view.webContents.on('will-attach-webview', (event) => event.preventDefault())
         view.webContents.on('render-process-gone', () => {
           if (generation !== this.generation || this.view !== view) return
-          this.clear(); this.state = { phase: 'error' }; this.note('[enterprise-chat] renderer_gone'); this.notify()
+          this.clear('chat'); this.state = { phase: 'error' }; this.note('[enterprise-chat] renderer_gone'); this.notify()
         })
         view.webContents.on('did-finish-load', () => {
           if (generation !== this.generation) return
@@ -1134,7 +1134,7 @@ export class EnterpriseChatView {
   }
 
   private failExchange(key: string, error: unknown, stage: ExchangeStage): void {
-    this.clear()
+    this.clear(isRetryableChatExchangeError(error) ? 'chat' : 'account')
     this.connectionError = error
     this.key = key
     this.state = { phase: 'error' }
@@ -1170,7 +1170,7 @@ export class EnterpriseChatView {
     this.note(`[enterprise-chat] session_retry stage=${stage} attempt=${this.initialAttempt} ${exchangeErrorLabel(error)}`)
     if (this.view) {
       const attempt = this.initialAttempt
-      this.clear()
+      this.clear('chat')
       this.initialAttempt = attempt
       this.key = key
     }
@@ -1236,7 +1236,12 @@ export class EnterpriseChatView {
     this.discardDialogBacking()
   }
 
-  private clear(): void {
+  private clear(scope: 'chat' | 'account' = 'account'): void {
+    // Hosted documents share the cookie jar. Keep its identity key while Chat is
+    // down so an account change still invalidates the partition before reconnect.
+    const account = this.enterprise.snapshot()
+    const retainSession = scope === 'chat' && this.hostedApps.hasOpenWindows &&
+      account.connected && !!this.key && account.connectionKey === this.key
     this.connectionError = undefined
     // A new account must not inherit the previous session's focus floor.
     this.profileFocusAt = -Infinity
@@ -1267,7 +1272,7 @@ export class EnterpriseChatView {
     clearTimeout(this.timer)
     this.timer = undefined
     this.pending = undefined
-    this.key = undefined
+    if (!retainSession) this.key = undefined
     this.origin = undefined
     this.base = undefined
     this.routes.clear()
@@ -1276,14 +1281,16 @@ export class EnterpriseChatView {
     const view = this.view
     const isolated = this.isolated
     this.view = undefined
-    this.isolated = undefined
-    this.hostedApps.clear()
+    if (!retainSession) {
+      this.isolated = undefined
+      this.hostedApps.clear()
+    }
     if (view) {
       if (this.owner && !this.owner.isDestroyed()) this.owner.contentView.removeChildView(view)
       liveWebContents(view)?.close()
     }
-    if (isolated) {
-      isolated.webRequest.onCompleted(null)
+    isolated?.webRequest.onCompleted(null)
+    if (isolated && !retainSession) {
       void isolated.clearStorageData().then(() => isolated.closeAllConnections()).catch(() => this.note('[enterprise-chat] session_cleanup_failed'))
     }
     this.state = { phase: 'idle' }

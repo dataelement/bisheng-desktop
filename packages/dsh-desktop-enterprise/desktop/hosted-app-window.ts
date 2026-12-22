@@ -1,5 +1,7 @@
 import { BrowserWindow, shell, type Session } from 'electron'
 import { resolveEnterpriseUrl } from 'dsh-desktop-enterprise/deep-link'
+import { hostedAppErrorPage, RETRY_LINK } from './hosted-app-error'
+import type { EnterpriseChatPresentation } from './shared/enterprise-chat-view'
 
 // Only the Apps module can launch a hosted site with this account's cookies.
 function appRoot(source: string, target: string, base: string): URL | undefined {
@@ -27,7 +29,7 @@ export class HostedAppWindows {
     if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
   }
 
-  open(source: string, url: string, base: string, session: Session, owner: BrowserWindow): void {
+  open(source: string, url: string, base: string, session: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>): void {
     const root = appRoot(source, url, base)
     if (!root) return this.external(url)
 
@@ -47,22 +49,41 @@ export class HostedAppWindows {
       event.preventDefault()
       if (!input.isAutoRepeat) child.close()
     })
+    let errorPage: string | undefined
+    const load = async (): Promise<void> => {
+      try {
+        await child.loadURL(url)
+      } catch (error) {
+        // Do not replace a newer navigation with the error page.
+        if (child.isDestroyed() || (error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED')) return
+        this.note('[enterprise-chat] hosted_app_load_failed')
+        errorPage = hostedAppErrorPage(appearance)
+        try {
+          await child.loadURL(errorPage)
+        } catch {
+          if (!child.isDestroyed()) this.note('[enterprise-chat] hosted_app_error_page_failed')
+        }
+      }
+    }
     const guard = (event: Electron.Event, destination: string): void => {
       try { resolveEnterpriseUrl(destination, root.href) }
       catch { event.preventDefault() }
     }
-    child.webContents.on('will-navigate', guard)
+    child.webContents.on('will-navigate', (event, destination) => {
+      if (destination !== RETRY_LINK || !errorPage || child.webContents.getURL() !== errorPage) return guard(event, destination)
+      event.preventDefault()
+      errorPage = undefined
+      setImmediate(() => { if (!child.isDestroyed()) void load() })
+    })
     child.webContents.on('will-redirect', guard)
     child.webContents.setWindowOpenHandler(({ url }) => {
       this.external(url)
       return { action: 'deny' }
     })
-    void child.loadURL(url).catch(() => {
-      if (child.isDestroyed()) return
-      this.note('[enterprise-chat] hosted_app_load_failed')
-      child.destroy()
-    })
+    void load()
   }
+
+  get hasOpenWindows(): boolean { return this.windows.size > 0 }
 
   clear(): void {
     for (const child of this.windows) if (!child.isDestroyed()) child.destroy()
