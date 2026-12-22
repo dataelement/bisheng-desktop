@@ -1519,6 +1519,21 @@ export class EnterpriseChatView {
     this.releaseOwnerListeners()
     this.unsubscribe()
     this.clear()
+    // Logout destroys this view instead of publishing a disconnect of its own. The page
+    // stays mounted, so without this snapshot the next login repeats the previous
+    // connected state and account-scoped surfaces keep the old account's data.
+    this.notifyDisposed()
     this.owner = undefined
+  }
+
+  private notifyDisposed(): void {
+    const window = this.notificationWindow?.() ?? this.owner
+    if (!window || window.isDestroyed()) return
+    try {
+      const contents = window.webContents
+      if (!contents.isDestroyed()) contents.send('enterprise-chat:changed', this.snapshot())
+    } catch {
+      // Window teardown can revoke the webContents getter; a shutting-down page needs no snapshot.
+    }
   }
 }
