@@ -46,7 +46,7 @@ function homePath(value) {
  * @param {string | undefined} home
  */
 export function changesChromeHome(command, home) {
-  if (!command.includes('HOME=') || !/chrom(?:e|ium)/iu.test(command)) return false
+  if (!/\bHOME\b/u.test(command) || !/chrom(?:e|ium)/iu.test(command)) return false
   let script
   try {
     script = parse(command)
@@ -55,23 +55,28 @@ export function changesChromeHome(command, home) {
   }
   if (script.errors?.length) return false
   const original = home ?? '$HOME'
-  let variables = new Map([['HOME', original]])
+  return !inspectList(script, new Map([['HOME', original]]), { original, replays: 32 })
+}
+
+// Return the surviving variables, or undefined when an actual launch was found.
+function inspectList(script, variables, state) {
   for (const { command: statement, background } of script.commands) {
     const nodes = statement.type === 'AndOr' ? statement.commands : [statement]
     const operators = statement.type === 'AndOr' ? statement.operators : []
     let success
     let failure
     for (const [index, node] of nodes.entries()) {
-      // Bash evaluates && and || left-to-right. Preserve the skipped arm's state.
       const op = operators[index - 1]
       const input = op === '&&' ? success : op === '||' ? failure : variables
       if (!input) continue
       // A background list and an uncertain branch must not mutate the other path.
       const fork = index === 0 ? background : success === failure
-      const scope = fork ? new Map(input) : input
+      let scope = fork ? new Map(input) : input
       const commands = node.type === 'Pipeline' ? node.commands : [node]
       for (const cmd of commands) {
-        if (cmd.type === 'Command' && inspectCommand(cmd, scope, commands.length > 1, original)) return true
+        const result = inspectNode(cmd, commands.length > 1 ? new Map(scope) : scope, state)
+        if (!result) return
+        if (commands.length === 1) scope = result
       }
       const status = knownStatus(node)
       success = commonVariables(op === '||' ? success : undefined, status === false ? undefined : scope)
@@ -79,65 +84,218 @@ export function changesChromeHome(command, home) {
     }
     if (!background) variables = commonVariables(success, failure)
   }
-  return false
+  return variables
 }
 
-/**
- * Track assignments and inspect executable positions, never heredoc bodies or redirects.
- * @param {import('unbash').Command} cmd
- * @param {Map<string, string>} variables
- * @param {boolean} isolated
- * @param {string} original
- */
-function inspectCommand(cmd, variables, isolated, original) {
-  const resolve = (word, raw) => {
-    // The parsed value loses quotes. Only an unquoted tilde expands in an assignment.
-    if (raw === '~' || raw?.startsWith('~/')) return (variables.get('HOME') ?? original) + word.slice(1)
-    const match = /^\$(?:\{(\w+)\}|(\w+))(\/.*)?$/u.exec(word)
-    if (!match) return word
-    const value = variables.get(match[1] ?? match[2] ?? '')
-    return value === undefined ? word : value + (match[3] ?? '')
-  }
+function clauseStatus(clause) {
+  const last = clause.commands.at(-1)
+  if (last && !last.background) return knownStatus(last.command)
+}
 
+function inspectNode(node, scope, state) {
+  switch (node.type) {
+    case 'Command':
+      return inspectCommand(node, scope, state) ? undefined : scope
+    case 'Redirected':
+      return inspectNode(node.command, scope, state)
+    case 'BraceGroup':
+      return inspectList(node.body, scope, state)
+    case 'Subshell':
+      return inspectList(node.body, new Map(scope), state) && scope
+    case 'If': {
+      let joined
+      for (const branch of [node, ...node.elif]) {
+        scope = inspectList(branch.clause, scope, state)
+        if (!scope) return
+        const status = clauseStatus(branch.clause)
+        if (status === false) continue
+        const then = inspectList(branch.then, new Map(scope), state)
+        if (!then) return
+        joined = commonVariables(joined, then)
+        if (status === true) return joined
+      }
+      const other = node.else ? inspectList(node.else, scope, state) : scope
+      return other && commonVariables(joined, other)
+    }
+    case 'For':
+    case 'ArithmeticFor':
+    case 'While':
+      return inspectLoop(node, scope, state)
+    default:
+      return scope
+  }
+}
+
+function inspectLoop(node, scope, state) {
+  const words = node.type === 'For' ? node.wordlist : undefined
+  if (words?.length === 0) return scope
+  if (words?.some(word => launchesInExpansion(word.parts, scope, state))) return
+  // Bash expands the list before the first iteration. Carry assignments to later
+  // iterations, sharing one replay budget across nested loops to bound the work.
+  let loop = new Map(scope)
+  for (let i = 0; i < (words?.length ?? 2); i++) {
+    if (i) {
+      if (!state.replays) return commonVariables(scope, loop)
+      state.replays--
+    }
+    if (node.type === 'While') {
+      loop = inspectList(node.clause, loop, state)
+      if (!loop || clauseStatus(node.clause) === (node.kind === 'until')) return loop
+    }
+    if (node.type === 'For') {
+      if (words) loop.set(node.name.value, resolveWord(words[i], scope))
+      else loop.delete(node.name.value)
+    }
+    loop = inspectList(node.body, loop, state)
+    if (!loop) return
+  }
+  // A quoted literal guarantees an iteration even when it is the empty string.
+  const definite = words?.some(word => !word.parts || word.parts.some(part =>
+    part.type === 'Literal' || part.type === 'SingleQuoted' || (part.type === 'DoubleQuoted' && !part.text.includes('$@'))))
+  return definite ? loop : commonVariables(scope, loop)
+}
+
+// Recognize only a plain lookup. Never run the substitution or search the user's PATH.
+function lookupProgram(script) {
+  if (script?.commands.length !== 1) return
+  const [{ command, background }] = script.commands
+  if (background || command.type !== 'Command' || command.prefix.length || command.redirects.length) return
+  const name = command.name?.value
+  const lookup = name === 'command' && command.args.length === 2 && command.args[0].value === '-v'
+  if (!lookup && !(name === 'which' && command.args.length === 1)) return
+  const program = command.args.at(-1)
+  if (program.type === 'Word' && CHROME.test(program.value)) return program.value
+}
+
+// Repeated assignments such as x=$x$x must not grow without bound in the Host.
+function expandParts(parts, variables) {
+  let value = ''
+  for (const part of parts) {
+    value += expandPart(part, variables)
+    if (value.length > 8192) return '<unknown>'
+  }
+  return value
+}
+
+function expandPart(part, variables) {
+  if (part.type === 'DoubleQuoted') return expandParts(part.parts, variables)
+  if (part.type === 'SimpleExpansion') return variables.get(part.text.slice(1)) ?? part.text
+  if (part.type === 'CommandExpansion') return lookupProgram(part.script) ?? part.text
+  if (part.type !== 'ParameterExpansion') return part.value ?? part.text
+  if (part.prefix || part.index || !variables.has(part.parameter)) return part.text
+  const value = variables.get(part.parameter)
+  const op = part.operation
+  if (!op) return value
+  if (op.type === 'Default' && !op.operator.endsWith('+')) {
+    if (value || !op.operator.startsWith(':')) return value
+    if (op.operator === ':-') return resolveWord(op.operand, variables)
+  }
+  if (op.type === 'Remove' && op.operator === '%' && op.operand.text === '/') return value.replace(/\/$/u, '')
+  if (op.type === 'Replace' && op.operator === '/' && /^[a-zA-Z0-9_-]+$/u.test(op.pattern.text)
+      && op.replacement && !op.replacement.parts) {
+    return value.replace(op.pattern.text, () => op.replacement.value)
+  }
+  return part.text
+}
+
+function resolveWord(word, variables, offset = 0) {
+  // Single-quoted and escaped dollars are literals, even when word.value looks like a variable.
+  const raw = word.text.startsWith(word.value.slice(0, offset)) ? word.text.slice(offset) : word.text
+  const value = (word.parts ? expandParts(word.parts, variables) : word.value).slice(offset)
+  if (raw === '~' || raw.startsWith('~/')) return (variables.get('HOME') ?? '~') + value.slice(1)
+  return value
+}
+
+function launchesInExpansion(parts, variables, state) {
+  return parts?.some(part => {
+    if (part.type === 'DoubleQuoted') return launchesInExpansion(part.parts, variables, state)
+    return part.script && !inspectList(part.script, new Map(variables), state)
+  })
+}
+
+/** @param {import('unbash').Command} cmd */
+function inspectCommand(cmd, variables, state) {
   const assignments = new Map()
+  for (const item of [...cmd.prefix, cmd.name, ...cmd.args]) {
+    const word = item?.type === 'Assignment' ? item.value : item
+    if (word?.type === 'Word' && launchesInExpansion(word.parts, variables, state)) return true
+  }
   for (const item of cmd.prefix) {
-    if (item.type === 'Assignment' && item.value.type === 'Word') assignments.set(item.name, resolve(item.value.value, item.value.text))
+    if (item.type === 'Assignment' && item.value.type === 'Word') assignments.set(item.name, resolveWord(item.value, variables))
   }
-  let executable = resolve(cmd.name?.value ?? '')
+  let executable = cmd.name && resolveWord(cmd.name, variables)
+  let args = cmd.args
   let index = 0
-  if (executable === 'command') {
-    if (cmd.args[index]?.value === '-p') index++
-    if (cmd.args[index]?.value === '--') index++
-    // -v and -V query a name without launching it.
-    const program = cmd.args[index++]
-    if (program?.type !== 'Word' || program.value.startsWith('-')) return false
-    executable = resolve(program.value)
+  const next = () => args[index]?.type === 'Word' ? args[index].value : undefined
+  const program = () => {
+    const word = args[index++]
+    return word?.type === 'Word' ? resolveWord(word, variables) : undefined
   }
-  const exporting = executable === 'export'
+  if (executable === 'command') {
+    if (next() === '-p') index++
+    if (next() === '--') index++
+    if (next()?.startsWith('-')) return false
+    executable = program()
+  }
+  if (executable === 'exec') {
+    while (next()?.startsWith('-')) {
+      const flag = next()
+      index++
+      if (flag === '--') break
+      if (flag === '-a') index++
+      else if (/^-[cl]+$/u.test(flag)) {
+        if (flag.includes('c')) assignments.set('HOME', '')
+      } else return false
+    }
+    executable = program()
+  }
+  const declaration = ['export', 'declare', 'typeset', 'readonly'].includes(executable)
+  if (executable === 'declare' || executable === 'typeset') {
+    while (/^-[rx]+$/u.test(next())) index++
+  }
   const env = executable === 'env' || executable === '/usr/bin/env'
-  if (exporting || env) {
-    for (const arg of cmd.args.slice(index)) {
+  if (env) {
+    while (next()?.startsWith('-')) {
+      const flag = next()
+      index++
+      if (flag === '--') break
+      if (flag === '-i' || flag === '-') assignments.set('HOME', '')
+      else if (flag === '-u') {
+        if (program() === 'HOME') assignments.set('HOME', '')
+      } else if (flag === '-S') {
+        // Only split plain tokens. env's escape and interpolation syntax differs from Bash.
+        const value = next()
+        if (!value || !/^[a-zA-Z0-9_./= +:-]+$/u.test(value)) return false
+        const tokens = value.trim().split(/ +/u).map(text => ({ type: 'Word', text, value: text }))
+        args = [...tokens, ...args.slice(index + 1)]
+        index = 0
+      } else return false
+    }
+  }
+  if (declaration || env) {
+    for (const arg of args.slice(index)) {
       if (arg.type === 'Assignment' && arg.value.type === 'Word') {
-        assignments.set(arg.name, resolve(arg.value.value, arg.value.text))
+        assignments.set(arg.name, resolveWord(arg.value, variables))
       } else if (arg.type === 'Word' && /^[A-Za-z_]\w*=/u.test(arg.value)) {
         const equal = arg.value.indexOf('=')
-        assignments.set(arg.value.slice(0, equal), resolve(arg.value.slice(equal + 1), arg.text.slice(equal + 1)))
+        assignments.set(arg.value.slice(0, equal), resolveWord(arg, variables, equal + 1))
       } else break
       index++
     }
   }
-  if (!cmd.name || exporting) {
-    if (!isolated) for (const [key, value] of assignments) variables.set(key, value)
+  if (!cmd.name || declaration) {
+    for (const [key, value] of assignments) variables.set(key, value)
     return false
   }
-  if (env) {
-    const program = cmd.args[index++]
-    if (program?.type !== 'Word') return false
-    executable = resolve(program.value)
+  if (env) executable = program()
+  if (executable === 'nice' || executable === '/usr/bin/nice') {
+    if (next() === '-n') index += 2
+    executable = program()
   }
-  if (!CHROME.test(executable)) return false
-  const option = cmd.args[index]
+  if (!executable || !CHROME.test(executable)) return false
+  const option = args[index]
   if (option?.type === 'Word' && ['--version', '--help'].includes(option.value)) return false
+  const { original } = state
   const effectiveHome = assignments.get('HOME') ?? variables.get('HOME') ?? original
   return homePath(effectiveHome) !== homePath(original)
 }

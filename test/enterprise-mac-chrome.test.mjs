@@ -91,6 +91,121 @@ it.each([
   expect(changesChromeHome(command, '/Users/test')).toBe(blocked)
 })
 
+const batch = 'CHROME=' + chrome + '; for size in 360 768 1440; do HOME=/tmp/demo "$CHROME" --headless --window-size="$size,800"; done'
+const wrappedEnv = 'env -u TMPDIR HOME=/tmp/demo chrome --headless'
+const fallback = 'HOME="${HOME:-/tmp/demo}" chrome --headless'
+
+it.each([
+  [batch, true],
+  [batch.replace('HOME=/tmp/demo ', ''), false],
+  ['for i in; do HOME=/tmp/demo chrome; done', false],
+  ['for i in a b; do (export HOME=/tmp/demo); chrome; done', false],
+  ['if [ -x ' + chrome + ' ]; then HOME=/tmp/demo ' + chrome + '; fi', true],
+  ['if false; then HOME=/tmp/demo chrome; else chrome; fi', false],
+  ['if true; then chrome; else HOME=/tmp/demo chrome; fi', false],
+  ['if false; then :; elif true; then HOME=/tmp/demo chrome; fi', true],
+  ['while false; do HOME=/tmp/demo chrome; done', false],
+  ['while read size; do HOME=/tmp/demo chrome; done', true],
+  ['(export HOME=/tmp/demo; chrome --headless)', true],
+  ['(export HOME=/tmp/demo); chrome', false],
+  ['{ export HOME=/tmp/demo; }; chrome', true],
+  ['{ HOME=/tmp/demo chrome; } > out', true],
+  ['{ export HOME=/tmp/demo; } | cat; chrome', false],
+  ['{ export HOME=/tmp/demo; } & chrome', false],
+  ['false && (HOME=/tmp/demo chrome)', false],
+  ['report=$(HOME=/tmp/demo chrome --headless)', true],
+  ['echo "$(HOME=/tmp/demo chrome --headless)"', true],
+  ["echo '$(HOME=/tmp/demo chrome --headless)'", false],
+  ['echo "$(export HOME=/tmp/demo)"; chrome', false],
+  ['preview() { HOME=/tmp/demo chrome; }; echo ok', false]
+])('inspects nested Bash launches in %s', (command, blocked) => {
+  expect(changesChromeHome(command, '/Users/test')).toBe(blocked)
+})
+
+it.each([
+  ['HOME=/tmp/demo exec chrome --headless', true],
+  ['HOME=/tmp/demo exec -a preview chrome --headless', true],
+  ['HOME=/tmp/demo exec -a chrome printf ok', false],
+  ['HOME=/tmp/demo exec chrome --version', false],
+  [wrappedEnv, true],
+  ['env -- HOME=/tmp/demo chrome --headless', true],
+  ['exec /usr/bin/env -i -u TMPDIR HOME=/tmp/demo ' + chrome, true],
+  ['env -u TMPDIR HOME=/tmp/demo printf chrome', false],
+  ['export HOME=/tmp/demo; env -u TMPDIR HOME=/Users/test chrome', false],
+  ['CHROME=$(command -v chrome); HOME=/tmp/demo "$CHROME" --headless', true],
+  ['HOME=/tmp/demo "$(command -v chrome)" --headless', true],
+  ['HOME=/tmp/demo "$(command -v printf)" chrome', false],
+  ['CHROME=chrome; HOME=/tmp/demo \'$CHROME\' --headless', false],
+  ['HOME=/tmp/demo command -v chrome', false]
+])('distinguishes wrapped launches and lookups in %s', (command, blocked) => {
+  expect(changesChromeHome(command, '/Users/test')).toBe(blocked)
+})
+
+it.each([
+  [fallback, false],
+  ['HOME="${HOME%/}" chrome', false],
+  ['HOME="${HOME:?}" chrome', false],
+  ['HOME="${HOME:-/tmp/demo}/preview" chrome', true],
+  ['export HOME=/tmp/demo; HOME="${HOME%/}" chrome', true],
+  ['export HOME=/tmp/demo; HOME="${HOME:-/Users/test}" chrome', true],
+  ['HOME=; HOME="${HOME:-/tmp/demo}" chrome', true],
+  ["HOME='$HOME' chrome", true],
+  ["HOME='${HOME}' chrome", true],
+  ['HOME=\\$HOME chrome', true],
+  ['HOME="\\$HOME" chrome', true],
+  ["env HOME='$HOME' chrome", true],
+  ['env HOME="${HOME:-/tmp/demo}" chrome', false],
+  ['export HOME="${HOME%/}"; chrome', false],
+  ['OLD=$HOME; export HOME=/tmp/demo; HOME="$OLD" chrome', false]
+])('uses Bash quoting and HOME expansion in %s', (command, blocked) => {
+  expect(changesChromeHome(command, '/Users/test')).toBe(blocked)
+})
+
+
+it.each([
+  ['for i in 1 2; do chrome; HOME=/tmp/demo; done', true],
+  ['for i in 1; do chrome; HOME=/tmp/demo; done', false],
+  ['for HOME in /tmp/a /tmp/b; do chrome; done', true],
+  ['for HOME in "/tmp/demo"; do :; done; chrome', true],
+  ["for HOME in '/tmp/demo'; do :; done; chrome", true],
+  ['for HOME in "$HOME"; do :; done; chrome', false],
+  ['for size in "1"; do export HOME=/tmp/demo; done; chrome', true],
+  ['for HOME in "$HOME" "$HOME/."; do chrome; done', false],
+  ['for HOME in "$HOME" /tmp/demo; do chrome; done', true],
+  ['for browser in printf chrome; do HOME=/tmp/demo "$browser"; done', true],
+  ['for i in 1 2; do HOME=/tmp/demo printf x; chrome; done', false],
+  ['for line in "$(HOME=/tmp/demo chrome)"; do echo "$line"; done', true],
+  ['HOME=/tmp/demo exec -a preview -l chrome', true],
+  ['HOME=/tmp/demo exec -cl chrome', true],
+  ['HOME=/tmp/demo exec -c env HOME=/Users/test chrome', false],
+  ['env -u HOME HOME=/Users/test chrome', false],
+  ['env -u HOME chrome', true],
+  ['env -S "HOME=/tmp/demo chrome --headless"', true],
+  ['env -S "HOME=/tmp/demo printf chrome"', false],
+  ['env "HOME=~" chrome', true],
+  ['env "HOME=$HOME" chrome', false],
+  ['declare -x HOME=/tmp/demo; chrome', true],
+  ['declare -rx HOME=/tmp/demo; chrome', true],
+  ['typeset -r -x HOME=/tmp/demo; chrome', true],
+  ['declare -rx HOME="$HOME"; chrome', false],
+  ['typeset HOME=/tmp/demo; chrome', true],
+  ['declare -p HOME; echo HOME=/tmp/demo chrome', false],
+  ['HOME="${HOME/absent/other}" chrome', false],
+  ['HOME="${HOME/test/other}" chrome', true],
+  ['HOME=/tmp/demo nice chrome', true],
+  ['CHROME=$(which chrome); HOME=/tmp/demo "$CHROME"', true],
+  ['HOME=/tmp/demo which chrome', false]
+])('checks loop state and launcher arguments in %s', (command, blocked) => {
+  expect(changesChromeHome(command, '/Users/test')).toBe(blocked)
+})
+
+it('bounds repeated variable expansion and nested loops', () => {
+  const script = 'x=a; ' + 'x="$x$x"; '.repeat(40) + 'for i in 1 2; do '.repeat(24)
+    + 'HOME=/tmp/demo printf chrome; ' + 'done; '.repeat(24) + 'HOME=/tmp/demo chrome'
+  expect(changesChromeHome(script, '/Users/test')).toBe(true)
+})
+
+
 it('does not register the desktop policy on a macOS Web server', () => {
   vi.stubEnv('DSH_WEB_RUNTIME', '1')
   try {
@@ -144,14 +259,14 @@ it.each(['darwin', 'linux', 'win32'])('checks the real Harness dispatch path on 
       })
       return batch.results[0]?.result
     }
-    const blocked = [retry, retry + ' --no-sandbox', wrappedChrome]
+    const blocked = [retry, retry + ' --no-sandbox', wrappedChrome, batch, wrappedEnv, "HOME='$HOME' chrome"]
     for (const command of blocked) {
       const result = await run(command)
       if (platform === 'darwin') expect(result).toMatchObject({ isError: true, error: { message: expect.stringContaining('--user-data-dir') } })
       else expect(result?.isError).toBeFalsy()
     }
     expect(execute).toHaveBeenCalledTimes(platform === 'darwin' ? 0 : blocked.length)
-    for (const command of [...examples, unchangedHome, skippedExport]) {
+    for (const command of [...examples, unchangedHome, skippedExport, fallback]) {
       await run(command)
       expect(execute.mock.calls.at(-1)?.[0]).toEqual({ command })
     }
