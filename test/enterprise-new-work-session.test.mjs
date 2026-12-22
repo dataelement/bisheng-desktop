@@ -113,7 +113,9 @@ function navigationWith({ panel = null } = {}) {
   const dispose = navigation.start()
   const unbind = navigation.bindWorkbench(service)
   const signIn = (patch = {}) => onChatState({ connected: true, epoch: 1, phase: 'idle', navigation: { entries: [{ id: 'knowledge', active: false }] }, ...patch })
-  return { navigation, service, restore, selectPanel, signIn, state: patch => onChatState({ connected: true, epoch: 1, phase: 'idle', navigation: { entries: [{ id: 'knowledge', active: false }] }, ...patch }), dispose: () => { unbind(); dispose() } }
+  // Logout destroys the Chat view, which reports the disconnect before it goes.
+  const signOut = () => onChatState({ connected: false, epoch: 1, phase: 'idle' })
+  return { navigation, service, restore, selectPanel, signIn, signOut, state: patch => onChatState({ connected: true, epoch: 1, phase: 'idle', navigation: { entries: [{ id: 'knowledge', active: false }] }, ...patch }), dispose: () => { unbind(); dispose() } }
 }
 
 it.each(['before', 'after'])('keeps a workbench restored %s sign-in in the main area', when => {
@@ -217,5 +219,43 @@ it('leaves an enterprise page signing in opened on alone when a workbench is res
     ctx.signIn({ navigation: { entries: [{ id: 'knowledge', active: true }] } })
     ctx.restore('xhs-note')
     expect(ctx.navigation.snapshot().mode).toBe('chat')
+  } finally { ctx.dispose() }
+})
+
+// Logging out keeps this document mounted: the login gate only detaches its overlay. Only a first
+// sign-in lands on Chat, so signing in again restores the mode the employee signed out from.
+it('returns to Work after signing in again from Work', () => {
+  const ctx = navigationWith()
+  try {
+    ctx.signIn()
+    ctx.navigation.select('work')
+    ctx.signOut()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+    ctx.signIn()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+  } finally { ctx.dispose() }
+})
+
+it('returns to Chat after signing in again from an enterprise page', () => {
+  const ctx = navigationWith()
+  try {
+    ctx.signIn({ navigation: { entries: [{ id: 'knowledge', active: true }] } })
+    expect(ctx.navigation.snapshot().mode).toBe('chat')
+    // Signing out cannot stay on Chat: the enterprise document is gone until the next login.
+    ctx.signOut()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+    ctx.signIn()
+    expect(ctx.navigation.snapshot().mode).toBe('chat')
+  } finally { ctx.dispose() }
+})
+
+it('keeps the workbench market in the main area across a sign-out and the next sign-in', () => {
+  const ctx = navigationWith({ panel: 'desktop-workbenches' })
+  try {
+    ctx.selectPanel('desktop-workbenches')
+    ctx.signIn()
+    ctx.signOut()
+    ctx.signIn()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
   } finally { ctx.dispose() }
 })

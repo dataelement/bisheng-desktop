@@ -581,6 +581,11 @@ function createChatNavigation(ctx) {
       // Whether the main area is on Chat only because signing in put it there: not chosen, and not
       // used yet (no conversation started in it).
       let landedOnChat = false
+      // Whether this document has already had a connected account, and the mode it was on when that
+      // account went away. Signing out forces Work because Chat is unavailable, so signing in again
+      // restores the remembered mode; only a first sign-in lands on Chat.
+      let connectedBefore = false
+      let modeBeforeSignOut
       // Chat and an open panel (the workbench market) must not coexist: the panel would stay selected
       // under Chat, and the sidebar's 「工作台」 would select the same panel again and change nothing.
       const leavePanelForChat = () => {
@@ -679,7 +684,10 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         const signedIn = next.connected && !value.connected
         const conversationChanged = next.conversationId !== value.conversationId
         const becameReady = next.phase === 'ready' && value.phase !== 'ready'
-        const landing = signedIn && !repairSessionId && value.nativeWork !== false && !value.panelOpen
+        const landing = signedIn && !connectedBefore && !repairSessionId && value.nativeWork !== false && !value.panelOpen
+        const resumedMode = signedIn && connectedBefore ? modeBeforeSignOut ?? value.mode : undefined
+        if (!next.connected && value.connected) modeBeforeSignOut = value.mode
+        if (next.connected) { connectedBefore = true; modeBeforeSignOut = undefined }
         const clearHistory = identityChanged || !next.connected
 if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; deletion.reset(); renaming.reset() }
         projects.setScope(next.connected ? next.projectScope : undefined, next.epoch)
@@ -692,7 +700,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           pageId: next.navigation?.entries.find(entry => entry.active)?.id,
           // Signing in lands on Chat, except when a workbench or a panel (the workbench market) is
           // open: the sidebar still shows it, so Chat would hide what the sidebar points at.
-          mode: next.connected ? landing ? 'chat' : value.mode : 'work'
+          mode: next.connected ? landing ? 'chat' : resumedMode ?? value.mode : 'work'
         })
         // Only an unused Chat (no conversation yet, nothing running) is the landing's to give back: a
         // reload can keep the Chat view and report a real conversation in the very first state.

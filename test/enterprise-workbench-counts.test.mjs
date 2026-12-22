@@ -26,6 +26,9 @@ it('discards malformed account responses and clears unavailable account counts',
   expect(store.getSnapshot()).toEqual({ favorites: null, installed: null })
   mode = 'denied'; await store.refresh({ reset: true })
   expect(store.getSnapshot()).toEqual({ favorites: 0, installed: 0 })
+  // Signing in again resets the counts once more, which is the read that brings this account back.
+  mode = 'ready'; await store.refresh({ reset: true })
+  expect(store.getSnapshot()).toEqual({ favorites: 1, installed: 0 })
   store.dispose(); warn.mockRestore()
 })
 
