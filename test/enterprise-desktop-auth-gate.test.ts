@@ -124,6 +124,25 @@ describe('enterprise desktop auth gate', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('keeps the open gate when a still-valid session degrades after startup', async () => {
+    const runtime = await start()
+    expect(runtime.authGateState()).toBe('open')
+    mocks.publish({ connected: true, phase: 'degraded' })
+    expect(runtime.authGateState()).toBe('open')
+    mocks.publish(connected)
+    expect(runtime.authGateState()).toBe('open')
+    await runtime.stop()
+  })
+
+  it('locks a degraded publication when authoritative auth validity is gone', async () => {
+    const runtime = await start()
+    expect(runtime.authGateState()).toBe('open')
+    mocks.authState.mockReturnValue({ connected: false })
+    mocks.publish({ connected: true, phase: 'degraded' })
+    expect(runtime.authGateState()).toBe('locked')
+    await runtime.stop()
+  })
+
   it('proxies the login flow through the service', async () => {
     const runtime = await start()
     const login = runtime.startLogin('https://enterprise.example')
@@ -172,12 +191,12 @@ describe('enterprise desktop auth gate', () => {
     await runtime.stop()
   })
 
-  it.each(['idle', 'disabled', 'reauthRequired', 'error', 'degraded', 'authorizing'])(
+  it.each(['idle', 'disabled', 'reauthRequired', 'error', 'authorizing'])(
     'locks on %s and cannot reopen from an ordinary connected publication', async phase => {
       const refresh = vi.fn(async () => connected)
       const gate = createEnterpriseDesktopAuthGate(refresh)
       await gate.retry()
-      gate.onStateChange({ connected: phase === 'degraded', phase })
+      gate.onStateChange({ connected: false, phase })
       expect(gate.snapshot()).toBe('locked')
       if (phase !== 'authorizing') {
         gate.onStateChange(connected)
@@ -187,6 +206,58 @@ describe('enterprise desktop auth gate', () => {
       gate.dispose()
     }
   )
+
+  it('keeps an already-open gate open when a valid session degrades', async () => {
+    const refresh = vi.fn(async () => connected)
+    const gate = createEnterpriseDesktopAuthGate(refresh)
+    await gate.retry()
+    expect(gate.snapshot()).toBe('open')
+    gate.onStateChange({ connected: true, phase: 'degraded' })
+    expect(gate.snapshot()).toBe('open')
+    gate.onStateChange(connected)
+    expect(gate.snapshot()).toBe('open')
+    expect(refresh).toHaveBeenCalledOnce()
+    gate.dispose()
+  })
+
+  it('locks a degraded session that is no longer connected', async () => {
+    const refresh = vi.fn(async () => connected)
+    const gate = createEnterpriseDesktopAuthGate(refresh)
+    await gate.retry()
+    gate.onStateChange({ connected: false, phase: 'degraded' })
+    expect(gate.snapshot()).toBe('locked')
+    gate.onStateChange(connected)
+    expect(gate.snapshot()).toBe('locked')
+    expect(refresh).toHaveBeenCalledOnce()
+    gate.dispose()
+  })
+
+  it('keeps a locked gate locked when startup validation reports degraded', async () => {
+    const refresh = vi.fn(async () => connected)
+    const gate = createEnterpriseDesktopAuthGate(refresh)
+    expect(gate.snapshot()).toBe('locked')
+    gate.onStateChange({ connected: true, phase: 'degraded' })
+    expect(gate.snapshot()).toBe('locked')
+    gate.onStateChange(connected)
+    expect(gate.snapshot()).toBe('locked')
+    expect(refresh).not.toHaveBeenCalled()
+    gate.dispose()
+  })
+
+  it.each([undefined, 7])('clears a pending login when degraded arrives so a later connected publication cannot retry (loginAttempt: %s)', async loginAttempt => {
+    const refresh = vi.fn(async () => connected)
+    const gate = createEnterpriseDesktopAuthGate(refresh)
+    const attempt = loginAttempt === undefined ? {} : { loginAttempt }
+    await gate.retry()
+    gate.onStateChange({ connected: false, phase: 'authorizing', ...attempt })
+    expect(gate.snapshot()).toBe('locked')
+    gate.onStateChange({ connected: true, phase: 'degraded', ...attempt })
+    expect(gate.snapshot()).toBe('locked')
+    gate.onStateChange({ ...connected, ...attempt })
+    expect(gate.snapshot()).toBe('locked')
+    expect(refresh).toHaveBeenCalledOnce()
+    gate.dispose()
+  })
 
   it('verifies a completed login once without recursion from refresh publications', async () => {
     const pending = deferred()
