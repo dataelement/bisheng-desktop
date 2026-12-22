@@ -13,6 +13,7 @@ import { createContentSafetyLocaleScope } from './content-safety-locale.js'
 import { completionProjection } from './completion-projection.js'
 import { applyEnterpriseSkills } from './work-skills.js'
 import { applyWorkResources } from './work-resources.js'
+import { installMacChromePolicy } from './mac-chrome.js'
 import { applyEnterpriseSearchPolicy } from './search-policy.js'
 import { applyWorkCapabilities } from './work-capabilities.js'
 import { enterpriseImageRequestTarget } from './request-images.js'
@@ -328,7 +329,10 @@ function loadSessionFromDisk() {
 }
 
 export function apply(ctx, config) {
-  if (typeof ctx.inject === 'function') ctx.inject(['loader'], applyEnterpriseSearchPolicy)
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['loader'], applyEnterpriseSearchPolicy)
+    installMacChromePolicy(ctx)
+  }
   const broker = brokerConfig(ctx, config)
   const brokerJson = (path, body, signal) => requestBrokerJson(broker, path, body, signal)
   const connection = Reflect.get(ctx, 'connection')
