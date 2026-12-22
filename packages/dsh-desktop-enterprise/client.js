@@ -915,10 +915,35 @@ window.__ModuleLoader__.load({
     function bindEnterpriseWorkUi(ctx) {
       return ctx.inject?.(['slots', 'locale', 'remote', 'remote.session', 'sessions', 'uiWorkspace', 'layout'], scoped => {
         let disposed = false
+        // Without a slot owner the sidebar exposes its native plugin-only More
+        // menu. The async enterprise navigation would unmount that open menu.
+        // Keep its seat inert on both cold startup and reload until the real
+        // navigation (including account-controlled items) can take over.
+        const pending = [scoped.slots.inject('sidebar.primaryNavigation', () => scoped.slots.register({
+          name: 'sidebar.primaryNavigation', id: 'enterprise-sidebar-loading'
+        }, ({ wide }) => h('div', { 'aria-hidden': true, style: { gridArea: '3 / 2', height: wide ? 116 : 144 } })))]
+        try {
+          const saved = JSON.parse(window.sessionStorage?.getItem('dsh.enterprise.navigation.v1') || 'null')
+          if (saved?.scope && (saved.mode === 'work' || saved.mode === 'chat')) {
+            pending.push(scoped.slots.inject('desktop.mode.content', () => scoped.slots.register({
+              name: 'desktop.mode.content', id: 'enterprise-navigation-loading'
+            }, () => h('div', { role: 'progressbar', style: { gridColumn: '2 / -1' } }))))
+          }
+        } catch { /* Storage may be disabled. Leave the normal workspace available. */ }
+        const release = () => {
+          window.clearTimeout(deadline)
+          for (const dispose of pending.splice(0)) dispose()
+        }
+        // Keep the fallback usable if the optional module never settles.
+        const deadline = window.setTimeout(release, 10000)
         import('/api/enterprise.workbenches/work-ui-client.js').then(module => {
+          release()
           if (!disposed) module.createWorkUi(React, primitives).apply(scoped)
-        }).catch(error => { if (!disposed) console.error('[enterprise-work-ui] Client module failed to load', error) })
-        return () => { disposed = true }
+        }).catch(error => {
+          release()
+          if (!disposed) console.error('[enterprise-work-ui] Client module failed to load', error)
+        })
+        return () => { disposed = true; release() }
       })
     }
 

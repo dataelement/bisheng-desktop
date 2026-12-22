@@ -407,3 +407,82 @@ it('does not reveal Chat when its host seat is hidden by another page', async ()
   await flush()
   expect(f.present.mock.lastCall[0].visible).toBe(true)
 })
+
+it.each(['held', 'in-flight'])('discards the %s subscription backing when the document fails and retries in place', async kind => {
+  const frame = { dataURL: 'data:image/png;base64,YQ==', bounds: { x: 200, y: 48, width: 800, height: 600 } }
+  let resolveCapture
+  const capture = vi.fn(() => kind === 'held' ? Promise.resolve(frame) : new Promise(resolve => { resolveCapture = resolve }))
+  const f = fixture({ capture, initialState: { path: '/channel', pageId: 'channel', conversationId: undefined } })
+  window.dshEnterpriseChat.retry = vi.fn(async () => {})
+  const create = document.createElement.bind(document)
+  vi.spyOn(document, 'createElement').mockImplementation((tag, ...args) => {
+    const node = create(tag, ...args)
+    if (tag === 'img') node.decode = async () => {}
+    return node
+  })
+  const tip = create('div')
+  tip.setAttribute('role', 'tooltip')
+  document.body.append(tip)
+  await flush()
+  await vi.waitFor(() => expect(capture).toHaveBeenCalled())
+  if (kind === 'held') await vi.waitFor(() => expect(document.querySelector('[data-dsh-native-frame]')).not.toBeNull())
+  await f.change({ documentFailed: true })
+  resolveCapture?.(frame)
+  await flush()
+  expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  const status = document.querySelector('#dsh-panel-chat .dshChatStatus')
+  expect(status.textContent).toContain('documentError')
+  expect(status.querySelector('button').textContent).toBe('reloadPage')
+  status.querySelector('button').click()
+  expect(window.dshEnterpriseChat.retry).toHaveBeenCalledOnce()
+  tip.remove(); await flush()
+  await f.change({ documentFailed: false })
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+  expect(status.querySelector('button')).toBeNull()
+})
+
+it.each(['workspace', 'tooltip'])('restores a reloaded page under the previous %s hint without pointer movement', async kind => {
+  const f = fixture({ capture: vi.fn(), initialState: { pageId: 'channel', documentFailed: true } })
+  const makeHint = () => {
+    const hint = document.createElement('div')
+    if (kind === 'workspace') {
+      hint.setAttribute('style', 'position-anchor: --dsh-hover-card-r1;')
+      hint.setAttribute('role', 'button')
+    } else hint.setAttribute('role', 'tooltip')
+    document.body.append(hint)
+    return hint
+  }
+  const old = makeHint()
+  await flush()
+  await f.change({ documentFailed: false })
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+  expect(getComputedStyle(old).display).toBe('none')
+  old.remove()
+  const next = makeHint()
+  await flush()
+  expect(getComputedStyle(next).display).not.toBe('none')
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  next.remove()
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+})
+
+it.each(['menu', 'pinned', 'focused'])('preserves a %s overlay when a failed document recovers', async kind => {
+  const f = fixture({ capture: vi.fn(), initialState: { documentFailed: true } })
+  const el = document.createElement('div')
+  el.setAttribute('role', kind === 'menu' ? 'menu' : 'tooltip')
+  if (kind === 'pinned') el.dataset.pinned = 'true'
+  document.body.append(el)
+  if (kind === 'focused') { el.tabIndex = 0; el.focus() }
+  await flush()
+  await f.change({ documentFailed: false })
+  await flush()
+  expect(getComputedStyle(el).display).not.toBe('none')
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  el.remove()
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+})

@@ -297,45 +297,64 @@ export function mountCollections(React, ctx, service) {
   const resetCounts = () => { void counts.refresh({ reset: true }) }
   window.addEventListener(COUNTS_CHANGED, refreshCounts)
   window.addEventListener('dsh-desktop:enterprise-account-changed', resetCounts)
-  let countIdentity
-  const stopCountIdentity = window.dshEnterpriseChat?.subscribe?.(next => {
-    const identity = `${Boolean(next.connected)}:${next.projectScope || ''}`
-    if (identity !== countIdentity) { countIdentity = identity; resetCounts() }
-  })
   refreshCounts()
   const style = document.createElement('style')
   style.dataset.pluginCss = 'bisheng-workbench-collections'
   style.textContent = collectionStyles
   document.head.appendChild(style)
   const favoriteTimes = watchMarketFavoriteTimes(service, request, Date.now, saved => window.dispatchEvent(new window.CustomEvent('bisheng:favorite-times', { detail: saved })))
-  let disposers = registerCollectionTabs(service, t, props => h(Collection, props), false, labelRenderers(false))
-  let disposed = false, policyRequest, publicMarket = false
+  // Keep the saved market selection pending until policy resolves, without exposing the public tab.
+  let disposers = registerCollectionTabs(service, t, props => h(Collection, props), false, labelRenderers(false), true)
+  let disposed = false, policyRequest, publicMarket
+  const applyPolicy = allowed => {
+    if (allowed === publicMarket) return
+    for (const dispose of disposers.reverse()) dispose()
+    publicMarket = allowed
+    disposers = registerCollectionTabs(service, t, props => h(Collection, props), allowed === true, labelRenderers(allowed === true), allowed === undefined)
+  }
   const refreshPolicy = async () => {
     policyRequest?.abort()
     const controller = new AbortController()
     policyRequest = controller
+    const timer = publicMarket === undefined ? setTimeout(() => {
+      if (disposed || controller.signal.aborted) return
+      controller.abort()
+      applyPolicy(false)
+    }, 10000) : undefined
     try {
       const state = await request('/api/enterprise.state', undefined, controller.signal)
+      if (!disposed && !controller.signal.aborted) applyPolicy(state.allowThirdPartyWorkbenches === true)
+    } catch (error) {
       if (disposed || controller.signal.aborted) return
-      const allowed = state.allowThirdPartyWorkbenches === true
-      if (allowed === publicMarket) return
-      for (const dispose of disposers.reverse()) dispose()
-      publicMarket = allowed
-      disposers = registerCollectionTabs(service, t, props => h(Collection, props), allowed, labelRenderers(allowed))
-    } catch (error) { if (!disposed && !controller.signal.aborted) console.warn('[enterprise-workbench] Could not refresh market policy', error) }
+      if (publicMarket === undefined) applyPolicy(false)
+      console.warn('[enterprise-workbench] Could not refresh market policy', error)
+    } finally { clearTimeout(timer) }
   }
   void refreshPolicy()
+  let countIdentity
+  const stopCountIdentity = window.dshEnterpriseChat?.subscribe?.(next => {
+    const identity = `${Boolean(next.connected)}:${next.projectScope || ''}`
+    if (identity === countIdentity) return
+    // Repeated account notifications can be ordinary reads. Only invalidate
+    // an existing permission when the connected account itself changes.
+    if (countIdentity !== undefined) {
+      applyPolicy(undefined)
+      void refreshPolicy()
+    }
+    countIdentity = identity
+    resetCounts()
+  })
   window.addEventListener('dsh-desktop:enterprise-account-changed', refreshPolicy)
   return () => { disposed = true; counts.dispose(); stopCountIdentity?.(); window.removeEventListener(COUNTS_CHANGED, refreshCounts); window.removeEventListener('dsh-desktop:enterprise-account-changed', resetCounts); favoriteTimes.dispose(); policyRequest?.abort(); window.removeEventListener('dsh-desktop:enterprise-account-changed', refreshPolicy); for (const dispose of disposers.reverse()) dispose(); style.remove(); if (typeof disposeLocale === 'function') disposeLocale() }
 }
 
 /** F009: one enterprise source (hosted workbenches tagged), optional public market, one combined favorites tab, installed. */
-export function registerCollectionTabs(service, t, render, publicMarket = true, labels = {}) {
+export function registerCollectionTabs(service, t, render, publicMarket = true, labels = {}, visibilityPending = false) {
   const disposers = []
   try {
     disposers.push(service.registerMarketCollection({ id: 'enterprise', label: t('enterprise'), renderLabel: () => t('enterprise'), order: -20, controls: false, search: true, render: ({ search } = {}) => render({ search: service.collectionSearch ? search : undefined }) }))
     if (typeof service.getMarketTabs === 'function') {
-      disposers.push(service.registerMarketCollection({ id: 'market', replace: true, label: t('market'), renderLabel: () => t('market'), order: 0, visible: publicMarket }))
+      disposers.push(service.registerMarketCollection({ id: 'market', replace: true, label: t('market'), renderLabel: () => t('market'), order: 0, visible: publicMarket, visibilityPending }))
       disposers.push(service.registerMarketCollection({ id: 'favorites', replace: true, label: t('allFavorites'), renderLabel: labels.favorites, order: 10, controls: false, search: true, render: ({ search } = {}) => render({ kind: 'all', favoritesOnly: true, publicMarket, search: service.collectionSearch ? search : undefined }) }))
       disposers.push(service.registerMarketCollection({ id: 'mine', replace: true, label: t('installed'), renderLabel: labels.mine, order: 20, render: ({ renderDefault, search }) => render({ kind: 'enterprise', installedOnly: true, defaultContent: renderDefault(), search: service.collectionSearch ? search : undefined }) }))
     } else {
