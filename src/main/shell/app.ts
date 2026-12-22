@@ -22,7 +22,7 @@ import { RepairSessionStore } from '../recovery/repair-agent-sessions'
 import { LanMobileBridge } from '../mobile/lan-mobile-bridge'
 import { createFilePairingPinStore, pairingPinStorePath } from '../mobile/pairing-pin-store'
 import { ensureSafeModeProfile, SAFE_MODE_PROFILE } from '../recovery/safe-mode-profile'
-import { checkForUpdates, getUpdateStatus, registerUpdateHandlers, startUpdateManager } from '../update/update-manager'
+import { checkForUpdates, getUpdateStatus, registerUpdateHandlers, startUpdateManager, updateHostReady } from '../update/update-manager'
 import { aboutDetail, bundledHarnessVersion } from '../version-info'
 import {
   resolveHarnessLocale,
@@ -1577,9 +1577,13 @@ async function main(): Promise<void> {
         installingUpdate = false
         quitting = false
         quitConfirmation = createQuitConfirmation()
+        // Installation preparation has stopped the host. Reconnect the renderer
+        // through the normal restart sequence before offering another attempt.
+        const resumed = await restartDesktop()
+        if (!resumed) harnessLog.note('[desktop] update recovery could not resume the current page')
         await dialog.showMessageBox({
           type: 'error',
-          message: desktopDailyText(menuLocale, 'appInstallFailed'),
+          message: updateText(menuLocale, 'installationFailed', { version: app.getVersion() }),
           buttons: [updateText(menuLocale, 'ok')]
         })
       }
@@ -1625,6 +1629,7 @@ async function main(): Promise<void> {
   hostReady = true
   backendReady = true
   if (hostUrl() === undefined) throw new Error('Desktop Host is unavailable')
+  updateHostReady()
   if (mobileBridge !== undefined) {
     void mobileBridge.start().catch((error: unknown) => { console.error(error) })
   }

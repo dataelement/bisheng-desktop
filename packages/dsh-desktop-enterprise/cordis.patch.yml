@@ -1,3 +1,8 @@
+# Standalone enterprise profiles use this bundle instead of the desktop product overlay.
+- id: session-log-deepseek
+  disabled: true
+- id: ui-settings-session-log
+  disabled: true
 - id: ui-settings-account
   disabled: true
 - id: session-query-sqlite

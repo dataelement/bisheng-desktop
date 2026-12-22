@@ -1,3 +1,4 @@
+import { bindUpdateSession } from './enterprise-updates'
 import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
 import type { EnterpriseWebSession } from './web-session'
 import type { PublishProgress } from './cloud-publish'
@@ -35,6 +36,7 @@ export interface EnterpriseDesktopRuntime {
 }
 
 export async function startEnterpriseDesktop(options: {
+  updateAppPath?: string
   desktopVersion?: string
   productName?: string
   activateDesktop?: () => Promise<void> | void
@@ -83,6 +85,8 @@ export async function startEnterpriseDesktop(options: {
     }
   })
   await service.restore()
+  const unbindUpdates = options.updateAppPath && options.desktopVersion
+    ? bindUpdateSession(service, options.fetchImpl, options.desktopVersion, options.updateAppPath, options.userDataPath) : undefined
 
   let broker: EnterpriseCredentialBroker | undefined
   try {
@@ -124,6 +128,7 @@ export async function startEnterpriseDesktop(options: {
       broker?.rotateCapability()
     },
     async stop() {
+      unbindUpdates?.()
       await broker?.stop()
       await service.stop()
     }

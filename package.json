@@ -32,6 +32,7 @@
     "updatesBaseUrl": "https://dshdesktop.com/work/updates/",
     "strategy": "feed"
   },
+  "dshDesktopSessionLog": false,
   "dshDesktopHostPlugins": [
     "dsh-desktop-enterprise",
     "dsh-desktop-client-ui",
@@ -363,6 +364,7 @@
         "updatesBaseUrl": "https://dshdesktop.com/work/updates/",
         "strategy": "feed"
       },
+      "dshDesktopSessionLog": false,
       "dshDesktopHostPlugins": [
         "dsh-desktop-enterprise",
         "dsh-desktop-client-ui",

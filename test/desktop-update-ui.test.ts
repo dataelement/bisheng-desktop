@@ -63,6 +63,36 @@ afterEach(() => {
 const status = (phase: UpdateStatus['phase'], extra: Partial<UpdateStatus> = {}): UpdateStatus => ({ phase, currentVersion: '1.0.0', manual: true, presentationId: 7, ...extra })
 
 describe('desktop update presentation at the IPC boundary', () => {
+  it('drops stale version lists on closing About and switching accounts', async () => {
+    const ui = await mount(Promise.resolve(status('idle', { manual: false })))
+    const open = () => {
+      ui.showAbout()
+      required(ui.aboutShadow.querySelector<HTMLButtonElement>('.version-switch')).click()
+    }
+    let finish = () => {}
+    const old = new Promise(resolve => { finish = () => resolve([{ version: '0.1.0' }]) })
+    ipc.invoke.mockReturnValueOnce(old).mockResolvedValueOnce([{ version: '0.2.0', selectionId: 'fresh' }])
+    open()
+    required(ui.aboutShadow.querySelector<HTMLButtonElement>('.dialog-close')).click()
+    open()
+    await vi.waitFor(() => expect(ui.aboutShadow.querySelector('.version-tag-btn')?.textContent).toBe('v0.2.0'))
+    finish()
+    await Promise.resolve()
+    expect(ui.aboutShadow.querySelector('.version-tag-btn')?.textContent).toBe('v0.2.0')
+    ui.emit(status('idle', { manual: false }))
+    expect(ui.aboutShadow.querySelector('.version-tag-btn')).toBeNull()
+  })
+
+  it('resets install controls on idle before showing the same version for another account', async () => {
+    const ui = await mount(Promise.resolve(status('idle', { manual: false })))
+    const ready = status('downloaded', { manual: false, availableVersion: '1.1.0' })
+    ui.emit(ready)
+    required(ui.shadow.querySelector<HTMLButtonElement>('.primary')).click()
+    ui.emit(status('idle', { manual: false }))
+    ui.emit(ready)
+    expect(required(ui.shadow.querySelector<HTMLButtonElement>('.primary')).disabled).toBe(false)
+  })
+
   it('renders the window identity in update and About dialogs', async () => {
     const arg = '--dsh-product-name=' + encodeURIComponent('Product $& <Dev>')
     process.argv.push(arg)

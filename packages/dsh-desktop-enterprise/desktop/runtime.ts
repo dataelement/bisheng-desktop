@@ -38,6 +38,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   let actions: EnterpriseHostActions | undefined
   const channels = new Set<string>()
   const enterpriseDesktop = await startEnterpriseDesktop({
+    updateAppPath: app.getAppPath(),
     userDataPath: context.userDataPath,
     desktopVersion: context.version,
     productName: app.getName(),

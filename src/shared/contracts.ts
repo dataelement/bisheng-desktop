@@ -50,6 +50,8 @@ export interface UpdateStatus {
 
 /** One past release the user may install or roll back to, from the update index. */
 export interface AvailableRelease {
+  /** Opaque, single-use selection from the current managed update list. */
+  selectionId?: string
   version: string
   tag: string
   archiveUrl: string

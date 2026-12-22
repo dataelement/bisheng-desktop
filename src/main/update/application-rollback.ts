@@ -58,6 +58,13 @@ export class ApplicationRollback {
     }
   }
 
+  async consumeFailedUpgrade(): Promise<boolean> {
+    await this.initialize()
+    if (this.record?.phase !== 'upgrade-pending' || this.environment.version !== this.record.previousVersion) return false
+    await this.fail('upgrade-not-verified')
+    return true
+  }
+
   async recordUpgrade(targetVersion: string): Promise<void> {
     await this.initialize()
     if (!isVersion(targetVersion) || compareVersions(targetVersion, this.environment.version) <= 0) return

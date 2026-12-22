@@ -32,6 +32,8 @@ let dismissedPresentationId: number | undefined
 let dismissedTransientPhase: UpdateStatus['phase'] | null = null
 let installing = false
 let accepting = false
+let pickerGeneration = 0
+let updateGeneration = 0
 let versionPickerOpen = false
 let versionPickerLoading = false
 let versionPickerError = false
@@ -116,7 +118,18 @@ function applyStatus(status: UpdateStatus, delivery: 'event' | 'snapshot' = 'eve
     detailOpen = true
     closeAbout()
   }
-  if (status.phase === 'idle') detailOpen = false
+  if (status.phase === 'idle') {
+    updateGeneration++
+    detailOpen = false
+    installing = false
+    accepting = false
+    installingVersion = null
+    dismissedPresentationId = undefined
+    dismissedTransientPhase = null
+    dismissedVersion = null
+    clearVersionPicker()
+    renderAbout()
+  }
   currentStatus = status
   if (host) {
     host.dataset.updatePhase = status.phase
@@ -228,7 +241,9 @@ function render(): void {
         restore?.focus()
       }
       render()
-      void ipcRenderer.invoke('updates:download').catch((error: unknown) => {
+      const generation = updateGeneration
+      void ipcRenderer.invoke('updates:download', status.presentationId, status.availableVersion).catch((error: unknown) => {
+        if (generation !== updateGeneration) return
         accepting = false
         showActionError(error)
         console.error('[updater] unable to download update', error)
@@ -258,7 +273,9 @@ function render(): void {
     install.addEventListener('click', () => {
       installing = true
       render()
-      void ipcRenderer.invoke('updates:install').catch((error: unknown) => {
+      const generation = updateGeneration
+      void ipcRenderer.invoke('updates:install', status.presentationId, status.availableVersion).catch((error: unknown) => {
+        if (generation !== updateGeneration) return
         installing = false
         showActionError(error)
         console.error('[updater] unable to install update', error)
@@ -318,21 +335,33 @@ function skipButton(status: UpdateStatus): HTMLButtonElement {
   return skip
 }
 
+function clearVersionPicker(): void {
+  pickerGeneration++
+  versionPickerOpen = false
+  versionPickerLoading = false
+  versionPickerError = false
+  versionPickerList = null
+}
+
 function loadVersionList(onDone?: () => void): void {
+  const generation = ++pickerGeneration
   versionPickerLoading = true
   versionPickerError = false
   if (onDone) onDone()
   void ipcRenderer
     .invoke('updates:list-versions')
     .then((releases: AvailableRelease[]) => {
+      if (generation !== pickerGeneration) return
       versionPickerList = Array.isArray(releases) ? releases : []
     })
     .catch((error: unknown) => {
+      if (generation !== pickerGeneration) return
       console.error('[updater] unable to list versions', error)
       versionPickerError = true
       versionPickerList = null
     })
     .finally(() => {
+      if (generation !== pickerGeneration) return
       versionPickerLoading = false
       if (onDone) onDone()
     })
@@ -383,9 +412,7 @@ function renderAbout(): void {
     overlay = element('div', 'about-overlay')
     overlay.addEventListener('click', (event) => {
       if (event.target === overlay) {
-        aboutOpen = false
-        versionPickerOpen = false
-        renderAbout()
+        closeAbout()
       }
     })
     aboutShadow.appendChild(overlay)
@@ -502,13 +529,15 @@ function appendAboutVersionGroup(
 function selectVersionFromAbout(release: AvailableRelease, currentVersion: string, selectedLocale: UpdateLocale): void {
   if (comparePreloadVersions(release.version, currentVersion) >= 0) return
   const message = updateText(selectedLocale, 'downgradeConfirm', { version: release.version, current: currentVersion })
-  if (!window.confirm(message)) return
+  if (!versionPickerList?.includes(release) || !window.confirm(message) || !versionPickerList?.includes(release)) return
 
   installingVersion = release.version
   aboutOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
   renderAbout()
-  void ipcRenderer.invoke('updates:install-version', release.version).catch((error: unknown) => {
+  const generation = updateGeneration
+  void ipcRenderer.invoke('updates:install-version', release.version, release.selectionId).catch((error: unknown) => {
+    if (generation !== updateGeneration) return
     installingVersion = null
     showActionError(error)
     console.error('[updater] unable to install version', error)
@@ -672,7 +701,7 @@ function onShowAbout(_event: Electron.IpcRendererEvent, info: AboutInfo): void {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   aboutInfo = { ...info, locale }
   aboutOpen = true
-  versionPickerOpen = false
+  clearVersionPicker()
   renderAbout()
 }
 
@@ -691,7 +720,7 @@ ipcRenderer.on('desktop:ui-locale', onUiLocale)
 
 function closeAbout(): void {
   aboutOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
   renderAbout()
   previousFocus?.focus()
 }
