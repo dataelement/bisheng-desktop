@@ -107,19 +107,25 @@ function navigationWith({ panel = null, panels = [], ready = true, late = false 
   let current = { activePanelId: panel }
   const panelListeners = new Set()
   const panelInfo = { getSnapshot: () => current, subscribe: fn => { panelListeners.add(fn); return () => panelListeners.delete(fn) } }
-  const selectPanel = vi.fn(id => { current = { activePanelId: id }; panelListeners.forEach(fn => fn()) })
+  let controller = new AbortController()
+  const beginNavigation = () => { controller.abort(); controller = new AbortController(); return controller.signal }
+  const selectPanel = vi.fn(id => { controller.abort(); current = { activePanelId: id }; panelListeners.forEach(fn => fn()) })
   const store = snapshot => ({ getSnapshot: () => snapshot, subscribe: () => () => {} })
-  const navigation = context.createChatNavigation({ uiWorkspace: { startSession() {}, openSession() {} },
+  const opened = vi.fn()
+  const uiWorkspace = { startSession() {}, openSession: opened }
+  const layout = { panelInfo, selectPanel, beginNavigation }
+  const navigation = context.createChatNavigation({ uiWorkspace,
     slots: { entries: name => name === 'main' ? panels.map(key => ({ options: { key } })) : [] },
-    layout: { panelInfo, selectPanel }, sessions: { list: store({ phase: 'ready', byId: {} }) } })
+    layout, sessions: { list: store({ phase: 'ready', byId: {} }) } })
   let workbench = { ready, enabled: true, state: { active: null } }
   const listeners = new Set()
-  const service = { getSnapshot: () => workbench, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, setMarketOpen: vi.fn(), cancelPendingRestore: vi.fn() }
+  const service = { getSnapshot: () => workbench, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, setMarketOpen: vi.fn() }
   const restore = id => { workbench = { ready: true, enabled: true, state: { active: id } }; listeners.forEach(fn => fn()) }
   const dispose = navigation.start()
   let unbind = late ? () => {} : navigation.bindWorkbench(service)
   const signIn = (patch = {}) => onChatState({ connected: true, epoch: 1, phase: 'idle', navigation: { entries: [{ id: 'knowledge', active: false }] }, ...patch })
-  return { navigation, service, restore, selectPanel, signIn, bind: () => { unbind = navigation.bindWorkbench(service) }, state: patch => onChatState({ connected: true, epoch: 1, phase: 'idle', navigation: { entries: [{ id: 'knowledge', active: false }] }, ...patch }), dispose: () => { unbind(); dispose() } }
+  const signOut = () => onChatState({ connected: false, epoch: 1, phase: 'idle' })
+  return { navigation, service, restore, selectPanel, signIn, signOut, layout, uiWorkspace, opened, bind: (source = service) => { unbind = navigation.bindWorkbench(source) }, state: patch => onChatState({ connected: true, epoch: 1, phase: 'idle', navigation: { entries: [{ id: 'knowledge', active: false }] }, ...patch }), dispose: () => { unbind(); dispose() } }
 }
 
 it.each(['before', 'after'])('keeps a workbench restored %s sign-in in the main area', when => {
@@ -265,7 +271,6 @@ it.each(['early', 'late'])('keeps a deliberately selected enterprise page over a
     ctx.signIn({ ...account, conversationId: 'new' })
     if (order === 'late') ctx.restore('bench')
     expect(ctx.selectPanel).toHaveBeenCalledWith(null)
-    expect(ctx.service.cancelPendingRestore).toHaveBeenCalledTimes(1)
     expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', restoring: false })
   } finally { ctx.dispose() }
 })
@@ -368,7 +373,6 @@ it('lets the employee leave a loading workbench for an enterprise page', async (
   try {
     ctx.signIn(account)
     await ctx.navigation.openPage('knowledge')
-    expect(ctx.service.cancelPendingRestore).toHaveBeenCalledTimes(1)
     ctx.restore('bench')
     expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', pageId: 'knowledge', restoring: false })
   } finally { ctx.dispose() }
@@ -680,13 +684,142 @@ it.each(['arrives', 'absent'])('does not flash a default Chat before workbench p
   } finally { ctx.dispose(); vi.useRealTimers() }
 })
 
-it.each([null, 'active'])('keeps an unused landing covered while a ready catalog is selecting its session (%s)', active => {
+it('returns to an active workbench after signing in again', () => {
   const ctx = navigationWith()
   try {
-    ctx.service.getSnapshot().restoringSelection = true
-    ctx.signIn({ ...account, conversationId: 'new' })
-    expect(ctx.navigation.snapshot().restoring).toBe(true)
-    ctx.restore(active)
-    expect(ctx.navigation.snapshot()).toMatchObject({ restoring: false, mode: active ? 'work' : 'chat' })
+    ctx.signIn()
+    ctx.restore('writer')
+    ctx.navigation.select('work')
+    ctx.signOut()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+    ctx.signIn()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+  } finally { ctx.dispose() }
+})
+
+it('returns to Chat after signing in again from an enterprise page', () => {
+  const ctx = navigationWith()
+  try {
+    ctx.signIn({ navigation: { entries: [{ id: 'knowledge', active: true }] } })
+    expect(ctx.navigation.snapshot().mode).toBe('chat')
+    // Signing out cannot stay on Chat: the enterprise document is gone until the next login.
+    ctx.signOut()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+    ctx.signIn()
+    expect(ctx.navigation.snapshot().mode).toBe('chat')
+  } finally { ctx.dispose() }
+})
+
+it('keeps the workbench market in the main area across a sign-out and the next sign-in', () => {
+  const ctx = navigationWith({ panel: 'desktop-workbenches' })
+  try {
+    ctx.selectPanel('desktop-workbenches')
+    ctx.signIn()
+    ctx.signOut()
+    ctx.signIn()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+  } finally { ctx.dispose() }
+})
+
+it.each(['plugins', 'automation', null])('returns to Chat after logout from %s, even with work in the background', panel => {
+  const ctx = navigationWith()
+  try {
+    ctx.signIn(account)
+    if (panel) ctx.restore('writer')
+    ctx.navigation.select('work')
+    ctx.selectPanel(panel)
+    hide()
+    ctx.signOut()
+    ctx.signOut()
+    ctx.signIn({ ...account, epoch: 2 })
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', panelOpen: false })
+    expect(window.sessionStorage.getItem('dsh.enterprise.navigation.v1')).toBeNull()
+    ctx.restore('writer')
+    expect(ctx.navigation.snapshot().mode).toBe('chat')
+  } finally { ctx.dispose() }
+})
+
+it('does not restore workbench ownership to a different account', () => {
+  const ctx = navigationWith()
+  try {
+    ctx.signIn(account)
+    ctx.restore('writer')
+    ctx.signOut()
+    ctx.signIn({ epoch: 2, projectScope: 'other' })
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', panelOpen: false })
+  } finally { ctx.dispose() }
+})
+
+// Exercise the shipped loader, including the work it performs AFTER publishing
+// ready. Only storage, transport and the surrounding host are test doubles.
+const workbenchSource = await readFile('packages/dsh-desktop-workbenches/client.js', 'utf8')
+function localWorkbench(ctx, market = false) {
+  let Workbenches
+  if (market) window.sessionStorage.setItem('dsh-desktop-workbenches.market-open.v1', 'true')
+  const loader = { load({ factory }) {
+    Workbenches = factory(name => {
+      if (name === 'react') return { Component: class {}, createElement() {} }
+      if (name === '@deepseek-ai/cordis') return { Service: { tracker: Symbol() } }
+      return {}
+    }).Workbenches
+  } }
+  vm.runInNewContext(workbenchSource, { window: { sessionStorage: window.sessionStorage, localStorage: window.localStorage,
+    __ModuleLoader__: loader }, document, console, AbortController, setTimeout, clearTimeout })
+  const host = {
+    layout: ctx.layout, uiWorkspace: ctx.uiWorkspace,
+    fiber: { name: 'writer', entry: { options: { name: 'writer' } } },
+    sessions: { refresh: async () => {}, list: { getSnapshot: () => ({ byId: { recent: {} } }) } },
+    workspaces: { list: { getSnapshot: () => ({ items: [] }) } }
+  }
+  const state = { version: 1, added: ['writer'], pinned: ['writer'], active: 'writer', favorites: [],
+    sessionBindings: { recent: 'writer' }, recentSessions: { writer: 'recent' }, notes: {}, hiddenWorkspaces: {} }
+  const request = async (url, options) => {
+    if (url.includes('/catalog')) return Response.json({ catalog: { schemaVersion: 2, kind: 'catalog', categories: [], workbenches: [
+      { id: 'writer', name: 'Writer', description: { zh: 'Writer' }, screenshots: [], version: '1.0.0', distribution: { name: 'writer' } }
+    ] } })
+    return Response.json({ state, revision: options?.method === 'POST' ? 1 : 0 })
+  }
+  const service = new Workbenches(host, request)
+  service.register({ title: 'Writer' }, () => null)
+  ctx.bind(service)
+  return service
+}
+
+it.each(['subscription', 'plugins', 'workbench'])('keeps %s through the actual workbench session restore', async destination => {
+  const panel = destination === 'plugins' ? 'plugins' : null
+  reloadFrom(destination === 'subscription' ? 'chat' : 'work', { panel })
+  const ctx = navigationWith({ late: true, panels: ['plugins'] })
+  try {
+    const service = localWorkbench(ctx)
+    ctx.signIn({ ...account, navigation: { entries: [{ id: 'subscription', active: true }] } })
+    const opening = vi.spyOn(service, 'open')
+    await service.load()
+    expect(service.getSnapshot().error).toBe('')
+    expect(opening).toHaveBeenCalledWith('writer')
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: destination === 'subscription' ? 'chat' : 'work',
+      activePanelId: panel, restoring: false })
+    if (destination === 'workbench') expect(ctx.opened.mock.calls.at(-1)?.[0]).toBe('recent')
+    else expect(ctx.opened).not.toHaveBeenCalled()
+    await service.open('writer')
+    expect(ctx.opened.mock.calls.at(-1)?.[0]).toBe('recent')
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+  } finally { ctx.dispose() }
+})
+
+it.each(['chat', 'plugins', 'knowledge'])('ignores only the automatic market reopen over %s', async destination => {
+  reloadFrom(destination === 'chat' ? 'chat' : 'work', { panel: destination === 'plugins' ? 'plugins' : null })
+  const ctx = navigationWith({ late: true, panels: ['plugins'] })
+  try {
+    const service = localWorkbench(ctx, true)
+    ctx.signIn(account)
+    if (destination === 'knowledge') await ctx.navigation.openPage('knowledge')
+    await service.load()
+    expect(service.getSnapshot().error).toBe('')
+    expect(ctx.selectPanel).toHaveBeenCalledWith('desktop-workbenches')
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: destination === 'plugins' ? 'work' : 'chat',
+      activePanelId: destination === 'plugins' ? 'plugins' : null, restoring: false })
+    service.showMarket()
+    ctx.state(account)
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'work', activePanelId: 'desktop-workbenches' })
   } finally { ctx.dispose() }
 })

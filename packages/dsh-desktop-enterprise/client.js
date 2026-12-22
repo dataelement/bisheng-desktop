@@ -2565,13 +2565,19 @@ window.__ModuleLoader__.load({
         const changed = event => { if (event.detail?.source !== current) void refresh() }
         let epochConnected
         let accountRevision
+        let wasConnected
         const unsubscribe = window.dshEnterpriseChat?.subscribe(next => {
-          // Logout disposes the chat without a disconnect event, so the next
-          // login can repeat the same epoch, connected flag, and revision.
-          // A repeated snapshot still has to repair a launcher left signed out.
+          // Logout and the next login can repeat the same epoch, connected flag and
+          // revision, so a repeated snapshot still has to repair a launcher left signed out.
           const key = `${next.epoch}:${next.connected}`
           const revision = Number.isFinite(next.accountRevision) ? next.accountRevision : undefined
           const same = key === epochConnected && (revision === undefined || revision === accountRevision)
+          // Signing in again keeps the page mounted: the login gate only detaches its overlay.
+          // Account-scoped surfaces reload on the account event alone, so this login must send
+          // it even when the identity repeats. The first connected snapshot is a startup read,
+          // not a change, and focus or phase notifications are neither.
+          const reconnected = next.connected === true && wasConnected === false
+          wasConnected = next.connected === true
           epochConnected = key
           if (revision !== undefined) accountRevision = revision
           // Show signed out before the read. A failed read must not keep the previous name.
@@ -2583,6 +2589,7 @@ window.__ModuleLoader__.load({
             setError(false)
             setAccount(undefined)
           }
+          if (reconnected) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, connectionKey: next.projectScope } }))
           if (same && (!next.connected || lifetime.current.identity)) return
           void refresh()
         })

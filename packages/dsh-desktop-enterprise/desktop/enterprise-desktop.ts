@@ -80,7 +80,11 @@ export function createEnterpriseDesktopAuthGate(refresh: () => Promise<AuthGateR
         const ownsAttempt = state.loginAttempt !== undefined && state.loginAttempt === loginAttempt
         const legacy = state.loginAttempt === undefined && loginAttempt === undefined
         if (ownsAttempt || legacy) loginPending = false
-        gate.lock()
+        // Server-rejected credentials are diverted to idle before this phase.
+        // Degraded means the platform did not accept the last catalog or refresh
+        // attempt; keep an already-open gate when the local session is still valid.
+        const keepOpen = state.phase === 'degraded' && state.connected && gate.snapshot() === 'open'
+        if (!keepOpen) gate.lock()
       }
     },
     dispose() {

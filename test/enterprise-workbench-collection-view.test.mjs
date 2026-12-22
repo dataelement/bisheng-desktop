@@ -64,6 +64,50 @@ it('clears the previous account immediately when logout refresh fails', async ()
   expect(document.body.textContent).toContain('请先登录企业账号')
 })
 
+// Signing in again keeps this page mounted: the login gate only detaches its overlay. The account
+// event is the whole refresh, so these pages must leave the signed-out state on it.
+it('restores the signed-in workbenches when the same account signs in again', async () => {
+  const { fetcher } = await mount()
+  const signedIn = fetcher.getMockImplementation()
+  fetcher.mockImplementation(async () => Response.json({ error: 'signed out' }, { status: 401 }))
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick() })
+  expect(document.body.textContent).toContain('请先登录企业账号')
+  fetcher.mockImplementation(signedIn)
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick() })
+  expect(document.body.textContent).toContain('Finance')
+  expect(document.body.textContent).not.toContain('请先登录企业账号')
+})
+
+it('swaps in the next account’s workbenches when the employee signs in as someone else', async () => {
+  const { fetcher } = await mount()
+  expect(document.body.textContent).toContain('Finance')
+  const other = 'b'.repeat(16)
+  fetcher.mockImplementation(async path => {
+    if (path.endsWith('/enterprise-access-check')) return Response.json({ status: 'checked', revoked: [], restored: [] })
+    if (path.endsWith('/catalog')) return Response.json({ data: [{ ...item, id: '2'.repeat(32), displayName: 'HR board', packageName: 'hr' }], accountKey: other })
+    if (path.endsWith('/favorites')) return Response.json({ items: [], accountKey: other, revision: 0 })
+    throw new Error(path)
+  })
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick() })
+  expect(document.body.textContent).toContain('HR board')
+  expect(document.body.textContent).not.toContain('Finance')
+})
+
+// The reported defect: the installed tab kept the host cards next to the signed-out prompt.
+it('drops the sign-in prompt from the installed tab once the account is back', async () => {
+  const defaultContent = React.createElement('div', { 'data-native-installed': true }, 'Native card')
+  const { fetcher } = await mount({ installedOnly: true, search: '', defaultContent })
+  const signedIn = fetcher.getMockImplementation()
+  fetcher.mockImplementation(async () => Response.json({ error: 'signed out' }, { status: 401 }))
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick() })
+  expect(document.querySelector('[data-native-installed]')).not.toBeNull()
+  expect(document.body.textContent).toContain('请先登录企业账号')
+  fetcher.mockImplementation(signedIn)
+  await act(async () => { window.dispatchEvent(new window.Event('dsh-desktop:enterprise-account-changed')); await tick() })
+  expect(document.querySelector('[data-native-installed]')).not.toBeNull()
+  expect(document.body.textContent).not.toContain('请先登录企业账号')
+})
+
 it('combines enterprise and market favorites and filters without changing another source', async () => {
   const { service } = await mount({ kind: 'all', favoritesOnly: true, market: [{ id: 'team/market', title: 'Market board' }], marketFavorites: ['team/market'], saved: [{ kind: 'enterprise', id, title: 'Finance', at: 1 }] })
   expect(document.querySelectorAll('article')).toHaveLength(2)

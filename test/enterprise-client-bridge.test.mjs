@@ -301,6 +301,37 @@ describe('enterprise client desktop bridge behavior', () => {
     client.hooks.dispose()
   })
 
+  // Signing in again keeps this page mounted, so account-scoped surfaces (the workbench
+  // collection, its counts and the market policy) only reload on this event.
+  it('announces an account change when a login follows a sign-out, but not on startup or focus', async () => {
+    const listeners = new Set()
+    const client = loadClient({ dshEnterpriseChat: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, state: async () => ({ connected: true }) } })
+    client.fetch.mockImplementation(async () => ({ ok: true, json: async () => ({ connected: true, connectionKey: 'account-a', user: { id: '7', username: 'alice' } }) }))
+    const changes = []
+    client.window.addEventListener('dsh-desktop:enterprise-account-changed', event => changes.push(event.detail?.connectionKey ?? null))
+    const view = () => render(client, client.component('desktop-account-menu'), { wide: true, openSettings: vi.fn() })
+    view()
+    await tick()
+    // The profile read on mount announces the account already; the notifications below are the subject.
+    changes.length = 0
+    const connected = { epoch: 0, connected: true, accountRevision: 1, projectScope: 'account-a' }
+    for (const listener of listeners) listener(connected)
+    await tick()
+    // The first connected snapshot is a startup read; a repeated one is focus or a phase change.
+    expect(changes).toEqual([])
+    for (const listener of listeners) listener({ ...connected, phase: 'ready' })
+    await tick()
+    expect(changes).toEqual([])
+    for (const listener of listeners) listener({ epoch: 0, connected: false })
+    await tick()
+    expect(changes).toEqual([])
+    // Logging in again repeats the identity, so only this event can reload the workbench.
+    for (const listener of listeners) listener(connected)
+    await tick()
+    expect(changes).toEqual(['account-a'])
+    client.hooks.dispose()
+  })
+
   it('shows loading while a connected login is still waiting for the account', async () => {
     const listeners = new Set()
     const client = loadClient({ dshEnterpriseChat: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, state: async () => ({ connected: false }) } })

@@ -600,7 +600,12 @@ function createChatNavigation(ctx) {
       let resume = readResume()
       let chosen = false
       let restoringChat = false
-      let workbench
+      const marketPanel = 'desktop-workbenches'
+      let workbench, loadingWorkbench, beforeSignOut
+      let restoringMarket = false
+      // A visible panel owns the main area even when a workbench is active underneath.
+      const onWorkbench = () => value.mode === 'work' &&
+        (value.panelOpen ? value.activePanelId === marketPanel : !value.nativeWork)
       const repairRequested = enteringRepair()
       if (resume) value.restoring = true
       const saveTarget = () => {
@@ -627,8 +632,8 @@ function createChatNavigation(ctx) {
       // Chat and an open panel (the workbench market) must not coexist: the panel would stay selected
       // under Chat, and the sidebar's 「工作台」 would select the same panel again and change nothing.
       const leavePanelForChat = () => {
-        workbench?.cancelPendingRestore?.()
-        if (value.panelOpen || workbench?.getSnapshot().ready === false) ctx.layout.selectPanel(null)
+        const snapshot = workbench?.getSnapshot()
+        if (value.panelOpen || loadingWorkbench || snapshot?.ready === false || snapshot?.pending) ctx.layout.selectPanel(null)
       }
       let active = false, revision = 0, historyRequest = 0, historyDirty = false
       let startupStateRetryTimer, startupStateRetryCount = 0
@@ -775,7 +780,13 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         const signedIn = next.connected && !value.connected
         const conversationChanged = next.conversationId !== value.conversationId
         const becameReady = next.phase === 'ready' && value.phase !== 'ready'
-        const target = signedIn && !chosen && !repairRequested && resume?.scope === next.projectScope ? resume : undefined
+        // Logout destroys the enterprise view but leaves this renderer mounted.
+        // Remember only the visible mode, never an old route or a session ID.
+        if (!next.connected && value.connected) beforeSignOut = { workbench: onWorkbench(), scope: value.projectScope }
+        const returning = signedIn && beforeSignOut
+        const returnToWork = returning && returning.workbench && returning.scope === next.projectScope && onWorkbench()
+        if (signedIn) beforeSignOut = undefined
+        const target = signedIn && !returning && !chosen && !repairRequested && resume?.scope === next.projectScope ? resume : undefined
         // A second reload during the first load must still have a destination.
         if (target) resume = undefined
         else if (signedIn || !next.connected || identityChanged) clearTarget()
@@ -784,18 +795,16 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
           restoringChat = false
           landedOnChat = false
         }
-        if (target?.mode === 'chat') {
-          // Cancel an outstanding automatic workbench open. The retained native
-          // view already owns its route and history, so there is no second open.
+        const resumeChat = target?.mode === 'chat' || (returning && !returnToWork)
+        if (resumeChat) {
           restoringChat = true
-          workbench?.cancelPendingRestore?.()
           ctx.layout.selectPanel(null)
         } else if (typeof target?.panel === 'string' &&
           ctx.slots?.entries('main').some(entry => entry.options.key === target.panel)) {
           ctx.layout.selectPanel(target.panel)
         }
         const wb = workbench?.getSnapshot()
-        const landing = signedIn && !target && !chosen && !repairRequested && !repairSessionId && value.nativeWork !== false && !value.panelOpen
+        const landing = signedIn && !returning && !target && !chosen && !repairRequested && !repairSessionId && value.nativeWork !== false && !value.panelOpen
         // Only an unused Chat (no conversation yet, nothing running) is the landing's to give back: a
         // reload can keep the Chat view and report a real conversation in the very first state.
         const unused = (!next.conversationId || next.conversationId === 'new') && !(Array.isArray(next.running) && next.running.length) &&
@@ -804,7 +813,7 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         // empty Chat hidden until local workbench state has been read.
         // Plugin registration itself can follow the account notification. Give
         // an absent optional service a short registration window, not a full load timeout.
-        const waiting = Boolean(!value.panelOpen && (!wb || ((wb.ready === false || wb.restoringSelection) && wb.enabled !== false && !wb.error)) &&
+        const waiting = Boolean(!value.panelOpen && (!wb || ((wb.ready === false || loadingWorkbench) && wb.enabled !== false && !wb.error)) &&
           ((target?.workbench && target.mode === 'work') || (landing && unused)))
         if (waiting) awaitWorkbench(Boolean(wb))
         else if (signedIn || !next.connected) window.clearTimeout(workbenchDeadline)
@@ -820,10 +829,8 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           running: next.connected && Array.isArray(next.running) ? next.running : [],
           signInPromptOpen: next.connected ? false : value.signInPromptOpen,
           pageId: next.navigation?.entries.find(entry => entry.active)?.id,
-          // Signing in lands on Chat, except when a workbench or a panel (the workbench market) is
-          // open: the sidebar still shows it, so Chat would hide what the sidebar points at.
           restoring: signedIn || !next.connected ? waiting : value.restoring,
-          mode: next.connected ? target?.mode ?? (landing ? 'chat' : value.mode) : 'work'
+          mode: !next.connected ? 'work' : resumeChat || landing ? 'chat' : target?.mode ?? value.mode
         })
         if (landing && unused) landedOnChat = true
         // A conversation started (or running) in the Chat signing in landed on is the employee's.
@@ -891,9 +898,25 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         bindWorkbench(service) {
           workbench = service
           if (value.connected && value.restoring) awaitWorkbench(true)
-          if (restoringChat || (chosen && value.mode === 'chat')) service.cancelPendingRestore?.()
+          // V1.6.0 publishes ready *before* opening its saved session or market.
+          // Join the existing load promise rather than treating that event as completion.
+          const initial = service.getSnapshot()
+          const load = initial.ready === false && !initial.error ? service.load?.() : undefined
+          loadingWorkbench = load
+          let ready = false
           const sync = () => {
             const snapshot = service.getSnapshot()
+            if (load && !ready && snapshot.ready) {
+              restoringMarket = Boolean(snapshot.marketOpen)
+              // open() starts layout navigation synchronously and awaits its first
+              // write. Supersede just that startup navigation before it opens a
+              // session. Later explicit workbench clicks must still work.
+              Promise.resolve().then(() => {
+                if (loadingWorkbench !== load || !active || !service.getSnapshot().pending) return
+                if (value.panelOpen || (value.mode === 'chat' && !landedOnChat)) ctx.layout.beginNavigation()
+              })
+            }
+            ready = snapshot.ready
             const nativeWork = snapshot.enabled === false || snapshot.state.active == null
             // After a reload the service restores its active workbench, possibly after signing in
             // already landed on Chat: the restored workbench takes the main area back. A Chat the
@@ -901,11 +924,25 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
             const unused = (!value.conversationId || value.conversationId === 'new') && !value.running?.length && !value.pageId
             const reclaim = !nativeWork && value.nativeWork !== false && value.mode === 'chat' && landedOnChat && unused
             if (reclaim) landedOnChat = false
-            publish({ nativeWork, ...(value.connected && ((snapshot.ready && !snapshot.restoringSelection) || snapshot.error || snapshot.enabled === false) ? { restoring: false } : {}), ...(reclaim ? { mode: 'work', pageId: undefined } : {}) })
+            publish({ nativeWork, ...(value.connected && ((snapshot.ready && !loadingWorkbench) || snapshot.error || snapshot.enabled === false) ? { restoring: false } : {}), ...(reclaim ? { mode: 'work', pageId: undefined } : {}) })
           }
           const unsubscribe = service.subscribe(sync)
           sync()
-          return () => { unsubscribe(); workbench = undefined; publish({ nativeWork: true, restoring: false }) }
+          if (load) {
+            const finish = () => {
+              if (loadingWorkbench !== load) return
+              loadingWorkbench = undefined
+              restoringMarket = false
+              sync()
+            }
+            load.then(finish, finish)
+          }
+          return () => {
+            unsubscribe()
+            workbench = loadingWorkbench = undefined
+            restoringMarket = false
+            publish({ nativeWork: true, restoring: false })
+          }
         },
         dismissSignIn() { publish({ signInPromptOpen: false }) },
         signIn() {
@@ -919,7 +956,6 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           chosen = true
           restoringChat = false
           landedOnChat = false
-          workbench?.cancelPendingRestore?.()
           ctx.layout.selectPanel(null)
           const path = entry.path?.split('?')[0]
           if (path && value.path !== path && (value.mode !== 'chat' || reveal)) {
@@ -1021,7 +1057,15 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
           const panel = () => {
             const { activePanelId } = ctx.layout.panelInfo.getSnapshot()
             const panelOpen = activePanelId !== null
-            if (panelOpen) cancelReveal()
+            // Unlike open(), loadLocal's market restore does not use a navigation
+            // signal. Do not publish that stale panel over a newer destination.
+            if (restoringMarket && activePanelId === marketPanel &&
+              ((value.mode === 'chat' && !landedOnChat) || (value.panelOpen && value.activePanelId !== marketPanel))) {
+              restoringMarket = false
+              ctx.layout.selectPanel(value.activePanelId)
+              return
+            }
+            if (panelOpen) { restoringMarket = restoringChat = false; cancelReveal() }
             publish({ panelOpen, activePanelId, ...(panelOpen ? { mode: 'work', awaitingRoute: false, restoring: false } : {}) })
           }
           const unsubscribe = ctx.layout.panelInfo.subscribe(panel)

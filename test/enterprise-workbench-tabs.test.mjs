@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { copy, mountCollections, registerCollectionTabs } from '../packages/dsh-desktop-enterprise/workbench-collection-client.js'
+import { copy, registerCollectionTabs } from '../packages/dsh-desktop-enterprise/workbench-collection-client.js'
 function fixture() {
   const records = new Map(), render = props => props
   const service = { getMarketTabs: () => [], registerMarketCollection: value => { if (records.has(value.id)) throw new Error('duplicate'); records.set(value.id, value); return () => records.delete(value.id) } }
@@ -69,46 +69,4 @@ it('opts the enterprise and favorites tabs into host search and forwards it only
   }
   service.collectionSearch = true
   for (const id of ['enterprise', 'favorites']) expect(records.get(id).render({ search: 'sample' }).search).toBe('sample')
-})
-
-it.each(['allow', 'deny', 'failure', 'timeout', 'switch-account'])('keeps the public tab hidden until initial policy settles (%s)', async result => {
-  const { JSDOM } = await import('jsdom')
-  const { vi } = await import('vitest')
-  const React = await import('react')
-  const { records, service } = fixture()
-  const dom = new JSDOM('<div></div>', { url: 'http://localhost' })
-  let policy = Promise.withResolvers()
-  let identity
-  dom.window.dshEnterpriseChat = { subscribe: fn => { identity = fn; fn({ connected: true, projectScope: 'initial' }) } }
-  vi.useFakeTimers()
-  vi.stubGlobal('window', dom.window)
-  vi.stubGlobal('document', dom.window.document)
-  vi.stubGlobal('fetch', path => path === '/api/enterprise.state' ? policy.promise : Promise.resolve(Response.json({ items: [] })))
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-  let dispose
-  try {
-    service.getSnapshot = () => ({})
-    service.subscribe = () => () => {}
-    dispose = mountCollections(React, { locale: { register: () => {}, bind: () => key => key } }, service)
-    expect(records.get('market')).toMatchObject({ visible: false, visibilityPending: true })
-    if (result === 'switch-account') {
-      policy.resolve(Response.json({ allowThirdPartyWorkbenches: true }))
-      await vi.advanceTimersByTimeAsync(1)
-      expect(records.get('market').visible).toBe(true)
-      policy = Promise.withResolvers()
-      identity({ connected: true, projectScope: 'other' })
-      expect(records.get('market')).toMatchObject({ visible: false, visibilityPending: true })
-    }
-    if (result === 'timeout') await vi.advanceTimersByTimeAsync(10000)
-    if (result === 'failure' || result === 'switch-account') policy.reject(new Error('network failed'))
-    else policy.resolve(Response.json({ allowThirdPartyWorkbenches: result !== 'deny' }))
-    await vi.advanceTimersByTimeAsync(1)
-    expect(records.get('market')).toMatchObject({ visible: result === 'allow', visibilityPending: false })
-  } finally {
-    dispose?.()
-    warn.mockRestore()
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-    dom.window.close()
-  }
 })

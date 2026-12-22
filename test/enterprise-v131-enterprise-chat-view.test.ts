@@ -198,6 +198,22 @@ describe('enterprise Chat host boundary', () => {
     } finally { f.host.dispose() }
   })
 
+  // Logout locks the gate, which destroys this view; the desktop page stays mounted and would
+  // otherwise keep the previous connected snapshot, so the next login looks like no change at all.
+  it('publishes the disconnected account when logout destroys the view', async () => {
+    const f = fixture(true)
+    f.host.present(f.owner, { ...presentation, visible: false })
+    await flush()
+    f.owner.webContents.send.mockClear()
+    // The account is already signed out when the gate tears the view down.
+    f.enterprise.snapshot = () => ({ connected: false, connectionKey: 'tenant-a' })
+    f.host.dispose()
+    expect(f.owner.webContents.send).toHaveBeenLastCalledWith('enterprise-chat:changed', expect.objectContaining({
+      connected: false,
+      projectScope: undefined
+    }))
+  })
+
   it('refreshes both workspace documents on profile changes, including parked settings, but skips foreign pages', async () => {
     const f = fixture()
     const session = { connected: true, connectionKey: 'tenant-a' }
