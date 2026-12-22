@@ -122,6 +122,18 @@ describe('EnterpriseLoginGateView', () => {
     expect(d.querySelector('#passwordFields[inert]')).not.toBeNull()
   })
 
+  it.each([
+    { chinese: false, expected: 'Cannot reach the server', fallback: 'action could not' },
+    { chinese: true, expected: '暂时无法连接服务器', fallback: '操作未完成' }
+  ])('maps network_error to the network copy instead of the generic failure text', async ({ chinese, expected, fallback }) => {
+    const f = setup(chinese)
+    gates.push(f.gate)
+    await flush()
+    f.gate.update({ gateState: 'locked', phase: 'degraded', canRetry: true, error: 'network_error' })
+    expect(f.document.getElementById('error')?.textContent).toContain(expected)
+    expect(f.document.getElementById('error')?.textContent).not.toContain(fallback)
+  })
+
   it('hides retry without a saved session and renders verification feedback', async () => {
     const f = setup(); gates.push(f.gate); await flush()
     const retry = f.document.getElementById('retry') as HTMLButtonElement

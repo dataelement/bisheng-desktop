@@ -941,6 +941,7 @@ describe('enterprise mobile access authorization', () => {
     expect(session?.session_expires_at).toBeTruthy()
     const validNow = now
     now = Date.parse(session?.session_expires_at ?? '') + 1
+    expect(service.authState().connected).toBe(false)
     expect(service.readMobileAccessAccount()).toEqual({})
     const expiredEvents: Array<ReturnType<EnterpriseService['readMobileAccessAccount']>> = []
     const unsubscribeExpired = service.subscribeMobileAccessAccount(value => { expiredEvents.push(value) })
@@ -981,6 +982,8 @@ describe('enterprise market credential boundary', () => {
     expect(state).toMatchObject({ connected: true, enterpriseId: expect.any(String), userId: expect.any(String) })
     const before = (await vault.read()).session
     now = Date.parse(before?.access_expires_at ?? '') + 1
+    expect(service.authState().connected).toBe(true)
+    expect(service.snapshot().connected).toBe(true)
     const response = await service.authRequest(plugin, { path: '/business/action?private=query', method: 'POST', body: 'business', sessionVersion: state.sessionVersion }, new AbortController().signal)
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ denied: true })

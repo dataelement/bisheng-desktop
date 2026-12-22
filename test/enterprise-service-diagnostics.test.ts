@@ -79,7 +79,7 @@ it('correlates failed refreshes and recovery without dropping the last catalog o
     const models = service.snapshot().models
     failModels = 'http'
     const degraded = await service.refreshModels()
-    expect(degraded).toMatchObject({ phase: 'degraded', modelsAvailable: true, models })
+    expect(degraded).toMatchObject({ phase: 'degraded', connected: true, modelsAvailable: true, models })
     expect(transitions().at(-1)).toMatchObject({
       oldPhase: 'connected', newPhase: 'degraded', oldModelsAvailable: true, newModelsAvailable: true,
       oldModelCount: degraded.models.length, newModelCount: degraded.models.length,
@@ -95,7 +95,7 @@ it('correlates failed refreshes and recovery without dropping the last catalog o
     expect(transitions().at(-1)).toMatchObject({ oldPhase: 'degraded', newPhase: 'connected', oldModelsAvailable: true, newModelsAvailable: true, revision: recovered.revision })
     failModels = 'network'
     const offline = await service.refreshModels()
-    expect(offline).toMatchObject({ phase: 'degraded', modelsAvailable: true, models })
+    expect(offline).toMatchObject({ phase: 'degraded', connected: true, modelsAvailable: true, models })
     expect(offline.requestId).toMatch(/^[a-f0-9-]{36}$/)
     expect(entries.at(-1)).toMatchObject({ event: 'catalog_unavailable', requestId: offline.requestId })
     expect(transitions().at(-1)).toMatchObject({ revision: offline.revision, requestId: offline.requestId })

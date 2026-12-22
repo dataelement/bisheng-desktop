@@ -324,6 +324,18 @@ describe('enterprise desktop product runtime', () => {
     for (const method of Object.values(chat)) if (vi.isMockFunction(method)) expect(method).not.toHaveBeenCalled()
   })
 
+  it('keeps the current Chat instance while the gate remains open', async () => {
+    const runtime = await startRuntime()
+    attach(runtime)
+    await runtime.waitForAccess()
+    const chat = mocks.views[0]
+    expect(chat).toBeDefined()
+    mocks.publishGate('open')
+    expect(chat.dispose).not.toHaveBeenCalled()
+    expect(mocks.views).toHaveLength(1)
+    expect(mocks.views[0]).toBe(chat)
+  })
+
   it.each(['locked', 'checking'])('disposes Chat when the gate becomes %s and rebuilds it only on open', async state => {
     const runtime = await startRuntime()
     const { event } = attach(runtime)
