@@ -55,6 +55,42 @@ it.each([
   expect(changesChromeHome(command, '/Users/test')).toBe(false)
 })
 
+const unchangedHome = 'HOME=~ chrome --headless'
+const skippedExport = 'false && export HOME=/tmp/demo; chrome --headless'
+const wrappedChrome = 'HOME=/tmp/demo command chrome --headless'
+
+it.each([
+  [unchangedHome, false],
+  ['HOME=~/. chrome --headless', false],
+  ['export HOME=~; chrome --headless', false],
+  ['env HOME=~ chrome --headless', false],
+  ['HOME="~" chrome --headless', true],
+  ["HOME='~' chrome --headless", true],
+  ['HOME=~/other chrome --headless', true],
+  ['export HOME=/tmp/demo; HOME=~ chrome --headless', true],
+  [skippedExport, false],
+  ['true || export HOME=/tmp/demo; chrome --headless', false],
+  ['true && export HOME=/tmp/demo; chrome --headless', true],
+  ['false || export HOME=/tmp/demo; chrome --headless', true],
+  ['false && HOME=/tmp/demo chrome --headless', false],
+  ['false && true || HOME=/tmp/demo chrome --headless', true],
+  ['true || false && HOME=/tmp/demo chrome --headless', true],
+  ['! true && export HOME=/tmp/demo; chrome --headless', false],
+  ['test -f flag && export HOME=/tmp/demo; chrome --headless', false],
+  ['test -f flag && export HOME=/tmp/demo && chrome --headless', true],
+  ['export HOME=/tmp/demo; false && export HOME=/Users/test; chrome --headless', true],
+  [wrappedChrome, true],
+  ['HOME=/tmp/demo command -p -- ' + chrome + ' --headless', true],
+  ['command env HOME=/tmp/demo chromium --headless', true],
+  ['HOME=/tmp/demo command -v chrome', false],
+  ['HOME=/tmp/demo command -V chrome', false],
+  ['HOME=/tmp/demo command chrome --version', false],
+  ['HOME=/tmp/demo command printf chrome', false],
+  ['command chrome --headless', false]
+])('checks Bash launch semantics for %s', (command, blocked) => {
+  expect(changesChromeHome(command, '/Users/test')).toBe(blocked)
+})
+
 it('does not register the desktop policy on a macOS Web server', () => {
   vi.stubEnv('DSH_WEB_RUNTIME', '1')
   try {
@@ -108,13 +144,14 @@ it.each(['darwin', 'linux', 'win32'])('checks the real Harness dispatch path on 
       })
       return batch.results[0]?.result
     }
-    for (const command of [retry, retry + ' --no-sandbox']) {
+    const blocked = [retry, retry + ' --no-sandbox', wrappedChrome]
+    for (const command of blocked) {
       const result = await run(command)
       if (platform === 'darwin') expect(result).toMatchObject({ isError: true, error: { message: expect.stringContaining('--user-data-dir') } })
       else expect(result?.isError).toBeFalsy()
     }
-    expect(execute).toHaveBeenCalledTimes(platform === 'darwin' ? 0 : 2)
-    for (const command of examples) {
+    expect(execute).toHaveBeenCalledTimes(platform === 'darwin' ? 0 : blocked.length)
+    for (const command of [...examples, unchangedHome, skippedExport]) {
       await run(command)
       expect(execute.mock.calls.at(-1)?.[0]).toEqual({ command })
     }

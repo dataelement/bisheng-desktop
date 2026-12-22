@@ -7,18 +7,30 @@ export const MAC_CHROME_GUIDANCE = 'For local Chrome or Chromium on macOS, inclu
 
 const CHROME = /(?:^|\/)(?:Google Chrome(?: Canary| Beta| Dev| for Testing)?|Chromium|google-chrome(?:-stable)?|chrome)$/iu
 
-/** Visit executable positions only. Redirections (including heredocs) and word contents are data.
- * @param {import('unbash').ParsedScript} script
- */
-function* simpleCommands(script) {
-  for (const { command, background } of script.commands) {
-    for (const node of command.type === 'AndOr' ? command.commands : [command]) {
-      const pipeline = node.type === 'Pipeline'
-      for (const cmd of pipeline ? node.commands : [node]) {
-        if (cmd.type === 'Command') yield { cmd, isolated: !!background || pipeline }
-      }
-    }
+// At a join, only keep assignments that agree on every reachable path.
+// An absent map represents a path that Bash will skip.
+function commonVariables(left, right) {
+  if (!left || left === right) return right
+  if (!right) return left
+  const shared = new Map()
+  for (const [name, value] of left) {
+    if (right.get(name) === value) shared.set(name, value)
   }
+  return shared
+}
+
+// Only infer built-in exit statuses. Never run a command to evaluate a condition.
+/** @param {import('unbash').PipelineNode} node */
+function knownStatus(node) {
+  if (node.type === 'Pipeline') {
+    if (node.commands.length !== 1) return
+    const status = knownStatus(node.commands[0])
+    const negated = node.prefixes.filter(prefix => prefix.type === 'Negation').length % 2
+    return negated && status !== undefined ? !status : status
+  }
+  if (node.type !== 'Command' || node.redirects.length) return
+  if (node.name?.value === 'false') return false
+  if (node.name?.value === 'true' || node.name?.value === ':') return true
 }
 
 function homePath(value) {
@@ -43,50 +55,91 @@ export function changesChromeHome(command, home) {
   }
   if (script.errors?.length) return false
   const original = home ?? '$HOME'
-  const variables = new Map([['HOME', original]])
-  const resolve = word => {
+  let variables = new Map([['HOME', original]])
+  for (const { command: statement, background } of script.commands) {
+    const nodes = statement.type === 'AndOr' ? statement.commands : [statement]
+    const operators = statement.type === 'AndOr' ? statement.operators : []
+    let success
+    let failure
+    for (const [index, node] of nodes.entries()) {
+      // Bash evaluates && and || left-to-right. Preserve the skipped arm's state.
+      const op = operators[index - 1]
+      const input = op === '&&' ? success : op === '||' ? failure : variables
+      if (!input) continue
+      // A background list and an uncertain branch must not mutate the other path.
+      const fork = index === 0 ? background : success === failure
+      const scope = fork ? new Map(input) : input
+      const commands = node.type === 'Pipeline' ? node.commands : [node]
+      for (const cmd of commands) {
+        if (cmd.type === 'Command' && inspectCommand(cmd, scope, commands.length > 1, original)) return true
+      }
+      const status = knownStatus(node)
+      success = commonVariables(op === '||' ? success : undefined, status === false ? undefined : scope)
+      failure = commonVariables(op === '&&' ? failure : undefined, status === true ? undefined : scope)
+    }
+    if (!background) variables = commonVariables(success, failure)
+  }
+  return false
+}
+
+/**
+ * Track assignments and inspect executable positions, never heredoc bodies or redirects.
+ * @param {import('unbash').Command} cmd
+ * @param {Map<string, string>} variables
+ * @param {boolean} isolated
+ * @param {string} original
+ */
+function inspectCommand(cmd, variables, isolated, original) {
+  const resolve = (word, raw) => {
+    // The parsed value loses quotes. Only an unquoted tilde expands in an assignment.
+    if (raw === '~' || raw?.startsWith('~/')) return (variables.get('HOME') ?? original) + word.slice(1)
     const match = /^\$(?:\{(\w+)\}|(\w+))(\/.*)?$/u.exec(word)
     if (!match) return word
     const value = variables.get(match[1] ?? match[2] ?? '')
     return value === undefined ? word : value + (match[3] ?? '')
   }
 
-  for (const { cmd, isolated } of simpleCommands(script)) {
-    const assignments = new Map()
-    for (const item of cmd.prefix) {
-      if (item.type === 'Assignment' && item.value.type === 'Word') assignments.set(item.name, resolve(item.value.value))
-    }
-    let executable = resolve(cmd.name?.value ?? '')
-    const exporting = executable === 'export'
-    const env = executable === 'env' || executable === '/usr/bin/env'
-    let index = 0
-    if (exporting || env) {
-      for (const arg of cmd.args) {
-        if (arg.type === 'Assignment' && arg.value.type === 'Word') {
-          assignments.set(arg.name, resolve(arg.value.value))
-        } else if (arg.type === 'Word' && /^[A-Za-z_]\w*=/u.test(arg.value)) {
-          const equal = arg.value.indexOf('=')
-          assignments.set(arg.value.slice(0, equal), resolve(arg.value.slice(equal + 1)))
-        } else break
-        index++
-      }
-    }
-    if (!cmd.name || exporting) {
-      if (!isolated) for (const [key, value] of assignments) variables.set(key, value)
-      continue
-    }
-    if (env) {
-      const program = cmd.args[index++]
-      if (program?.type !== 'Word') continue
-      executable = resolve(program.value)
-    }
-    if (!CHROME.test(executable)) continue
-    const option = cmd.args[index]
-    if (option?.type === 'Word' && ['--version', '--help'].includes(option.value)) continue
-    const effectiveHome = assignments.get('HOME') ?? variables.get('HOME') ?? original
-    if (homePath(effectiveHome) !== homePath(original)) return true
+  const assignments = new Map()
+  for (const item of cmd.prefix) {
+    if (item.type === 'Assignment' && item.value.type === 'Word') assignments.set(item.name, resolve(item.value.value, item.value.text))
   }
-  return false
+  let executable = resolve(cmd.name?.value ?? '')
+  let index = 0
+  if (executable === 'command') {
+    if (cmd.args[index]?.value === '-p') index++
+    if (cmd.args[index]?.value === '--') index++
+    // -v and -V query a name without launching it.
+    const program = cmd.args[index++]
+    if (program?.type !== 'Word' || program.value.startsWith('-')) return false
+    executable = resolve(program.value)
+  }
+  const exporting = executable === 'export'
+  const env = executable === 'env' || executable === '/usr/bin/env'
+  if (exporting || env) {
+    for (const arg of cmd.args.slice(index)) {
+      if (arg.type === 'Assignment' && arg.value.type === 'Word') {
+        assignments.set(arg.name, resolve(arg.value.value, arg.value.text))
+      } else if (arg.type === 'Word' && /^[A-Za-z_]\w*=/u.test(arg.value)) {
+        const equal = arg.value.indexOf('=')
+        assignments.set(arg.value.slice(0, equal), resolve(arg.value.slice(equal + 1), arg.text.slice(equal + 1)))
+      } else break
+      index++
+    }
+  }
+  if (!cmd.name || exporting) {
+    if (!isolated) for (const [key, value] of assignments) variables.set(key, value)
+    return false
+  }
+  if (env) {
+    const program = cmd.args[index++]
+    if (program?.type !== 'Word') return false
+    executable = resolve(program.value)
+  }
+  if (!CHROME.test(executable)) return false
+  const option = cmd.args[index]
+  if (option?.type === 'Word' && ['--version', '--help'].includes(option.value)) return false
+  const effectiveHome = assignments.get('HOME') ?? variables.get('HOME') ?? original
+  return homePath(effectiveHome) !== homePath(original)
 }
 
 /**
