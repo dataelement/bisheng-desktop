@@ -293,7 +293,7 @@ function projectInboxSignal(event: Record<string, unknown>): Record<string, unkn
   return projected
 }
 
-/** Host session/state cut down to the running bit and still-queued rows. */
+/** Host session/state cut down to the running bit, still-queued rows, and pending input kinds. */
 export function projectSessionState(value: unknown): Record<string, unknown> | undefined {
   const body = record(value)
   if (body === undefined) return undefined
@@ -301,7 +301,19 @@ export function projectSessionState(value: unknown): Record<string, unknown> | u
   if (typeof body.running === 'boolean') projected.running = body.running
   if (body.queue === null) projected.queue = null
   else if (Array.isArray(body.queue)) projected.queue = body.queue.flatMap(projectQueuedRow)
+  const pendingInput = projectPendingInput(body.pendingInput)
+  if (pendingInput !== undefined) projected.pendingInput = pendingInput
   return projected
+}
+
+function projectPendingInput(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const kinds: string[] = []
+  for (const item of value) {
+    if (item !== 'approval' && item !== 'question' && item !== 'other') continue
+    if (!kinds.includes(item)) kinds.push(item)
+  }
+  return kinds
 }
 
 function projectQueuedRow(value: unknown): Record<string, unknown>[] {
@@ -419,12 +431,43 @@ function projectToolResult(event: Record<string, unknown>): Record<string, unkno
   if (callId === undefined) return undefined
   const projected = copyFields(event, ['type', 'time'])
   projected.type = 'tool/status'
-  const next: Record<string, unknown> = { phase: 'done', callId }
+  const failure = toolFailureReason(data, message)
+  const next: Record<string, unknown> = {
+    phase: failure === undefined ? 'done' : 'error',
+    callId
+  }
+  if (failure !== undefined) next.detail = failure
   const asks = projectQuestionAnswers(message)
   if (asks.length > 0) next.asks = asks
   copyOwn(next, data, ['turn', 'step'])
   projected.data = next
   return projected
+}
+
+function toolFailureReason(
+  data: Record<string, unknown> | undefined,
+  message: Record<string, unknown> | undefined
+): string | undefined {
+  const failed = data?.error !== undefined || message?.isError === true
+  if (!failed) return undefined
+  const error = record(data?.error)
+  const info = record(error?.info)
+  const reason = typeof info?.reason === 'string' && info.reason.trim().length > 0
+    ? info.reason.trim()
+    : typeof error?.message === 'string' && error.message.trim().length > 0
+      ? error.message.trim()
+      : toolResultText(message)
+  if (reason === undefined || reason.length === 0) return '工具执行失败'
+  return reason.length > 240 ? `${reason.slice(0, 240)}…` : reason
+}
+
+function toolResultText(message: Record<string, unknown> | undefined): string | undefined {
+  if (!Array.isArray(message?.content)) return undefined
+  const text = message.content.flatMap((block) => {
+    const item = record(block)
+    return item?.type === 'text' && typeof item.text === 'string' ? [item.text] : []
+  }).join('\n').trim()
+  return text.length > 0 ? text : undefined
 }
 
 function projectPresented(event: Record<string, unknown>): Record<string, unknown> | undefined {
