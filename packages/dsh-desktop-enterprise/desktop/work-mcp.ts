@@ -42,12 +42,20 @@ export async function sendWorkMcp(options: {
     options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
   assertCurrent()
   const timeout = AbortSignal.timeout(65_000)
+  const rethrowTransportError = (error: unknown): never => {
+    // The broker otherwise flattens transport failures into a non-retryable 400.
+    assertCurrent()
+    if (error && typeof error === 'object' && 'status' in error) throw error
+    throw Object.assign(new Error('Enterprise MCP transport failed.', { cause: error }), {
+      status: timeout.aborted ? 504 : 502
+    })
+  }
   const response = await createEnterpriseFetch(options.fetchImpl)(endpoint.toString(), {
     method: 'POST', signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
     headers: { cookie: `${credential.cookieName}=${credential.cookie}`, 'content-type': 'application/json',
       accept: 'application/json, text/event-stream', ...(request.protocolVersion ? { 'mcp-protocol-version': request.protocolVersion } : {}) },
     body: JSON.stringify(request.message)
-  })
+  }).catch(rethrowTransportError)
   assertCurrent()
   if (!response.ok) {
     await response.body?.cancel()
@@ -64,14 +72,18 @@ export async function sendWorkMcp(options: {
   let size = 0
   try {
     while (true) {
-      const { value, done } = await reader.read()
+      const { value, done } = await reader.read().catch(rethrowTransportError)
       assertCurrent()
       if (done) break
       size += value.byteLength
       if (size > MAX_RESPONSE) throw new Error('Enterprise MCP response exceeds the allowed size.')
       chunks.push(value)
     }
-  } finally { await reader.cancel() }
+  } catch (error) {
+    // An errored stream rejects cancel() too. Preserve the original failure.
+    await reader.cancel().catch(() => undefined)
+    throw error
+  } finally { reader.releaseLock() }
   assertCurrent()
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }

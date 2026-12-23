@@ -83,6 +83,7 @@ export function parseEnterpriseSettingsSection(value: unknown): EnterpriseSettin
 }
 
 export interface EnterpriseChatViewState {
+  brandPrimary?: string
   settingsProtocolVersion?: 1
   navigation?: EnterpriseNavigation
   path?: string

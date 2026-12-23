@@ -13,7 +13,7 @@ const releaseAssets = [
 ]
 
 /** The exact Harness build every `@deepseek-ai/dsh-*` production dep is pinned to. */
-const HARNESS_VERSION = '0.2.3-alpha.4'
+const HARNESS_VERSION = '0.3.0-rc.2'
 
 describe('GitHub release contract', () => {
   it('keeps the package and lockfile versions aligned', async () => {
@@ -220,10 +220,10 @@ describe('GitHub release contract', () => {
       from: 'build/splash.html',
       to: 'splash.html'
     })
-    expect(packageJson.build.extraResources).toContainEqual({
-      from: 'build/startup-whale.gif',
-      to: 'startup-whale.gif'
-    })
+    // Both the splash page and the preload cover use this fixed resource name.
+    expect(packageJson.build.extraResources.filter(resource => resource.to === 'startup-whale.gif')).toEqual([
+      { from: 'build/bisheng-startup.gif', to: 'startup-whale.gif' }
+    ])
     expect(packageJson.build.extraResources).toContainEqual({
       from: 'build/dsh-loader.gif',
       to: 'dsh-loader.gif'

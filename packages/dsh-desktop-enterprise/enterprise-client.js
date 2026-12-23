@@ -160,14 +160,19 @@ export class EnterpriseClient {
         throw new EnterpriseHttpError(`Enterprise request failed: ${err.message}`, { status: 502, code: 'NETWORK_ERROR', cause: err })
       }
 
-      if (response.status === 401 && !isRetry) {
+      // Some JSON endpoints report 401 in a successful HTTP response. Use the same single
+      // retry and the credential actually sent, even if another request has since renewed it.
+      const canRetry = !isRetry && options.retryUnauthorized !== false
+      const envelope401 = canRetry && options.retryEnvelope401 === true && response.ok &&
+        (await response.clone().json().catch(() => null))?.status_code === 401
+      if (canRetry && (response.status === 401 || envelope401) && !signal?.aborted) {
         let freshAuth
         try {
           freshAuth = await this.refreshAfter401(sessionAuth)
         } catch (refreshErr) {
           console.warn('[enterprise-client] refresh on 401 failed', refreshErr)
         }
-        if (freshAuth) {
+        if (freshAuth && !signal?.aborted) {
           // This response is discarded when the request is replayed.
           await response.body?.cancel().catch(() => {})
           return execute(freshAuth, true, activeToken)

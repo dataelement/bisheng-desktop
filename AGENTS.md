@@ -36,6 +36,16 @@
 
 先阅读受影响模块和测试；涉及架构时阅读 `docs/architecture.md`、`docs/downstream-architecture.md`，开发和发布分别参考 `docs/development.md`、`docs/release-runbook.md`。实际依赖与命令以当前 `package.json`、锁文件、构建配置和 workflow 为准；发现文档过期时修正文档，不按旧版本描述修改代码。
 
+### 桌面消息显示与手机转录
+
+改桌面聊天里一条消息是否出现、是用户气泡还是上下文时，同时改手机转录投影 `packages/dsh-desktop-enterprise/desktop/mobile/mobile-phone-view.ts`，并补 `test/enterprise-v131-mobile-phone-view.test.ts`。手机历史和实时流只消费 `view === 'transcript'` 的投影。会话日志、轨迹和模型输入保持原样，过滤不能写回会话。
+
+当前对齐按桌面聊天节点和 evolith 的聊天隐藏样式核对过：
+
+- `user/message`、`assistant/message` 只下发 `surfaceOp === 'append'` 的记录。字段缺失时仍下发，避免把旧页误判成替换。替换记录不下发。
+- `source.kind === 'user'` 才是用户气泡。其它 kind 只下发不带正文的 `context/status`。
+- 桌面聊天整段隐藏、轨迹仍保留的消息不下发，也不收成上下文行。目前是 id 以 `dsh-interval-memory:` 开头的 evolith 间隔记忆。
+
 ### 移植代码
 
 官方 Desktop 与 Host 按模块改写进本仓库，不把上游源码原样放进仓库。每个移植模块登记在根目录 `upstream-baseline.json`：`path` 是本仓库文件，`upstream` 是基线提交里的路径，`divergences` 写有意差异。不移植的上游文件写入 `skipped`，且必须是基线提交里真实存在的路径。

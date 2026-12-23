@@ -6,12 +6,25 @@ const basePath = decodeURIComponent(process.argv.find(value => value.startsWith(
 const pathname = (): string => enterpriseChatPathname(window.location.pathname, basePath)
 
 let modals: ReturnType<typeof observeEnterpriseModals> | undefined
+let themeObserver: MutationObserver | undefined
 const refreshModals = (): void => modals?.refresh()
 window.addEventListener('DOMContentLoaded', () => {
+  const root = document.documentElement
+  let previous: string | undefined
+  const syncPrimary = () => {
+    const primary = getComputedStyle(root).getPropertyValue('--primary').trim()
+    if (primary === previous) return
+    previous = primary
+    ipcRenderer.send('enterprise-chat:primary', { primary, path: pathname() })
+  }
+  themeObserver = new MutationObserver(syncPrimary)
+  themeObserver.observe(root, { attributes: true, attributeFilter: ['style', 'class'] })
+  syncPrimary()
   modals = observeEnterpriseModals(open => ipcRenderer.send('enterprise-chat:modal', { open, path: pathname() }))
   ipcRenderer.on('enterprise-chat:sync-modal', refreshModals)
 }, { once: true })
 window.addEventListener('pagehide', () => {
+  themeObserver?.disconnect()
   modals?.dispose()
   ipcRenderer.removeListener('enterprise-chat:sync-modal', refreshModals)
 }, { once: true })

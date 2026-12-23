@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { enterpriseNetworkFailure, safeEnterpriseTraceId } from './platform-fetch'
 import { SlidingWindowLimiter } from './enterprise-rate-limit'
 import type { EnterpriseService } from './enterprise-service'
 import { createEnterpriseAuthBroker, WORKBENCH_CLOUD_ROUTE } from './enterprise-auth-broker'
@@ -13,6 +14,7 @@ export const ENTERPRISE_ALLOW_INSECURE_LOOPBACK_ENV = 'DSH_DESKTOP_ENTERPRISE_AL
 
 const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/state', 'GET'],
+  ['/v1/audit/policy', 'GET'],
   ['/v1/profile/refresh', 'POST'],
   ['/v1/workbench-cloud/context', 'POST'],
   ['/v1/cloud-publish', 'POST'],
@@ -20,6 +22,7 @@ const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/login/manual', 'POST'],
   ['/v1/refresh', 'POST'],
   ['/v1/models/refresh', 'POST'],
+  ['/v1/default-model', 'POST'],
   ['/v1/logout', 'POST'],
   ['/v1/chat', 'POST'],
   ['/v1/responses', 'POST'],
@@ -112,6 +115,14 @@ export async function startEnterpriseCredentialBroker(
         sendJson(response, 200, await service.readState())
         return
       }
+      if (path === '/v1/audit/policy') {
+        const controller = new AbortController()
+        const abort = () => { if (!response.writableFinished) controller.abort() }
+        response.on('close', abort)
+        try { sendJson(response, 200, await service.readAuditPolicy(controller.signal)) }
+        finally { response.off('close', abort) }
+        return
+      }
       if (path === '/v1/cloud-publish') {
         // F009 C1: packaging and the deploy upload take a while; let a closed client abort them.
         const body = await readJsonBody(request, ENTERPRISE_BROKER_JSON_LIMIT)
@@ -136,8 +147,10 @@ export async function startEnterpriseCredentialBroker(
         request.on('aborted', abortIfClientGone)
         response.on('close', abortIfClientGone)
         try {
-          if (path === '/v1/chat') await service.proxyChat(body, response, controller.signal)
-          else await service.proxyResponses(body, response, controller.signal)
+          const rawId = request.headers['x-request-id']
+          const requestId = typeof rawId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId) ? rawId : undefined
+          if (path === '/v1/chat') await service.proxyChat(body, response, controller.signal, requestId)
+          else await service.proxyResponses(body, response, controller.signal, requestId)
         } finally {
           request.off('aborted', abortIfClientGone)
           response.off('close', abortIfClientGone)
@@ -269,6 +282,14 @@ export async function startEnterpriseCredentialBroker(
         sendJson(response, 200, path === '/v1/models/refresh' ? await service.refreshModels(includeUsage) : await service.refresh())
         return
       }
+      if (path === '/v1/default-model') {
+        if (!refreshLimit.allow()) {
+          sendJson(response, 429, { error: 'Too many default model changes.' })
+          return
+        }
+        sendJson(response, 200, await service.setDefaultModel(body))
+        return
+      }
       if (path === '/v1/logout') {
         if (!logoutLimit.allow()) {
           sendJson(response, 429, { error: 'Too many logout attempts.' })
@@ -282,11 +303,23 @@ export async function startEnterpriseCredentialBroker(
         return
       }
     } catch (error) {
+      if (response.headersSent || response.destroyed) {
+        if (!response.writableEnded) response.destroy()
+        return
+      }
+      const detail = typeof error === 'object' && error !== null ? error as { requestId?: unknown, clientTrace?: unknown, networkCode?: unknown } : {}
+      const requestId = safeEnterpriseTraceId(detail.requestId)
+      const traceId = safeEnterpriseTraceId(detail.clientTrace)
+      if (requestId) response.setHeader('x-request-id', requestId)
+      if (traceId) response.setHeader('x-trace-id', traceId)
       const status = Number((error as { status?: number }).status)
       const code = (error as { code?: unknown }).code
       sendJson(response, Number.isInteger(status) && status >= 400 && status < 600 ? status : 400, {
         error: error instanceof Error ? error.message : 'Enterprise request failed.',
-        ...(typeof code === 'string' && code.length > 0 ? { errorCode: code } : {})
+        ...(typeof code === 'string' && code.length > 0 ? { errorCode: code } : {}),
+        ...(code === 'network_error' ? enterpriseNetworkFailure({ code: detail.networkCode }) : {}),
+        ...(requestId ? { request_id: requestId } : {}),
+        ...(traceId ? { trace_id: traceId } : {})
       })
     }
   }
