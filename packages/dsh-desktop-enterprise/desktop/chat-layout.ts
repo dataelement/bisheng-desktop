@@ -31,11 +31,6 @@ html[data-dsh-chat-viewport][data-dsh-page="apps"] .dsh-web-chat [data-workbench
   -webkit-app-region: no-drag;
 }
 
-/* Reserve the native workspace row's 4px top margin in the centered Chat hero. */
-${DESKTOP_CHAT} .dsh-chat-landing .dsh-chat-welcome-hero {
-  gap: calc(16px + var(--dsh-hero-stack-gap, 8px) * 2 + var(--dsh-hero-controls-height, 32px));
-}
-
 /* Native Work InputBar uses a 14px text inset and a 14-line scrollport. */
 ${DESKTOP_COMPOSER} .dsh-composer-editor {
   padding-inline-start: 14px;

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { MobileProductTransport, MobileRpcResult } from '../../../../src/main/mobile/product-extension'
 import { isWorkRpcMethod, MobileWorkUploads, parseWorkDispatch, readUploadResult, readWorkEnvelope, readWorkJson } from './mobile-work-rpc'
 import { readWorkspaceImage, workspaceDirectoryForSession } from './mobile-session-image'
-import { projectChangesSummary, projectMobileOfficeCatalog, projectMobilePpt, projectSessionList, projectSessionRow, projectLiveAssistantFrame, projectTranscriptFrame, projectTranscriptHistory } from './mobile-phone-view'
+import { projectChangesSummary, projectMobileOfficeCatalog, projectMobilePpt, projectSessionList, projectSessionRow, projectLiveAssistantFrame, projectSessionState, projectTranscriptFrame, projectTranscriptHistory } from './mobile-phone-view'
 import { projectMobileTemplatePage, projectMobileTemplatePreview, cachedMobileTemplatePreview } from './mobile-template-page'
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/)
 const listFiles = z.strictObject({ sessionId: key.optional(), cursor: key.optional() })
@@ -44,6 +44,8 @@ export class EnterpriseMobileRpc {
     if (isWorkRpcMethod(input.method)) return this.forwardWork(input.method, input.payload ?? {})
     if (input.method === 'session.changes') return this.forwardChanges(input.payload ?? {})
     if (input.method === 'session.image') return this.forwardSessionImage(input.payload ?? {})
+    if (input.method === 'session.state') return this.forwardSessionState(input.payload ?? {})
+    if (input.method === 'session.updateQueue') return this.forwardUpdateQueue(input.payload ?? {})
     if (['workspace.list','session.listPage','session.history','permission.current','permission.select','permission.catalog','session.list'].includes(input.method)) return this.forwardRpc(input.method, input.payload ?? {}, true)
     return undefined
   }
@@ -477,6 +479,95 @@ private async forwardPermissionSelect(
       return { ok: false, error: 'Image preview was not available.' }
     }
   }
+
+  private async forwardSessionState(payload: unknown): Promise<MobileRpcResult> {
+    const fields = isRecord(payload) ? payload : {}
+    const sessionId = typeof fields.sessionId === 'string' ? fields.sessionId.trim() : ''
+    if (sessionId.length === 0) return { ok: false, error: 'Session id is required.' }
+    const read = await this.invokeHarness('session/state', { request: { sessionId } })
+    if (!read.ok) return read
+    const projected = projectSessionState(read.value)
+    if (projected === undefined) return { ok: false, error: 'Session state was unreadable.' }
+    return { ok: true, value: projected }
+  }
+
+  private async forwardUpdateQueue(payload: unknown): Promise<MobileRpcResult> {
+    const fields = isRecord(payload) ? payload : {}
+    const sessionId = typeof fields.sessionId === 'string' ? fields.sessionId.trim() : ''
+    const itemId = typeof fields.itemId === 'string' ? fields.itemId.trim() : ''
+    const action = queueAction(fields.action)
+    if (sessionId.length === 0 || itemId.length === 0 || action === undefined) {
+      return { ok: false, error: 'Queue update was not valid.' }
+    }
+    if (action.kind === 'edit') {
+      // Host replaces all content. Recheck the current row rather than trusting the phone's snapshot.
+      const state = await this.forwardSessionState({ sessionId })
+      if (!state.ok) return state
+      const queue = isRecord(state.value) ? state.value.queue : undefined
+      const item = Array.isArray(queue) ? queue.find(row => isRecord(row) && row.id === itemId) : undefined
+      if (!isRecord(item) || item.editable !== true) {
+        return { ok: false, error: 'Only pending text-only messages can be edited.' }
+      }
+    }
+    const result = await this.invokeCoded('session/updateQueue', {
+      request: { sessionId, itemId, action }
+    })
+    // A row the agent just claimed, or a steer after the turn already ended, is the desktop's silent no-op.
+    if (!result.ok && action.kind === 'steer' && (
+      result.code === 'session/queue-item-not-found' || result.code === 'session/steer-unavailable'
+    )) {
+      return { ok: true, value: { accepted: true } }
+    }
+    return result.ok ? { ok: true, value: result.value } : { ok: false, error: result.error }
+  }
+
+  /** Like invoke, but keeps the Host error code. The shared invoke drops it. */
+  private async invokeCoded(
+    endpoint: string,
+    args: Record<string, unknown>
+  ): Promise<{ ok: true; value?: unknown } | { ok: false; error: string; code?: string }> {
+    const rpcId = randomUUID()
+    let response: Response
+    try {
+      response = await this.transport.request(`/api/${endpoint}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } }),
+        signal: AbortSignal.timeout(30_000)
+      })
+    } catch {
+      return { ok: false, error: 'Harness is not ready.' }
+    }
+    if (!response.ok) return { ok: false, error: `Harness transport returned HTTP ${response.status}.` }
+    let envelope: unknown
+    try {
+      envelope = await response.json()
+    } catch {
+      return { ok: false, error: 'Harness response was not JSON.' }
+    }
+    const body = isRecord(envelope) ? envelope : {}
+    if (body.rpcId !== rpcId) return { ok: false, error: 'Harness RPC response did not match the request.' }
+    const result = isRecord(body.result) ? body.result : {}
+    if (result.ok === true) return { ok: true, value: result.value }
+    const error = isRecord(result.error) ? result.error : {}
+    const message = typeof error.message === 'string' ? error.message : 'Harness rejected the request.'
+    const code = typeof error.code === 'string' ? error.code : undefined
+    return { ok: false, error: message, ...(code === undefined ? {} : { code }) }
+  }
+}
+
+function queueAction(value: unknown): { kind: string; content?: unknown } | undefined {
+  const action = isRecord(value) ? value : undefined
+  if (action === undefined) return undefined
+  if (action.kind === 'remove' || action.kind === 'steer') return { kind: action.kind }
+  if (action.kind !== 'edit' || !Array.isArray(action.content) || action.content.length === 0) return undefined
+  const content: Array<{ type: 'text'; text: string }> = []
+  for (const block of action.content) {
+    const row = isRecord(block) ? block : undefined
+    if (row?.type !== 'text' || typeof row.text !== 'string' || row.text.trim().length === 0) return undefined
+    content.push({ type: 'text', text: row.text })
+  }
+  return { kind: 'edit', content }
 }
 
 export function transcriptFollowValue(
