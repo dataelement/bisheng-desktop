@@ -13,6 +13,7 @@ const copy = {
     title: '资料库', name: '名称', session: '来源会话', location: '位置', actions: '操作', more: '更多操作',
     local: '本机', both: '本机 · 云端', cloud: '云端', open: '打开', reveal: '在文件夹中显示',
     upload: '上传', replace: '上传新版本', check: '检查新版本', remove: '移除云端副本', add: '加入知识空间',
+    invalidUpload: '文件内容校验失败，请检查本机文件后重新上传。',
     changed: '文件、账号或云端版本已变化，请刷新后重新确认。', denied: '请检查企业登录状态及文件权限。',
     unavailable: '云端资料暂不可用，本机文件仍可打开。', missing: '文件已移除或不可用，请刷新后重试。',
     cancel: '取消', retry: '刷新', pending: '处理中…', loading: '正在读取资料…',
@@ -41,6 +42,7 @@ const copy = {
     title: 'Library', name: 'Name', session: 'Conversation', location: 'Location', actions: 'Actions', more: 'More actions',
     local: 'Local', both: 'Local · Cloud', cloud: 'Cloud', open: 'Open', reveal: 'Show in folder',
     upload: 'Upload', replace: 'Upload new version', check: 'Check for changes', remove: 'Remove cloud copy', add: 'Add to knowledge space',
+    invalidUpload: 'File validation failed. Check the local file and upload it again.',
     changed: 'File, account or cloud version changed. Refresh and confirm again.', denied: 'Check enterprise sign-in and file access.',
     unavailable: 'Cloud files unavailable. You can still open local files.', missing: 'File unavailable. Refresh and try again.',
     cancel: 'Cancel', retry: 'Refresh', pending: 'Working…', loading: 'Loading files…',
@@ -70,7 +72,8 @@ async function request(body, signal) {
   return response.json()
 }
 
-function errorKey(error) {
+function errorKey(error, kind) {
+  if (kind === 'upload' && error.status === 422) return 'invalidUpload'
   if (error.status === 413 && ['tenant_quota', 'personal_quota', 'file_too_large'].includes(error.code)) return error.code
   return ({ 401: 'denied', 403: 'denied', 404: 'missing', 409: 'changed', 410: 'missing', 413: 'limit', 429: 'busy' })[error.status] || 'fail'
 }
@@ -92,14 +95,16 @@ function coordinates(row) {
   return 'api/present.open?' + new URLSearchParams({ sessionId: row.sessionId, seq: row.seq, index: row.index })
 }
 
-function combine({ local, cloud }) {
-  const bySource = new Map(cloud.items.map(item => [item.source_id, item]))
+function combine({ local, cloud }, previous) {
+  // The bridge returns local results even if the cloud request failed.
+  const items = cloud.unavailable ? previous.map(row => row.remote).filter(Boolean) : cloud.items
+  const bySource = new Map(items.map(item => [item.source_id, item]))
   const rows = local.map(row => {
     const remote = bySource.get(row.sourceId)
     bySource.delete(row.sourceId)
     return { ...row, remote, cloudUnknown: !!cloud.unavailable, url: coordinates(row) }
   })
-  for (const remote of bySource.values()) rows.push({ sourceId: remote.source_id, filename: remote.filename, sessionId: remote.session_id, remote })
+  for (const remote of bySource.values()) rows.push({ sourceId: remote.source_id, filename: remote.filename, sessionId: remote.session_id, remote, cloudUnknown: !!cloud.unavailable })
   const counts = new Map()
   for (const row of rows) {
     const name = row.filename.normalize().toLowerCase()
@@ -165,13 +170,15 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     }
     scanning = true
     const signal = lifetime.signal
+    const previousRows = state.rows
     const batch = pendingCards
     pendingCards = new Set()
     publish({ loading: !state.rows.length, error: null })
     try {
       const result = await request({ operation: 'list' }, signal)
-      if (signal.aborted) return
-      const rows = combine(result)
+      // A removal may have already updated the list and queued a fresh scan.
+      if (signal.aborted || previousRows !== state.rows) return
+      const rows = combine(result, previousRows)
       // Suppress only repeated mounts of URLs actually covered by this scan.
       // A completion, explicit refresh or new URL must still reach the host.
       const found = new Set(rows.map(row => row.url))
@@ -186,6 +193,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       if (signal.aborted) return
       // A changed owner also returns 409. Never retain prior identity data.
       if ([401, 403, 409].includes(error.status)) reset()
+      else publish({ rows: state.rows.map(row => ({ ...row, cloudUnknown: true })) })
       publish({ loading: false, error: errorKey(error) })
     } finally {
       if (!signal.aborted) {
@@ -214,12 +222,12 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       const patch = await action(signal)
       if (!signal.aborted) publish(patch)
     } catch (error) {
-      if (!signal.aborted) publish({ dialog: { ...state.dialog, busy: false, error: errorKey(error) },
+      if (!signal.aborted) publish({ dialog: { ...state.dialog, busy: false, error: errorKey(error, state.dialog.kind) },
         failed: state.dialog.kind === 'upload' ? state.dialog.row.sourceId : state.failed })
     }
   }
   const begin = (kind, row) => {
-    if (state.dialog) return
+    if (state.dialog || row.cloudUnknown) return
     const dialog = { kind, row, requestId: crypto.randomUUID(), trail: [] }
     publish({ dialog, message: null })
     if (kind === 'upload') void run(async signal => {
@@ -235,7 +243,11 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       return { dialog: { ...dialog, trail, items, spaces: trail.length ? dialog.spaces : items, consent: false } }
     })
   }
+  function cloudUnavailable(row) {
+    return state.rows.find(item => item.sourceId === row.sourceId)?.cloudUnknown
+  }
   function confirm(dialog) {
+    if (cloudUnavailable(dialog.row)) return
     const { row, kind, preview, requestId, trail } = dialog
     if (kind !== 'remove' && !dialog.consent) return
     void run(async signal => {
@@ -244,7 +256,16 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
         : { operation: kind === 'add' ? 'copy' : 'remove', fileId: row.remote.file_id, versionId: row.remote.version_id,
             requestId, ...(kind === 'add' ? { spaceId: trail[0].id, parentId: trail.length > 1 ? trail.at(-1).id : null } : {}) }
       const result = await request({ ...body, confirmed: true }, signal)
-      if (!signal.aborted) void refresh()
+      if (!signal.aborted) {
+        if (kind === 'remove') {
+          // A failed refresh must not restore the copy just removed by this account.
+          publish({ rows: state.rows.flatMap(item => {
+            if (item.remote?.version_id !== row.remote.version_id) return [item]
+            return item.url ? [{ ...item, remote: undefined, changed: false }] : []
+          }) })
+        }
+        void refresh()
+      }
       const message = kind === 'add' ? copyMessage(result) : kind === 'upload' ? 'uploaded' : 'removed'
       return { dialog: null, message, failed: state.failed === row.sourceId ? null : state.failed }
     })
@@ -275,7 +296,8 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       text: t(message), tone: ['uploaded', 'removed', 'copied'].includes(message) ? 'success' : undefined,
       onDone: () => publish({ message: null })
     }) : null
-    const { kind, busy, error, row, preview, items, trail } = dialog
+    const { kind, busy, row, preview, items, trail } = dialog
+    const error = dialog.error || (cloudUnavailable(row) ? 'cloudUnknown' : null)
     const close = () => {
       if (state.dialog?.busy) return
       publish({ dialog: null })
@@ -317,8 +339,8 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   }
   function fileStatus(row, dialog, failed) {
     if (dialog?.kind === 'upload' && dialog.busy && dialog.preview && dialog.row.sourceId === row.sourceId) return 'uploading'
-    if (row.unavailable) return row.remote ? 'cloudReady' : null
     if (row.cloudUnknown) return 'cloudUnknown'
+    if (row.unavailable) return row.remote ? 'cloudReady' : null
     if (failed === row.sourceId) return 'failedUpload'
     return row.changed ? 'updated' : null
   }
@@ -326,7 +348,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     if (!row.url || row.unavailable || (row.remote && !row.changed)) return null
     const pending = dialog?.kind === 'upload' && dialog.row.sourceId === row.sourceId && dialog.busy && dialog.preview
     const label = t(pending ? 'uploading' : failed === row.sourceId ? 'retryUpload' : row.changed ? 'replace' : 'upload')
-    return h('button', { type: 'button', className: 'bsUpload', title: label, disabled: !!dialog,
+    return h('button', { type: 'button', className: 'bsUpload', title: label, disabled: !!dialog || row.cloudUnknown,
       'aria-label': label + ' ' + row.filename + (row.hint ? ' ' + row.hint : ''), onClick: () => begin('upload', row) },
       icon('upload', 14), h('span', null, label))
   }
@@ -335,7 +357,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     const local = row.url && !row.unavailable
     const item = id => ({ id, label: t(id), icon: icon(id), danger: id === 'remove' })
     const items = local ? [item('open'), item('reveal')] : []
-    if (row.remote) {
+    if (row.remote && !row.cloudUnknown) {
       if (items.length) items.push({ type: 'separator', id: 'cloud' })
       items.push(item('add'), item('remove'))
     }
@@ -389,7 +411,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       scheduleRefresh()
     }, [actionUrl])
     if (!row) return null
-    const status = row.unavailable ? [t('unavailableFile'), row.remote && t('synced')].filter(Boolean).join(' · ')
+    const status = row.unavailable ? [t('unavailableFile'), row.cloudUnknown ? t('cloudUnknown') : row.remote && t('synced')].filter(Boolean).join(' · ')
       : t(fileStatus(row, dialog, failed) || (row.remote ? 'synced' : 'localFile'))
     const meta = [extension(row), row.size != null && formatSize(row.size)].filter(Boolean).join(' · ') + ' · '
     return h('span', { className: 'bsDelivery' },

@@ -39,6 +39,11 @@ function fail(status: number): never {
   throw Object.assign(new Error('Work file request failed.'), { status })
 }
 
+// Only reconcile an ambiguous transport failure. A server rejection is already definitive.
+function uncertain(error: { status?: number }) {
+  return error instanceof TypeError || error.status === 408 || (error.status ?? 0) >= 500
+}
+
 async function directory(call: Call) {
   const items: z.infer<typeof file>[] = []
   const seen = new Set<string>()
@@ -164,7 +169,11 @@ export class WorkFiles {
     }
     if (!desktopId) fail(503)
     if (input.operation === 'describe') {
-      const data = await snapshot(input, check)
+      const data = await snapshot(input, check).catch(error => {
+        // A refused local path is unavailable to the phone. Never suppress a broker auth failure.
+        if (error.status === 403) fail(404)
+        throw error
+      })
       return { sourceId: input.sourceId, sessionId: input.sessionId, filename: data.filename,
         size: data.blob.size, modified: data.modified, sourceVersion: data.version }
     }
@@ -203,7 +212,7 @@ export class WorkFiles {
     const create = () => call(prefix + '/uploads', 'POST', metadata)
     const created = await create().catch(error => {
       check()
-      if (!(error instanceof TypeError) && !(error.status >= 500)) throw error
+      if (!uncertain(error)) throw error
       return create() // Same operation id for a lost acknowledgement.
     })
     const task = z.object({ task_id: id, status: z.string().optional(), grant_verified: z.boolean().optional() }).parse(created)
@@ -213,7 +222,11 @@ export class WorkFiles {
     const transfer = async () => {
       const response = task.status === 'committed' ? await inspect() :
         await call(prefix + '/uploads/' + task.task_id + '/content', 'PUT', data.blob)
-          .catch(() => { check(); return inspect() })
+          .catch(error => {
+            check()
+            if (!uncertain(error)) throw error
+            return inspect()
+          })
       check()
       const result = z.object({ file_id: id, version_id: id, status: z.literal('committed').optional() }).safeParse(response)
       if (!result.success) fail(502)

@@ -74,6 +74,49 @@ describe('Work library registration', () => {
     }
   })
 
+  it('keeps valid mobile deliveries when a file disappears, but never masks session or service errors', async ({ onTestFinished }) => {
+    const root = await mkdtemp(join(tmpdir(), 'work-mobile-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const events = [null, start, presented(['/team/a.xlsx', '/team/b.xlsx']), end]
+    const account = { connected: true, connectionKey: 'alice', sessionVersion: 's1' }
+    const readSession = vi.fn(async () => account)
+    const stat = vi.fn(async (_, absolutePath) => ({ absolutePath }))
+    const request = vi.fn(async ({ sourceId, sessionId, path }) => ({ sourceId, sessionId, filename: path.split('/').pop() }))
+    let emit, route
+    applyWorkFiles({
+      on: (_, fn) => { emit = fn }, effect: fn => fn(),
+      connection: { fetch: { register: spec => { route = spec.fetch } } },
+      sessionQuery: { readEvent: async ({ seq }) => ({ target: events[seq] }) },
+      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: '/team' }), stat }
+    }, { root, state: () => account, refreshState: async () => account, readSession, request })
+    const list = () => route(new Request('http://localhost', { method: 'POST',
+      body: JSON.stringify({ operation: 'mobileList', account: 'alice' }) }))
+    for (const item of events.slice(1)) emit(session, item)
+    const initial = (await (await list()).json()).items
+    expect(initial).toHaveLength(2)
+    for (const [boundary, error] of [
+      [stat, { code: 'workspace-file/not-found' }], [stat, { code: 'ENOENT' }],
+      [request, { status: 400, errorCode: 'ENOENT' }], [request, { status: 422 }]
+    ]) {
+      boundary.mockRejectedValueOnce(Object.assign(new Error('/team/a.xlsx'), error))
+      const response = await list()
+      expect(response.status).toBe(200)
+      const result = await response.json()
+      expect(result.items).toEqual([{ ...initial[0], unavailable: true }, initial[1]])
+      expect(JSON.stringify(result)).not.toContain('/team/')
+    }
+    for (const status of [401, 403, 503]) {
+      request.mockRejectedValueOnce(Object.assign(new Error('broker'), { status }))
+      const response = await list()
+      expect(response.status).toBe(status)
+      expect(await response.text()).not.toContain('xlsx')
+    }
+    readSession.mockResolvedValueOnce({ ...account, sessionVersion: 's2' })
+    const stale = await list()
+    expect(stale.status).toBe(409)
+    expect(await stale.text()).not.toContain('xlsx')
+  })
+
   it('uses persisted coordinates, scopes by owner and never accepts renderer paths', async ({ onTestFinished }) => {
     const root = await mkdtemp(join(tmpdir(), 'work-files-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))
@@ -157,7 +200,7 @@ describe('Work file transfer', () => {
     expect(call).toHaveBeenCalledTimes(3)
   })
   it.each(['changed','expired','other account','other device','symlink'])('rejects %s before creating a task', async condition => {
-    const { source, call, ctx, prepare, upload } = await fixture(onTestFinished)
+    const { source, call, ctx, prepare, upload, run } = await fixture(onTestFinished)
     const { ticket } = await prepare()
     if (condition === 'changed') await writeFile(source.path, 'new data')
     if (condition === 'expired') {
@@ -169,9 +212,26 @@ describe('Work file transfer', () => {
     if (condition === 'symlink') {
       await rm(source.path)
       await symlink(import.meta.filename, source.path)
+      await expect(run({ operation: 'describe', ...source })).rejects.toMatchObject({ status: 404 })
     }
     await expect(upload(ticket)).rejects.toThrow()
     expect(call).toHaveBeenCalledTimes(1)
+  })
+  it.each([401, 403, 409, 413, 422])('preserves an explicit PUT failure %i without querying the task', async status => {
+    const { prepare, upload, call } = await fixture(onTestFinished)
+    const { ticket } = await prepare()
+    const error = Object.assign(new Error('rejected'), { status, code: status === 413 ? 'personal_quota' : undefined })
+    call.mockResolvedValueOnce({ task_id: 'task' }).mockRejectedValueOnce(error)
+    await expect(upload(ticket)).rejects.toBe(error)
+    expect(call.mock.calls.at(-1)[1]).toBe('PUT')
+  })
+  it('recovers a committed PUT after a gateway timeout without sending the file twice', async ({ onTestFinished }) => {
+    const { prepare, upload, call } = await fixture(onTestFinished)
+    const { ticket } = await prepare()
+    call.mockResolvedValueOnce({ task_id: 'task' }).mockRejectedValueOnce({ status: 504 })
+      .mockResolvedValueOnce({ status: 'committed', file_id: 'file', version_id: 'v2' })
+    expect(await upload(ticket)).toMatchObject({ version_id: 'v2' })
+    expect(call.mock.calls.filter(([, method]) => method === 'PUT')).toHaveLength(1)
   })
   it('checks the committed task after a lost PUT response without resending bytes', async ({ onTestFinished }) => {
     const { prepare, upload, call } = await fixture(onTestFinished)

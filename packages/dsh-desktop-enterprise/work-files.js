@@ -78,6 +78,17 @@ async function resolveDelivery(ctx, row, signal) {
   return { identity, filename: basename(path), path, root: scope.workspaceRoot, bytes }
 }
 
+// The workspace reports RemoteError.code. The desktop broker serializes filesystem errors as errorCode.
+const fileErrors = new Set([
+  'workspace-file/not-found', 'workspace-file/not-regular-file', 'workspace-file/not-directory',
+  'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ESTALE'
+])
+
+function unavailableFile(error) {
+  if ([404, 409, 413, 422].includes(error.status)) return true
+  return (error.status == null || error.status === 400) && fileErrors.has(error.code ?? error.errorCode)
+}
+
 export function applyWorkFiles(ctx, { root, state, refreshState, readSession, request }) {
   const lifecycle = new AbortController()
   const owner = () => state().connected ? state().connectionKey : undefined
@@ -144,7 +155,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
               items.push(await call({ operation: 'describe', sourceId: row.sourceId, sessionId: row.sessionId, root, path }))
             } catch (error) {
               signal.throwIfAborted()
-              if (owner() !== connectionKey || ![404, 409, 413, 422].includes(error.status)) throw error
+              if (owner() !== connectionKey || !unavailableFile(error)) throw error
               items.push({ sourceId: row.sourceId, filename: row.filename, sessionId: row.sessionId, unavailable: true })
             }
           }
@@ -190,10 +201,6 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
           for (let i = 0; i < local.length; i += 4) {
             await Promise.all(local.slice(i, i + 4).map((row, j) => inspect(row, i + j)))
           }
-          // Local inspection can outlive logout. The cached account key survives a same-user login.
-          const current = await readSession(signal)
-          signal.throwIfAborted()
-          if (!current.connected || current.connectionKey !== connectionKey || current.sessionVersion !== sessionVersion) fail(409)
           result = { local, cloud }
         } else if ('sourceId' in body) {
           const row = rows.find(item => item.sourceId === body.sourceId)
@@ -202,6 +209,12 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
           const { account, ...operation } = body
           result = await call({ ...operation, root, path, sessionId: row.sessionId })
         } else result = await call(body)
+        if (body.operation === 'list' || body.operation === 'mobileList') {
+          // Local inspection can outlive logout. The cached account key survives a same-user login.
+          const current = await readSession(signal)
+          signal.throwIfAborted()
+          if (!current.connected || current.connectionKey !== connectionKey || current.sessionVersion !== sessionVersion) fail(409)
+        }
         if (owner() !== connectionKey) fail(409)
         return Response.json(result, { headers: { 'cache-control': 'no-store' } })
       } catch (error) {
