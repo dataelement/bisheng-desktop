@@ -134,6 +134,23 @@ describe('EnterpriseLoginGateView', () => {
     expect(f.document.getElementById('error')?.textContent).not.toContain(fallback)
   })
 
+  it.each([
+    { error: 'authorization_expired', zh: '登录授权已过期，请重新登录。', en: 'This sign-in authorization has expired. Sign in again.' },
+    { error: 'access_denied', zh: '本次登录授权被拒绝。', en: 'Sign-in authorization was denied.' },
+    { error: 'authorization_failed', zh: '本次登录授权失败，请重新发起登录。', en: 'This sign-in authorization failed. Start sign-in again.' },
+    { error: 'login_action_failed', zh: '登录操作执行失败。', en: 'The sign-in action failed.' }
+  ])('shows the specific Chinese and English messages for $error', async ({ error, zh, en }) => {
+    for (const chinese of [true, false]) {
+      const f = setup(chinese)
+      gates.push(f.gate)
+      await flush()
+      f.gate.update({ gateState: 'locked', phase: 'idle', mode: 'browser', error })
+      const message = f.document.getElementById('error')?.textContent
+      expect(message).toBe(chinese ? zh : en)
+      expect(message).not.toContain(chinese ? '操作未完成' : 'action could not')
+    }
+  })
+
   it('hides retry without a saved session and renders verification feedback', async () => {
     const f = setup(); gates.push(f.gate); await flush()
     const retry = f.document.getElementById('retry') as HTMLButtonElement
