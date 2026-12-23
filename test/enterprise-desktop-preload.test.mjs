@@ -12,6 +12,7 @@ async function loadPreload(url = 'dsh-app://app/', safeMode = false) {
   process.argv = originalArgv.filter(arg => arg !== '--dsh-desktop-safe-mode')
   if (safeMode) process.argv.push('--dsh-desktop-safe-mode')
   vi.stubGlobal('location', new URL(url))
+  vi.stubGlobal('document', { addEventListener() {}, querySelector() { return null } })
   vi.doMock('electron', () => ({
     contextBridge: { exposeInMainWorld: (name, bridge) => { if (exposed.has(name)) throw new Error('duplicate bridge'); exposed.set(name, bridge) } },
     ipcRenderer: ipc
@@ -60,6 +61,7 @@ describe('enterprise desktop preload bridge', () => {
   it('maps each named chat method to its IPC channel and argument order', async () => {
     const { chat, enterprise } = await loadPreload()
     const rows = [
+      ['prepareSettings', 'prepare-settings', ['my-tasks']],
       ['focusSettings', 'focus-settings', []], ['present', 'present', [{ visible: true }]],
       ['capture', 'capture', []], ['state', 'state', []], ['retry', 'retry', []], ['usage', 'usage', []],
       ['history', 'history', [2]], ['openPage', 'open-page', ['page']], ['open', 'open', ['conversation', 'project']],

@@ -12,6 +12,17 @@ let root
 let host
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
+// Node exposes a partial localStorage that shadows jsdom and drops getItem/setItem/clear.
+const sidebarStorage = new Map()
+Object.defineProperty(window, 'localStorage', {
+  configurable: true,
+  value: {
+    getItem: key => sidebarStorage.has(key) ? sidebarStorage.get(key) : null,
+    setItem: (key, value) => { sidebarStorage.set(String(key), String(value)) },
+    removeItem: key => { sidebarStorage.delete(key) },
+    clear: () => { sidebarStorage.clear() }
+  }
+})
 afterEach(() => {
   if (root) act(() => root.unmount())
   root = undefined

@@ -273,15 +273,74 @@ function projectEvent(event: Record<string, unknown>): Record<string, unknown> |
     if (reason !== undefined) projected.data = { reason }
     return projected
   }
-  if (type === 'user/message') return projectUserMessage(event)
+  if (type === 'user/message') return visibleTranscriptMessage(event) ? projectUserMessage(event) : undefined
   if (type === 'developer/message') return projectDeveloperMessage(event)
   if (type === 'assistant/chunk') return projectAssistantChunk(event)
-  if (type === 'assistant/message') return projectAssistantMessage(event)
+  if (type === 'assistant/message') return visibleTranscriptMessage(event) ? projectAssistantMessage(event) : undefined
   if (type === 'tool/call') return projectToolCall(event)
   if (type === 'tool/result') return projectToolResult(event)
   if (type === 'deliverables/presented') return projectPresented(event)
   if (type === 'workspace/changes') return projectWorkspaceChanges(event)
+  // The phone refetches session.state instead of replaying the splice.
+  if (type === 'agent/inbox/spliced') return projectInboxSignal(event)
   return undefined
+}
+
+function projectInboxSignal(event: Record<string, unknown>): Record<string, unknown> {
+  const projected = copyFields(event, ['type'])
+  const target = record(event.data)?.target
+  if (typeof target === 'string' && target.length > 0) projected.data = { target }
+  return projected
+}
+
+/** Host session/state cut down to the running bit and still-queued rows. */
+export function projectSessionState(value: unknown): Record<string, unknown> | undefined {
+  const body = record(value)
+  if (body === undefined) return undefined
+  const projected: Record<string, unknown> = {}
+  if (typeof body.running === 'boolean') projected.running = body.running
+  if (body.queue === null) projected.queue = null
+  else if (Array.isArray(body.queue)) projected.queue = body.queue.flatMap(projectQueuedRow)
+  return projected
+}
+
+function projectQueuedRow(value: unknown): Record<string, unknown>[] {
+  const item = record(value)
+  if (item === undefined || item.placement !== 'queued') return []
+  if (typeof item.id !== 'string' || item.id.length === 0) return []
+  const content = Array.isArray(item.content) ? item.content : []
+  const textOnly = content.length > 0 && content.every(block => record(block)?.type === 'text')
+  const text = content.map(block => {
+    const piece = record(block)
+    return piece?.type === 'text' && typeof piece.text === 'string' ? piece.text : ''
+  }).join('')
+  const files = content.flatMap(block => {
+    const piece = record(block)
+    if (piece === undefined) return []
+    if (piece.type !== 'file' && piece.type !== 'image') return []
+    return projectQueuedFile(piece)
+  })
+  const attachmentCount = content.filter(block => {
+    const type = record(block)?.type
+    return type === 'file' || type === 'image'
+  }).length
+  const row: Record<string, unknown> = { id: item.id, text, editable: textOnly }
+  if (attachmentCount > 0) row.attachments = attachmentCount
+  if (files.length > 0) row.files = files
+  if (typeof item.rpcId === 'string' && item.rpcId.length > 0) row.rpcId = item.rpcId
+  return [row]
+}
+
+/** A named file or image on a queued row. A block without a display name is omitted. */
+function projectQueuedFile(block: Record<string, unknown>): Record<string, unknown>[] {
+  const nested = record(block.attachment)
+  const rawName = typeof nested?.name === 'string' ? nested.name : typeof block.name === 'string' ? block.name : ''
+  const name = rawName.trim()
+  if (name.length === 0) return []
+  const file: Record<string, unknown> = { name }
+  const bytes = nested?.bytes ?? block.bytes
+  if (typeof bytes === 'number' && Number.isInteger(bytes) && bytes > 0) file.bytes = bytes
+  return [file]
 }
 
 function projectLiveToolDelta(
@@ -640,9 +699,28 @@ function clipFailure(value: unknown, cap: number): string | undefined {
   return text.length <= cap ? text : text.slice(0, cap)
 }
 
+/**
+ * Chat renders an append-origin message. A replacement stays in the session
+ * log and the trajectory, and is model-only. A page that omits `surfaceOp`
+ * keeps the older phone contract.
+ */
+function visibleTranscriptMessage(event: Record<string, unknown>): boolean {
+  return !Object.prototype.hasOwnProperty.call(event, 'surfaceOp') || event.surfaceOp === 'append'
+}
+
+/** Evolith hides this user bubble in chat. The trajectory still has the text. */
+const INTERVAL_MEMORY_ID_PREFIX = 'dsh-interval-memory:'
+
+function intervalMemoryMessage(data: Record<string, unknown>): boolean {
+  const message = record(data.message)
+  const id = typeof data.id === 'string' ? data.id : typeof message?.id === 'string' ? message.id : ''
+  return id.startsWith(INTERVAL_MEMORY_ID_PREFIX)
+}
+
 function projectUserMessage(event: Record<string, unknown>): Record<string, unknown> | undefined {
   const data = record(event.data)
   if (data === undefined) return undefined
+  if (intervalMemoryMessage(data)) return undefined
   if (!humanUser(data)) return projectContextStatus(event, data)
 
   const projected = copyFields(event, ['type', 'time'])

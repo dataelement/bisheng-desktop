@@ -4,6 +4,8 @@ import { EnterpriseService } from '../packages/dsh-desktop-enterprise/desktop/en
 function fixture() {
   const service = new EnterpriseService({ vault: { available: true } })
   service.session = { base: 'https://enterprise.example.test', access_token: 'synthetic-token' }
+  service.authEnabled = true
+  service.phase = 'connected'
   service.modelsAvailable = true
   service.models = [{ id: 'bisheng:1', capabilities: { responses: true } }]
   const chat = signal => service.proxyChat({ request: {
@@ -37,6 +39,18 @@ it('admits more than eight simultaneous Chat and Responses requests and releases
     expect(results.every(result => result.status === 'fulfilled')).toBe(true)
     expect(service.chatControllers.size).toBe(0)
   }
+})
+
+it('rejects Chat and Responses on a suspended account before starting a transport', async () => {
+  const { service, chat, responses } = fixture()
+  service.authEnabled = false
+  service.phase = 'refreshing'
+  service.runChat = vi.fn()
+  for (const request of [chat, responses]) {
+    await expect(request(new AbortController().signal)).rejects.toMatchObject({ status: 409 })
+  }
+  expect(service.runChat).not.toHaveBeenCalled()
+  expect(service.chatControllers.size).toBe(0)
 })
 
 it('still cleans up controllers when a model transport fails', async () => {

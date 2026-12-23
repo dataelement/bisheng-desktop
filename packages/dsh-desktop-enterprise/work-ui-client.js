@@ -2,8 +2,8 @@
 export function createWorkUi(React, primitives = {}) {
   const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, Tooltip, HoverCard, StateDot, relativeTime,
     IconCheckOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
-    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
-    IconTrashOutlineRegular, IconTriangleRightFillRegular } = primitives
+    IconFolderOpenRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
+    IconTrashOutlineRegular, IconTriangleRightFillRegular, focusWithoutRing } = primitives
     // Paths are copied from build/bisheng-logo-mark.svg. Keeping the browser
     // occupant self-contained makes it replayable when Harness loads plugins
     // from an installed Profile rather than the repository.
@@ -513,8 +513,8 @@ const MODES_NS = 'desktop.chatWork';
 const UNGROUPED_COPY = { zh: { ungrouped: '未分组' }, en: { ungrouped: 'Ungrouped' } }
 
 const MODES_COPY = {
-      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
-      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
+      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
+      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
     };
 
 const PALETTE_TOKENS = {
@@ -578,6 +578,19 @@ function createChatNavigation(ctx) {
       const projects = createChatProjects()
       let openRequest = 0
       let repairSessionId
+      // Whether the main area is on Chat only because signing in put it there: not chosen, and not
+      // used yet (no conversation started in it).
+      let landedOnChat = false
+      // Whether this document has already had a connected account, and the mode it was on when that
+      // account went away. Signing out forces Work because Chat is unavailable, so signing in again
+      // restores the remembered mode; only a first sign-in lands on Chat.
+      let connectedBefore = false
+      let modeBeforeSignOut
+      // Chat and an open panel (the workbench market) must not coexist: the panel would stay selected
+      // under Chat, and the sidebar's 「工作台」 would select the same panel again and change nothing.
+      const leavePanelForChat = () => {
+        if (value.panelOpen) ctx.layout.selectPanel(null)
+      }
       let active = false, revision = 0, historyRequest = 0, historyDirty = false
       let startupStateRetryTimer, startupStateRetryCount = 0
       // The page can report navigation after the first snapshot. Retry only while the
@@ -604,6 +617,8 @@ function createChatNavigation(ctx) {
           publish({ signInPromptOpen: true })
           return false
         }
+        landedOnChat = false
+        if (mode === 'chat') leavePanelForChat()
         publish({ mode, pageId: undefined, signInPromptOpen: false, landingMorph })
         return true
       }
@@ -669,6 +684,10 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         const signedIn = next.connected && !value.connected
         const conversationChanged = next.conversationId !== value.conversationId
         const becameReady = next.phase === 'ready' && value.phase !== 'ready'
+        const landing = signedIn && !connectedBefore && !repairSessionId && value.nativeWork !== false && !value.panelOpen
+        const resumedMode = signedIn && connectedBefore ? modeBeforeSignOut ?? value.mode : undefined
+        if (!next.connected && value.connected) modeBeforeSignOut = value.mode
+        if (next.connected) { connectedBefore = true; modeBeforeSignOut = undefined }
         const clearHistory = identityChanged || !next.connected
 if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; deletion.reset(); renaming.reset() }
         projects.setScope(next.connected ? next.projectScope : undefined, next.epoch)
@@ -679,8 +698,17 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           running: next.connected && Array.isArray(next.running) ? next.running : [],
           signInPromptOpen: next.connected ? false : value.signInPromptOpen,
           pageId: next.navigation?.entries.find(entry => entry.active)?.id,
-          mode: next.connected ? signedIn && !repairSessionId ? 'chat' : value.mode : 'work'
+          // Signing in lands on Chat, except when a workbench or a panel (the workbench market) is
+          // open: the sidebar still shows it, so Chat would hide what the sidebar points at.
+          mode: next.connected ? landing ? 'chat' : resumedMode ?? value.mode : 'work'
         })
+        // Only an unused Chat (no conversation yet, nothing running) is the landing's to give back: a
+        // reload can keep the Chat view and report a real conversation in the very first state.
+        const unused = (!next.conversationId || next.conversationId === 'new') && !(Array.isArray(next.running) && next.running.length) &&
+          !next.navigation?.entries?.some(entry => entry.active)
+        if (landing && unused) landedOnChat = true
+        // A conversation started (or running) in the Chat signing in landed on is the employee's.
+        else if (landedOnChat && ((conversationChanged && next.conversationId && next.conversationId !== 'new') || (Array.isArray(next.running) && next.running.length))) landedOnChat = false
         if (signedIn) window.dispatchEvent(new CustomEvent('dsh-desktop:close-settings'))
         if (next.connected && next.phase === 'ready' && (refresh || identityChanged || signedIn || conversationChanged || becameReady)) void refreshHistory()
       }
@@ -742,7 +770,14 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         bindWorkbench(service) {
           const sync = () => {
             const snapshot = service.getSnapshot()
-            publish({ nativeWork: snapshot.enabled === false || snapshot.state.active == null })
+            const nativeWork = snapshot.enabled === false || snapshot.state.active == null
+            // After a reload the service restores its active workbench, possibly after signing in
+            // already landed on Chat: the restored workbench takes the main area back. A Chat the
+            // employee chose stays.
+            const unused = (!value.conversationId || value.conversationId === 'new') && !value.running?.length && !value.pageId
+            const reclaim = !nativeWork && value.nativeWork !== false && value.mode === 'chat' && landedOnChat && unused
+            if (reclaim) landedOnChat = false
+            publish({ nativeWork, ...(reclaim ? { mode: 'work', pageId: undefined } : {}) })
           }
           const unsubscribe = service.subscribe(sync)
           sync()
@@ -756,6 +791,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         async openPage(id) {
           if (!value.connected || !value.navigation?.entries.some(entry => entry.id === id)) return
           openRequest++
+          landedOnChat = false
           ctx.layout.selectPanel(null)
           publish({ mode: 'chat', pageId: id })
           const epoch = value.epoch
@@ -1449,14 +1485,37 @@ function createNativeSurfacePresenter(bridge, target) {
         Object.assign(backing.style, { left: `${bounds.x - rect.x}px`, top: `${bounds.y - rect.y}px`, width: `${bounds.width}px`, height: `${bounds.height}px` })
       }
       const place = bounds => placeBacking(image, bounds)
-      const present = (value, occluded = false, defer) => {
+      // A settings view can take the native seat while Chat's backing stays in its
+      // original DOM panel. Changing sections must not recapture the foreground.
+      let foregroundPresenter
+      const clearForeground = () => {
+        foregroundPresenter?.dispose()
+        foregroundPresenter = undefined
+      }
+      const yieldSeat = () => {
+        const { foreground, covered, value } = latest
+        return send(foreground && !covered ? foreground : { ...(foreground ?? value), visible: false })
+      }
+      // Start only an opened dialog's remote section while its Chat backing is
+      // in flight. The regular present call still owns visibility and recovery.
+      let preparedSection
+      const prepareForeground = async () => {
+        const section = latest.foreground?.settings
+        if (!section || section === preparedSection || !bridge.prepareSettings) return
+        preparedSection = section
+        try { await bridge.prepareSettings(section) }
+        catch { console.warn('[desktop-native-surface] settings_prepare_failed') }
+      }
+      const present = (value, occluded = false, defer, foreground, covered = false) => {
         if (disposed) return
         const restoring = held || latest?.occluded
         if (latest && frameKey(latest.value) !== frameKey(value)) clearWarm()
         if (!latest || latest.value.visible !== value.visible || latest.occluded !== occluded || latest.value.settings !== value.settings) cycle++
-        latest = { value, occluded }
+        if (!foreground || foreground.settings !== latest?.foreground?.settings) clearForeground()
+        latest = { value, occluded, foreground, covered }
         const request = ++revision
         if (!value.visible || !occluded) {
+          preparedSection = undefined
           // Restore the real surface before releasing its backing. A late response must
           // not remove a newer overlay's frame or revive a view after mode/account changes.
           if (!value.visible) clear()
@@ -1466,25 +1525,36 @@ function createNativeSurfacePresenter(bridge, target) {
           if (restoring) clearWarm()
           return send(value).then(restored => { if (restored && restoring && !disposed && request === revision) clear() })
         }
+        // Chat is already backed. A menu over the live settings document needs
+        // its own capture, paint gate and restore without replacing Chat's frame.
+        if (held && foreground) {
+          place(value.bounds)
+          foregroundPresenter ??= createNativeSurfacePresenter(bridge, target)
+          return foregroundPresenter.present(foreground, covered, defer)
+        }
         if (!yielded && defer) releases.add(defer())
         if (held) {
           place(value.bounds)
           const current = cycle
-          void send({ ...value, visible: false }).then(applied => {
+          void yieldSeat().then(applied => {
             if (!disposed && current === cycle) { yielded = applied; releaseOverlays() }
           })
           return
         }
-        if (preparing) return
+        if (preparing) { void prepareForeground(); return }
         preparing = true
         const captureCycle = cycle
         void (async () => {
           let frame
           try {
             const key = frameKey(value)
-            if (warmPending?.key === key) await warmPending.promise
+            if (warmPending?.key === key) {
+              void prepareForeground()
+              await warmPending.promise
+            }
             if (disposed || captureCycle !== cycle || !latest.value.visible || !latest.occluded) return
             const prepared = warmReady?.key === key && Date.now() - warmReady.at < 250 ? warmReady : undefined
+            if (!prepared) void prepareForeground()
             frame = prepared?.frame ?? await captureFrame()
             clearWarm(prepared?.backing)
             if (disposed || captureCycle !== cycle || !latest.value.visible || !latest.occluded) return
@@ -1502,15 +1572,15 @@ function createNativeSurfacePresenter(bridge, target) {
             console.warn('[desktop-native-surface] overlay_backing_failed')
           } finally {
             preparing = false
-            if (!disposed && captureCycle !== cycle && latest.value.visible && latest.occluded && !held) present(latest.value, true)
+            if (!disposed && captureCycle !== cycle && latest.value.visible && latest.occluded && !held) present(latest.value, true, undefined, latest.foreground, latest.covered)
           }
           if (disposed || captureCycle !== cycle || !latest.value.visible || !latest.occluded) return
           held = true
-          const applied = await send({ ...latest.value, visible: false })
+          const applied = await yieldSeat()
           if (!disposed && captureCycle === cycle) { yielded = applied; releaseOverlays() }
         })()
       }
-      return { present, warm, invalidate: clearWarm, dispose() { disposed = true; revision++; cancelPaint?.(); clear(); releaseOverlays() } }
+      return { present, warm, invalidate: clearWarm, dispose() { disposed = true; revision++; clearForeground(); cancelPaint?.(); clear(); releaseOverlays() } }
     }
 
 function observeNativeSurfaceIntent(warm) {
@@ -1799,11 +1869,6 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const squarePage = /^\/square\/?$/u.test(state.path ?? '')
       const usesModuleFrame = squarePage || /^\/(?:knowledge|channel)(?:\/|$)|^\/(?:apps|skills|capabilities)\/?$/u.test(state.path ?? '')
       React.useEffect(() => navigation.start(), [navigation])
-      React.useEffect(() => {
-        if (mode !== 'work') return
-        // Start the enterprise tool handshake before the plus menu opens it.
-        fetch('/api/enterprise.work-tools', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'catalog' }) }).catch(() => {})
-      }, [mode])
       const panel = React.useRef(null)
       const workPanel = React.useRef(null)
       const surfacePresenter = React.useRef(null)
@@ -1954,7 +2019,8 @@ const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mo
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
 const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-about-open')
-const bounds = reserveSidebarResizeBounds(remote ? remote.bounds : { x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
+const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
+const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
 const keepChatUntilWorkPaints = morph?.to === 'work' && yieldedWorkMorph.current !== morph
 const chatVisible = ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
@@ -1968,7 +2034,15 @@ const occluded = overlays.intersects(bounds, surface)
 const revealChat = visible && !remote && !occluded && mode === 'chat' &&
   (chatHandoff && landingHandoff === true || !morph && enterChatCases.current)
 if (revealChat) enterChatCases.current = false
-return presenter.present({ visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), ...(palette ? { palette } : {}), ...composerGeometry, bounds, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }, occluded, () => overlays.defer(bounds, surface))
+const presentation = { ...(palette ? { palette } : {}), ...composerGeometry, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }
+// The modal may mount before its visibility event, and a remote section may
+// arrive before capture finishes. Treat both as one uninterrupted occlusion.
+if (bridge.capture && mode === 'chat' && state.connected && !safeModePageOpen &&
+    (surfaceOpen || overlays.isModal(panel.current)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
+  const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible } : undefined
+  return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground, occluded)
+}
+return presenter.present({ ...presentation, visible, ...(revealChat ? { landingHandoff: true } : {}), ...(remote ? { settings: remote.section } : {}), bounds }, occluded, () => overlays.defer(bounds, surface))
         }
         // The native view follows the host's modal interaction boundary.
         // Onboarding makes #root inert while its dialog lives in a body portal.
@@ -1995,7 +2069,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         if (frame) chromeLayout.observe(frame, { childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed'] })
         const theme = new MutationObserver(present)
         theme.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
-        const overlays = observeHostOverlays(present)
+        const overlays = observeHostOverlays(present, { gateModals: true })
         // Watch the actual seat, including settings portals, without observing streamed content.
         const seatVisibility = new MutationObserver(present)
         const observeSeatVisibility = seat => {
@@ -2020,9 +2094,9 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})
       }, [])
-      const showModePicker = !settingsOpen && (mode === 'chat'
+      const showModePicker = mode === 'chat'
         ? !state.pageId && state.conversationId === 'new' && state.landing !== false
-        : hasWorkLanding(state))
+        : hasWorkLanding(state)
       const chooseMode = (next) => {
         const before = navigation.snapshot()
         const request = ++modeIntent.current
@@ -2093,15 +2167,41 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
     }
 
 const NAV_ICON_PATHS = {
-      new: 'M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7M16 16v6m-3-3h6M7 8h10M7 12h5',
-      knowledge: 'M5 3h14v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 14h14M7 6h8',
-      channel: 'M5 3h14v18l-7-4-7 4V3Zm7 3v8m-4-4h8',
-      apps: 'M8 5V3h8v2M3 7h18v14H3V7Zm0 5h18M9 10v5h6v-5',
-      tools: 'M14.7 6.3a5.5 5.5 0 0 0-7 7L3 18a2.1 2.1 0 0 0 3 3l4.7-4.7a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3 3.5-3.5Z',
-      skills: 'M5 3h14v18H5V3Zm3 4h8M8 11h8M8 15h5',
-      square: 'M3 4h6v6H3V4Zm12 0h6v6h-6V4ZM3 14h6v6H3v-6Zm12 0h6v6h-6v-6',
-      more: 'M5 12h.01M12 12h.01M19 12h.01'
-    };
+      // Outlined artwork from bisheng-icons 0.2.38 (see LICENSE-bisheng-icons).
+      channel: [ // Rss
+        { d: 'M4 22V3C4 2.44771 4.44771 2 5 2H19C19.5523 2 20 2.44771 20 3V22L12 17.8636L4 22Z' },
+        { d: 'M11.9749 6.97485V12.9749' },
+        { d: 'M8.97485 9.97485H14.9749' }
+      ],
+      apps: [ // Application
+        { d: 'M3.5 9H20.5C21.0523 9 21.5 9.44772 21.5 10V20C21.5 20.5523 21.0523 21 20.5 21H3.5C2.94772 21 2.5 20.5523 2.5 20V10C2.5 9.44772 2.94772 9 3.5 9Z' },
+        { d: 'M4 6H20' },
+        { d: 'M7.5 3H16.5' },
+        { d: 'M12 11C12.1322 11 12.2608 11.0522 12.3651 11.1449C12.4695 11.2377 12.5399 11.3639 12.5841 11.4952C12.6231 11.6119 12.6598 11.7287 12.6948 11.8454C13.0449 13.0124 13.9876 13.9551 15.1546 14.3052C15.2713 14.3402 15.3881 14.3769 15.5048 14.4159C15.6361 14.4601 15.7623 14.5305 15.8551 14.6349C15.9478 14.7392 16 14.8678 16 15C16 15.1322 15.9478 15.2608 15.8551 15.3651C15.7623 15.4695 15.6361 15.5399 15.5048 15.5841C15.3881 15.6231 15.2713 15.6598 15.1546 15.6948C13.987 16.0451 13.0451 16.987 12.6948 18.1546C12.6598 18.2713 12.6231 18.3881 12.5841 18.5048C12.5399 18.6361 12.4695 18.7623 12.3651 18.8551C12.2608 18.9478 12.1322 19 12 19C11.8678 19 11.7392 18.9478 11.6349 18.8551C11.5305 18.7623 11.4601 18.6361 11.4159 18.5048C11.3769 18.3881 11.3402 18.2713 11.3052 18.1546C10.9551 16.9876 10.0124 16.0449 8.84541 15.6948C8.72868 15.6598 8.61188 15.6231 8.49515 15.5841C8.36391 15.5399 8.2377 15.4695 8.14489 15.3651C8.05222 15.2608 8 15.1322 8 15C8 14.8678 8.05222 14.7392 8.14489 14.6349C8.2377 14.5305 8.36391 14.4601 8.49515 14.4159C8.61188 14.3769 8.72868 14.3402 8.84541 14.3052C10.0125 13.9551 10.9551 13.0125 11.3052 11.8454C11.3402 11.7287 11.3769 11.6119 11.4159 11.4952C11.4601 11.3639 11.5305 11.2377 11.6349 11.1449C11.7392 11.0522 11.8678 11 12 11Z', fill: 'currentColor', stroke: 'none' },
+        { d: 'M14 11.5C13.918 11.5835 13.8394 11.6652 13.7815 11.7482C13.7235 11.8317 13.691 11.9144 13.691 12C13.691 12.0856 13.7235 12.1683 13.7815 12.2518C13.8394 12.3348 13.918 12.4165 14 12.5C14 12.5 14 12.5 14 12.5C14.0333 12.5333 14.0667 12.565 14.1 12.595C14.4 12.865 14.7 13 15 13C15.3 13 15.6 12.865 15.9 12.595C15.9333 12.565 15.9667 12.5333 16 12.5C16.082 12.4165 16.1606 12.3348 16.2185 12.2518C16.2765 12.1683 16.309 12.0856 16.309 12C16.309 11.9144 16.2765 11.8317 16.2185 11.7482C16.1606 11.6652 16.082 11.5835 16 11.5C15.9667 11.4667 15.9333 11.435 15.9 11.405C15.6 11.135 15.3 11 15 11C14.7 11 14.4 11.135 14.1 11.405C14.0667 11.435 14.0333 11.4667 14 11.5Z', fill: 'currentColor', stroke: 'none' },
+        { d: 'M15.5 11C15.4165 10.918 15.3348 10.8394 15.2518 10.7815C15.1683 10.7235 15.0856 10.691 15 10.691C14.9144 10.691 14.8317 10.7235 14.7482 10.7815C14.6652 10.8394 14.5835 10.918 14.5 11C14.5 11 14.5 11 14.5 11C14.4667 11.0333 14.435 11.0667 14.405 11.1C14.135 11.4 14 11.7 14 12C14 12.3 14.135 12.6 14.405 12.9C14.435 12.9333 14.4667 12.9667 14.5 13C14.5835 13.082 14.6652 13.1606 14.7482 13.2185C14.8317 13.2765 14.9144 13.309 15 13.309C15.0856 13.309 15.1683 13.2765 15.2518 13.2185C15.3348 13.1606 15.4165 13.082 15.5 13C15.5333 12.9667 15.565 12.9333 15.595 12.9C15.865 12.6 16 12.3 16 12C16 11.7 15.865 11.4 15.595 11.1C15.565 11.0667 15.5333 11.0333 15.5 11Z', fill: 'currentColor', stroke: 'none' }
+      ],
+      skills: [ // Newspaper
+        { d: 'M10.5749 21.5001L9.09985 17.7001' },
+        { d: 'M21.4999 21.4999V6.29993H12.4749L12.9499 10.0999L13.4249 13.8999L13.8999 17.6999L10.575 21.4999H21.4999Z' },
+        { d: 'M13.425 13.9H17.225' },
+        { d: 'M12.95 10.1H17.2249' },
+        { d: 'M2.5 2.5H12L12.475 6.29999L12.95 10.1L13.425 13.9L13.9 17.7H10.1H2.5V2.5Z' },
+        { d: 'M5.34985 6.29993H8.67485' },
+        { d: 'M5.34985 10.1H9.14985' },
+        { d: 'M5.34985 13.9H9.62485' }
+      ],
+      square: [ // Binoculars
+        { d: 'M1.76636 16.7178C1.76636 17.2464 1.87047 17.7698 2.07276 18.2582C2.27504 18.7465 2.57153 19.1902 2.9453 19.564C3.31907 19.9378 3.7628 20.2343 4.25116 20.4366C4.73951 20.6388 5.26293 20.743 5.79152 20.743C6.32012 20.743 6.84353 20.6388 7.33189 20.4366C7.82024 20.2343 8.26397 19.9378 8.63775 19.564C9.01152 19.1902 9.30801 18.7465 9.51029 18.2582C9.71257 17.7698 9.81669 17.2464 9.81669 16.7178C9.81669 16.1892 9.71257 15.6658 9.51029 15.1774C9.30801 14.6891 9.01152 14.2453 8.63775 13.8716C8.26397 13.4978 7.82024 13.2013 7.33189 12.999C6.84353 12.7967 6.32012 12.6926 5.79152 12.6926C5.26293 12.6926 4.73951 12.7967 4.25116 12.999C3.7628 13.2013 3.31907 13.4978 2.9453 13.8716C2.57153 14.2453 2.27504 14.6891 2.07276 15.1774C1.87047 15.6658 1.76636 16.1892 1.76636 16.7178Z' },
+        { d: 'M14.1833 16.7178C14.1833 17.7853 14.6074 18.8092 15.3623 19.564C16.1172 20.3189 17.141 20.743 18.2085 20.743C19.2761 20.743 20.2999 20.3189 21.0547 19.564C21.8096 18.8092 22.2337 17.7853 22.2337 16.7178C22.2337 15.6503 21.8096 14.6264 21.0547 13.8716C20.2999 13.1167 19.2761 12.6926 18.2085 12.6926C17.141 12.6926 16.1172 13.1167 15.3623 13.8716C14.6074 14.6264 14.1833 15.6503 14.1833 16.7178Z' },
+        { d: 'M21.913 15.126L18.1025 4.16945C17.8489 3.75352 17.3082 3.25708 16.1959 3.25708C15.085 3.25708 14.1833 3.85817 14.1833 4.5988V16.7186' },
+        { d: 'M2.08667 15.126L5.89716 4.16945C6.15075 3.75352 6.69146 3.25708 7.80375 3.25708C8.91469 3.25708 9.81633 3.85817 9.81633 4.5988V16.7186' },
+        { d: 'M14.1833 11.4682V8.22583H9.81665V11.4682V14.7106H14.1833V11.4682ZM14.1833 11.4682H9.91222' }
+      ],
+      more: [{ d: 'M5 12h.01M12 12h.01M19 12h.01' }],
+      tools: [{ d: 'M14.7 6.3a5.5 5.5 0 0 0-7 7L3 18a2.1 2.1 0 0 0 3 3l4.7-4.7a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3 3.5-3.5Z' }],
+      new: [{ d: 'M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7M16 16v6m-3-3h6M7 8h10M7 12h5' }],
+    }
 
 // BISHENG outlined Skill, Hammer and Book artwork used by the Chat composer.
 const RESOURCE_ICON_PATHS = {
@@ -2128,8 +2228,10 @@ function ResourceIcon({ id, size = 16, className }) {
     }
 
 function NavigationIcon({ id, size = 16 }) {
-      return React.createElement('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: id === 'more' ? 3 : 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-        React.createElement('path', { d: NAV_ICON_PATHS[id === 'capabilities' ? 'skills' : id] || NAV_ICON_PATHS.apps }))
+      if (id === 'knowledge') return React.createElement(ResourceIcon, { id, size })
+      const paths = NAV_ICON_PATHS[id === 'capabilities' ? 'skills' : id] ?? NAV_ICON_PATHS.apps
+      return React.createElement('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: id === 'more' ? 3 : ['new', 'tools'].includes(id) ? 1.5 : 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        paths.map(path => React.createElement('path', { key: path.d, ...path })))
     }
 
 const NATIVE_PANEL_ICONS = new Map([
@@ -2142,8 +2244,63 @@ function PanelNavigationIcon({ id }) {
       return Icon ? React.createElement(Icon, { size: 16 }) : React.createElement(NavigationIcon, { id })
     }
 
+// Same rules as the upstream sidebar's createPanelPins: plugins stays put, and a repeated target is ignored.
+// The unpinned list is also stored locally so a reload keeps the same placement.
+const NAVIGATION_UNPINNED_KEY = 'dsh.sidebar.navigationUnpinned'
+function readNavigationUnpinned() {
+      try {
+        const raw = window.localStorage.getItem(NAVIGATION_UNPINNED_KEY)
+        const parsed = raw ? JSON.parse(raw) : []
+        if (!Array.isArray(parsed)) return []
+        const ids = []
+        for (const id of parsed) {
+          if (typeof id === 'string' && id && id !== 'plugins' && !ids.includes(id)) ids.push(id)
+        }
+        return ids
+      } catch {
+        return [] // Storage restrictions or corrupt JSON must not block navigation.
+      }
+    }
+function writeNavigationUnpinned(ids) {
+      try { window.localStorage.setItem(NAVIGATION_UNPINNED_KEY, JSON.stringify(ids)) }
+      catch { /* Keep the in-memory preference when storage is unavailable. */ }
+    }
+function createNavigationPins() {
+      let unpinned = readNavigationUnpinned()
+      const listeners = new Set()
+      return {
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        snapshot: () => unpinned,
+        setPinned(id, pinned) {
+          if (id === 'plugins' || pinned !== unpinned.includes(id)) return
+          unpinned = pinned ? unpinned.filter(entry => entry !== id) : [...unpinned, id]
+          writeNavigationUnpinned(unpinned)
+          for (const listener of listeners) listener()
+        }
+      }
+    }
+
+var navigationPins = createNavigationPins()
+
+function NavigationMenuButton(props, icon, label) {
+      if (typeof MenuItemButton === 'function') return React.createElement(MenuItemButton, { ...props, icon }, label)
+      const { onSelect, ...rest } = props
+      return React.createElement('button', { type: 'button', role: 'menuitem', ...rest, onClick: onSelect }, icon, label)
+    }
+
+function NavigationPinIcon(filled) {
+      const Icon = filled
+        ? typeof IconPinFillRegular === 'function' ? IconPinFillRegular : undefined
+        : typeof IconPinOutlineRegular === 'function' ? IconPinOutlineRegular : undefined
+      return typeof Icon === 'function' ? React.createElement(Icon, { size: 14 }) : null
+    }
+
 function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigation, t }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
+      const unpinned = React.useSyncExternalStore(navigationPins.subscribe, navigationPins.snapshot)
       const [menuOpen, setMenuOpen] = React.useState(false)
       React.useEffect(() => { setMenuOpen(false) }, [state.epoch])
       React.useEffect(() => { if (!wide) setMenuOpen(false) }, [wide])
@@ -2157,34 +2314,85 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
-      const active = Boolean(activeId) || (state.mode === 'work' && panels.some(panel => panel.id === state.activePanelId))
       const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
-      const hasPluginPanel = panels.some(panel => panel.id === 'plugins')
-      const items = [
-        ...entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) })),
-        ...(!hasPluginPanel ? [{ id: 'settings:plugins', label: t('plugins'), icon: React.createElement(PanelNavigationIcon, { id: 'plugins' }) }] : []),
-        ...panels.map(panel => ({ id: `local:${panel.id}`, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }) }))
-      ]
+      const pluginPanel = panels.find(panel => panel.id === 'plugins')
+      const pluginRow = pluginPanel || { id: 'plugins', label: t('plugins') }
+      const pinnedPanels = panels.filter(panel => panel.id !== 'plugins' && !unpinned.includes(panel.id))
+      const unpinnedPanels = panels.filter(panel => panel.id !== 'plugins' && unpinned.includes(panel.id))
+      const activePanel = state.mode === 'work' && !state.settingsOpen ? state.activePanelId : undefined
+      const webItems = entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) }))
+      const localItems = unpinnedPanels.map(panel => ({ id: `local:${panel.id}`, panelId: panel.id, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }), pinnable: true }))
+      const menuItems = [...webItems, ...localItems]
+      const hasMore = menuItems.length > 0
+      React.useEffect(() => { if (!hasMore) setMenuOpen(false) }, [hasMore])
+      const selectedId = state.settingsOpen ? undefined : activeId ? `web:${activeId}` : activePanel ? `local:${activePanel}` : undefined
+      const openPanel = id => { navigation.select('work'); selectPanel(id) }
+      const sidebarPanels = [pluginRow, ...pinnedPanels]
+      const trigger = (id, label, onClick) => React.createElement(Tooltip, { label, delayMs: 500, side: 'right', disabled: wide },
+        React.createElement('button', {
+          type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': id, 'aria-label': label,
+          'aria-current': activePanel === id || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
+          onClick
+        }, React.createElement(PanelNavigationIcon, { id }), wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
-        items.length > 0 && React.createElement(Menu, {
-          open: menuOpen, onClose: () => setMenuOpen(false), items, autoFocus: true, dense: true,
-          className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
-          selectedId: activeId ? `web:${activeId}` : state.mode === 'work' && state.activePanelId ? `local:${state.activePanelId}` : undefined,
-          onSelect: id => {
+        sidebarPanels.map(({ id, label }) => {
+          const onClick = () => {
             setMenuOpen(false)
-            if (id === 'settings:plugins') window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id: 'plugins' } }))
-            else if (id.startsWith('web:')) void navigation.openPage(id.slice(4))
-            else { navigation.select('work'); selectPanel(id.slice(6)) }
-          },
+            if (id === 'plugins' && !pluginPanel) window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id } }))
+            else openPanel(id)
+          }
+          const row = trigger(id, label, onClick)
+          // Upstream PanelRow only offers the filled pin while the sidebar is wide, and never for plugins.
+          if (!wide || id === 'plugins') return React.createElement(React.Fragment, { key: id }, row)
+          return React.createElement('div', { key: id, className: 'dshNavigationEntry' },
+            row,
+            React.createElement(Tooltip, { label: t('unpinFromSidebar'), side: 'bottom', align: 'end', delayMs: 500, portal: true },
+              React.createElement('button', {
+                type: 'button', className: 'dshNavigationUnpin', 'aria-label': t('unpinFromSidebarName', { name: label }), 'data-navigation-pin': id,
+                onClick: event => {
+                  const more = event.currentTarget.closest('nav')?.querySelector('button[aria-haspopup="menu"]')
+                  if (more) {
+                    if (typeof focusWithoutRing === 'function') focusWithoutRing(more)
+                    else more.focus()
+                  }
+                  navigationPins.setPinned(id, false)
+                }
+              }, NavigationPinIcon(true))))
+        }),
+        React.createElement(Menu, {
+          open: hasMore && menuOpen, onClose: () => setMenuOpen(false), autoFocus: true, dense: true,
+          // Escape the macOS sidebar backdrop so the menu blur samples the full page.
+          portal: document.documentElement.dataset.platform === 'darwin', minWidthFromAnchor: true,
+          className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
           // The sidebar's renderAction recreates its row component on every resize. Keep this anchor mounted.
           anchor: React.createElement(Tooltip, { label: moreLabel, delayMs: 500, side: 'right', disabled: wide },
             React.createElement('button', {
               type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': 'more',
-              'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-current': active ? 'page' : undefined,
+              disabled: !hasMore, 'aria-label': moreLabel, 'aria-haspopup': 'menu', 'aria-expanded': hasMore && menuOpen, 'aria-current': menuItems.some(item => item.id === selectedId) ? 'page' : undefined,
               onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) }
             }, React.createElement(NavigationIcon, { id: 'more' }),
-            wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel)))
+            wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel))),
+          children: menuItems.map(item => React.createElement('div', { key: item.id, className: 'dshNavigationMenuEntry' },
+            NavigationMenuButton({
+              'data-id': item.id, current: item.id === selectedId, 'aria-current': item.id === selectedId ? 'page' : undefined,
+              onSelect: () => {
+                setMenuOpen(false)
+                if (item.id.startsWith('web:')) void navigation.openPage(item.id.slice(4))
+                else openPanel(item.panelId)
+              }
+            }, item.icon, item.label),
+            item.pinnable && React.createElement('span', { className: 'dshNavigationPinAnchor' },
+              React.createElement(Tooltip, { label: t('pinToSidebar'), side: 'bottom', align: 'end', delayMs: 500, portal: true },
+                React.createElement(typeof Button === 'function' ? Button : 'button', {
+                  type: 'button', size: 'sm', role: 'menuitem', className: 'dshNavigationPinButton',
+                  'aria-label': t('pinToSidebarName', { name: item.label }), 'data-navigation-pin': item.panelId,
+                  onClick: event => {
+                    event.stopPropagation()
+                    setMenuOpen(false)
+                    navigationPins.setPinned(item.panelId, true)
+                  }
+                }, NavigationPinIcon(false))))))
         }))
     }
 
@@ -2193,8 +2401,8 @@ function installDesktopModes(ctx) {
       navigation.sections = createSidebarSections()
       ctx.effect(() => () => { navigation.deletion.dispose(); navigation.renaming.dispose() })
       ctx.effect(() => ctx.locale.register(MODES_NS, {
-        zh: { ...MODES_COPY.zh, ...UNGROUPED_COPY.zh },
-        en: { ...MODES_COPY.en, ...UNGROUPED_COPY.en }
+        zh: { ...MODES_COPY.zh, ...UNGROUPED_COPY.zh, rename: CLOUD_RENAME_COPY.zh.confirm },
+        en: { ...MODES_COPY.en, ...UNGROUPED_COPY.en, rename: CLOUD_RENAME_COPY.en.confirm }
       }), 'desktop: Chat and Work locale')
       ctx.effect(() => ctx.locale.register(CLOUD_DELETE_NS, CLOUD_DELETE_COPY))
       ctx.effect(() => ctx.locale.register(CLOUD_RENAME_NS, CLOUD_RENAME_COPY))
@@ -2213,8 +2421,14 @@ function installDesktopModes(ctx) {
         style.textContent = `
           /* Match the native sidebar panel list's grid seat. */
           .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
+          /* The quick-switcher slot anchor is display:contents and sits between the seat and the row.
+             Upstream switcher margin follows the native 2px panel gap. These rows are 4px apart. */
+          [data-dsh-sidebar-quick-switcher] .dshWbSidebarSwitcher{margin-bottom:4px}
           .dshPrimaryNavigation[data-wide=false]{gap:12px}
-          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}.dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+          .dshNavigationMenu{display:flex;flex-direction:column;position:relative;width:100%}
+          .dshNavigationMenu .dshNavigationMenuList{width:100%;min-width:0;max-width:100%}
+          .dshNavigationMenuList[data-anchor-side]{left:anchor(left);width:anchor-size(width);min-width:0;max-width:none}
+          .dshNavigationMenuList{box-sizing:border-box}
           .dshNavigationTrigger{
             display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap,6px);box-sizing:border-box;min-height:32px;margin:0;
             padding:5px calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));
@@ -2228,9 +2442,33 @@ function installDesktopModes(ctx) {
             @keyframes dshNavigationLabelIn{from{opacity:0}}
           }
           .dshPrimaryNavigation[data-wide=false] .dshNavigationTrigger{width:36px;height:36px;justify-content:center;padding:0;border-inline:0;background-clip:border-box}
-          .dshNavigationTrigger[aria-expanded=true]{background-color:var(--dsw-alias-interactive-bg-hover)}
+          .dshNavigationTrigger[aria-expanded=true],.dshNavigationTrigger[aria-current=page]{background-color:var(--dsw-alias-interactive-bg-hover)}
           .dshNavigationTrigger:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
-          @media(hover:hover){.dshNavigationTrigger:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
+          .dshNavigationTrigger:disabled{color:var(--dsw-alias-label-tertiary);cursor:default}
+          @media(hover:hover){.dshNavigationTrigger:enabled:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}
+          .dshNavigationEntry{position:relative;display:flex;border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;border-radius:var(--dsw-radius-md);background-clip:padding-box}
+          .dshNavigationEntry>.dshNavigationTrigger{flex:1;min-width:0;width:100%;border-inline:0;background:transparent;padding-inline-end:38px}
+          .dshNavigationUnpin{border-radius:var(--dsw-radius-sm);width:28px;height:28px;color:var(--dsw-alias-label-caption);cursor:pointer;background:transparent;border:0;justify-content:center;align-items:center;padding:0;display:inline-flex;position:absolute;top:2px;inset-inline-end:0}
+          .dshNavigationUnpin:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          .dshNavigationMenuEntry{position:relative}
+          .dshNavigationMenuEntry>button[role=menuitem],.dshNavigationMenuEntry>div>button{padding-inline-end:34px}
+          .dshNavigationPinAnchor{align-items:center;display:flex;position:absolute;top:0;bottom:0;inset-inline-end:6px}
+          .dshNavigationMenuEntry .dshNavigationPinButton{appearance:none;box-sizing:border-box;width:22px;height:22px;min-width:22px;margin:0;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;box-shadow:none;outline:none;color:var(--dsw-alias-label-tertiary)}
+          .dshNavigationMenuEntry .dshNavigationPinButton:is(:hover,:active,:focus):not(:disabled){border:0;background:transparent;box-shadow:none}
+          .dshNavigationMenuEntry .dshNavigationPinButton:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          .dshNavigationEntry:has(>.dshNavigationTrigger[aria-current=page]){background-color:var(--dsw-alias-interactive-bg-hover)}
+          @media(hover:hover){
+            .dshNavigationUnpin{opacity:0}
+            .dshNavigationEntry:hover{background-color:var(--dsw-alias-interactive-bg-hover)}
+            .dshNavigationEntry>.dshNavigationTrigger:hover{background:transparent}
+            .dshNavigationEntry>.dshNavigationTrigger{padding-inline-end:7px}
+            .dshNavigationUnpin:hover{color:var(--dsw-alias-label-primary)}
+            .dshNavigationEntry:hover .dshNavigationUnpin,.dshNavigationEntry:has(:focus-visible) .dshNavigationUnpin{opacity:1}
+            .dshNavigationPinAnchor{opacity:0}
+            .dshNavigationMenuEntry:hover .dshNavigationPinAnchor,html[data-input-modality=keyboard] .dshNavigationMenuEntry:focus-within .dshNavigationPinAnchor{opacity:1}
+            .dshNavigationMenuEntry:hover>div>button,.dshNavigationMenuEntry:hover>button[role=menuitem]{background-color:var(--dsw-alias-interactive-bg-hover)}
+            .dshNavigationMenuEntry .dshNavigationPinButton:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:transparent;border:0;box-shadow:none}
+          }
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
@@ -2244,6 +2482,9 @@ function installDesktopModes(ctx) {
           .dshModes button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
           .dshModeStage{flex:1;min-width:0;min-height:0;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr)}
           .dshModeBody{grid-area:1/1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}.dshModeBody[hidden]{display:none}
+          /* Chat is measured and revealed before its DOM panel is unhidden. Keep the grip
+             inside the sidebar throughout the shared landing so the native view never resizes at handoff. */
+          :has(.dshModes :is(#dsh-panel-chat:not([hidden]), #dsh-panel-work[data-keep-landing-layout])) > [data-side="sidebar"]{margin-left:-8px}
           #dsh-panel-chat::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-square-chrome-height,0px);background:var(--dsh-square-chrome-fill,transparent);pointer-events:none}
           .dshWorkContent{display:grid;grid-template-rows:minmax(0,1fr);isolation:isolate}.dshWorkContent[hidden]{display:none}
           /* The contributed handle keeps frame coordinates; anchor it to the nested right track. */
@@ -2384,10 +2625,14 @@ function installDesktopModes(ctx) {
             position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline;margin:0 12px 12px 0;
             max-width:240px;max-height:min(260px,calc(50dvh - 20px));overflow:auto;overscroll-behavior:contain
           }
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::before,
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::after{content:'';position:absolute;inset-block:0;width:6px}
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::before{right:100%}
-          .dshCloudHistoryMenu :has(>button[aria-haspopup=menu][aria-expanded=true])::after{left:100%}
+          /* Keep both hover bridges outside the parent menu's scrollable area. */
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::before,
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::after{
+            content:'';position:fixed;position-anchor:--dsh-chat-project-menu-row;
+            top:anchor(top);height:anchor-size(height);width:6px
+          }
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::before{right:anchor(left)}
+          .dshCloudHistoryMenu button[aria-haspopup=menu][aria-expanded=true]::after{left:anchor(right)}
           .dshCloudHistoryMenu [role=menu]>[role=menuitem]{flex:none}
           /* Menu's submenu accepts only actionable rows. Draw dividers on the
              following row so there is no extra keyboard stop or duplicate line. */
@@ -2447,8 +2692,8 @@ function installDesktopModes(ctx) {
 const RESOURCE_NS = 'desktop-work-resources';
 
 const RESOURCE_COPY = {
-      zh: { tools: '工具', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', skillGroupUploaded: '已上传技能', skillGroupProvided: '企业与内置技能', skillGroupLocal: '本地技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', selectKnowledge: '选择知识空间', unavailable: '已从输入框移除不可用的知识空间。', limit: '最多选择 50 个空间' },
-      en: { tools: 'Tools', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', skillGroupUploaded: 'Uploaded skills', skillGroupProvided: 'Enterprise and built-in skills', skillGroupLocal: 'Local skills', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', selectKnowledge: 'Select knowledge spaces', unavailable: 'Unavailable knowledge spaces were removed from the draft.', limit: 'Select up to 50 spaces' }
+      zh: { tools: '工具', toolRefreshing: '工具列表正在刷新，请稍后重试。', toolsHint: '选择本次任务使用的工具', skills: '技能', skillsHint: '选择本次任务使用的技能', skillGroupUploaded: '已上传技能', skillGroupProvided: '企业与内置技能', skillGroupLocal: '本地技能', knowledge: '知识空间', knowledgeHint: '选择本次任务检索的知识空间', search: '搜索知识空间', empty: '暂无可用知识空间', noMatch: '没有匹配的知识空间', loading: '正在加载知识空间…', retry: '重试', selectKnowledge: '选择知识空间', unavailable: '已从输入框移除不可用的知识空间。', limit: '最多选择 50 个空间' },
+      en: { tools: 'Tools', toolRefreshing: 'The tool list is refreshing. Please try again shortly.', toolsHint: 'Choose tools for this task', skills: 'Skills', skillsHint: 'Choose a skill for this task', skillGroupUploaded: 'Uploaded skills', skillGroupProvided: 'Enterprise and built-in skills', skillGroupLocal: 'Local skills', knowledge: 'Knowledge spaces', knowledgeHint: 'Choose knowledge spaces to search in this task', search: 'Search knowledge spaces', empty: 'No knowledge spaces available', noMatch: 'No matching knowledge spaces', loading: 'Loading knowledge spaces…', retry: 'Retry', selectKnowledge: 'Select knowledge spaces', unavailable: 'Unavailable knowledge spaces were removed from the draft.', limit: 'Select up to 50 spaces' }
     };
 
 async function workResourceRequest(operation, sessionId, spaceIds, signal) {
@@ -2472,11 +2717,12 @@ async function workSkillRequest(body, signal) {
       return data
     }
 
-async function workToolRequest(body, signal) {
+async function workToolRequest(body, signal, t) {
       const response = await fetch('/api/enterprise.work-tools', {
         method: 'POST', headers: { 'content-type': 'application/json' }, signal, body: JSON.stringify(body)
       })
       const result = await response.json()
+      if (!response.ok && result.code === 'TOOL_CATALOG_REFRESHING' && t) throw new Error(t('toolRefreshing'))
       if (!response.ok) throw new Error(result.error || 'Tool request failed.')
       return result
     }
@@ -2493,18 +2739,18 @@ const decodeToolReference = ref => {
       return tool
     };
 
-const toolReferenceSource = {
+const createToolReferenceSource = (t = key => RESOURCE_COPY.zh[key]) => ({
       trigger: '/', name: TOOL_REFERENCE_SOURCE, candidates: async () => [], onPick: () => undefined, openReference: () => false,
       selectReferenceBeforeDelete: true,
       codec: {
         clipboardText: ref => `/${decodeToolReference(ref).label}`,
         serialize: async (ref, signal) => {
           const tool = decodeToolReference(ref)
-          await workToolRequest({ operation: 'validate', names: [tool.name], connectionKey: tool.connectionKey }, signal)
+          await workToolRequest({ operation: 'validate', names: [tool.name], connectionKey: tool.connectionKey }, signal, t)
           return ` [Selected tool: ${tool.name}; label: ${JSON.stringify(tool.label)}] `
         }
       }
-    };
+    });
 
 const workToolMessageRule = {
       id: TOOL_REFERENCE_SOURCE, order: 20,
@@ -2844,7 +3090,7 @@ function installWorkResources(ctx) {
       } })
       ctx.effect(() => ctx.inputTriggers.registerSource(knowledge.source), 'desktop knowledge references')
       ctx.effect(() => ctx.inputTriggers.registerSource(skillReferenceSource), 'desktop skill references')
-      ctx.effect(() => ctx.inputTriggers.registerSource(toolReferenceSource), 'desktop tool references')
+      ctx.effect(() => ctx.inputTriggers.registerSource(createToolReferenceSource(t)), 'desktop tool references')
       ctx.on('conversation/input-before-submit', knowledge.prepare)
       const available = session => ctx.sessions.subagentAddress(session.sessionId) === undefined
       ctx.commandUi.register({ name: 'skills', label: () => t('skills'), description: () => t('skillsHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'skills' }), available,
@@ -2978,5 +3224,5 @@ function apply(ctx) {
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', id: 'enterprise-welcome-mark', priority: -100, inject: () => ({ navigation }) }, ConversationBrandMark))
   ctx.slots.inject('conversation.hero.brand.title', () => ctx.slots.register({ name: 'conversation.hero.brand.title', id: 'enterprise-welcome-title', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, ConversationBrandTitle))
 }
-return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource, installWorkCompletionNotifications }
+return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource: createToolReferenceSource(), installWorkCompletionNotifications }
 }

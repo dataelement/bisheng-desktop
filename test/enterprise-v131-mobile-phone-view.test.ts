@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boundedMobileResponse, chunkFramePieces, MAX_CHUNK_FRAME_BYTES, MAX_MOBILE_FRAME_BYTES } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-access-client'
-import { projectChangesSummary, projectLiveAssistantFrame, projectMobileOfficeCatalog, projectTranscriptFrame, projectTranscriptHistory } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-phone-view'
+import { projectChangesSummary, projectLiveAssistantFrame, projectMobileOfficeCatalog, projectSessionState, projectTranscriptFrame, projectTranscriptHistory } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-phone-view'
 import { TEMPLATE_PAGE_BYTE_BUDGET, mobileCoverShrinkCount, projectMobileTemplatePage, projectMobileTemplatePreview, resetMobileTemplateCaches } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-template-page'
 import { parseWorkDispatch } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-work-rpc'
 
@@ -90,6 +90,78 @@ describe('phone transcript projection', () => {
       ],
       hasMore: false
     })
+  })
+
+  it('drops hidden interval memory and replacement messages', () => {
+    const projected = projectTranscriptHistory({
+      events: [
+        {
+          type: 'user/message',
+          surfaceOp: 'append',
+          data: {
+            id: 'prompt-1',
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: '你好' }]
+          }
+        },
+        {
+          type: 'user/message',
+          surfaceOp: 'append',
+          data: {
+            id: 'dsh-interval-memory:1:delivery',
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: 'RETRIEVED HISTORICAL MEMORY' }]
+          }
+        },
+        {
+          type: 'user/message',
+          surfaceOp: 'append',
+          data: {
+            message: {
+              id: 'dsh-interval-memory:v2:owner:delivery',
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: 'nested memory' }]
+            }
+          }
+        },
+        {
+          type: 'user/message',
+          surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 },
+          data: {
+            id: 'dsh-window-pruned:1',
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: 'pruned window' }]
+          }
+        },
+        {
+          type: 'assistant/message',
+          surfaceOp: { op: 'replace', startSeq: 4, endSeq: 5 },
+          data: {
+            turn: 1,
+            step: 1,
+            message: { content: [{ type: 'text', text: 'replaced reply' }] }
+          }
+        }
+      ],
+      hasMore: false
+    })
+    expect(projected).toEqual({
+      events: [
+        {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: '你好' }]
+          }
+        }
+      ],
+      hasMore: false
+    })
+    const encoded = JSON.stringify(projected)
+    expect(encoded).not.toContain('RETRIEVED HISTORICAL MEMORY')
+    expect(encoded).not.toContain('nested memory')
+    expect(encoded).not.toContain('pruned window')
+    expect(encoded).not.toContain('replaced reply')
   })
 
   it('projects context rows and tool-list counts without their bodies', () => {
@@ -722,5 +794,65 @@ describe('paged template covers', () => {
       offset: -1,
       limit: 10
     })).toEqual({ error: 'Invalid template page.' })
+  })
+})
+
+describe('phone session queue', () => {
+  it('keeps queued text rows and drops everything else', () => {
+    expect(projectSessionState({
+      running: true,
+      queue: [
+        { id: 'q1', placement: 'queued', rpcId: 'r1', content: [{ type: 'text', text: '排队一句' }] },
+        { id: 's1', placement: 'steering', content: [{ type: 'text', text: '插话' }] },
+        { placement: 'queued', content: [{ type: 'text', text: '没有 id' }] },
+        { id: 'file', placement: 'queued', content: [{ type: 'text', text: '带文件' }, { type: 'file', name: 'a.pptx' }] },
+        { id: 'bad' }
+      ]
+    })).toEqual({
+      running: true,
+      queue: [
+        { id: 'q1', rpcId: 'r1', text: '排队一句', editable: true },
+        { id: 'file', text: '带文件', editable: false, attachments: 1, files: [{ name: 'a.pptx' }] }
+      ]
+    })
+    expect(projectSessionState({
+      running: true,
+      queue: [{
+        id: 'pdf',
+        placement: 'queued',
+        content: [
+          { type: 'text', text: '参考内容' },
+          { type: 'file' },
+          { type: 'file', attachment: { name: '意见.pdf', bytes: 281600 } },
+          { type: 'image', attachment: { name: '  ', bytes: 12 } },
+          { type: 'image', attachment: { name: '图.png', bytes: 1.5 } }
+        ]
+      }]
+    })).toEqual({
+      running: true,
+      queue: [{
+        id: 'pdf',
+        text: '参考内容',
+        editable: false,
+        attachments: 4,
+        files: [{ name: '意见.pdf', bytes: 281600 }, { name: '图.png' }]
+      }]
+    })
+    expect(projectSessionState({ running: false, queue: null })).toEqual({ running: false, queue: null })
+    expect(projectSessionState({ queue: [] })).toEqual({ queue: [] })
+    expect(projectSessionState(null)).toBeUndefined()
+  })
+
+  it('forwards an inbox splice as a refetch signal without the message', () => {
+    expect(projectTranscriptFrame({
+      type: 'event',
+      event: {
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, inserted: [{ id: 'secret', content: [{ type: 'text', text: '正文' }] }] }
+      }
+    })).toEqual({
+      type: 'event',
+      event: { type: 'agent/inbox/spliced', data: { target: 'next-turn' } }
+    })
   })
 })

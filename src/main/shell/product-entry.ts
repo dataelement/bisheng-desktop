@@ -8,6 +8,7 @@ import {
 } from './product-runtime'
 
 const PRODUCT_ENTRY_FIELD = 'dshDesktopProductEntry'
+const PRODUCT_REQUIRED_FIELD = 'dshDesktopProductRequired'
 
 type ProductEntryModule = {
   registerDesktopProduct?: (register: typeof registerDesktopProduct) => void | Promise<void>
@@ -39,10 +40,24 @@ function productEntryPath(metadata: unknown, appPath: string): string | undefine
   return canonicalResolved
 }
 
+function isDesktopProductRequired(metadata: unknown): boolean {
+  return !!metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    && (metadata as Record<string, unknown>)[PRODUCT_REQUIRED_FIELD] === true
+}
+
+export function shouldStartDesktopProduct(metadata: unknown, safeMode: boolean): boolean {
+  return !safeMode || isDesktopProductRequired(metadata)
+}
+
 export async function loadDesktopProductEntry(metadata: unknown, appPath: string, safeMode = false): Promise<void> {
-  if (safeMode) return
+  if (!shouldStartDesktopProduct(metadata, safeMode)) return
   const entry = productEntryPath(metadata, appPath)
-  if (entry === undefined) return
+  if (entry === undefined) {
+    if (isDesktopProductRequired(metadata) && !isDesktopProductRegistered()) {
+      throw new Error(`${PRODUCT_ENTRY_FIELD} is required when ${PRODUCT_REQUIRED_FIELD} is true.`)
+    }
+    return
+  }
   let module: ProductEntryModule
   try {
     module = await import(pathToFileURL(entry).href) as ProductEntryModule

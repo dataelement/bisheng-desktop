@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { parseDocument } from 'yaml'
+import ts from 'typescript'
 import { restoreLegacyModelLists } from '../../src/main/profile/legacy-model-list'
 
 const homes: string[] = []
@@ -180,10 +181,32 @@ it('leaves an unreadable profile patch and the credentials file unchanged', asyn
 
 it('restores model lists only on a normal launch after the profile copy', async () => {
   const source = await readFile(join(import.meta.dirname, '../../src/main/shell/app.ts'), 'utf8')
-  const migrate = source.indexOf('await migrateWebProfile(')
-  const restore = source.indexOf('await restoreLegacyModelLists(')
-  expect(restore).toBeGreaterThan(migrate)
-  expect(source.slice(migrate, restore)).toContain('if (!safeMode)')
+  const tree = ts.createSourceFile('app.ts', source, ts.ScriptTarget.Latest, true)
+  const calls = new Map<string, ts.CallExpression>()
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+      && ['migrateWebProfile', 'restoreLegacyModelLists'].includes(node.expression.text)) {
+      if (calls.has(node.expression.text)) throw new Error('Expected one startup call to ' + node.expression.text)
+      calls.set(node.expression.text, node)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  const migrate = calls.get('migrateWebProfile')
+  const restore = calls.get('restoreLegacyModelLists')
+  if (!migrate || !restore) throw new Error('Expected profile copy and legacy model restoration')
+  expect(restore.getStart(tree)).toBeGreaterThan(migrate.getStart(tree))
+  let normalLaunch: ts.IfStatement | undefined
+  for (let owner: ts.Node | undefined = restore.parent; owner; owner = owner.parent) {
+    if (ts.isIfStatement(owner) && owner.expression.getText(tree) === '!safeMode') { normalLaunch = owner; break }
+  }
+  expect(normalLaunch).toBeDefined()
+  for (const node of [migrate, restore]) {
+    expect(ts.isArrowFunction(node.parent)).toBe(true)
+    const tracked = node.parent.parent
+    if (!ts.isCallExpression(tracked)) throw new Error('Expected tracked startup stage')
+    expect(tracked.expression.getText(tree)).toBe('runStartupDataStep')
+  }
 })
 
 async function makeHome(): Promise<string> {

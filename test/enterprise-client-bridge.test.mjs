@@ -271,6 +271,90 @@ describe('enterprise client desktop bridge behavior', () => {
     await tick()
   })
 
+  it('reads the account again when a repeated connected snapshot still shows signed out', async () => {
+    const listeners = new Set()
+    const client = loadClient({ dshEnterpriseChat: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, state: async () => ({ connected: false }) } })
+    let signedIn = false
+    client.fetch.mockImplementation(async () => ({
+      ok: true,
+      json: async () => signedIn
+        ? { connected: true, user: { id: '7', username: 'alice', display_name: 'Alice' } }
+        : { connected: false }
+    }))
+    const Launcher = client.component('desktop-account-menu')
+    const props = { wide: true, openSettings: vi.fn() }
+    const view = () => render(client, Launcher, props)
+    view()
+    await tick()
+    expect(text(view())).toContain('signedOut')
+    const snapshot = { epoch: 0, connected: true, accountRevision: 3 }
+    for (const listener of listeners) listener(snapshot)
+    await tick()
+    expect(text(view())).toContain('signedOut')
+    signedIn = true
+    for (const listener of listeners) listener(snapshot)
+    await tick()
+    expect(text(view())).toContain('Alice')
+    client.fetch.mockImplementation(async () => { throw new Error('offline') })
+    for (const listener of listeners) listener({ epoch: 0, connected: false, accountRevision: 4 })
+    expect(text(view())).toContain('signedOut')
+    client.hooks.dispose()
+  })
+
+  // Signing in again keeps this page mounted, so account-scoped surfaces (the workbench
+  // collection, its counts and the market policy) only reload on this event.
+  it('announces an account change when a login follows a sign-out, but not on startup or focus', async () => {
+    const listeners = new Set()
+    const client = loadClient({ dshEnterpriseChat: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, state: async () => ({ connected: true }) } })
+    client.fetch.mockImplementation(async () => ({ ok: true, json: async () => ({ connected: true, connectionKey: 'account-a', user: { id: '7', username: 'alice' } }) }))
+    const changes = []
+    client.window.addEventListener('dsh-desktop:enterprise-account-changed', event => changes.push(event.detail?.connectionKey ?? null))
+    const view = () => render(client, client.component('desktop-account-menu'), { wide: true, openSettings: vi.fn() })
+    view()
+    await tick()
+    // The profile read on mount announces the account already; the notifications below are the subject.
+    changes.length = 0
+    const connected = { epoch: 0, connected: true, accountRevision: 1, projectScope: 'account-a' }
+    for (const listener of listeners) listener(connected)
+    await tick()
+    // The first connected snapshot is a startup read; a repeated one is focus or a phase change.
+    expect(changes).toEqual([])
+    for (const listener of listeners) listener({ ...connected, phase: 'ready' })
+    await tick()
+    expect(changes).toEqual([])
+    for (const listener of listeners) listener({ epoch: 0, connected: false })
+    await tick()
+    expect(changes).toEqual([])
+    // Logging in again repeats the identity, so only this event can reload the workbench.
+    for (const listener of listeners) listener(connected)
+    await tick()
+    expect(changes).toEqual(['account-a'])
+    client.hooks.dispose()
+  })
+
+  it('shows loading while a connected login is still waiting for the account', async () => {
+    const listeners = new Set()
+    const client = loadClient({ dshEnterpriseChat: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, state: async () => ({ connected: false }) } })
+    let pending
+    let releasePending
+    client.fetch.mockImplementation(() => pending ?? Promise.resolve({ ok: true, json: async () => ({ connected: false }) }))
+    const view = () => render(client, client.component('desktop-account-menu'), { wide: true, openSettings: vi.fn() })
+    view()
+    await tick()
+    expect(text(view())).toContain('signedOut')
+    pending = new Promise(resolve => { releasePending = resolve })
+    for (const listener of listeners) listener({ epoch: 1, connected: true, accountRevision: 1 })
+    const loading = text(view())
+    expect(loading).toContain('identityLoading')
+    expect(loading).not.toContain('signedOut')
+    releasePending({ ok: true, json: async () => ({ connected: true, user: { id: '7', username: 'alice', display_name: 'Alice' } }) })
+    await tick()
+    const signedIn = text(view())
+    expect(signedIn).toContain('Alice')
+    expect(signedIn).not.toContain('identityLoading')
+    client.hooks.dispose()
+  })
+
   it('opens general settings on older shells without a section callback and publishes actual visibility', async () => {
     const client = loadClient()
     const Launcher = client.component('desktop-account-menu')
@@ -312,7 +396,7 @@ describe('enterprise client desktop bridge behavior', () => {
     const remote = nodes(tree).find(node => node.props?.section === 'ai-access')
     expect(remote.props.close).toBe(close)
     expect(remote.props.focusShell).toBe(focusShell)
-    render(client, remote.type, remote.props)
+    expect(render(client, remote.type, remote.props).props['data-dsh-native-surface']).toBe('ai-access')
     for (const listener of subscription.focus) {
       listener({ section: 'ai-access', direction: 'previous' })
       listener({ section: 'ai-access', direction: 'next' })
@@ -365,7 +449,11 @@ describe('enterprise client desktop bridge behavior', () => {
     const closeButton = nodes(panelTree).find(node => node.props?.className === 'dshApprovalsClose')
     closeButton.props.ref.current = { focus: closeFocus }
     let remote = nodes(panelTree).find(node => node.props?.section === 'my-tasks')
-    render(client, remote.type, remote.props)
+    const loading = render(client, remote.type, remote.props)
+    expect(loading.props['data-dsh-native-surface']).toBe('my-tasks')
+    expect(loading.props['aria-busy']).toBe(true)
+    expect(nodes(loading).filter(node => node.type === 'rect')).toHaveLength(12)
+    expect(nodes(loading).find(node => node.props?.role === 'status').props['aria-label']).toBeTruthy()
     for (const direction of ['previous', 'next']) client.window.dispatchEvent(new CustomEvent('dsh-desktop:settings-focus', { detail: { section: 'my-tasks', direction } }))
     expect(navFocus).toHaveBeenCalledOnce()
     expect(closeFocus).toHaveBeenCalledOnce()
