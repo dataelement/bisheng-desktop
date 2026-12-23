@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import { EventEmitter } from 'node:events'
 import { app } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -60,6 +61,22 @@ function fixture(hasMainWindow = false) {
 }
 
 describe('enterprise Chat host boundary', () => {
+  // Logout locks the gate, which destroys this view; the desktop page stays mounted and would
+  // otherwise keep the previous connected snapshot, so the next login looks like no change at all.
+  it('publishes the disconnected account when logout destroys the view', async () => {
+    const f = fixture(true)
+    f.host.present(f.owner, { ...presentation, visible: false })
+    await flush()
+    f.owner.webContents.send.mockClear()
+    // The account is already signed out when the gate tears the view down.
+    f.enterprise.snapshot = () => ({ connected: false, connectionKey: 'tenant-a' })
+    f.host.dispose()
+    expect(f.owner.webContents.send).toHaveBeenLastCalledWith('enterprise-chat:changed', expect.objectContaining({
+      connected: false,
+      projectScope: undefined
+    }))
+  })
+
   it('refreshes on native main window focus even before a workspace view exists', () => {
     vi.useFakeTimers()
     const f = fixture(true)
@@ -581,6 +598,63 @@ it.each(['before', 'after'])('keeps a current-path landing report delivered %s t
     expect(f.host.snapshot().landing).toBeUndefined()
     expect(wc.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled()
   } finally { f.host.dispose() }
+})
+
+it.each(['paint', 'timeout', 'hide', 'logout', 'reject', 'resize'])('keeps a retained page outside the window until the web renderer paints (%s)', async reason => {
+  vi.useFakeTimers()
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const view = fake.views[0], wc = view.webContents
+    const report = { path: '/workspace/', navigation: { entries: [{ id: 'knowledge', label: 'Knowledge', path: '/knowledge', primary: true, active: false }] } }
+    wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:navigation', report)
+    f.host.present(f.owner, { ...presentation, visible: false })
+    wc.executeJavaScript.mockResolvedValueOnce(true)
+    await f.host.openPage('knowledge')
+    wc.setURL('https://enterprise.example/workspace/knowledge')
+    wc.emit('did-navigate-in-page', {}, wc.getURL(), true)
+    let finishPaint!: (value: boolean) => void
+    let failPaint!: (error: Error) => void
+    const painted = new Promise<boolean>((resolve, reject) => { finishPaint = resolve; failPaint = reject })
+    wc.executeJavaScriptInIsolatedWorld.mockReturnValueOnce(painted)
+    const expected = { ...view.getBounds() }
+    view.setBounds.mockClear()
+    view.setVisible.mockClear()
+    f.host.present(f.owner, presentation)
+    expect(view.getVisible()).toBe(true)
+    const parked = view.getBounds()
+    expect(parked.x + parked.width).toBeLessThan(0)
+    expect(view.setBounds.mock.invocationCallOrder[0]).toBeLessThan(view.setVisible.mock.invocationCallOrder[0])
+    f.host.present(f.owner, presentation)
+    expect(view.getBounds()).toEqual(parked)
+    await flush()
+    expect(wc.executeJavaScriptInIsolatedWorld.mock.calls.at(-1)[1][0].code).toContain('requestAnimationFrame')
+    if (reason === 'timeout') await elapse(1001)
+    if (reason === 'hide') f.host.present(f.owner, { ...presentation, visible: false })
+    if (reason === 'logout') f.change({ connected: false, connectionKey: 'tenant-a' })
+    if (reason === 'paint') {
+      let copied!: () => void
+      wc.capturePage.mockImplementationOnce(() => new Promise<void>(resolve => { copied = resolve }))
+      finishPaint(true)
+      await flush()
+      expect(wc.capturePage).toHaveBeenCalledWith({ x: 0, y: 0, width: 1, height: 1 })
+      expect(view.getBounds()).toEqual(parked)
+      copied()
+    }
+    if (reason === 'reject') failPaint(new Error('renderer gone'))
+    await flush()
+    if (reason === 'resize') {
+      expected.width -= 70
+      f.host.present(f.owner, { ...presentation, bounds: { ...presentation.bounds, width: presentation.bounds.width - 70 } })
+      expect(view.getBounds().x + view.getBounds().width).toBeLessThan(0)
+    }
+    finishPaint(true)
+    await flush()
+    if (reason === 'logout') { expect(wc.close).toHaveBeenCalled(); expect(view.getBounds()).toEqual(parked) }
+    else if (reason === 'hide') expect(view.getVisible()).toBe(false)
+    else expect(view.getBounds()).toEqual(expected)
+  } finally { f.host.dispose(); vi.useRealTimers() }
 })
 
 it('opens only account-published module entries and clears them with the identity', async () => {
@@ -2205,4 +2279,168 @@ it('leaves a retained-document error on explicit usage retry and completes its s
     expect(f.host.snapshot().phase).toBe('ready')
     expect(view.webContents.close).not.toHaveBeenCalled()
   } finally { f.host.dispose(); vi.useRealTimers() }
+})
+
+it.each(['detach', 'reuse', 'refused'])('waits for a parked KeepAlive panel before reveal (%s)', async outcome => {
+  vi.useFakeTimers()
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const wc = fake.views[0].webContents
+    const navigation = { entries: [{ id: 'knowledge', label: 'Knowledge', path: '/knowledge', primary: true, active: false }] }
+    wc.emit('ipc-message', { senderFrame: wc.mainFrame }, 'enterprise-chat:navigation', { path: '/workspace/', navigation })
+    f.host.present(f.owner, { ...presentation, visible: false })
+    const panel = { isConnected: true }, disconnected = vi.fn()
+    let notify!: () => void
+    let accepted: unknown
+    wc.executeJavaScript.mockImplementationOnce((code: string) => runInNewContext(code, {
+      window: { dispatchEvent: vi.fn() }, document: { querySelector: () => panel, body: {} },
+      CustomEvent: class { defaultPrevented = outcome !== 'refused' },
+      MutationObserver: class { constructor(callback: () => void) { notify = callback } observe() {} disconnect = disconnected },
+      setTimeout, clearTimeout
+    })).mockName('dispatch')
+    const pending = f.host.openPage('knowledge').then(() => { accepted = true })
+    await flush()
+    if (outcome !== 'refused') {
+      expect(accepted).toBeUndefined()
+      notify()
+      await flush()
+      expect(accepted).toBeUndefined()
+      if (outcome === 'detach') { panel.isConnected = false; notify() }
+      else await elapse(451)
+      expect(disconnected).toHaveBeenCalledTimes(1)
+    }
+    await pending
+    expect(accepted).toBe(true)
+  } finally { f.host.dispose(); vi.useRealTimers() }
+})
+
+describe('host document reload', () => {
+  it.each(['did-navigate', 'did-stop-loading'])('ignores late presentation from the outgoing renderer until %s', async event => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const view = fake.views[0], shell = f.owner.webContents
+      expect(view.getVisible()).toBe(true)
+      shell.emit('did-start-navigation', {}, 'dsh-app://app/', false, true)
+      expect(view.getVisible()).toBe(false)
+      // A ResizeObserver in the old document can send one last layout before commit.
+      await f.host.presentWithLandingHandoff(f.owner, presentation)
+      expect(view.getVisible()).toBe(false)
+      shell.emit(event, {}, 'dsh-app://app/')
+      expect(view.getVisible()).toBe(false)
+      f.host.present(f.owner, presentation)
+      expect(view.getVisible()).toBe(true)
+    } finally { f.host.dispose() }
+  })
+
+  it.each([[true, true], [false, false]])('does not blank the current surface for in-place=%s main-frame=%s', async (inPlace, mainFrame) => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      f.owner.webContents.emit('did-start-navigation', {}, 'dsh-app://app/#section', inPlace, mainFrame)
+      expect(fake.views[0].getVisible()).toBe(true)
+    } finally { f.host.dispose() }
+  })
+})
+
+describe('workspace document HTTP errors', () => {
+  async function openSubscription() {
+    const f = fixture()
+    f.host.present(f.owner, presentation)
+    await flush()
+    const view = fake.views[0], wc = view.webContents
+    const url = 'https://enterprise.example/workspace/channel?embed=dsh'
+    wc.setURL(url)
+    wc.reload = vi.fn()
+    wc.isLoadingMainFrame = vi.fn(() => false)
+    const commit = (status: number, target = url) => {
+      wc.setURL(target)
+      wc.emit('did-navigate', {}, target, status, '')
+    }
+    const finish = () => wc.emit('did-finish-load')
+    return { ...f, view, wc, url, commit, finish }
+  }
+
+  it.each([500, 503, 504, 599])('hides a committed %i until the replacement finishes in the same session', async status => {
+    const f = await openSubscription()
+    try {
+      const epoch = f.host.snapshot().epoch
+      f.commit(status)
+      expect(f.view.getVisible()).toBe(false)
+      f.finish()
+      f.host.present(f.owner, presentation)
+      expect(f.host.snapshot()).toMatchObject({ documentFailed: true, connected: true, path: '/channel', epoch })
+      expect(f.view.getVisible()).toBe(false)
+      f.host.retry()
+      expect(f.wc.reload).toHaveBeenCalledTimes(1)
+      f.wc.isLoadingMainFrame.mockReturnValueOnce(true)
+      f.host.retry()
+      expect(f.wc.reload).toHaveBeenCalledTimes(1)
+      f.commit(503); f.finish()
+      expect(f.host.snapshot().documentFailed).toBe(true)
+      f.host.retry()
+      f.commit(200)
+      expect(f.view.getVisible()).toBe(false)
+      f.finish()
+      expect(f.view.getVisible()).toBe(true)
+      expect(f.host.snapshot()).toMatchObject({ epoch, documentFailed: false, path: '/channel', phase: 'ready' })
+      expect(f.wc.close).not.toHaveBeenCalled()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(1)
+    } finally { f.host.dispose() }
+  })
+
+  it('reports a failed settings document immediately and restores the shared view after retry', async () => {
+    const f = await openSubscription()
+    try {
+      f.host.present(f.owner, { ...presentation, settings: 'desktop-usage' })
+      await flush()
+      const url = f.wc.getURL()
+      f.commit(503, url); f.finish()
+      expect(f.view.getVisible()).toBe(false)
+      expect(f.host.snapshot()).toMatchObject({ documentFailed: true, settingsReady: false, settingsFailure: 'load' })
+      f.host.retry()
+      expect(f.wc.reload).toHaveBeenCalledTimes(1)
+      f.commit(200, url); f.finish()
+      expect(f.view.getVisible()).toBe(false)
+      f.wc.emit('ipc-message', { senderFrame: f.wc.mainFrame }, 'enterprise-chat:settings-ready', { section: 'desktop-usage', path: '/workspace/settings/desktop-usage' })
+      expect(f.host.snapshot()).toMatchObject({ documentFailed: false, settingsReady: true, settingsFailure: undefined })
+      expect(f.view.getVisible()).toBe(true)
+    } finally { f.host.dispose() }
+  })
+
+  it('ignores failures of subframes and requests and discards late captures for the failed URL', async () => {
+    const f = await openSubscription()
+    try {
+      f.wc.emit('did-frame-navigate', {}, f.url, 503, '', false)
+      fake.sessions[0].webRequest.onCompleted.mock.calls[0][1]({ statusCode: 503, method: 'GET', webContentsId: f.wc.id, url: f.url })
+      expect(f.view.getVisible()).toBe(true)
+      const capture = f.host.capture(f.owner)
+      f.commit(503)
+      expect(await capture).toBeUndefined()
+      expect(f.host.snapshot().documentFailed).toBe(true)
+      f.change({ connected: false, connectionKey: '' })
+      f.commit(503); f.finish()
+      expect(f.host.snapshot()).toMatchObject({ connected: false, documentFailed: false })
+    } finally { f.host.dispose() }
+  })
+
+  it.each(['knowledge', 'channel'])('can leave an error response for an allowed module (%s) without running its SPA handler', async id => {
+    const f = await openSubscription()
+    try {
+      const entries = [{ id, path: '/' + id, label: id, active: id === 'channel', primary: true }]
+      f.wc.emit('ipc-message', { senderFrame: f.wc.mainFrame }, 'enterprise-chat:navigation', { path: '/workspace/channel', navigation: { entries } })
+      f.commit(503); f.finish()
+      f.wc.executeJavaScript.mockClear()
+      f.wc.loadURL.mockImplementationOnce(async (target: string) => { f.commit(200, target); f.finish() })
+      await expect(f.host.openPage('unpublished')).rejects.toThrow()
+      await f.host.openPage(id)
+      expect(f.wc.loadURL.mock.lastCall[0]).toContain('/workspace/' + id)
+      expect(f.wc.executeJavaScript.mock.calls.some(([s]: [string]) => s.includes('dsh:navigate'))).toBe(false)
+      expect(f.host.snapshot()).toMatchObject({ documentFailed: false, path: '/' + id })
+    } finally { f.host.dispose() }
+  })
 })

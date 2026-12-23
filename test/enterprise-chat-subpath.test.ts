@@ -15,6 +15,7 @@ const browser = vi.hoisted(() => ({ current: '', session: {
   fetch: vi.fn(async () => Response.json({ data: [] })), clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}),
   setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn()
 }, contents: Object.assign(new HoistedEventEmitter(), {
+  executeJavaScriptInIsolatedWorld: vi.fn(async () => true), capturePage: vi.fn(async () => ({})),
   id: 10, mainFrame: {}, getURL: () => '', loadURL: vi.fn(async (_url: string) => {}),
   setWindowOpenHandler: vi.fn(), isDestroyed: () => false, close: vi.fn(), send: vi.fn(),
   getZoomFactor: () => 1, setZoomFactor: vi.fn(), executeJavaScript: vi.fn(async () => false), insertCSS: vi.fn(async () => 'key')

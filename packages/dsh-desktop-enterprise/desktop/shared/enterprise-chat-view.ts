@@ -98,6 +98,7 @@ export interface EnterpriseChatViewState {
   connected?: boolean
   phase: 'idle' | 'loading' | 'ready' | 'error'
   error?: string
+  documentFailed?: boolean
   settingsSection?: EnterpriseSettingsSection
   settingsReady?: boolean
   settingsFailure?: 'load' | 'unsupported'
