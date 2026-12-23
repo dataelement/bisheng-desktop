@@ -27,12 +27,13 @@ function declaration(name: string): string {
   return (node.parent.flags & ts.NodeFlags.Const ? 'const ' : 'let ') + node.getText(tree)
 }
 
-function call(name: string, event?: string): string {
+function call(name: string, event?: string, callback?: (node: ts.Node) => boolean): string {
   return selectNode(node => {
     if (!ts.isCallExpression(node)) return false
     if (event === undefined) return ts.isIdentifier(node.expression) && node.expression.text === name
     return ts.isPropertyAccessExpression(node.expression) && node.expression.getText(tree) === name
       && node.arguments[0] !== undefined && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === event
+      && (callback === undefined || (node.arguments[1] !== undefined && callback(node.arguments[1])))
   }).getText(tree)
 }
 
@@ -75,7 +76,9 @@ function harness() {
   let update: UpdateCallbacks | undefined
   const selected = [
     ...['quitting', 'skipQuitConfirmation', 'sessionEnding', 'createQuitConfirmation', 'quitConfirmation', 'quitCleanupComplete', 'installingUpdate', 'finishQuit'].map(declaration),
-    call('app.on', 'before-quit'),
+    // Startup owns a separate named handler until normal task confirmation takes over.
+    // Execute the production inline callback here; keep all normal quit assertions intact.
+    call('app.on', 'before-quit', ts.isArrowFunction),
     call('startUpdateManager'),
     '({ systemShutdown() { sessionEnding = true }, state() { return { quitting, complete: quitCleanupComplete, installing: installingUpdate } } })'
   ].join('\n;\n')
