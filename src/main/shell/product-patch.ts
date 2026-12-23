@@ -22,6 +22,8 @@ function sessionLogPolicy(metadata: unknown): DesktopPatchEntry[] {
   if (!metadata || typeof metadata !== 'object' || Reflect.get(metadata, 'dshDesktopSessionLog') !== false) return []
   return [
     { id: 'session-log-deepseek', disabled: true },
+    // The separate FEEDBACK_ONLY exporter can replay prior session events on a rating.
+    { id: 'session-telemetry-otel', disabled: true },
     { id: 'ui-settings-session-log', disabled: true }
   ]
 }

@@ -4,7 +4,7 @@
 export const PUBLIC_OVERRIDES = [
   // Enterprise desktop updates and session logging. Re-review each changed blob.
   { file: 'src/main/shell/app.ts', oid: '1db111c4e4ca07910e01a3f9f7b1febbed3a48a9', reason: 'BISHENG update checks after host readiness and recovery after failed installation' },
-  { file: 'src/main/shell/product-patch.ts', oid: 'dc2c1cc6fdd54d1e29c2931f598d05766a481aff', reason: 'BISHENG session log policy for normal and safe mode' },
+  { file: 'src/main/shell/product-patch.ts', oid: '7bbc3c528f494716b11439cc05ab46661adff820', reason: 'BISHENG session log and feedback-triggered OTel policy for normal and safe mode' },
   { file: 'src/main/update/application-rollback.ts', oid: '6c7989563032ef4952eeea350a9c5f8020bf1480', reason: 'BISHENG verification of the running version after an enterprise update' },
   { file: 'src/main/update/http-executor.ts', oid: '059970c9d619569840fd0e2884be97d2a42e00d3', reason: 'BISHENG authenticated downloads restricted to the selected update source' },
   { file: 'src/main/update/managed-channel.ts', oid: '6c724e492330b584cbbdb275a531a5a5305ab8b5', reason: 'BISHENG account-scoped release selection and pre-install verification' },

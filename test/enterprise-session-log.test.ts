@@ -11,7 +11,7 @@ import { ensureHostBundle, hostBundle } from './host/host-bundle-helper'
 const require = createRequire(import.meta.url)
 const app = require('../package.json')
 
-it.each(['desktop', 'safe'] as const)('omits session log upload and settings with legacy opt-in (%s)', async mode => {
+it.each(['desktop', 'safe'] as const)('disables both session exporters but preserves local feedback with legacy opt-in (%s)', async mode => {
   await ensureHostBundle()
   const home = await mkdtemp(join(tmpdir(), 'enterprise-log-'))
   const profileName = mode === 'safe' ? SAFE_MODE_PROFILE : 'desktop'
@@ -19,7 +19,17 @@ it.each(['desktop', 'safe'] as const)('omits session log upload and settings wit
   try {
     const metadata = mode === 'safe' ? app.build.extraMetadata : app
     expect(metadata.dshDesktopSessionLog).toBe(false)
-    await writeFile(join(home, 'cordis.patch.yml'), '- id: session-log-deepseek\n  config:\n    enabled: true\n')
+    await writeFile(join(home, 'cordis.patch.yml'), [
+      '- id: session-log-deepseek',
+      '  config:',
+      '    enabled: true',
+      '- id: session-telemetry-otel',
+      '  disabled: false',
+      '  config:',
+      '    mode: FEEDBACK_ONLY',
+      '    exporter:',
+      '      url: http://127.0.0.1:1/v1/logs'
+    ].join('\n'))
     if (mode === 'safe') {
       await ensureSafeModeProfile(home)
     } else {
@@ -41,7 +51,10 @@ it.each(['desktop', 'safe'] as const)('omits session log upload and settings wit
       const ready = await host.start()
       expect(ready.enabledPlugins).toContain('include:session-log-download')
       expect(ready.enabledPlugins).not.toContain('include:session-log-deepseek')
+      expect(ready.enabledPlugins).not.toContain('include:session-telemetry-otel')
       expect(ready.enabledPlugins).not.toContain('include:ui-settings-session-log')
+      expect(ready.enabledPlugins).toContain('include:message-feedback')
+      expect(ready.enabledPlugins).toContain('include:ui-message-feedback')
       if (mode === 'desktop') expect(ready.enabledPlugins).toContain('include:dsh-desktop-enterprise')
     } finally {
       await host.stop()
