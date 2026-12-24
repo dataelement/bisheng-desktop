@@ -110,7 +110,11 @@ async function mount(initial, { save, refresh, modelDirectories } = {}) {
       slots: {
         inject: (_slot, callback) => callback(),
         register: (config, component) => {
-          if (config.id === 'enterprise-account') root.render(React.createElement(component, config.inject()))
+          if (config.id === 'enterprise-account') root.render(React.createElement(component, {
+            ...config.inject(),
+            // The usage slot wraps the selector in the settings button styles.
+            renderSlot: (_, { models }) => React.createElement('section', { className: 'dshSettingsSection dshUsage' }, models)
+          }))
           if (config.name === 'conversation.input.model.label') labels.push(component)
           return () => {}
         }
@@ -246,11 +250,20 @@ it('selects the company default and marks it in the options (T12)', async () => 
 it.each([
   [dm({}, {}, {}), '公司未设置默认模型'],
   [dm({}, { model_id: 3, visible: false }, {}), '公司默认模型对你不可用']
-])('shows "last" with the current model and the reason when nothing applies (T30)', async (state, reason) => {
+])('keeps "Not set" short and shows the reason separately when nothing applies (T30)', async (state, reason) => {
   const page = await mount(account(state, { source: 'last', selection: route(1) }))
   expect(page.value()).toBe('last')
-  expect(page.current()).toBe('不设置（当前：Flash）')
+  expect(page.current()).toBe('不设置')
   expect(page.text()).toContain(reason)
+})
+
+it('keeps the settings selector typography and the same short label in the menu', async () => {
+  const page = await mount(account(dm({ mode: 'last' }, {}, {}), { source: 'last', selection: route(1) }))
+  const style = page.page.defaultView.getComputedStyle(page.selector())
+  expect(style.fontSize).toBe('14px')
+  expect(style.lineHeight).toBe('22px')
+  expect(page.selector().title).toBe('不设置')
+  expect((await page.options())[0]).toBe('不设置')
 })
 
 it('warns in orange when the employee default is unavailable (T32)', async () => {
@@ -301,7 +314,7 @@ it('saves each choice with the contract body and confirms (T14, T17, T18)', asyn
     { mode: 'model', model_id: 3 }, { mode: null }, { mode: 'last' }
   ].map(request => ({ connectionKey: 'login-1', epoch: 4, request })))
   expect(page.value()).toBe('last')
-  expect(page.current()).toBe('不设置（沿用上次使用的模型）')
+  expect(page.current()).toBe('不设置')
   expect(page.text()).toContain('已设为默认模型，新会话生效')
 })
 
@@ -321,11 +334,11 @@ it('saves when only the stored mode differs from what the dropdown shows (P2-8)'
   expect(pinned.requests.filter(item => item.path === '/api/enterprise.default-model')).toHaveLength(1)
 })
 
-it('shows the fallback and why when the company default is filtered out of Work (P2-12)', async () => {
+it('keeps the reason outside the selector when the company default is filtered out of Work (P2-12)', async () => {
   // Flash (bisheng:9) is the company default and visible on the platform, but not in the Work list.
   const page = await mount(account(dm({}, { model_id: 9, visible: true }, { source: 'tenant', model_id: 9 }), { source: 'first', selection: route(1) }))
   expect(page.value()).toBe('last')
-  expect(page.current()).toBe('不设置（当前：Flash）')
+  expect(page.current()).toBe('不设置')
   expect(page.text()).toContain('公司默认模型对你不可用')
 })
 
@@ -465,7 +478,7 @@ it('only offers models the default-model endpoint can save while keeping the ful
     models: [...models, ...unsupported.map(id => ({ id, display_name: id, capabilities: {} }))]
   })
   expect(page.text()).toContain('openai:gpt-4.1')
-  expect(await page.options()).toEqual(['不设置（当前：Flash）', 'Flash · 1.00x', 'Sol · 0.76x', 'Qwen'])
+  expect(await page.options()).toEqual(['不设置', 'Flash · 1.00x', 'Sol · 0.76x', 'Qwen'])
 })
 
 it.each(['failed', 'unchanged'])('avoids claiming the latest setting when the conflict refresh is %s', async outcome => {

@@ -1,7 +1,7 @@
 /** Enterprise rendering with V1.3.1 card geometry; no dependency on host-private DOM. */
 export function createWorkbenchCard(React, t) {
   const h = React.createElement
-  return function WorkbenchCard({ item, kind, accountKey, favorite, busy, installedOnly, onFavorite, description, children }) {
+  return function WorkbenchCard({ item, kind, accountKey, favorite, busy, installedOnly, onFavorite, description, installedControls, children }) {
     const [image, setImage] = React.useState('')
     const [detail, setDetail] = React.useState(false)
     const dialog = React.useRef(null)
@@ -36,13 +36,13 @@ export function createWorkbenchCard(React, t) {
         h('div', { className: 'bishengWorkbenchPreviewCanvas', 'aria-hidden': true }, [t('chat'), item.displayName].map((title, index) => h('div', { key: index }, h('em'), title, h('i'), h('i')))))
     const version = item.currentVersion?.version || item.version
     const author = typeof item.author === 'string' ? item.author : t(kind === 'market' ? 'market' : 'enterprise')
-    return h('article', { className: 'bishengWorkbenchCard' },
+    return h('article', { className: installedControls ? 'bishengWorkbenchCard dshWbCard' : 'bishengWorkbenchCard' },
       h('div', { className: 'bishengWorkbenchMedia' }, h('button', { type: 'button', className: 'bishengWorkbenchMediaOpen', 'aria-label': `${t('details')} · ${item.displayName}`, onClick: () => setDetail(true) }, preview)),
       h('div', { className: 'bishengWorkbenchCardBody' },
-        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), item.source === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloudTag'))),
+        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), item.source === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloudTag')), installedControls?.toggle),
         h('div', { className: 'bishengWorkbenchAuthor' }, author, version && h('span', null, ` · v${version}`)),
         h('p', { className: 'bishengWorkbenchDescription', title: description }, description),
-        h('div', { className: 'bishengWorkbenchActions' },
+        installedControls?.actions ?? h('div', { className: 'bishengWorkbenchActions' },
           !installedOnly && h('button', { type: 'button', className: 'bishengWorkbenchFavorite', disabled: busy, 'aria-label': t(favorite ? 'unfavorite' : 'favorite'), 'aria-pressed': favorite, onClick: onFavorite }, h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: favorite ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true }, h('path', { d: 'M6 3h12v18l-6-4-6 4z' }))), children)),
       detail && h('dialog', { className: 'bishengWorkbenchDetail', ref: dialog, 'aria-label': item.displayName, onCancel: () => setDetail(false), onClick: event => { if (event.target === dialog.current) setDetail(false) } },
         h('button', { type: 'button', onClick: () => setDetail(false) }, t('close')), h('h2', null, item.displayName), image && h('img', { src: image, alt: item.displayName }), h('p', null, description)))

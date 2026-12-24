@@ -104,10 +104,8 @@ window.__ModuleLoader__.load({
       defaultModel: '默认模型',
       defaultModelHint: '新建会话时使用，对话和工作共用',
       defaultModelLast: '不设置',
-      defaultModelLastSelected: '不设置（沿用上次使用的模型）',
       defaultModelChecking: '正在确认新会话可用的模型',
       defaultModelFallbackPending: '设置的默认模型暂不可用，尚未确认新会话将使用哪个模型',
-      defaultModelLastCurrent: '不设置（当前：{model}）',
       defaultModelCompany: '（公司默认）',
       defaultModelUnavailableOption: '{model}（暂不可用）',
       defaultModelUnknown: '已设置的模型',
@@ -198,10 +196,8 @@ window.__ModuleLoader__.load({
       defaultModel: 'Default model',
       defaultModelHint: 'Used for new sessions in both Chat and Work',
       defaultModelLast: 'Not set',
-      defaultModelLastSelected: 'Not set (use the last model I used)',
       defaultModelChecking: 'Checking which model is available for new sessions',
       defaultModelFallbackPending: 'Your default model is unavailable. The model for new sessions is still being checked.',
-      defaultModelLastCurrent: 'Not set (now: {model})',
       defaultModelCompany: ' (company default)',
       defaultModelUnavailableOption: '{model} (unavailable)',
       defaultModelUnknown: 'The model you set',
@@ -316,7 +312,7 @@ window.__ModuleLoader__.load({
         .dshEnterpriseDefaultModelLabel { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
         .dshEnterpriseDefaultModelLabel strong { font-size: 14px; font-weight: 500; line-height: 22px; }
         .dshEnterpriseDefaultModelHint { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); font-size: 12px; line-height: 18px; }
-        .dshEnterpriseDefaultModelSelector { display: inline-flex; align-items: center; gap: 12px; max-width: 320px; height: 36px; padding: 0 14px; border: none; border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-module-platform); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer; }
+        .dshEnterpriseDefaultModelSelector { display: inline-flex; align-items: center; gap: 12px; max-width: 320px; height: 36px; padding: 0 14px; border: none; border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-module-platform); font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; cursor: pointer; }
         .dshEnterpriseDefaultModelSelector:disabled { cursor: default; opacity: .6; }
         @media (hover: hover) { .dshEnterpriseDefaultModelSelector:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); } }
         .dshEnterpriseDefaultModelCurrent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1171,11 +1167,7 @@ window.__ModuleLoader__.load({
       }
       const options = [{
         value: DEFAULT_MODEL_LAST,
-        // "Not set" = mode last. Chosen explicitly it explains itself; shown only because nothing
-        // applies (never set), it names the model new sessions will use, next to the reason.
-        label: value !== DEFAULT_MODEL_LAST ? t('defaultModelLast')
-          : view?.pending ? t('defaultModelChecking')
-          : personal.mode !== 'last' && current ? t('defaultModelLastCurrent', { model: current }) : t('defaultModelLastSelected')
+        label: t(value === DEFAULT_MODEL_LAST && view?.pending ? 'defaultModelChecking' : 'defaultModelLast')
       }]
       for (const model of models) {
         if (defaultModelId(model.id) === null || model.id === hidden || (personal.unavailable && model.id === value)) continue
@@ -2772,8 +2764,8 @@ window.__ModuleLoader__.load({
       @keyframes dshRemoteBreathe{0%,100%{opacity:.74}50%{opacity:1}}
       @media(prefers-reduced-motion:reduce){.dshRemoteLoading svg{animation:none}}
       .dshSettingsStatus{padding:24px 0;font-size:14px}.dshSettingsTabs{display:flex;gap:8px;border-bottom:1px solid var(--dsw-alias-border-l2);padding-bottom:12px;margin-bottom:8px}
-      .dshSettingsSection button:not([role=tab]),.dshSettingsStatus button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 12px;cursor:pointer}
-      .dshSettingsSection button:not([role=tab]):hover,.dshSettingsStatus button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshSettingsSection button:not([role=tab])[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}.dshSettingsSection button:not([role=tab]):disabled{opacity:.5;cursor:default}
+      .dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector),.dshSettingsStatus button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 12px;cursor:pointer}
+      .dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector):hover,.dshSettingsStatus button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector)[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}.dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector):disabled{opacity:.5;cursor:default}
       .dshSettingsVersions{display:grid;grid-template-columns:1fr auto;gap:20px;padding:20px 0;border-bottom:1px solid var(--dsw-alias-border-l2);font-size:14px}.dshSettingsVersions dd{margin:0;color:var(--dsw-alias-label-secondary)}.dshSettingsButtons{display:flex;gap:12px;padding:20px 0;flex-wrap:wrap}
       /* flex:1 matches the official settings trigger. width:100% became the row flex base and wrapped the utility buttons. Wide utilities stay one row; the rail still stacks them. */
       .dshAccountLauncher{display:block;flex:1;width:auto;min-width:0}.dshAccountMenuAnchor{display:block;width:100%;min-width:0}[data-dsh-desktop-utilities][data-wide="true"]{flex:none;flex-wrap:nowrap}.dshAccountTrigger{anchor-name:--dsh-desktop-account-trigger;display:flex;align-items:center;gap:10px;width:100%;min-width:0;height:48px;box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}.dshAccountTrigger:hover,.dshAccountTrigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountTrigger:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.dshAccountTrigger:disabled{cursor:default}.dshAccountTriggerRail{width:36px;height:36px;padding:4px;margin:auto;justify-content:center}.dshAccountTrigger>svg{flex:none;color:var(--dsw-alias-label-tertiary)}
