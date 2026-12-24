@@ -567,6 +567,55 @@ it('keeps account switching active while the shield is unmounted and remounted',
   expect(await send()).toBeUndefined()
 })
 
+it.each(['CONTENT', 'METADATA'])('keeps %s visible during same-account usage and profile updates', async mode => {
+  let notify
+  vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { notify = fn } })
+  const queue = []
+  const store = setup(signal => new Promise(resolve => queue.push({ signal, resolve })))
+  const changes = []
+  store.subscribe(() => changes.push(store.getSnapshot()?.mode))
+  queue.shift().resolve(account(mode))
+  await Promise.resolve()
+  const initial = store.getSnapshot()
+  const usage = accountRevision => notify({ connected: true, projectScope: 'one', accountRevision })
+  usage(1)
+  const checking = queue.shift()
+  expect(store.getSnapshot()).toBe(initial)
+  usage(2)
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { connectionKey: 'one', retryImage: true } }))
+  expect(checking.signal.aborted).toBe(false)
+  expect(queue).toHaveLength(0)
+  checking.resolve(account(mode))
+  await Promise.resolve()
+  expect(store.getSnapshot()).toBe(initial)
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { connectionKey: 'one' } }))
+  expect(store.getSnapshot()).toBe(initial)
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  expect(changes).toEqual([mode, 'OFF'])
+})
+
+it('removes the previous shield immediately on account change or logout during a silent check', async () => {
+  let notify
+  vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { notify = fn } })
+  const queue = []
+  const store = setup(signal => new Promise(resolve => queue.push({ signal, resolve })))
+  store.subscribe(vi.fn())
+  queue.shift().resolve(account('CONTENT'))
+  await Promise.resolve()
+  notify({ connected: true, projectScope: 'one', accountRevision: 1 })
+  const old = queue.shift()
+  notify({ connected: true, projectScope: 'two', accountRevision: 2 })
+  expect(store.getSnapshot()).toBeNull()
+  expect(old.signal.aborted).toBe(true)
+  queue.shift().resolve(account('METADATA', 'two'))
+  old.resolve(account('CONTENT'))
+  await Promise.resolve()
+  expect(store.getSnapshot()).toEqual({ account: 'two', mode: 'METADATA' })
+  notify({ connected: false })
+  expect(store.getSnapshot()).toBeNull()
+})
+
 it('leaves active checks alone on a confirmed same-account profile or revision update', async () => {
   let notify
   vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { notify = fn } })

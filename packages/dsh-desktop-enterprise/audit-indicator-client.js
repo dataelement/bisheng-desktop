@@ -186,8 +186,12 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     } else if (connectionKey) {
       brokerDisconnected = false
       if (connectionKey !== baseline?.account) clearAccount()
-      // A send already checks this account. A profile update needs no second read.
-      else if (!actionStarted && !actionFinished && pending.size && !pending.has(background)) return
+      else if (!actionStarted && !actionFinished) {
+        // Usage and profile updates also advance accountRevision. Keep the shield
+        // until the policy resolves. refresh() coalesces with a read or send in flight.
+        void refresh()
+        return
+      }
     }
     cancelAll()
     publish(null)
