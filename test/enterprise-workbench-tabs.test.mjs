@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { collectionStyles } from '../packages/dsh-desktop-enterprise/workbench-card-client.js'
 import { copy, createCollection, registerCollectionTabs } from '../packages/dsh-desktop-enterprise/workbench-collection-client.js'
 function fixture() {
   const records = new Map(), render = props => props
@@ -94,6 +95,14 @@ it('uses the enterprise cloud card in place, preserving host controls, local car
     const Collection = createCollection(React, { locale: { bind: () => key => copy.zh[key] } }, service)
     register(props => React.createElement(Collection, props))
     await React.act(async () => { root.render(React.createElement(api.Market, { service })) })
+    const style = document.createElement('style')
+    style.textContent = collectionStyles
+    document.head.appendChild(style)
+    const controlStyle = button => {
+      const { padding, borderRadius, fontSize, lineHeight } = dom.window.getComputedStyle(button)
+      return { padding, borderRadius, fontSize, lineHeight }
+    }
+    const uninstall = controlStyle(document.querySelector('.bishengWorkbenchUninstall'))
     expect(document.querySelector('.bishengWorkbenchAuthor').textContent).toBe('来自企业 · v2.0.0')
     await React.act(async () => document.getElementById('dsh-workbench-mine-tab').click())
     const card = document.querySelector('.bishengWorkbenchCard')
@@ -103,6 +112,9 @@ it('uses the enterprise cloud card in place, preserving host controls, local car
     expect(card.querySelector('.bishengWorkbenchDescription').textContent).toBe('Shared notes')
     expect(card.querySelector('.dshWbUninstall').disabled).toBe(false)
     expect(document.querySelectorAll('.dshWbCategory')).toHaveLength(1)
+    const local = document.querySelector('.dshWbCard:not(.bishengWorkbenchCard)')
+    expect(controlStyle(card.querySelector('[role=switch]'))).toEqual(controlStyle(local.querySelector('[role=switch]')))
+    expect(controlStyle(card.querySelector('.dshWbUninstall'))).toEqual(uninstall)
     await React.act(async () => card.querySelector('[role=switch]').click())
     expect(service.setPluginEnabled).toHaveBeenCalledWith('notes', true)
     owner = 'other'
