@@ -316,6 +316,35 @@ it('yields to host settings and work pages', async () => {
   await f.change({ settingsOpen: false, mode: 'work', panelOpen: true })
   expect(f.present.mock.lastCall[0].visible).toBe(false)
 })
+it.each(['my-tasks', 'my-requests', 'notifications'])('shows the native %s page inside the actual approval dialog surface', async section => {
+  const f = fixture({ initialState: { mode: 'work', approvalsOpen: true } })
+  const client = await readFile('packages/dsh-desktop-enterprise/client.js', 'utf8')
+  const RemoteSettings = vm.runInNewContext(
+    client.slice(client.indexOf('function remoteLoading('), client.indexOf('// Mirrors src/shared/enterprise-usage.ts')) + '\nRemoteSettings',
+    { ...React, h: React.createElement, openAccount: vi.fn(), window, CustomEvent, ResizeObserver: f.context.ResizeObserver }
+  )
+  Object.assign(window.dshEnterpriseChat, {
+    subscribe: () => () => {},
+    state: async () => ({ connected: true, settingsProtocolVersion: 1, settingsSection: section, settingsReady: true })
+  })
+  const dialog = document.createElement('div')
+  dialog.setAttribute('role', 'dialog')
+  dialog.setAttribute('aria-modal', 'true')
+  document.body.append(dialog)
+  const content = createRoot(dialog)
+  const published = vi.fn()
+  window.addEventListener('dsh-desktop:settings-surface', published)
+  try {
+    await act(async () => content.render(React.createElement(RemoteSettings, { section, t: key => key })))
+    const surface = published.mock.lastCall[0].detail
+    expect(surface.section).toBe(section)
+    await f.change({ settingsSurface: surface })
+    expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: section })
+  } finally {
+    window.removeEventListener('dsh-desktop:settings-surface', published)
+    act(() => content.unmount())
+  }
+})
 it('keeps a remote settings surface visible inside its own modal but yields to a nested confirmation', async () => {
   const f = fixture()
   const modal = document.createElement('div')
@@ -353,6 +382,45 @@ it('releases a menu even if its native screenshot never resolves, and ignores a 
   resolveCapture({ dataURL: 'data:image/png;base64,late', bounds: {} }); await flush()
   expect(f.present).toHaveBeenCalledTimes(count)
   expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
+})
+it.each(['/knowledge', '/knowledge/12', '/channel', '/apps', '/skills', '/capabilities', '/square'])('keeps the macOS drag strip outside the native view on %s', async path => {
+  document.documentElement.dataset.platform = 'darwin'
+  const f = fixture({ initialState: { path } })
+  const panel = document.getElementById('dsh-panel-chat')
+  panel.getBoundingClientRect = () => new DOMRect(264, 0, 736, 600)
+  const divider = document.createElement('div')
+  divider.dataset.side = 'sidebar'
+  divider.getBoundingClientRect = () => new DOMRect(260, 0, 8, 600)
+  document.body.append(divider)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 268, y: 48, width: 732, height: 552 })
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('48px')
+  expect(panel.style.getPropertyValue('--dsh-module-drag-left')).toBe('4px')
+
+  divider.remove()
+  panel.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 600)
+  const leading = document.createElement('div')
+  leading.dataset.shellLeading = ''
+  leading.getBoundingClientRect = () => new DOMRect(88, 11, 64, 28)
+  document.body.append(leading)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 0, y: 48, width: 1000, height: 552 })
+  expect(panel.style.getPropertyValue('--dsh-module-drag-left')).toBe('152px')
+  await f.change({ path: '/c/existing' })
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('')
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 152, y: 0, width: 848, height: 600 })
+})
+it('does not add module chrome over the Windows caption', async () => {
+  document.documentElement.dataset.platform = 'win32'
+  const f = fixture({ initialState: { path: '/knowledge' } })
+  const panel = document.getElementById('dsh-panel-chat')
+  panel.getBoundingClientRect = () => new DOMRect(200, 32, 800, 600)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds.y).toBe(32)
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('')
 })
 it('stabilizes square banner presentation without feeding back its own style mutations', async () => {
   document.documentElement.dataset.platform = 'darwin'
@@ -404,6 +472,85 @@ it('does not reveal Chat when its host seat is hidden by another page', async ()
   await flush()
   expect(f.present.mock.lastCall[0].visible).toBe(false)
   document.querySelector('.dshModes').hidden = false
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+})
+
+it.each(['held', 'in-flight'])('discards the %s subscription backing when the document fails and retries in place', async kind => {
+  const frame = { dataURL: 'data:image/png;base64,YQ==', bounds: { x: 200, y: 48, width: 800, height: 600 } }
+  let resolveCapture
+  const capture = vi.fn(() => kind === 'held' ? Promise.resolve(frame) : new Promise(resolve => { resolveCapture = resolve }))
+  const f = fixture({ capture, initialState: { path: '/channel', pageId: 'channel', conversationId: undefined } })
+  window.dshEnterpriseChat.retry = vi.fn(async () => {})
+  const create = document.createElement.bind(document)
+  vi.spyOn(document, 'createElement').mockImplementation((tag, ...args) => {
+    const node = create(tag, ...args)
+    if (tag === 'img') node.decode = async () => {}
+    return node
+  })
+  const tip = create('div')
+  tip.setAttribute('role', 'tooltip')
+  document.body.append(tip)
+  await flush()
+  await vi.waitFor(() => expect(capture).toHaveBeenCalled())
+  if (kind === 'held') await vi.waitFor(() => expect(document.querySelector('[data-dsh-native-frame]')).not.toBeNull())
+  await f.change({ documentFailed: true })
+  resolveCapture?.(frame)
+  await flush()
+  expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  const status = document.querySelector('#dsh-panel-chat .dshChatStatus')
+  expect(status.textContent).toContain('documentError')
+  expect(status.querySelector('button').textContent).toBe('reloadPage')
+  status.querySelector('button').click()
+  expect(window.dshEnterpriseChat.retry).toHaveBeenCalledOnce()
+  tip.remove(); await flush()
+  await f.change({ documentFailed: false })
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+  expect(status.querySelector('button')).toBeNull()
+})
+
+it.each(['workspace', 'tooltip'])('restores a reloaded page under the previous %s hint without pointer movement', async kind => {
+  const f = fixture({ capture: vi.fn(), initialState: { pageId: 'channel', documentFailed: true } })
+  const makeHint = () => {
+    const hint = document.createElement('div')
+    if (kind === 'workspace') {
+      hint.setAttribute('style', 'position-anchor: --dsh-hover-card-r1;')
+      hint.setAttribute('role', 'button')
+    } else hint.setAttribute('role', 'tooltip')
+    document.body.append(hint)
+    return hint
+  }
+  const old = makeHint()
+  await flush()
+  await f.change({ documentFailed: false })
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+  expect(getComputedStyle(old).display).toBe('none')
+  old.remove()
+  const next = makeHint()
+  await flush()
+  expect(getComputedStyle(next).display).not.toBe('none')
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  next.remove()
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+})
+
+it.each(['menu', 'pinned', 'focused'])('preserves a %s overlay when a failed document recovers', async kind => {
+  const f = fixture({ capture: vi.fn(), initialState: { documentFailed: true } })
+  const el = document.createElement('div')
+  el.setAttribute('role', kind === 'menu' ? 'menu' : 'tooltip')
+  if (kind === 'pinned') el.dataset.pinned = 'true'
+  document.body.append(el)
+  if (kind === 'focused') { el.tabIndex = 0; el.focus() }
+  await flush()
+  await f.change({ documentFailed: false })
+  await flush()
+  expect(getComputedStyle(el).display).not.toBe('none')
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  el.remove()
   await flush()
   expect(f.present.mock.lastCall[0].visible).toBe(true)
 })

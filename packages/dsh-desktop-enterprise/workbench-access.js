@@ -172,7 +172,7 @@ export function applyEnterpriseWorkbenchAccess(ctx, { root, account, market }) {
       guard()
       await adoptEnterpriseInstalls({ installs, manager, excluded, items: (catalog.data || []).map(item => ({ id: item.id, pluginName: item.packageName, version: item.currentVersion?.version })) })
       guard()
-      return checkEnterpriseWorkbenchAccess({ installs, access: async ids => {
+      const result = await checkEnterpriseWorkbenchAccess({ installs, access: async ids => {
         const answer = {}
         for (let offset = 0; offset < ids.length; offset += 500) Object.assign(answer, await market.checkAccess(ids.slice(offset, offset + 500)))
         guard()
@@ -181,6 +181,21 @@ export function applyEnterpriseWorkbenchAccess(ctx, { root, account, market }) {
         listBundles: () => manager.listBundles(),
         setBundleEnabled: (name, enabled) => { guard(); return manager.setBundleEnabled(name, enabled) }
       } })
+      if (result.status !== 'checked') return result
+      // A verified enterprise download is a temporary local archive to Plugin Manager.
+      // Only attribute it to the current catalog with a matching installation receipt.
+      const records = await installs.read()
+      guard()
+      const cloudInstalls = []
+      for (const item of catalog.data || []) {
+        const record = records[item.id]
+        if (item.source !== 'cloud' || !record || record.revoked || record.pluginName !== item.packageName) continue
+        const bundle = bundles.find(candidate => candidate.name === record.pluginName)
+        if (!bundle || bundle.installed === false || (bundle.version && bundle.version !== record.version)) continue
+        if (excluded.has(record.pluginName) && !/(?:^|[\\/])(?:dsh-enterprise-workbench-verify[\\/][\da-f-]+|dsh-wb-[^\\/]+[\\/]package)\.tgz$/iu.test(bundle.source || '')) continue
+        cloudInstalls.push({ id: item.id, pluginName: record.pluginName, version: record.version })
+      }
+      return cloudInstalls.length ? { ...result, accountKey: catalog.accountKey, cloudInstalls } : result
     })().finally(() => { pending = undefined })
     return pending
   }
