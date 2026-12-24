@@ -3,16 +3,35 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
+import { drawTide } from '../packages/dsh-desktop-enterprise/desktop/login-controls/tidal-geometry'
 const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window } }
+const tidalBundle = createRequire(import.meta.url)('../.build/login-controls/markup.json').tidalLines as string
+class FakeCanvasContext { clearRect = vi.fn(); fillRect = vi.fn(); setTransform = vi.fn(); fillStyle = '' }
+class FakeResizeObserver { static last: FakeResizeObserver | undefined; callback: ResizeObserverCallback; disconnected = false; constructor(callback: ResizeObserverCallback) { this.callback = callback; FakeResizeObserver.last = this }; observe = vi.fn((_target: Element, options?: ResizeObserverOptions) => { if (options?.box === 'device-pixel-content-box') throw new Error('unsupported box') }); disconnect = vi.fn(() => { this.disconnected = true }) }
 class FakeWebContents extends EventEmitter {
-  urls: string[] = []; document!: Document; window!: Window; closed = false; destroyed = false
+  urls: string[] = []; document!: Document; window!: Window; pagehide?: () => void; closed = false; destroyed = false
   async loadURL(url: string) {
     this.urls.push(url); const html = decodeURIComponent(url.slice(url.indexOf(',') + 1)); const dom = new JSDOM(html)
-    const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1] ?? '')
     const owner = this
     const location = { set href(value: string) { owner.emit('will-navigate', { preventDefault() {} }, value) } }
-    vm.runInNewContext(script, { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console })
+    const originalAddEventListener = dom.window.addEventListener.bind(dom.window)
+    dom.window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+      if (type === 'pagehide') owner.pagehide = typeof listener === 'function' ? listener as () => void : undefined
+      return originalAddEventListener(type, listener, options)
+    }) as typeof dom.window.addEventListener
+    const raf = vi.fn(() => 0)
+    const canvas = dom.window.document.querySelector('canvas.side-wave') as (HTMLCanvasElement & { getContext: () => FakeCanvasContext, clientWidth: number, clientHeight: number }) | null
+    if (canvas) { Object.defineProperties(canvas, { clientWidth: { value: 160 }, clientHeight: { value: 520 } }); canvas.getContext = () => new FakeCanvasContext() }
+    const matchMedia = (query: string) => ({ matches: query.includes('prefers-reduced-motion') ? false : false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    const context = { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console }
+    const tidalContext = { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console, requestAnimationFrame: raf, cancelAnimationFrame: vi.fn(), matchMedia, ResizeObserver: FakeResizeObserver, MutationObserver: class { observe = vi.fn(); disconnect = vi.fn() }, devicePixelRatio: 1, performance: { now: () => 100 }, getComputedStyle: () => ({ color: 'rgb(0, 0, 0)' }), AbortController }
     this.document = dom.window.document; this.window = dom.window
+    scripts.forEach((script, index) => {
+      try { vm.runInNewContext(script, index === scripts.length - 1 ? tidalContext : context) }
+      catch (error) { throw new Error(`login script ${index} failed: ${String(error)}`) }
+    })
+    expect(scripts.at(-1)).toContain(tidalBundle.slice(0, 20))
   }
   setWindowOpenHandler() { return { action: 'deny' } }; focus() {} close() { this.closed = true }; isDestroyed() { return this.destroyed }
   executeJavaScript(source: string) { return Promise.resolve(vm.runInNewContext(source, { window: this.window })) }
@@ -32,6 +51,24 @@ function setup(chinese = false) {
   return { window, gate, actions, view, get document() { return view.webContents.document } }
 }
 describe('EnterpriseLoginGateView', () => {
+  it('keeps six staggered strokes on a fixed pitch as the tide moves and the window grows', () => {
+    const sample = (height: number, phase: number) => {
+      const fillRect = vi.fn<CanvasRenderingContext2D['fillRect']>()
+      drawTide({ fillRect }, 240, height, phase)
+      return fillRect.mock.calls
+    }
+    const short = sample(480, 0)
+    const tall = sample(800, 0)
+    const later = sample(480, 1)
+    expect(short).toHaveLength(6 * 60)
+    expect(tall).toHaveLength(6 * 100)
+    expect(new Set(short.map(row => row[3])).size).toBeGreaterThan(1)
+    expect(new Set(short.filter(row => row[1] < 8).map(row => row[1])).size).toBe(6)
+    const strokes = (rows: typeof short) => rows.map(([, y, , thickness]) => [y, thickness])
+    expect(strokes(tall.filter(row => row[1] < 480))).toEqual(strokes(short))
+    expect(strokes(later)).toEqual(strokes(short))
+    expect(later).not.toEqual(short)
+  })
   const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
   it('shows a frameless brand instead of the portal and skips the intro on input', async () => {
     const f = setup()
@@ -53,11 +90,23 @@ describe('EnterpriseLoginGateView', () => {
     gates.push(f.gate)
     await flush()
     const wave = f.document.querySelector('.side-wave[aria-hidden="true"][inert]')
-    expect(wave?.children.length).toBe(30)
+    expect(wave?.tagName).toBe('CANVAS')
     f.gate.update({ gateState: 'locked', mode: 'browser' })
     await flush()
     expect(f.document.querySelector('.side-wave')).toBe(wave)
     expect(f.document.activeElement?.id).toBe('server')
+  })
+
+  it('executes the tidal bundle, falls back from device-pixel observation and cleans up on pagehide', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    expect(FakeResizeObserver.last).toBeDefined()
+    expect(FakeResizeObserver.last?.observe).toHaveBeenCalledTimes(2)
+    const observer = FakeResizeObserver.last!
+    expect(observer.disconnected).toBe(false)
+    f.view.webContents.pagehide?.()
+    expect(observer.disconnected).toBe(false)
   })
 
   it('keeps labels and keyboard focus on the native inputs inside the DSH wrappers', async () => {
