@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -23,6 +24,68 @@ const examples = [
   'cat > example.txt <<-END\n\tHOME=/tmp/demo chrome --headless\n\tEND',
   'cat <<A <<B > example.txt\nHOME=/tmp/demo chrome\nA\nHOME=/tmp/demo chrome\nB'
 ]
+
+// Compare only fixed, harmless probes against the shell used by the local
+// runner. Never pass agent input to a shell or launch a browser here.
+it.skipIf(process.platform !== 'darwin')('agrees with macOS Bash for direct and prepared HOME prefixes', () => {
+  const home = '/Users/test'
+  for (const prefix of [
+    'saved=$HOME HOME=$saved ',
+    'unset saved; saved=$HOME HOME=$saved ',
+    'unset saved; saved=/tmp/change HOME=$saved ',
+    'unset saved; saved=/tmp/change HOME=$saved true; ',
+    'unset HOME; ',
+    'env -u HOME ',
+    'saved=$HOME; unset HOME; HOME=$saved; ',
+    'saved=$HOME; unset HOME; export HOME=$saved; '
+  ]) {
+    const result = spawnSync('/bin/bash', ['-c', prefix + '/usr/bin/printenv HOME'], {
+      encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin' }, timeout: 3000
+    })
+    expect(result.stderr).toBe('')
+    expect([0, 1]).toContain(result.status)
+    expect(changesChromeHome(prefix + 'google-chrome', home), prefix).toBe(result.stdout !== home + '\n')
+  }
+})
+
+it.each([
+  // /bin/bash 3.2 -c sees the outer saved value on the first external
+  // command. An explicit unset is a builtin and changes prefix visibility.
+  ['saved=$HOME HOME=$saved google-chrome', true],
+  ['unset saved; saved=$HOME HOME=$saved google-chrome', false],
+  ['unset saved; /usr/bin/true; saved=$HOME HOME=$saved google-chrome', true],
+  ['unset saved; saved=/tmp/change HOME=$saved chrome', true],
+  ['true; saved=$HOME HOME=$saved chrome', false],
+  ['(unset saved); saved=$HOME HOME=$saved chrome', true],
+  ['unset saved; saved="$HOME" copy=$saved HOME="$copy" command chrome', false],
+  ['saved=/tmp/change; saved=$HOME HOME=$saved chrome', true],
+  ['saved=$HOME; saved=/tmp/change HOME=$saved chrome', false],
+  ['saved=$HOME; saved=/tmp/change HOME=$saved echo ok; HOME=$saved chrome', false],
+  ['saved=/tmp/change; saved=$HOME HOME=$saved echo ok; HOME=$saved chrome', true],
+  ['HOME=/tmp/change result=$(chrome) echo ok', true],
+  ['HOME=/tmp/change echo "$(chrome)"', false],
+  ['HOME=/tmp/change env HOME=$HOME chrome', false],
+  ['HOME=/tmp/change export other=ok; chrome', false],
+  ['unset HOME; chrome', true],
+  ['saved=$HOME; unset HOME; HOME=$saved; chrome', true],
+  ['saved=$HOME; unset HOME; HOME=$saved; export HOME; chrome', false],
+  ['saved=$HOME; unset HOME; export HOME=$saved; chrome', false],
+  ['saved=$HOME; unset HOME; HOME=$saved echo ok; chrome', true],
+  ['unset HOME; HOME="${HOME-/Users/test}" chrome', false],
+  ['HOME=; HOME="${HOME-/Users/test}" chrome', true],
+  ['unset -v -- OTHER HOME; chrome', true],
+  ['command unset HOME; google-chrome', true],
+  ['unset -f HOME; chrome', false],
+  ['unset OTHER; chrome', false],
+  ['(unset HOME); chrome', false],
+  ['false && unset HOME; chrome', false],
+  ['saved=$HOME; unset HOME; HOME=$saved chrome', false],
+  ['unset HOME; env HOME=/Users/test chrome', false],
+  ['unset HOME; chrome --version', false],
+  ['env -u HOME echo ok; chrome', false]
+])('models Bash command prefixes and unset without leaking scope: %s', (command, expected) => {
+  expect(changesChromeHome(command, '/Users/test')).toBe(expected)
+})
 
 it.each([
   ['saved=$HOME HOME=$saved; chrome', false],
@@ -272,14 +335,14 @@ it.each(['darwin', 'linux', 'win32'])('checks the real Harness dispatch path on 
       })
       return batch.results[0]?.result
     }
-    const blocked = ['saved=/tmp/change HOME=$saved; chrome', retry, retry + ' --no-sandbox', wrappedChrome, batch, wrappedEnv, "HOME='$HOME' chrome"]
+    const blocked = ['unset HOME; chrome', 'unset saved; saved=/tmp/change HOME=$saved chrome', 'saved=/tmp/change HOME=$saved; chrome', retry, retry + ' --no-sandbox', wrappedChrome, batch, wrappedEnv, "HOME='$HOME' chrome"]
     for (const command of blocked) {
       const result = await run(command)
       if (platform === 'darwin') expect(result).toMatchObject({ isError: true, error: { message: expect.stringContaining('--user-data-dir') } })
       else expect(result?.isError).toBeFalsy()
     }
     expect(execute).toHaveBeenCalledTimes(platform === 'darwin' ? 0 : blocked.length)
-    for (const command of [...examples, unchangedHome, skippedExport, fallback, 'saved=$HOME HOME=$saved; chrome']) {
+    for (const command of [...examples, unchangedHome, skippedExport, fallback, 'unset saved; saved=$HOME HOME=$saved chrome', 'saved=$HOME HOME=$saved; chrome']) {
       await run(command)
       expect(execute.mock.calls.at(-1)?.[0]).toEqual({ command })
     }

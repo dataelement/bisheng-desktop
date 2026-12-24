@@ -7,6 +7,16 @@ export const MAC_CHROME_GUIDANCE = 'For local Chrome or Chromium on macOS, inclu
 
 const CHROME = /(?:^|\/)(?:Google Chrome(?: Canary| Beta| Dev| for Testing)?|Chromium|google-chrome(?:-stable)?|chrome)$/iu
 
+// Bash drops the export attribute on unset. A later ordinary assignment
+// restores the shell variable but does not put HOME back into a child process.
+const unexportedHome = Symbol('unexported HOME')
+
+// The local runner starts a fresh /bin/bash -c. In macOS Bash 3.2, a
+// preceding builtin (notably unset) makes earlier temporary assignments
+// visible to later RHS expansions. An external command clears that state.
+const previousBuiltin = Symbol('previous builtin')
+const builtins = new Set('false true : cd pwd echo printf read test [ export unset declare typeset readonly set shopt eval let shift local source . umask ulimit wait trap'.split(' '))
+
 // At a join, only keep assignments that agree on every reachable path.
 // An absent map represents a path that Bash will skip.
 function commonVariables(left, right) {
@@ -179,12 +189,16 @@ function expandParts(parts, variables) {
 
 function expandPart(part, variables) {
   if (part.type === 'DoubleQuoted') return expandParts(part.parts, variables)
-  if (part.type === 'SimpleExpansion') return variables.get(part.text.slice(1)) ?? part.text
+  if (part.type === 'SimpleExpansion') {
+    const value = variables.get(part.text.slice(1))
+    return value === null ? '' : value ?? part.text
+  }
   if (part.type === 'CommandExpansion') return lookupProgram(part.script) ?? part.text
   if (part.type !== 'ParameterExpansion') return part.value ?? part.text
   if (part.prefix || part.index || !variables.has(part.parameter)) return part.text
   const value = variables.get(part.parameter)
   const op = part.operation
+  if (value === null) return op?.operator === '-' || op?.operator === ':-' ? resolveWord(op.operand, variables) : ''
   if (!op) return value
   if (op.type === 'Default' && !op.operator.endsWith('+')) {
     if (value || !op.operator.startsWith(':')) return value
@@ -215,23 +229,20 @@ function launchesInExpansion(parts, variables, state) {
 
 /** @param {import('unbash').Command} cmd */
 function inspectCommand(cmd, variables, state) {
-  // Bash commits a standalone assignment list from left to right. Keep
-  // command prefixes local so they cannot change subsequent commands.
-  if (!cmd.name) {
-    for (const item of cmd.prefix) {
-      if (item.type !== 'Assignment' || item.value.type !== 'Word') continue
-      if (launchesInExpansion(item.value.parts, variables, state)) return true
-      variables.set(item.name, resolveWord(item.value, variables))
-    }
-    return false
-  }
-  const assignments = new Map()
-  for (const item of [...cmd.prefix, cmd.name, ...cmd.args]) {
-    const word = item?.type === 'Assignment' ? item.value : item
-    if (word?.type === 'Word' && launchesInExpansion(word.parts, variables, state)) return true
-  }
+  // Standalone assignments persist. Prefixes only affect this command,
+  // and command arguments still expand against the outer scope.
+  const prefix = cmd.name && cmd.prefix.length ? new Map(variables) : variables
   for (const item of cmd.prefix) {
-    if (item.type === 'Assignment' && item.value.type === 'Word') assignments.set(item.name, resolveWord(item.value, variables))
+    if (item.type !== 'Assignment' || item.value.type !== 'Word') continue
+    if (launchesInExpansion(item.value.parts, prefix, state)) return true
+    prefix.set(item.name, resolveWord(item.value, variables.has(previousBuiltin) ? prefix : variables))
+    if (cmd.name && item.name === 'HOME') prefix.delete(unexportedHome)
+  }
+  if (!cmd.name) return false
+  const assignments = new Map()
+  for (const item of [cmd.name, ...cmd.args]) {
+    const word = item.type === 'Assignment' ? item.value : item
+    if (word.type === 'Word' && launchesInExpansion(word.parts, variables, state)) return true
   }
   let executable = resolveWord(cmd.name, variables)
   let args = cmd.args
@@ -247,6 +258,19 @@ function inspectCommand(cmd, variables, state) {
     if (next()?.startsWith('-')) return false
     executable = program()
   }
+  if (builtins.has(executable)) variables.set(previousBuiltin, true)
+  else variables.delete(previousBuiltin)
+  if (executable === 'unset') {
+    if (next() === '-v') index++
+    if (next() === '--') index++
+    else if (next()?.startsWith('-')) return false // Includes unset -f (functions).
+    while (index < args.length) {
+      const name = program()
+      if (name && /^[A-Za-z_]\w*$/u.test(name)) variables.set(name, null)
+      if (name === 'HOME') variables.set(unexportedHome, true)
+    }
+    return false
+  }
   if (executable === 'exec') {
     while (next()?.startsWith('-')) {
       const flag = next()
@@ -260,8 +284,12 @@ function inspectCommand(cmd, variables, state) {
     executable = program()
   }
   const declaration = ['export', 'declare', 'typeset', 'readonly'].includes(executable)
+  let exportsVariables = executable === 'export'
   if (executable === 'declare' || executable === 'typeset') {
-    while (/^-[rx]+$/u.test(next())) index++
+    while (/^-[rx]+$/u.test(next())) {
+      if (next().includes('x')) exportsVariables = true
+      index++
+    }
   }
   const env = executable === 'env' || executable === '/usr/bin/env'
   if (env) {
@@ -295,6 +323,7 @@ function inspectCommand(cmd, variables, state) {
   }
   if (declaration) {
     for (const [key, value] of assignments) variables.set(key, value)
+    if (exportsVariables && (assignments.has('HOME') || next() === 'HOME')) variables.delete(unexportedHome)
     return false
   }
   if (env) executable = program()
@@ -306,7 +335,8 @@ function inspectCommand(cmd, variables, state) {
   const option = args[index]
   if (option?.type === 'Word' && ['--version', '--help'].includes(option.value)) return false
   const { original } = state
-  const effectiveHome = assignments.get('HOME') ?? variables.get('HOME') ?? original
+  const inherited = prefix.has(unexportedHome) ? '' : prefix.get('HOME') ?? original
+  const effectiveHome = assignments.get('HOME') ?? inherited
   return homePath(effectiveHome) !== homePath(original)
 }
 
