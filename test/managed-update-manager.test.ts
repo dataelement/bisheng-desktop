@@ -525,3 +525,27 @@ it('keeps an undelivered startup failure for the next ready application page', a
   await manager.updateApplicationReady(async () => true)
   expect((await journal()).phase).toBe('failed')
 })
+
+it('releases a truncated enterprise stream before the next account change', async () => {
+  const { ScopedUpdateExecutor } = await import('../src/main/update/http-executor')
+  const { ElectronHttpExecutor } = await import('../src/main/update/upstream-api')
+  const scope = new AbortController()
+  const executor = new ScopedUpdateExecutor(policy, scope.signal)
+  const request = new EventEmitter() as ClientRequest
+  request.abort = vi.fn()
+  const create = vi.spyOn(ElectronHttpExecutor.prototype, 'createRequest').mockReturnValue(request)
+  try {
+    const reject = vi.fn()
+    executor.createRequest({ protocol: 'https:', hostname: 'example.invalid', path: '/site/archive/1.7.1/setup.exe' }, vi.fn())
+    executor.addErrorAndTimeoutHandlers(request, reject)
+    const response = new EventEmitter()
+    request.emit('response', response)
+    response.emit('data', Buffer.from('partial'))
+    response.emit('close')
+    expect(reject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Update response closed before completion' }))
+    expect(() => scope.abort()).not.toThrow()
+    expect(request.abort).not.toHaveBeenCalled()
+  } finally {
+    create.mockRestore()
+  }
+})

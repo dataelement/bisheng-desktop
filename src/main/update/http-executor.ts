@@ -127,7 +127,10 @@ export class ScopedUpdateExecutor extends UpdateHttpExecutor {
     const clear = () => this.signal.removeEventListener('abort', abort)
     request.once('error', clear)
     request.once('abort', clear)
-    request.once('response', response => {
+    // A truncated stream may only emit close. Release the scope listener
+    // before a later account switch can surface a second request error.
+    request.once('response', (response: EventEmitter) => {
+      response.once('close', clear)
       response.once('end', clear)
       response.once('error', clear)
       response.once('aborted', clear)
