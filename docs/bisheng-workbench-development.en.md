@@ -1,0 +1,22 @@
+# Enterprise Workbench Development: Internal Network Delivery
+
+This document supplements the general Workbench development guide for workbenches developed outside the internal network and later used from the enterprise market. Before submission, provide evidence for every check below. These are development and acceptance requirements; they do not mean that the current web submission service performs these checks automatically or that the current installer supports offline installation. The cloud workbench guide is served by the enterprise service and is not wired to this document.
+
+## Dependencies and packaging
+
+1. List direct and transitive runtime dependencies for the server and client. Ordinary npm runtime dependencies and target-platform resources must be included in the final single `.tgz`, either by bundling them during the build or by using npm `bundledDependencies` (also named `bundleDependencies`). `pnpm pack` and `npm pack` alone do not prove that dependencies are bundled. Inspect the resulting archive; never archive the entire development `node_modules`.
+2. Dependencies shared by the host, such as React, Cordis, and Harness, must remain compatible `peerDependencies` under the host contract and must not be duplicated in the bundle. For other peers, state who provides them and the version constraints; do not assume that the target environment can download them from the Internet. Development dependencies must not enter the runtime package.
+3. Build from a lockfile in a reproducible, controlled environment. Check native modules and resources for every target OS and architecture. Do not rely on the development directory, global `NODE_PATH`, or an existing pnpm cache. Inspect the archive entry points, dependencies, size, and sensitive files. Credentials, private configuration, user data, and unrelated files must not enter the deliverable.
+4. Inspect dependency declarations and install/build scripts for git, URL, install-time downloads, and other external resources. Record any required internal service, its purpose, permissions, failure behavior, and deployment prerequisites; do not call such a workbench fully offline. Never put secrets in the package or submission materials.
+
+The cloud workbench upload is a source package, and the current cloud guide excludes `node_modules`; it is a different delivery stage from the market installation TGZ. Do not assume that development-machine dependencies are uploaded or that the server has generated a complete dependency closure. When publishing through the cloud workflow, verify the final artifact produced by its actual server-side build; that workflow is currently unverified.
+
+## Pre-submission checks
+
+- Extract the final TGZ. Check its name, version, entry points, ordinary dependency closure, target-platform resources, and sensitive files. Save the artifact hash and check output. An archive listing alone does not prove that every runtime path has complete dependencies.
+- Install from that artifact in a clean temporary Profile and an empty package-manager cache using the target Desktop and Web versions. Record platform, architecture, host version, installation logs, and network requests. For offline acceptance, disable external network access after the archive is prepared and observe zero external requests during installation.
+- Verify installation, Profile projection, backend load and activation, client loading and actual UI mounting, and the main business flow separately. Check runtime APIs, fonts, images, scripts, models, and update resources. Record behavior when each resource is unavailable; mark untested paths and platforms as unverified.
+- Check host peer missing/incompatible cases, ordinary dependency omissions, install scripts, and update failure messages and rollback. Windows targets require native Windows verification; results on other platforms do not substitute for it.
+- Include dependency and external-resource inventories, packaging method, artifact hash, test environments and results, and unverified items. Automatic web submission checks and server-side artifact generation belong to the market service; until those capabilities are implemented, developer checks do not replace server validation.
+
+The current installation path may still access the registry and lacks a complete offline policy. Use the actual version and environment for acceptance. See [Enterprise Workbench Offline Installation: Current State and Repair Contract](enterprise-workbench-offline-install.md).
