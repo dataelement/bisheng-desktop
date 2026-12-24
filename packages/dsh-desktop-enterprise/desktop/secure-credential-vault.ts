@@ -21,6 +21,8 @@ export interface EnterpriseCredentialSession {
   refresh_expires_at?: string
   session_id?: string
   session_expires_at?: string
+  /** Access token lifetime in seconds. Absent on vaults written before this field existed. */
+  access_lifetime_seconds?: number
   user?: EnterpriseIdentity
   tenant?: EnterpriseIdentity
 }
@@ -54,6 +56,10 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
+function optionalLifetime(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
 function parseIdentity(value: unknown): EnterpriseIdentity | undefined {
   if (!isPlainObject(value)) return undefined
   return {
@@ -78,6 +84,7 @@ function hasSecureSessionFields(session: EnterpriseCredentialSession): boolean {
 
 function parseSession(value: unknown): EnterpriseCredentialSession | undefined {
   if (!isPlainObject(value)) return undefined
+  const lifetime = optionalLifetime(value.access_lifetime_seconds)
   const session: EnterpriseCredentialSession = {
     base: optionalString(value.base),
     token_type: optionalString(value.token_type),
@@ -87,6 +94,7 @@ function parseSession(value: unknown): EnterpriseCredentialSession | undefined {
     refresh_expires_at: optionalString(value.refresh_expires_at),
     session_id: optionalString(value.session_id),
     session_expires_at: optionalString(value.session_expires_at),
+    ...(lifetime === undefined ? {} : { access_lifetime_seconds: lifetime }),
     user: parseIdentity(value.user),
     tenant: parseIdentity(value.tenant)
   }

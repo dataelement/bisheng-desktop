@@ -109,6 +109,56 @@ const MODELS = {
   }
 }
 
+// Default model (desktop 1.6.0): numeric BiSheng ids, listed first only when a scenario is on.
+const DEFAULT_MODEL_EXTRA = {
+  'bisheng:7': {
+    id: 'bisheng:7', object: 'model', created: 1788883200, owned_by: 'bisheng',
+    display_name: 'Hunyuan Turbo · Mock', capabilities: { streaming: true, tools: true, reasoning_content: false },
+    pricing_hint: { ratio: '0.50', base: false, free: false }
+  },
+  'bisheng:12': {
+    id: 'bisheng:12', object: 'model', created: 1788883200, owned_by: 'bisheng',
+    display_name: 'Qwen3 Max · Mock', capabilities: { streaming: true, tools: true, reasoning_content: false },
+    pricing_hint: { ratio: '2.00', base: false, free: false }
+  },
+  'bisheng:3': {
+    id: 'bisheng:3', object: 'model', created: 1788883200, owned_by: 'bisheng',
+    display_name: 'GLM 4.6 · Mock', capabilities: { streaming: true, tools: true, reasoning_content: false },
+    pricing_hint: { ratio: '1.00', base: true, free: false }
+  }
+}
+// Ids the employee cannot see: 15 is the company default hidden from them, 99 was taken down.
+const HIDDEN_MODEL_NAMES = { 15: '内部模型（仅研发）', 99: 'Kimi K1.5（已下架）' }
+/** tenant: the company default; personal: the employee's stored setting (null = follow the company). */
+export const DEFAULT_MODEL_SCENARIOS = Object.freeze({
+  tenant: { tenant: 7, personal: null },
+  personal: { tenant: 7, personal: { mode: 'model', model_id: 12 } },
+  last: { tenant: 7, personal: { mode: 'last' } },
+  unavailable: { tenant: 7, personal: { mode: 'model', model_id: 99 } },
+  'tenant-hidden': { tenant: 15, personal: null },
+  none: { tenant: null, personal: null }
+})
+
+function defaultModelName(id) {
+  return DEFAULT_MODEL_EXTRA[`bisheng:${id}`]?.display_name ?? HIDDEN_MODEL_NAMES[id] ?? null
+}
+
+/** DefaultModelState as the server computes it (interface contract 2026-12-15). */
+function defaultModelState(tenantId, setting, visibleIds) {
+  const visible = id => id !== null && visibleIds.includes(`bisheng:${id}`)
+  const mode = setting?.mode ?? null
+  const personalId = mode === 'model' ? setting.model_id : null
+  const tenantVisible = visible(tenantId)
+  const effective = mode === 'model' && visible(personalId)
+    ? { source: 'personal', model_id: personalId }
+    : mode !== 'last' && tenantVisible ? { source: 'tenant', model_id: tenantId } : { source: 'last', model_id: null }
+  return {
+    personal: { mode, model_id: personalId, display_name: personalId === null ? null : defaultModelName(personalId), unavailable: personalId !== null && !visible(personalId) },
+    tenant: { model_id: tenantId, display_name: tenantId === null ? null : defaultModelName(tenantId), visible: tenantVisible },
+    effective
+  }
+}
+
 function opaque(prefix) {
   return `${prefix}${randomBytes(24).toString('base64url')}`
 }
@@ -250,7 +300,7 @@ function sessionFromAccess(state, request) {
 }
 
 /**
- * @param {{ host?: string, port?: number, contractVersion?: '0.4.0' | '0.5.0', auditContext?: unknown }} [options]
+ * @param {{ host?: string, port?: number, contractVersion?: '0.4.0' | '0.5.0', auditContext?: unknown, defaultModel?: keyof typeof DEFAULT_MODEL_SCENARIOS }} [options]
  */
 export function createMockEnterpriseServer(options = {}) {
   const host = options.host ?? HOST
@@ -259,8 +309,18 @@ export function createMockEnterpriseServer(options = {}) {
   const state = {
     origin: '', authorizations: new Map(), tickets: new Map(), sessions: new Map(),
     access: new Map(), refresh: new Map(), users: new Map(USERS.map((user) => [user.id, user])), usage: new Map(),
-    auditContext: options.auditContext, configRequests: 0, chatRequests: []
+    auditContext: options.auditContext, configRequests: 0, chatRequests: [],
+    defaultModels: new Map()
   }
+  if (options.defaultModel !== undefined && !Object.hasOwn(DEFAULT_MODEL_SCENARIOS, options.defaultModel)) {
+    throw new Error(`Unknown default model scenario: ${options.defaultModel}`)
+  }
+  // Without a scenario the mock stays an older server: no capability, no extra models.
+  const scenario = options.defaultModel === undefined ? undefined : DEFAULT_MODEL_SCENARIOS[options.defaultModel]
+  const modelsFor = user => scenario ? [...Object.keys(DEFAULT_MODEL_EXTRA), ...user.models] : user.models
+  const modelEntry = id => MODELS[id] ?? DEFAULT_MODEL_EXTRA[id]
+  const userDefaultModel = user => defaultModelState(scenario.tenant,
+    state.defaultModels.has(user.id) ? state.defaultModels.get(user.id) : scenario.personal, modelsFor(user))
 
   const server = createServer(async (request, response) => {
     const id = requestId(request)
@@ -272,8 +332,30 @@ export function createMockEnterpriseServer(options = {}) {
         state.configRequests += 1
         return sendJson(response, 200, {
           enabled: true, client_id: CLIENT_ID, contract_version: contractVersion,
-          ...(state.auditContext === undefined ? {} : { audit_context: state.auditContext })
+          ...(state.auditContext === undefined ? {} : { audit_context: state.auditContext }),
+          ...(scenario ? { default_model: { version: 1 } } : {})
         }, id)
+      }
+      if (scenario && url.pathname === '/api/v1/dsh/me/default-model' && (request.method === 'GET' || request.method === 'PUT')) {
+        // Platform envelope: failures keep HTTP 200 and use status_code, like the real endpoint.
+        const session = sessionFromAccess(state, request)
+        if (!session) return sendJson(response, 200, { status_code: 401, status_message: 'Unauthorized', data: { code: 'invalid_access_token' } }, id)
+        const user = state.users.get(session.userId)
+        if (request.method === 'PUT') {
+          const body = await readJson(request)
+          const keys = Object.keys(body ?? {}).sort().join(',')
+          const valid = (body.mode === null && keys === 'mode') || (body.mode === 'last' && keys === 'mode') ||
+            (body.mode === 'model' && keys === 'mode,model_id' && Number.isSafeInteger(body.model_id) && body.model_id > 0)
+          if (!valid) return sendJson(response, 200, { status_code: 400, status_message: 'Invalid default model request.', data: null }, id)
+          if (process.env.BISHENG_MOCK_DEFAULT_MODEL_FAIL === '1') return sendJson(response, 200, { status_code: 500, status_message: 'Mock failure.', data: null }, id)
+          if (body.mode === 'model' && !modelsFor(user).includes(`bisheng:${body.model_id}`)) {
+            return sendJson(response, 200, { status_code: 26177, status_message: '该模型对你不可见，不能设为默认模型。', data: null }, id)
+          }
+          // Choosing the company default follows the company: no record is kept.
+          state.defaultModels.set(user.id, body.mode === null || (body.mode === 'model' && body.model_id === scenario.tenant)
+            ? null : body.mode === 'last' ? { mode: 'last' } : { mode: 'model', model_id: body.model_id })
+        }
+        return sendJson(response, 200, { status_code: 200, status_message: 'SUCCESS', data: userDefaultModel(user) }, id)
       }
       if (request.method === 'GET' && url.pathname === '/api/v1/dsh/market/capabilities') {
         return sendJson(response, 200, {
@@ -372,7 +454,7 @@ export function createMockEnterpriseServer(options = {}) {
           ticket.consumed = true
           const user = state.users.get(ticket.userId)
           const session = { id: opaque('session_'), userId: user.id, clientVersion: auth.clientVersion, expiresAt: Date.now() + REFRESH_TTL_SECONDS * 1000, revoked: false }
-          const models = new Map(user.models.map((model) => [model, INITIAL_MODEL_USAGE[model] ?? 0]))
+          const models = new Map(modelsFor(user).map((model) => [model, INITIAL_MODEL_USAGE[model] ?? 0]))
           const total = [...models.values()].reduce((sum, value) => sum + value, 0)
           state.sessions.set(session.id, session)
           state.usage.set(session.id, { total, models })
@@ -396,7 +478,10 @@ export function createMockEnterpriseServer(options = {}) {
         const session = sessionFromAccess(state, request)
         if (!session) return sendError(response, 401, 'invalid_access_token', 'Access token is invalid.', 'authentication_error', id)
         const user = state.users.get(session.userId)
-        return sendJson(response, 200, { object: 'list', data: user.models.map((model) => MODELS[model]) }, id)
+        return sendJson(response, 200, {
+          object: 'list', data: modelsFor(user).map(modelEntry),
+          ...(scenario ? { default_model: userDefaultModel(user) } : {})
+        }, id)
       }
 
       if (request.method === 'GET' && url.pathname === '/api/v1/dsh/usage') {
@@ -405,7 +490,7 @@ export function createMockEnterpriseServer(options = {}) {
         const user = state.users.get(session.userId)
         const usage = state.usage.get(session.id) ?? { total: 0, models: new Map() }
         const model = url.searchParams.get('model')
-        if (model && !user.models.includes(model)) {
+        if (model && !modelsFor(user).includes(model)) {
           return sendError(response, 403, 'model_not_allowed', 'Model is not assigned to this user.', 'permission_error', id)
         }
         const used = model ? usage.models.get(model) ?? 0 : usage.total
@@ -426,7 +511,7 @@ export function createMockEnterpriseServer(options = {}) {
         const body = await readJson(request)
         const user = state.users.get(session.userId)
         state.chatRequests.push({ requestId: id, model: body.model, audit_context: body.audit_context })
-        if (!user.models.includes(body.model)) return sendError(response, 403, 'model_not_allowed', 'Model is not assigned to this user.', 'permission_error', id)
+        if (!modelsFor(user).includes(body.model)) return sendError(response, 403, 'model_not_allowed', 'Model is not assigned to this user.', 'permission_error', id)
         if (body.stream !== true || body.stream_options?.include_usage !== true) return sendError(response, 400, 'invalid_request', 'Streaming with usage is required.', 'invalid_request_error', id)
         const prompt = JSON.stringify(body.messages ?? []).length % 40 + 12
         const completion = 24
@@ -438,7 +523,7 @@ export function createMockEnterpriseServer(options = {}) {
         state.usage.set(session.id, currentUsage)
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-request-id': id, connection: 'keep-alive' })
         response.write(`data: ${JSON.stringify({ id: `chatcmpl-${randomUUID()}`, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model, choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] })}\n\n`)
-        const selectedModel = MODELS[body.model]
+        const selectedModel = modelEntry(body.model)
         if (selectedModel.capabilities.reasoning_content) response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: '先验证登录、模型权限与用量。' }, finish_reason: null }] })}\n\n`)
         response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: `Mock 联调成功：当前请求已通过 DSH access token 调用 ${selectedModel.display_name}。` }, finish_reason: null }] })}\n\n`)
         response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
@@ -497,9 +582,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const mode = process.env.BISHENG_MOCK_AUDIT_MODE ?? 'none'
   if (!Object.hasOwn(auditModes, mode)) throw new Error('BISHENG_MOCK_AUDIT_MODE must be both/conversation/kind/malformed/none.')
-  const service = createMockEnterpriseServer({ auditContext: auditModes[mode] })
+  // Default model: BISHENG_MOCK_DEFAULT_MODEL or --default-model=<scenario>; unset = older server.
+  const argument = process.argv.find(value => value.startsWith('--default-model='))?.slice('--default-model='.length)
+  const defaultModel = argument ?? process.env.BISHENG_MOCK_DEFAULT_MODEL ?? undefined
+  if (defaultModel !== undefined && !Object.hasOwn(DEFAULT_MODEL_SCENARIOS, defaultModel)) {
+    throw new Error(`Default model scenario must be one of ${Object.keys(DEFAULT_MODEL_SCENARIOS).join('/')}.`)
+  }
+  const port = process.env.BISHENG_MOCK_PORT ? Number(process.env.BISHENG_MOCK_PORT) : undefined
+  const service = createMockEnterpriseServer({ auditContext: auditModes[mode], ...(defaultModel ? { defaultModel } : {}), ...(port ? { port } : {}) })
   const origin = await service.listen()
-  process.stdout.write(`BiSheng DSH Mock listening at ${origin}\n`)
+  process.stdout.write(`BiSheng DSH Mock listening at ${origin}${defaultModel ? ` (default model: ${defaultModel})` : ''}\n`)
   process.stdout.write('DSH Desktop Dev: Settings -> Account & Enterprise -> enter this BASE\n')
   const stop = async () => { await service.close(); process.exit(0) }
   process.once('SIGINT', stop)

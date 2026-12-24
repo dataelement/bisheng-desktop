@@ -2,14 +2,28 @@ import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client'
 import { withWorkMcp, readMcpPages } from './work-mcp.js'
 
 const PREFIX = 'mcp__bisheng__'
+const CATALOG_REFRESH_INTERVAL_MS = 5 * 60_000
+// Explicit selection validation is bounded even if the shared read continues.
+const VALIDATE_CATALOG_WAIT_MS = 15_000
+
+// One deadline per read, not per waiter or model step. Never cancel the shared
+// read when the foreground budget expires: its result can serve later turns.
+function foregroundWait(promise, deadline) {
+  let timer
+  const elapsed = new Promise(resolve => {
+    timer = setTimeout(() => resolve({ pending: true }), Math.max(0, deadline - Date.now()))
+  })
+  return Promise.race([promise.then(() => ({ pending: false }), error => ({ error })), elapsed])
+    .finally(() => clearTimeout(timer))
+}
 
 /** Account-bound enterprise tools; no credential reaches Agent context. */
 export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   let generation = 0, connectionKey, stopped = false, syncing, ready = false
-  let signature = '', disposeTools = [], pickerTools = []
+  let signature = '', publishedTools = new Map(), pickerTools = []
   const toolNames = new Map()
   let lifetime = new AbortController()
-  let failedSync
+  let lastRead
   const assertAccount = key => {
     const account = state()
     if (stopped || !account.connected || account.connectionKey !== key) throw new Error('Enterprise account changed.')
@@ -18,15 +32,19 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     const session = exec.agent?.session
     return session && (session.header?.delegationDepth ?? 0) === 0 && ctx.sessions.get(session.id) === session
   }
-  const clear = () => {
-    failedSync = undefined
+  const unpublish = () => {
+    for (const tool of publishedTools.values()) tool.dispose?.()
+    publishedTools = new Map(); pickerTools = []; signature = ''; connectionKey = undefined; ready = false
+    toolNames.clear()
+  }
+  const clearCatalog = () => {
+    lastRead = undefined
     generation++
     lifetime.abort()
     lifetime = new AbortController()
-    for (const dispose of disposeTools) dispose()
-    disposeTools = []; pickerTools = []; signature = ''; connectionKey = undefined; ready = false
-    toolNames.clear()
+    unpublish()
   }
+  const clear = () => { clearCatalog() }
   const rpc = async (key, signal, use) => {
     assertAccount(key)
     const result = await withWorkMcp(request, key, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, use)
@@ -47,24 +65,62 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     const nextSignature = JSON.stringify([key, catalog])
     if (signature === nextSignature) { ready = true; return }
     const names = new Set()
-    const definitions = catalog.tools.map(tool => {
+    const nextTools = new Map()
+    for (const tool of catalog.tools) {
       if (typeof tool.name !== 'string' || !tool.name.trim() || tool.name.length > 128 || names.has(tool.name)) throw new Error('Invalid enterprise tool name.')
       names.add(tool.name)
-      return createMcpToolDefinition(ctx, {
-        name: PREFIX + tool.name, rawName: tool.name, description: [tool.title, tool.description].filter(value => typeof value === 'string' && value.trim()).filter((value, index, values) => values.indexOf(value) === index).join(' — ') || tool.name,
+      const description = [tool.title, tool.description].filter(value => typeof value === 'string' && value.trim()).filter((value, index, values) => values.indexOf(value) === index).join(' — ') || tool.name
+      // ToolStep binds the definition object itself. Preserve it when only other
+      // tools or irrelevant catalog metadata changed, including key ordering.
+      const definitionSignature = JSON.stringify([description, tool.inputSchema], (_key, value) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+          : value)
+      const previous = publishedTools.get(tool.name)
+      if (previous?.signature === definitionSignature) {
+        nextTools.set(tool.name, previous)
+        continue
+      }
+      const definition = createMcpToolDefinition(ctx, {
+        name: PREFIX + tool.name, rawName: tool.name, description,
         inputSchema: tool.inputSchema,
         call: async (args, exec) => {
           if (!mainSession(exec)) throw new Error('An active main Work task is required.')
           await refreshState()
-          if (generation !== epoch) throw new Error('Enterprise capability authorization expired.')
+          // Existing model steps keep their snapshot. The service authorizes each call.
+          if (generation !== epoch) {
+            throw new Error('Enterprise capability authorization expired.')
+          }
           return rpc(key, exec.signal, client => client.callTool({ name: tool.name, arguments: args }, { signal: exec.signal, timeout: 65_000 }))
         }
       })
-    })
-    for (const dispose of disposeTools) dispose()
-    disposeTools = []
-    try { for (const definition of definitions) disposeTools.push(ctx.tools.register(definition)) }
-    catch (error) { clear(); throw error }
+      nextTools.set(tool.name, { signature: definitionSignature, definition, dispose: undefined })
+    }
+    const removed = []
+    for (const [name, tool] of publishedTools) {
+      if (nextTools.get(name) === tool) continue
+      tool.dispose?.()
+      tool.dispose = undefined
+      removed.push(tool)
+    }
+    const added = []
+    try {
+      for (const tool of nextTools.values()) {
+        if (tool.dispose) continue
+        tool.dispose = ctx.tools.register(tool.definition)
+        added.push(tool)
+      }
+    }
+    catch (error) {
+      for (const tool of added) { tool.dispose?.(); tool.dispose = undefined }
+      try { for (const tool of removed) tool.dispose = ctx.tools.register(tool.definition) }
+      catch (rollbackError) {
+        clearCatalog()
+        throw new AggregateError([error, rollbackError], 'Enterprise capability registration and rollback failed.')
+      }
+      throw error
+    }
+    publishedTools = nextTools
     toolNames.clear()
     for (const tool of catalog.tools) {
       const id = tool._meta?.['bisheng.tool_id']
@@ -73,42 +129,67 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     pickerTools = catalog.tools.map(tool => ({ name: PREFIX + tool.name, label: tool.title || tool.name, description: tool.description || '' }))
     connectionKey = key; signature = nextSignature; ready = true
   }
+  const currentSync = key => syncing?.key === key && syncing?.generation === generation ? syncing : undefined
+  const recentRead = key => lastRead && lastRead.key === key && Date.now() < lastRead.until
   const sync = ({ force = false } = {}) => {
     // State reads and the Work screen can ask repeatedly. Only an explicit refresh
     // downloads the catalog again after the current account is ready.
     if (!force && ready && connectionKey === state().connectionKey) return Promise.resolve()
-    if (syncing) return syncing
+    const key = state().connectionKey
+    const current = currentSync(key)
+    if (current) return current.promise
     // Ordinary account reads can be frequent. Retain a failed attempt briefly
     // so unsupported servers cannot trigger a request loop; explicit refresh retries.
-    const key = state().connectionKey
-    if (!force && failedSync && failedSync.key === key && Date.now() < failedSync.until) return Promise.reject(failedSync.error)
+    if (!force && recentRead(key) && lastRead.error) return Promise.reject(lastRead.error)
     const attempt = { generation }
-    syncing = synchronize(attempt).catch(error => {
-      // An expired attempt must not clear a later account's state.
-      if (generation === attempt.generation) {
-        clear()
-        failedSync = { key, error, until: Date.now() + 30_000 }
+    // Count warmup and explicit reads too. Reserve the window before any async work.
+    const read = { key, until: Date.now() + CATALOG_REFRESH_INTERVAL_MS }
+    lastRead = read
+    const task = { key, generation, started: false }
+    // Web refreshState can call sync() before its first await. Publish the task
+    // first so that nested call joins this read instead of recursing.
+    task.promise = Promise.resolve().then(() => {
+      task.started = true
+      return synchronize(attempt)
+    }).catch(error => {
+      // Keep a verified snapshot for this account when a later read fails. Account
+      // changes still clear the snapshot and abort its in-flight calls via clear().
+      if (generation === attempt.generation && state().connectionKey === key) {
+        if (ready && (!state().connected || connectionKey !== key)) clearCatalog()
+        read.error = error
       }
       throw error
-    }).finally(() => { syncing = undefined })
-    return syncing
+    }).finally(() => { if (syncing === task) syncing = undefined })
+    syncing = task
+    return task.promise
   }
-  // A request already in flight may have read the catalog before a saved toggle.
-  // Join it, then start a fresh read shared by callers at this boundary.
+  // An older read may have started before the user requested this catalog.
+  // Let it finish before fetching the snapshot requested by this caller.
   const refresh = async () => {
-    if (syncing) await syncing.catch(() => undefined)
+    const key = state().connectionKey, epoch = generation
+    assertAccount(key)
+    const current = currentSync(key)
+    if (current && !current.started) {
+      // The read has not started yet, so it is fresh for this caller too.
+      await current.promise
+      assertAccount(key)
+      if (generation !== epoch) throw new Error('Enterprise capability synchronization expired.')
+      return
+    }
+    if (current) await current.promise.catch(() => undefined)
+    assertAccount(key)
+    if (generation !== epoch) throw new Error('Enterprise capability synchronization expired.')
     await sync({ force: true })
   }
-  ctx.on('system-prompt/prepare', async ({ agent, signal }) => {
-    if (mainSession({ agent }) && state().connected) {
-      signal?.throwIfAborted()
-      try { await refresh() } catch (error) {
-        signal?.throwIfAborted()
-        // Catalog failures do not block unrelated conversations.
-        ctx.logger.warn('Enterprise Work capabilities: %s', error.message)
-      }
-      signal?.throwIfAborted()
-    }
+  const ensureCatalog = () => sync()
+  // A new or restored agent is a natural opportunity to update the account
+  // catalog. Do not hold its startup or model steps on a network round trip.
+  ctx.on('agent/created', ({ agent, source }) => {
+    if (!['startup', 'resume'].includes(source) || !mainSession({ agent }) || !state().connected) return
+    const key = state().connectionKey
+    // Never queue a trailing request for a batch of restored sessions.
+    if (!key || currentSync(key) || recentRead(key)) return
+    void sync({ force: true }).catch(error => ctx.logger.warn('Enterprise Work capabilities: %s', error.message))
   })
 
   // The picker and submission validator use the same fresh permission-filtered
@@ -123,14 +204,13 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
         const body = JSON.parse(text)
         if (!body || typeof body !== 'object' || Object.keys(body).some(key => !['operation', 'names', 'connectionKey'].includes(key))) throw new Error('Invalid tool request.')
         if (!['catalog', 'validate', 'refresh'].includes(body.operation)) throw new Error('Unknown tool operation.')
-        // Opening the picker repeats the full MCP handshake. Reuse the catalog warmed
-        // at sign-in; validation and explicit refresh still read the server again.
-        if (body.operation === 'catalog') {
-          const current = ready && connectionKey === state().connectionKey
-          if (!current) {
-            if (syncing) await syncing
-            if (!(ready && connectionKey === state().connectionKey)) await sync()
-          }
+        // The picker reuses the account snapshot. Explicit validation refreshes it
+        // without invalidating the snapshot used by already running model steps.
+        if (body.operation === 'catalog') await ensureCatalog()
+        else if (body.operation === 'validate') {
+          const result = await foregroundWait(refresh(), Date.now() + VALIDATE_CATALOG_WAIT_MS)
+          if (result.pending) return Response.json({ code: 'TOOL_CATALOG_REFRESHING', error: 'Tool catalog refresh in progress. Please retry.' }, { status: 400 })
+          if (result.error) throw result.error
         } else await refresh()
         if (body.operation === 'refresh') return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } })
         assertAccount(connectionKey)
@@ -152,5 +232,5 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     stopped = true; clear()
   })
   // Resolve numeric bundle dependencies against a fresh catalog, never guess an invocation name.
-  return { sync, refresh, clear, resolveToolName: async id => { await sync(); return toolNames.get(id) } }
+  return { sync, refresh, clear, resolveToolName: async id => { await ensureCatalog(); return toolNames.get(id) } }
 }

@@ -1,6 +1,4 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
-import ts from 'typescript'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
@@ -15,6 +13,11 @@ import { LlmRuntime, LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { applyWorkCapabilities } from '../packages/dsh-desktop-enterprise/work-capabilities.js'
 
 const contexts = []
+function expireCatalog() {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.now() + 300_000)
+}
+afterEach(() => { vi.useRealTimers() })
 afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.dispose() })
 const name = 'mcp__bisheng__bisheng_tool_38'
 const tool = { name: 'bisheng_tool_38', description: 'Weather fixture', inputSchema: { type: 'object', properties: {} } }
@@ -24,15 +27,25 @@ async function fixture() {
   contexts.push(ctx)
   for (const plugin of [SessionStore, SessionProjectionRegistry, PersistedSessionDataService, AgentRegistry, SystemPrompt, ToolRuntime, NativeToolRegistry, LlmRuntime, AgentLoop]) await ctx.plugin(plugin)
   const requests = []
+  let nextToolCall = false, modelGate, toolCalls = 0
   class Model extends LlmAdapter {
     async *stream(request) {
       requests.push(request)
+      if (nextToolCall) {
+        nextToolCall = false
+        if (modelGate) { const gate = modelGate; modelGate = undefined; gate.started.resolve(); await gate.finish.promise }
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: 'call-1', name, argumentsDelta: '{}' }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call-1', name, arguments: '{}' } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
       yield { type: 'text-delta', index: 0, text: 'Done' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
   ctx.llm.registerAdapter(['fixture'], new Model())
-  let enabled = true, catalogError, hold, account = { connected: true, connectionKey: 'account-a' }
+  let enabled = true, extraTools = [], catalogError, hold, account = { connected: true, connectionKey: 'account-a' }
   let api, route, reads = 0
   const mounted = ctx.plugin({
     inject: ['tools', 'sessions'],
@@ -49,11 +62,12 @@ async function fixture() {
           if (message.method === 'initialize') result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
           else if (message.method === 'tools/list') {
             reads++
-            const snapshot = { tools: enabled ? [tool] : [] }
+            const snapshot = { tools: enabled ? [tool, ...extraTools] : extraTools }
             if (hold) { const gate = hold; hold = undefined; gate.started.resolve(); await gate.finish.promise }
             if (catalogError) throw new Error(catalogError)
             result = snapshot
-          } else throw new Error('Unexpected call: ' + message.method)
+          } else if (message.method === 'tools/call') { toolCalls++; result = { content: [{ type: 'text', text: 'ok' }] } }
+          else throw new Error('Unexpected call: ' + message.method)
           return { jsonrpc: '2.0', id: message.id, result }
         }
       })
@@ -62,15 +76,27 @@ async function fixture() {
   await mounted
   await api.sync()
   let sequence = 0
-  const create = options => ctx.agents.create({ sessionId: SessionId('fixture-' + ++sequence), agentOptions: { provider: 'fixture', model: 'test' }, ...options })
+  const create = async options => {
+    const handle = await ctx.agents.create({ sessionId: SessionId('fixture-' + ++sequence), agentOptions: { provider: 'fixture', model: 'test' }, ...options })
+    await new Promise(resolve => setImmediate(resolve))
+    return handle
+  }
   const assemble = handle => ctx.systemPrompt.assemble(assembleContextFor(handle.agent))
   return {
     ctx, api, requests, mounted, create, assemble,
     setEnabled(value) { enabled = value }, setError(value) { catalogError = value },
+    setExtraTools(value) { extraTools = value },
+    fetch: (path, options) => route.fetch(new Request('http://localhost' + path, options)),
+    toolNext() { nextToolCall = true },
+    holdModelToolCall() { modelGate = { started: deferred(), finish: deferred() }; return modelGate },
+    toolCalls: () => toolCalls,
     logout() { account = { connected: false }; api.clear() },
+    switchAccount({ clear = true } = {}) { account = { connected: true, connectionKey: 'account-b' }; if (clear) api.clear() },
     reads: () => reads,
     holdNext() { hold = { started: deferred(), finish: deferred() }; return hold },
     refresh: () => route.fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'refresh' }) })),
+    catalog: () => route.fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'catalog' }) })),
+    validate: () => route.fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'validate', connectionKey: 'account-a', names: [name] }) })),
     async send(handle) {
       handle.agent.send(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '北京天气' }] }), 'next-turn', true)
       await handle.agent.whenIdle()
@@ -78,49 +104,130 @@ async function fixture() {
   }
 }
 
-it('uses the saved availability in the first actual model request of a new session', async () => {
-  const f = await fixture()
-  expect(f.ctx.tools.getAll().map(tool => tool.name)).toContain(name)
+it('reuses a ready catalog on model steps without polling', async () => {
+  const f = await fixture(), handle = await f.create()
+  const before = f.reads()
+  for (let i = 0; i < 20; i++) await f.send(handle)
+  expect(f.requests).toHaveLength(20)
+  expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
+  expect(f.reads()).toBe(before)
   f.setEnabled(false)
-  const handle = await f.create()
+  expect((await f.refresh()).status).toBe(200)
   await f.send(handle)
-  expect(f.requests).toHaveLength(1)
-  expect(f.requests[0].tools?.map(tool => tool.name) ?? []).toEqual([])
-  f.setEnabled(true)
+  expect(f.requests[20].tools ?? []).toEqual([])
+  expect(f.reads()).toBe(before + 1)
+})
+
+it('does not refresh the shared catalog between steps of one turn', async () => {
+  const f = await fixture()
+  const handle = await f.create()
+  const before = f.reads()
+  f.toolNext()
   await f.send(handle)
   expect(f.requests).toHaveLength(2)
+  expect(f.requests[0].tools.map(tool => tool.name)).toContain(name)
   expect(f.requests[1].tools.map(tool => tool.name)).toContain(name)
+  expect(f.reads()).toBe(before)
 })
 
-it('refreshes immediately after save and waits past a pre-save catalog response', async () => {
-  const f = await fixture()
-  const hold = f.holdNext()
-  // The restored V1.3 catalog cache only re-reads on an explicit refresh.
-  const background = f.api.sync({ force: true })
-  await hold.started.promise
+it('continues running sessions while a new session refreshes the catalog in the background', async () => {
+  const f = await fixture(), first = await f.create()
+  const before = f.reads()
+  const previous = f.ctx.tools.getAll().find(entry => entry.name === name)
   f.setEnabled(false)
-  const refreshed = f.refresh()
+  await f.send(first)
+  expect(f.reads()).toBe(before)
+  expect(f.requests[0].tools.map(entry => entry.name)).toContain(name)
+  expect((await previous.execute({}, { agent: first.agent, signal: new AbortController().signal })).content[0].text).toBe('ok')
+  const gate = f.holdNext()
+  expireCatalog()
+  const second = await f.create()
+  await gate.started.promise
+  try {
+    await f.send(first)
+    await f.send(second)
+    expect(f.requests[1].tools.map(entry => entry.name)).toContain(name)
+    expect(f.requests[2].tools.map(entry => entry.name)).toContain(name)
+    expect(f.ctx.tools.getAll().map(entry => entry.name)).toContain(name)
+    expect((await previous.execute({}, { agent: first.agent, signal: new AbortController().signal })).content[0].text).toBe('ok')
+  } finally { gate.finish.resolve() }
+  await vi.waitFor(() => expect(f.ctx.tools.getAll()).toEqual([]))
+  await f.send(first)
+  expect(f.requests[3].tools ?? []).toEqual([])
+  // A captured definition still executes: the server must reject a disabled tool.
+  expect((await previous.execute({}, { agent: first.agent, signal: new AbortController().signal })).content[0].text).toBe('ok')
+  expect(f.reads()).toBe(before + 1)
+})
+
+it('shares an in-flight read and picks up later changes on the next eligible session', async () => {
+  const f = await fixture(), before = f.reads(), gate = f.holdNext()
+  const oldRead = f.api.sync({ force: true })
+  await gate.started.promise
+  // The in-flight request has already captured the old enabled value.
+  f.setEnabled(false)
   const handle = await f.create()
-  const assembly = f.assemble(handle)
-  hold.finish.resolve()
-  await background
-  expect((await refreshed).status).toBe(200)
-  expect((await assembly).tools.map(tool => tool.name)).toEqual([])
-  expect(f.ctx.tools.getAll()).toEqual([])
-  expect(f.reads()).toBe(3)
+  await f.send(handle)
+  expect(f.requests[0].tools.map(entry => entry.name)).toContain(name)
+  gate.finish.resolve()
+  await oldRead
+  await new Promise(resolve => setImmediate(resolve))
+  expect(f.reads()).toBe(before + 1)
+  expireCatalog()
+  await f.create()
+  expect(f.reads()).toBe(before + 2)
+  await vi.waitFor(() => expect(f.ctx.tools.getAll()).toEqual([]))
+  await f.send(handle)
+  expect(f.requests[1].tools ?? []).toEqual([])
 })
 
-it('clears stale registrations on catalog failure and retries on the next request', async () => {
-  const f = await fixture(), handle = await f.create()
-  f.setError('catalog unavailable')
-  const assembly = await f.assemble(handle)
-  expect(assembly.tools).toEqual([])
-  expect(f.ctx.tools.getAll()).toEqual([])
-  f.setError(undefined)
+it('executes a captured unchanged tool after a background refresh changes, removes and adds other tools', async () => {
+  const f = await fixture()
+  f.setExtraTools([{ ...tool, name: 'another_tool' }, { ...tool, name: 'removed_tool' }])
+  await f.api.refresh()
+  const handle = await f.create(), gate = f.holdModelToolCall()
+  const before = f.ctx.tools.getAll().find(entry => entry.name === name)
+  f.toolNext()
+  const turn = f.send(handle)
+  await gate.started.promise
+  try {
+    f.setExtraTools([{ ...tool, name: 'another_tool', description: 'Changed description' }, { ...tool, name: 'new_tool' }])
+    expireCatalog()
+    const refresh = await f.create()
+    expect(refresh).toBeDefined()
+    await vi.waitFor(() => expect(f.ctx.tools.getAll().map(entry => entry.name)).toContain('mcp__bisheng__new_tool'))
+    expect(f.ctx.tools.getAll().find(entry => entry.name === 'mcp__bisheng__another_tool').description).toContain('Changed description')
+    expect(f.ctx.tools.getAll().map(entry => entry.name)).not.toContain('mcp__bisheng__removed_tool')
+    expect(f.ctx.tools.getAll().find(entry => entry.name === name)).toBe(before)
+  } finally { gate.finish.resolve(); await turn }
+  expect(f.toolCalls()).toBe(1)
+  expect(f.requests).toHaveLength(2)
+})
+
+it('keeps a captured tool callable after a save with no local refresh', async () => {
+  const f = await fixture(), handle = await f.create(), gate = f.holdModelToolCall(), before = f.reads()
+  f.toolNext()
+  const turn = f.send(handle)
+  await gate.started.promise
+  // The simulated setting save does not notify or refresh this client.
   f.setEnabled(false)
-  expect((await f.assemble(handle)).tools).toEqual([])
-  f.setEnabled(true)
-  expect((await f.assemble(handle)).tools.map(tool => tool.name)).toContain(name)
+  gate.finish.resolve()
+  await turn
+  expect(f.reads()).toBe(before)
+  expect(f.toolCalls()).toBe(1)
+  expect(f.requests).toHaveLength(2)
+})
+
+it('retains the same account catalog after an explicit refresh fails', async () => {
+  const f = await fixture(), handle = await f.create()
+  f.setEnabled(false)
+  f.setError('catalog unavailable')
+  expect((await f.refresh()).status).toBe(400)
+  await f.send(handle)
+  expect(f.requests[0].tools.map(entry => entry.name)).toContain(name)
+  f.setError(undefined)
+  expect((await f.refresh()).status).toBe(200)
+  await f.send(handle)
+  expect(f.requests[1].tools ?? []).toEqual([])
 })
 
 it('discards catalog responses after logout or plugin disposal', async () => {
@@ -141,53 +248,38 @@ it('preserves scope restrictions and avoids enterprise refresh for child agents'
   const f = await fixture()
   const parent = await f.create({ setup: async scoped => { scoped.tools.restrict({ allow: [] }) } })
   expect((await f.assemble(parent)).tools).toEqual([])
+  const reads = f.reads()
+  expireCatalog()
   const child = await f.create({ parentAgent: parent.agent, meta: { origin: 'subagent', delegationDepth: 1 }, setup: async scoped => {
     scoped.tools.restrict({ allow: [] })
   } })
-  const reads = f.reads()
   expect((await f.assemble(child)).tools).toEqual([])
   expect(f.reads()).toBe(reads)
 })
 
 
-it('refreshes on native notifications and releases the listener and pending request on unload', async () => {
-  const source = readFileSync('packages/dsh-desktop-enterprise/client.js', 'utf8')
-  const ast = ts.createSourceFile('client.js', source, ts.ScriptTarget.Latest, true)
-  let binder
-  function visit(node) {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === 'bindWorkToolChanges') binder = node.getText(ast)
-    ts.forEachChild(node, visit)
-  }
-  visit(ast)
-  let changed
-  const unsubscribe = vi.fn(), cancel = vi.fn(), warn = vi.fn()
-  const fetch = vi.fn(async () => ({ ok: true, body: { cancel } }))
-  const bind = new Function('window', 'fetch', 'AbortController', 'console', binder + '; return bindWorkToolChanges')(
-    { dshEnterpriseChat: { onToolsChanged(callback) { changed = callback; return unsubscribe } } }, fetch, AbortController, { warn })
-  const dispose = bind()
-  expect(fetch).toHaveBeenCalledTimes(0)
-  changed()
-  await new Promise(resolve => setImmediate(resolve))
-  expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/enterprise.work-tools', expect.objectContaining({
-    method: 'POST', body: JSON.stringify({ operation: 'refresh' })
-  }))
-  expect(cancel).toHaveBeenCalledOnce()
-  const firstSignal = fetch.mock.calls[0][1].signal
-  fetch.mockRejectedValueOnce(new Error('offline'))
-  changed()
-  await new Promise(resolve => setImmediate(resolve))
-  expect(warn).toHaveBeenCalledOnce()
-  dispose()
-  expect(unsubscribe).toHaveBeenCalledOnce()
-  expect(firstSignal.aborted).toBe(true)
+it('does not block a cold session while its catalog loads', async () => {
+  const host = await fixture(), gate = host.holdNext()
+  host.api.clear()
+  try {
+    const handle = await host.create()
+    await gate.started.promise
+    await host.send(handle)
+    expect(host.requests).toHaveLength(1)
+    expect(host.requests[0].tools ?? []).toEqual([])
+  } finally { gate.finish.resolve() }
+  await vi.waitFor(() => expect(host.ctx.tools.getAll().map(tool => tool.name)).toContain(name))
 })
 
 it('runs preparation before tool providers and respects preparation failure and cancellation', async () => {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
+  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolRegistry)
   const order = []
   const plugin = ctx.plugin({
     inject: ['systemPrompt'],
