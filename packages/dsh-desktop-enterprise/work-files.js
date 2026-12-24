@@ -80,6 +80,7 @@ async function resolveDelivery(ctx, row, signal) {
 
 // The workspace reports RemoteError.code. The desktop broker serializes filesystem errors as errorCode.
 const fileErrors = new Set([
+  'SESSION_QUERY_SESSION_NOT_FOUND', 'SESSION_QUERY_EVENT_NOT_FOUND', 'session/not-found',
   'workspace-file/not-found', 'workspace-file/not-regular-file', 'workspace-file/not-directory',
   'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ESTALE'
 ])
@@ -148,16 +149,22 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
           const offset = body.cursor ? eligible.findIndex(row => row.sourceId === body.cursor) + 1 : 0
           if (body.cursor && !offset) fail(409)
           const page = eligible.slice(offset, offset + 8)
-          const items = []
-          for (const row of page) {
+          const describe = async row => {
+            const { sourceId, sessionId, filename } = row
             try {
               const { root, path } = await resolveDelivery(ctx, row, signal)
-              items.push(await call({ operation: 'describe', sourceId: row.sourceId, sessionId: row.sessionId, root, path }))
+              return await call({ operation: 'describe', sourceId, sessionId, root, path })
             } catch (error) {
               signal.throwIfAborted()
               if (owner() !== connectionKey || !unavailableFile(error)) throw error
-              items.push({ sourceId: row.sourceId, filename: row.filename, sessionId: row.sessionId, unavailable: true })
+              return { sourceId, filename, sessionId, unavailable: true }
             }
+          }
+          // Hash at most two snapshots at once. Keep the original order and cursor.
+          const items = []
+          for (let i = 0; i < page.length; i += 2) {
+            signal.throwIfAborted()
+            items.push(...await Promise.all(page.slice(i, i + 2).map(describe)))
           }
           result = { items, nextCursor: eligible.length > offset + page.length ? page.at(-1).sourceId : null }
         } else if (body.operation === 'list') {
@@ -218,9 +225,10 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
         if (owner() !== connectionKey) fail(409)
         return Response.json(result, { headers: { 'cache-control': 'no-store' } })
       } catch (error) {
-        const status = Number(error.status)
-        const code = status === 413 && ['personal_quota', 'tenant_quota', 'file_too_large'].includes(error.errorCode)
-          ? error.errorCode : undefined
+        const status = (error.status == null || error.status === 400) && unavailableFile(error) ? 404 : Number(error.status)
+        const knownQuota = status === 413 && ['personal_quota', 'tenant_quota', 'file_too_large'].includes(error.errorCode)
+        const knownConflict = status === 409 && error.errorCode === 'version_conflict'
+        const code = knownQuota || knownConflict ? error.errorCode : undefined
         return Response.json({ error: 'Work file request failed.', code }, { status: status >= 400 && status < 600 ? status : 400 })
       }
     }

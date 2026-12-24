@@ -2558,9 +2558,11 @@ export class EnterpriseService {
         check()
         return result
       }
-      const credential = await this.webSession(this.connectionKey())
       const desktopId = this.options.userDataPath
         ? readMobileAccessRecord(mobileAccessStorePath(this.options.userDataPath)).desktopId : undefined
+      // Listing a paired device's local files needs the active login, not a web cookie per snapshot.
+      if (request.operation === 'describe') return await this.files.describe(request, desktopId, check)
+      const credential = await this.webSession(this.connectionKey())
       const result = await this.files.run(request, {
         account: this.connectionKey() + ':' + epoch, desktopId: desktopId ?? '', check,
         track: task => {

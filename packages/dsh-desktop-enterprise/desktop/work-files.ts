@@ -145,6 +145,19 @@ export class WorkFiles {
     return { changed: sha256 !== input.sha256 }
   }
 
+  async describe(input: Local, desktopId: string | undefined, check: () => void) {
+    check()
+    if (!desktopId) fail(503)
+    const data = await snapshot(input, check).catch(error => {
+      // A refused local path is unavailable to the phone. Never suppress a broker auth failure.
+      if (error.status === 403) fail(404)
+      throw error
+    })
+    check()
+    return { sourceId: input.sourceId, sessionId: input.sessionId, filename: data.filename,
+      size: data.blob.size, modified: data.modified, sourceVersion: data.version }
+  }
+
   async run(input: z.infer<typeof workFileRequest>, ctx: Context) {
     const { account, desktopId, enterprise, check, call } = ctx
     check()
@@ -168,15 +181,7 @@ export class WorkFiles {
       }))
     }
     if (!desktopId) fail(503)
-    if (input.operation === 'describe') {
-      const data = await snapshot(input, check).catch(error => {
-        // A refused local path is unavailable to the phone. Never suppress a broker auth failure.
-        if (error.status === 403) fail(404)
-        throw error
-      })
-      return { sourceId: input.sourceId, sessionId: input.sessionId, filename: data.filename,
-        size: data.blob.size, modified: data.modified, sourceVersion: data.version }
-    }
+    if (input.operation === 'describe') return this.describe(input, desktopId, check)
     if (input.operation === 'prepare') {
       const current = (await directory(call)).find(item => item.source_id === input.sourceId)
       const data = await snapshot(input, check)
@@ -209,7 +214,15 @@ export class WorkFiles {
       source_id: input.sourceId, source_version: data.version, expected_version: confirmed.expected,
       size: data.blob.size, sha256: data.sha256, filename: data.filename
     }
-    const create = () => call(prefix + '/uploads', 'POST', metadata)
+    const create = async () => {
+      try { return await call(prefix + '/uploads', 'POST', metadata) }
+      catch (error) {
+        if (remote && error instanceof Error && 'status' in error && error.status === 409) {
+          throw Object.assign(error, { code: 'version_conflict' })
+        }
+        throw error
+      }
+    }
     const created = await create().catch(error => {
       check()
       if (!uncertain(error)) throw error

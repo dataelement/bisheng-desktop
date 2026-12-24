@@ -13,6 +13,20 @@ const requestUpload = z.strictObject({
 })
 const PERMISSION_PRESET_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
+// Only stable error codes may cross the phone bridge. Never relay broker messages or paths.
+function uploadFailure(status: number, text: string) {
+  if (status === 401 || status === 403) return 'permission_denied'
+  if (status === 404 || status === 422) return 'source_unavailable'
+  if (status === 429) return 'busy'
+  if (status === 409 || status === 413) {
+    let code: unknown
+    try { code = JSON.parse(text)?.code } catch { /* no trusted discriminator */ }
+    if (status === 409) return code === 'version_conflict' ? code : 'source_changed'
+    if (code === 'personal_quota' || code === 'tenant_quota' || code === 'file_too_large') return code
+  }
+  return 'unavailable'
+}
+
 /** Enterprise gateway protocol adapter. Host auth, mux and native pairing remain upstream-owned. */
 export class EnterpriseMobileRpc {
   private readonly workUploads = new MobileWorkUploads()
@@ -23,16 +37,19 @@ export class EnterpriseMobileRpc {
     const account = this.owner?.()
     const list = method === 'work.listDeliverables'
     const parsed = (list ? listFiles : requestUpload).safeParse(input)
-    if (!account || !parsed.success) return { ok: false, error: 'Invalid Work file request.' }
+    if (!account || !parsed.success) return { ok: false, error: list ? 'Invalid Work file request.' : 'permission_denied' }
     try {
       const response = await this.transport.request('/api/enterprise.work-files', {
         method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(30_000),
         body: JSON.stringify({ ...parsed.data, account, operation: list ? 'mobileList' : 'mobileUpload' })
       })
-      const result = readWorkJson(response.status, await response.text())
-      if (!this.stopped && this.owner?.() === account) return result
+      const text = await response.text()
+      if (this.stopped || this.owner?.() !== account) return { ok: false, error: 'permission_denied' }
+      const result = readWorkJson(response.status, text)
+      if (!list && !result.ok) return { ok: false, error: uploadFailure(response.status, text) }
+      return result
     } catch { /* No offline queue or implicit resend. */ }
-    return { ok: false, error: 'Work files unavailable. Check the source computer and retry.' }
+    return { ok: false, error: list ? 'Work files unavailable. Check the source computer and retry.' : 'unavailable' }
   }
   dispose(): void { this.stopped = true }
   async dispatch(input: { method?: unknown; payload?: unknown }): Promise<MobileRpcResult | undefined> {

@@ -74,6 +74,49 @@ describe('Work library registration', () => {
     }
   })
 
+  it('keeps mobile pagination and order across missing sessions and bounds concurrent snapshots', async ({ onTestFinished }) => {
+    const root = await mkdtemp(join(tmpdir(), 'mobile-page-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const account = { connected: true, connectionKey: 'alice', sessionVersion: 'v1' }
+    const events = id => [null, start, presented(['/team/' + id + '.xlsx']), { ...end, time: Number(id) }]
+    let emit, route, missing, active = 0, peak = 0
+    const request = async ({ sourceId, sessionId }) => {
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setTimeout(resolve, Number(sessionId) % 2 ? 1 : 5))
+      active--
+      return { sourceId, sessionId, filename: sessionId + '.xlsx' }
+    }
+    applyWorkFiles({
+      on: (_, fn) => { emit = fn }, effect: fn => fn(),
+      connection: { fetch: { register: spec => { route = spec.fetch } } },
+      sessionQuery: { readEvent: async ({ sessionId, seq }) => {
+        if (missing && sessionId === '7') throw Object.assign(new Error('missing'), { code: missing })
+        return { target: events(sessionId)[seq] }
+      } },
+      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: '/team' }), stat: async (_, absolutePath) => ({ absolutePath }) }
+    }, { root, state: () => account, refreshState: async () => account, readSession: async () => account, request })
+    const list = cursor => route(new Request('http://localhost', { method: 'POST',
+      body: JSON.stringify({ operation: 'mobileList', account: 'alice', cursor }) }))
+    for (let i = 0; i < 9; i++) {
+      const source = { id: String(i), header: {} }
+      for (const item of events(source.id).slice(1)) emit(source, item)
+    }
+    const page = await (await list()).json()
+    expect(page.items.map(item => item.sessionId)).toEqual(['8', '7', '6', '5', '4', '3', '2', '1'])
+    for (const code of ['SESSION_QUERY_SESSION_NOT_FOUND', 'SESSION_QUERY_EVENT_NOT_FOUND', 'session/not-found']) {
+      missing = code
+      const response = await list()
+      expect(response.status).toBe(200)
+      const current = await response.json()
+      expect(current).toEqual({ items: page.items.map((item, i) => i === 1 ? { ...item, unavailable: true } : item),
+        nextCursor: page.items[7].sourceId })
+      expect(await (await list(current.nextCursor)).json()).toMatchObject({ items: [{ sessionId: '0' }], nextCursor: null })
+    }
+    expect(peak).toBe(2)
+    missing = 'SESSION_QUERY_TRANSPORT_FAILED'
+    expect((await list()).ok).toBe(false)
+  })
+
   it('keeps valid mobile deliveries when a file disappears, but never masks session or service errors', async ({ onTestFinished }) => {
     const root = await mkdtemp(join(tmpdir(), 'work-mobile-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))
@@ -104,6 +147,15 @@ describe('Work library registration', () => {
       const result = await response.json()
       expect(result.items).toEqual([{ ...initial[0], unavailable: true }, initial[1]])
       expect(JSON.stringify(result)).not.toContain('/team/')
+    }
+    for (const [status, errorCode] of [[409, 'version_conflict'], [413, 'personal_quota'], [413, 'tenant_quota']]) {
+      request.mockRejectedValueOnce(Object.assign(new Error('/team/a.xlsx'), { status, errorCode }))
+      const response = await route(new Request('http://localhost', { method: 'POST', body: JSON.stringify({
+        operation: 'mobileUpload', account: 'alice', sourceId: initial[0].sourceId, sessionId: session.id,
+        sourceVersion: 'v1', requestId: 'request', grant: 'secret', expectedVersion: null, confirmed: true
+      }) }))
+      expect(response.status).toBe(status)
+      expect(await response.json()).toEqual({ error: 'Work file request failed.', code: errorCode })
     }
     for (const status of [401, 403, 503]) {
       request.mockRejectedValueOnce(Object.assign(new Error('broker'), { status }))
@@ -175,6 +227,17 @@ async function fixture(onTestFinished) {
 }
 
 describe('Work file transfer', () => {
+  it('changes the phone source version on a same-size replacement and refuses the stale upload', async ({ onTestFinished }) => {
+    const { run, source, call } = await fixture(onTestFinished)
+    const before = await run({ operation: 'describe', ...source })
+    await writeFile(source.path, 'new data')
+    const after = await run({ operation: 'describe', ...source })
+    expect(after.size).toBe(before.size)
+    expect(after.sourceVersion).not.toBe(before.sourceVersion)
+    await expect(run({ operation: 'mobileUpload', ...source, sourceVersion: before.sourceVersion,
+      confirmed: true, grant: 'secret', requestId: 'mobile', expectedVersion: null })).rejects.toMatchObject({ status: 409 })
+    expect(call).not.toHaveBeenCalled()
+  })
   it('requires platform grant verification before sending bytes for a phone request', async ({ onTestFinished }) => {
     const { run, source, call } = await fixture(onTestFinished)
     const summary = await run({ operation: 'describe', ...source })
@@ -182,6 +245,9 @@ describe('Work file transfer', () => {
     const body = { operation: 'mobileUpload', ...source, sourceVersion: summary.sourceVersion,
       confirmed: true, grant: 'secret', requestId: 'mobile', expectedVersion: null }
     await expect(run(body)).rejects.toMatchObject({ status: 403 })
+    expect(call.mock.calls[0][2].source_version).toBe(summary.sourceVersion)
+    call.mockRejectedValueOnce(Object.assign(new Error('cloud changed'), { status: 409 }))
+    await expect(run(body)).rejects.toMatchObject({ status: 409, code: 'version_conflict' })
     expect(call.mock.calls.some(row => row[1] === 'PUT')).toBe(false)
     call.mockResolvedValueOnce({ task_id: 'task', grant_verified: true })
     expect(await run(body)).toMatchObject({ version_id: 'v1' })
