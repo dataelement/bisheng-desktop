@@ -669,16 +669,17 @@ function createChatNavigation(ctx) {
         if (reveal.frame !== undefined) window.cancelAnimationFrame(reveal.frame)
         reveal = undefined
       }
-      const waitForRoute = matches => {
+      const waitForRoute = (matches, target) => {
         cancelReveal()
-        const ticket = reveal = { matches }
+        const ticket = reveal = { matches, target }
         const finish = (failed = false) => {
           if (ticket !== reveal) return
           cancelReveal()
           if (active) publish({ awaitingRoute: false, ...(failed ? { mode: 'work', pageId: undefined } : {}) })
         }
         // A rejected or stalled navigation must not expose the retained old page.
-        ticket.timeout = window.setTimeout(() => finish(true), 5000)
+        // The host allows 45s for document load. Leave room for IPC and paint.
+        ticket.timeout = window.setTimeout(() => finish(true), 46_000)
         ticket.finish = finish
       }
       const observeRoute = next => {
@@ -698,7 +699,7 @@ function createChatNavigation(ctx) {
           })
         }
       }
-      const select = (mode, landingMorph, destination) => {
+      const select = (mode, landingMorph, target) => {
         if (mode === 'chat' && !value.connected) {
           publish({ signInPromptOpen: true })
           return false
@@ -706,7 +707,8 @@ function createChatNavigation(ctx) {
         chosen = true
         restoringChat = false
         landedOnChat = false
-        if (destination) waitForRoute(destination)
+        openRequest++
+        if (target) waitForRoute(next => next.conversationId === target.id, target)
         else cancelReveal()
         if (mode === 'chat') leavePanelForChat()
         publish({ mode, awaitingRoute: Boolean(reveal), restoring: false, pageId: undefined, signInPromptOpen: false, landingMorph })
@@ -757,14 +759,17 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         void refreshHistory()
       })
       const open = async (id, projectId) => {
+        // Dispatch acknowledgement is not a committed route. A double click
+        // must keep the original wait (including its paint frames and deadline).
+        if (reveal?.target && reveal.target.id === id && reveal.target.projectId === projectId) return
         const changing = value.path && value.conversationId !== id && (value.mode !== 'chat' || reveal)
-        if (!select('chat', undefined, changing ? next => next.conversationId === id : undefined)) return
+        if (!select('chat', undefined, changing ? { id, projectId } : undefined)) return
         const epoch = value.epoch
-        const request = ++openRequest
+        const request = openRequest
         try {
           if (projectId) await window.dshEnterpriseChat.open(id, projectId)
           else await window.dshEnterpriseChat.open(id)
-          if (active && request === openRequest && epoch === value.epoch) { publish({ conversationId: id, draftProjectId: projectId }); void refreshHistory() }
+          if (active && request === openRequest && epoch === value.epoch) { publish({ draftProjectId: projectId }); void refreshHistory() }
         }
         catch {
           if (active && request === openRequest && epoch === value.epoch) {
@@ -1069,7 +1074,7 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
               ctx.layout.selectPanel(value.activePanelId)
               return
             }
-            if (panelOpen) { restoringMarket = restoringChat = false; cancelReveal() }
+            if (panelOpen) { openRequest++; restoringMarket = restoringChat = false; cancelReveal() }
             publish({ panelOpen, activePanelId, ...(panelOpen ? { mode: 'work', awaitingRoute: false, restoring: false } : {}) })
           }
           const unsubscribe = ctx.layout.panelInfo.subscribe(panel)

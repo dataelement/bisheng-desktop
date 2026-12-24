@@ -467,8 +467,7 @@ export class EnterpriseChatView {
       this.closeSettings()
       this.syncSettings()
       return
-    }
-    if (this.documentFailed && this.view && this.onWorkspace()) {
+    } else if (this.documentFailed && this.view && this.onWorkspace()) {
       const account = this.enterprise.snapshot()
       if (account.connected && this.key === account.connectionKey && !this.view.webContents.isLoadingMainFrame()) {
         this.view.webContents.reload()
@@ -1541,10 +1540,10 @@ export class EnterpriseChatView {
   }
 
   private clear(): void {
+    this.releaseSpare()
     this.documentFailed = false
     this.pendingRoutePaint = undefined
     this.paintingRoute = undefined
-    this.releaseSpare()
     this.connectionError = undefined
     // A new account must not inherit the previous session's focus floor.
     this.profileFocusAt = -Infinity

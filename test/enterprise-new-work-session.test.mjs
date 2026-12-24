@@ -614,6 +614,68 @@ it.each(['page', 'history'])('waits for the retained view to change route and pa
   } finally { ctx.dispose(); vi.useRealTimers() }
 })
 
+it('holds the old conversation through a double click until the delayed route paints', async () => {
+  vi.useFakeTimers()
+  const ctx = retainedChannel()
+  try {
+    ctx.state({ ...account, phase: 'ready', path: '/c/old', conversationId: 'old' })
+    window.dshEnterpriseChat.open = vi.fn(async () => {})
+    await ctx.navigation.open('next')
+    await ctx.navigation.open('next')
+    expect(window.dshEnterpriseChat.open).toHaveBeenCalledTimes(1)
+    expect(ctx.navigation.snapshot()).toMatchObject({ path: '/c/old', conversationId: 'old', awaitingRoute: true })
+    vi.advanceTimersByTime(6000)
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', awaitingRoute: true })
+    ctx.state({ ...account, phase: 'ready', path: '/c/next', conversationId: 'next' })
+    vi.advanceTimersByTime(50)
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', conversationId: 'next', awaitingRoute: false })
+  } finally { ctx.dispose(); vi.useRealTimers() }
+})
+
+it('does not collapse new conversations in different projects into one request', async () => {
+  const ctx = retainedChannel()
+  try {
+    window.dshEnterpriseChat.open = vi.fn(async () => {})
+    await ctx.navigation.open('new', 'project-a')
+    await ctx.navigation.open('new', 'project-b')
+    expect(window.dshEnterpriseChat.open.mock.calls).toEqual([['new', 'project-a'], ['new', 'project-b']])
+    expect(ctx.navigation.snapshot()).toMatchObject({ awaitingRoute: true, draftProjectId: 'project-b' })
+  } finally { ctx.dispose() }
+})
+
+it('ignores a delayed dispatch failure after switching to another conversation', async () => {
+  const ctx = retainedChannel()
+  try {
+    let reject
+    window.dshEnterpriseChat.open = vi.fn().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    const original = ctx.navigation.open('slow')
+    await ctx.navigation.open('next')
+    reject(new Error('late failure'))
+    await original
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', awaitingRoute: true })
+  } finally { ctx.dispose() }
+})
+
+it.each(['work', 'other', 'page'])('keeps the latest selection when a slow navigation finishes after switching to %s', async target => {
+  vi.useFakeTimers()
+  const ctx = retainedChannel()
+  try {
+    await ctx.navigation.open('slow')
+    vi.advanceTimersByTime(6000)
+    if (target === 'work') ctx.navigation.select('work')
+    else if (target === 'other') await ctx.navigation.open('other')
+    else await ctx.navigation.openPage('knowledge')
+    ctx.state({ ...account, phase: 'ready', path: '/c/slow', conversationId: 'slow' })
+    vi.advanceTimersByTime(50)
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: target === 'work' ? 'work' : 'chat', awaitingRoute: target !== 'work' })
+    if (target !== 'work') {
+      ctx.state({ ...account, phase: 'ready', ...(target === 'other' ? { path: '/c/other', conversationId: 'other' } : { path: '/knowledge' }) })
+      vi.advanceTimersByTime(46_000)
+      expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', awaitingRoute: false })
+    }
+  } finally { ctx.dispose(); vi.useRealTimers() }
+})
+
 it.each(['panel', 'work', 'timeout', 'error', 'disconnect', 'rejected'])('releases a pending native view transition on %s', async cause => {
   vi.useFakeTimers()
   const ctx = retainedChannel()
@@ -623,7 +685,7 @@ it.each(['panel', 'work', 'timeout', 'error', 'disconnect', 'rejected'])('releas
     if (cause !== 'rejected') expect(ctx.navigation.snapshot().awaitingRoute).toBe(true)
     if (cause === 'work') ctx.navigation.select('work')
     if (cause === 'panel') ctx.selectPanel('plugins')
-    if (cause === 'timeout') vi.advanceTimersByTime(5001)
+    if (cause === 'timeout') vi.advanceTimersByTime(46_001)
     if (cause === 'error') ctx.state({ ...account, phase: 'error' })
     if (cause === 'disconnect') ctx.state({ connected: false })
     expect(ctx.navigation.snapshot().awaitingRoute).toBe(false)
