@@ -416,8 +416,10 @@ function electronFixture() {
             throw new Error('Repair and phone must be mounted in the launcher contribution outside the account menu')
           }
           const accountSettings = buttons.find(button => /^(账号设置|Account settings)$/.test(button.innerText.trim()))
-          if (!accountSettings) throw new Error('Authenticated account settings menu item missing')
-          accountSettings.click()
+          if (accountSettings) throw new Error('Duplicate account settings menu item should be removed')
+          const settings = buttons.find(button => /^(设置|Settings)$/.test(button.innerText.trim()))
+          if (!settings) throw new Error('General settings menu item missing')
+          settings.click()
           await waitFor('[data-shortcut-modal="settings"]')
           await waitFor('.dshEnterprise .dshEnterpriseIdentity')
           const loginForm = Boolean(document.querySelector('.dshEnterprise input[placeholder="https://bisheng.example.com"]'))
