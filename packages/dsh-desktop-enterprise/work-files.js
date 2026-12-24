@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
 
@@ -7,7 +7,7 @@ const key = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/)
 const record = z.object({
   sessionId: key, seq: z.number().int().nonnegative(), index: z.number().int().nonnegative(),
   end: z.number().int().positive(), time: z.number().int().nonnegative(), sourceId: key,
-  identity: key, filename: z.string().min(1).max(255)
+  identity: key, pathKey: key.optional(), filename: z.string().min(1).max(255)
 }).strict()
 const source = { sourceId: key }
 const cloud = { fileId: key, versionId: key, requestId: key }
@@ -16,6 +16,8 @@ const command = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('mobileUpload'), account: key, sourceId: key, sessionId: key,
     sourceVersion: key, requestId: key, grant: key, expectedVersion: key.nullable(), confirmed: z.literal(true) }),
   z.strictObject({ operation: z.literal('list') }),
+  z.strictObject({ operation: z.literal('open'), ...source }),
+  z.strictObject({ operation: z.literal('reveal'), ...source }),
   z.strictObject({ operation: z.literal('prepare'), ...source }),
   z.strictObject({ operation: z.literal('upload'), ...source, ticket: key, confirmed: z.literal(true) }),
   z.strictObject({ operation: z.literal('remove'), ...cloud, confirmed: z.literal(true) }),
@@ -79,7 +81,11 @@ async function resolveDelivery(ctx, row, signal) {
   if (absolutePath !== path) fail(409)
   const identity = hash([row.sessionId, absolutePath])
   if (row.identity && identity !== row.identity) fail(409)
-  return { identity, filename: basename(path), path, root: scope.workspaceRoot, bytes }
+  const canonical = await realpath(absolutePath)
+  const pathKey = hash(process.platform === 'win32' || process.platform === 'darwin'
+    ? canonical.normalize().toLowerCase() : canonical)
+  if (row.pathKey && pathKey !== row.pathKey) fail(404)
+  return { identity, pathKey, filename: basename(path), path, root: scope.workspaceRoot, bytes }
 }
 
 // The workspace reports RemoteError.code. The desktop broker serializes filesystem errors as errorCode.
@@ -98,29 +104,64 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
   const lifecycle = new AbortController()
   const owner = () => state().connected ? state().connectionKey : undefined
   const location = account => join(root, hash(account) + '.json')
-  async function read(account) {
-    try { return record.array().parse(JSON.parse(await readFile(location(account), 'utf8'))) }
+  const claims = join(root, 'owners')
+  const failedClaims = new Set()
+  async function read(path) {
+    try { return record.array().parse(JSON.parse(await readFile(path, 'utf8'))) }
     catch (error) { if (error.code === 'ENOENT') return []; throw error }
+  }
+  async function replace(path, data) {
+    const temp = join(root, randomUUID() + '.tmp')
+    try {
+      await writeFile(temp, data, { mode: 0o600, flag: 'wx' })
+      lifecycle.signal.throwIfAborted()
+      await rename(temp, path)
+    } finally { await rm(temp, { force: true }) }
+  }
+
+  // Old indexes contain only hash([sessionId, absolutePath]). Never let the
+  // first reader win a disputed legacy path. No other account's log is opened.
+  async function legacyPeers(account) {
+    const peers = new Map()
+    for (const name of await readdir(root)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name) || join(root, name) === location(account)) continue
+      for (const row of await read(join(root, name))) {
+        const nameKey = row.filename.normalize().toLowerCase()
+        if (!peers.has(nameKey)) peers.set(nameKey, [])
+        peers.get(nameKey).push(row)
+      }
+    }
+    return peers
   }
   let pending = Promise.resolve()
   const observe = observeWorkTurns((account, files) => {
+    // The completed live turn owns this write, even if logout happens before
+    // the queue drains. Publish revocation before exposing new coordinates.
     pending = pending.then(async () => {
-      const rows = new Map((await read(account)).map(row => [row.identity, row]))
+      await mkdir(claims, { recursive: true, mode: 0o700 })
+      const additions = []
       for (const file of files) {
-        if (owner() !== account) return
+        let delivery
+        try { delivery = await resolveDelivery(ctx, file, lifecycle.signal) }
+        catch { console.warn('[work-files] Skipped unavailable delivery'); continue }
+        const { identity, filename, pathKey } = delivery
         try {
-          const { identity, filename } = await resolveDelivery(ctx, file, lifecycle.signal)
-          const sourceId = rows.get(identity)?.sourceId ?? randomUUID()
-          rows.set(identity, record.parse({ ...file, identity, filename, sourceId }))
-        } catch { console.warn('[work-files] Skipped unavailable delivery') }
+          await replace(join(claims, pathKey), hash(account))
+          failedClaims.delete(pathKey)
+          additions.push({ ...file, identity, filename, pathKey })
+        } catch {
+          failedClaims.add(pathKey)
+          console.warn('[work-files] Ownership update failed')
+        }
       }
-      lifecycle.signal.throwIfAborted()
-      await mkdir(root, { recursive: true, mode: 0o700 })
-      const temp = join(root, randomUUID() + '.tmp')
-      try {
-        await writeFile(temp, JSON.stringify([...rows.values()]), { mode: 0o600, flag: 'wx' })
-        await rename(temp, location(account))
-      } finally { await rm(temp, { force: true }) }
+      // A damaged account index must not leave the previous account authorized.
+      if (!additions.length) return
+      const rows = new Map((await read(location(account))).map(row => [row.identity, row]))
+      for (const file of additions) {
+        const sourceId = rows.get(file.identity)?.sourceId ?? randomUUID()
+        rows.set(file.identity, record.parse({ ...file, sourceId }))
+      }
+      await replace(location(account), JSON.stringify([...rows.values()]))
     }).catch(() => { if (!lifecycle.signal.aborted) console.warn('[work-files] Index update failed') })
   })
   ctx.on('session/event', (session, event) => observe(session, event, owner()))
@@ -139,9 +180,32 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
         if (!connectionKey) fail(401)
         if ('account' in body && body.account !== connectionKey) fail(403)
         await pending
-        const rows = await read(connectionKey)
+        const rows = await read(location(connectionKey))
+        let peers
+        const resolveOwned = async row => {
+          const file = await resolveDelivery(ctx, row, signal)
+          let claim
+          try { claim = await readFile(join(claims, file.pathKey), 'utf8') }
+          catch (error) {
+            if (error.code !== 'ENOENT') throw error
+            if (row.pathKey) fail(404)
+            peers ??= legacyPeers(connectionKey)
+            const candidates = (await peers).get(file.filename.normalize().toLowerCase()) ?? []
+            if (candidates.some(other => other.pathKey === file.pathKey ||
+                other.identity === hash([other.sessionId, join(dirname(file.path), other.filename)]))) fail(404)
+          }
+          if (failedClaims.has(file.pathKey) || (claim !== undefined && claim !== hash(connectionKey))) fail(404)
+          if (owner() !== connectionKey || state().sessionVersion !== sessionVersion) fail(409)
+          return file
+        }
+        const verifyLogin = async () => {
+          const current = await readSession(signal)
+          signal.throwIfAborted()
+          if (!current.connected || current.connectionKey !== connectionKey ||
+              current.sessionVersion !== sessionVersion || owner() !== connectionKey) fail(409)
+        }
         const call = async args => {
-          if (owner() !== connectionKey) fail(409)
+          if (owner() !== connectionKey || state().sessionVersion !== sessionVersion) fail(409)
           const result = await request({ ...args, connectionKey }, signal)
           if (owner() !== connectionKey) fail(409)
           return result
@@ -156,7 +220,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
           const describe = async row => {
             const { sourceId, sessionId, filename } = row
             try {
-              const { root, path } = await resolveDelivery(ctx, row, signal)
+              const { root, path } = await resolveOwned(row)
               return await call({ operation: 'describe', sourceId, sessionId, root, path })
             } catch (error) {
               signal.throwIfAborted()
@@ -172,7 +236,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
           }
           result = { items, nextCursor: eligible.length > offset + page.length ? page.at(-1).sourceId : null }
         } else if (body.operation === 'list') {
-          const local = rows.sort((a,b) => b.time - a.time).map(({ identity, end, ...row }) => row)
+          const local = rows.sort((a,b) => b.time - a.time).map(({ identity, pathKey, end, ...row }) => row)
           let cloud
           try { cloud = await call(body) }
           catch (error) {
@@ -193,7 +257,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
             try {
               // A single local file can disappear too. Stat through the workspace scope,
               // but only compute a content hash for files with a cloud copy.
-              const { root, path, bytes } = await resolveDelivery(ctx, rows[index], signal)
+              const { root, path, bytes } = await resolveOwned(rows[index])
               if (Number.isSafeInteger(bytes) && bytes >= 0) row.size = bytes
               // A short label only for desktop duplicates. Never persist or send directories.
               if (duplicate) row.folder = basename(dirname(path))
@@ -216,15 +280,23 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
         } else if ('sourceId' in body) {
           const row = rows.find(item => item.sourceId === body.sourceId)
           if (!row || (body.operation === 'mobileUpload' && row.sessionId !== body.sessionId)) fail(404)
-          const { root, path } = await resolveDelivery(ctx, row, signal)
-          const { account, ...operation } = body
-          result = await call({ ...operation, root, path, sessionId: row.sessionId })
+          const { root, path } = await resolveOwned(row)
+          if (body.operation === 'open' || body.operation === 'reveal') {
+            // A cached UI row must not open a reassigned file by session coordinates.
+            if (!ctx.desktopFiles.hostDesktop().available) fail(409)
+            const mapped = ctx.fs.processPathFromHostPath(path)
+            if (mapped === undefined || ctx.fs.processPath(await ctx.fs.resolve(mapped, { signal })) !== path) fail(422)
+            await verifyLogin()
+            await ctx.desktopFiles.open({ path, ...(body.operation === 'reveal' ? { action: 'reveal' } : {}) }, signal)
+            result = { ok: true }
+          } else {
+            const { account, ...operation } = body
+            result = await call({ ...operation, root, path, sessionId: row.sessionId })
+          }
         } else result = await call(body)
         if (body.operation === 'list' || body.operation === 'mobileList') {
           // Local inspection can outlive logout. The cached account key survives a same-user login.
-          const current = await readSession(signal)
-          signal.throwIfAborted()
-          if (!current.connected || current.connectionKey !== connectionKey || current.sessionVersion !== sessionVersion) fail(409)
+          await verifyLogin()
         }
         if (owner() !== connectionKey) fail(409)
         return Response.json(result, { headers: { 'cache-control': 'no-store' } })

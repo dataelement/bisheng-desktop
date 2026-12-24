@@ -23,10 +23,6 @@ it('offers one shared confirmation from the card and the library, with a separat
   let account = { connected: true, epoch: 1 }
   const sessions = { projectionsBySession: { session: { values: { title: 'Weekly report' } } } }
   vi.stubGlobal('fetch', async (url, init) => {
-    if (url.startsWith('/api/present.open?')) {
-      calls.push({ url, method: init.method })
-      return new Response(null, { status: 204 })
-    }
     const body = JSON.parse(init.body)
     calls.push(body)
     if (body.operation === 'list') {
@@ -75,9 +71,9 @@ it('offers one shared confirmation from the card and the library, with a separat
   await act(async () => host.querySelector('.bsName').click())
   await more()
   await click('在文件夹中显示')
-  expect(calls.filter(c => c.url)).toEqual(['open', 'reveal'].map(action => ({
-    method: 'POST', url: '/api/present.open?sessionId=session&seq=2&index=0&action=' + action
-  })))
+  expect(calls.filter(c => ['open', 'reveal'].includes(c.operation))).toEqual([
+    { operation: 'open', sourceId: 'src' }, { operation: 'reveal', sourceId: 'src' }
+  ])
   const card = () => host.querySelector('.bsDelivery')
   expect(card().textContent).toContain('DOCX · 4.7 KB · 本机文件')
   await act(async () => card().querySelector('button.bsUpload').click())

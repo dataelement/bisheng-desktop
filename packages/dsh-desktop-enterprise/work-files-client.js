@@ -333,8 +333,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   async function open(row, action) {
     const signal = lifetime.signal
     try {
-      const result = await fetch('/' + row.url + '&action=' + action, { method: 'POST', signal })
-      if (!result.ok) throw new Error('File unavailable')
+      await request({ operation: action, sourceId: row.sourceId }, signal)
     } catch { if (!signal.aborted) publish({ error: 'missing' }) }
   }
   function fileStatus(row, dialog, failed) {

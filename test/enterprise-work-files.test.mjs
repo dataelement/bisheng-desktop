@@ -2,7 +2,7 @@ import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { createHash } from 'node:crypto'
 import { readResourceJson } from '../packages/dsh-desktop-enterprise/desktop/work-resources.ts'
 import { writeFileSync } from 'node:fs'
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyWorkFiles, observeWorkTurns } from '../packages/dsh-desktop-enterprise/work-files.js'
@@ -34,7 +34,9 @@ describe('Work library registration', () => {
   it('keeps offline rows only while the same login still owns the completed list', async ({ onTestFinished }) => {
     const root = await mkdtemp(join(tmpdir(), 'work-logout-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))
-    const events = [null, start, presented(['/team/private.pptx']), end]
+    const path = join(root, 'private.pptx')
+    await writeFile(path, 'slides')
+    const events = [null, start, presented([path]), end]
     const cached = { connected: true, connectionKey: 'alice', sessionVersion: 's1' }
     let current = cached, emit, route, onStat
     const request = vi.fn(async () => ({ items: [] }))
@@ -43,7 +45,7 @@ describe('Work library registration', () => {
       connection: { fetch: { register: spec => { route = spec.fetch } } },
       sessionQuery: { readEvent: async ({ seq }) => ({ target: events[seq] }) },
       workspaceFiles: {
-        scopeOf: async () => ({ workspaceRoot: '/team' }),
+        scopeOf: async () => ({ workspaceRoot: root }),
         stat: async (_, absolutePath) => { onStat?.(); return { absolutePath } }
       }
     }, {
@@ -79,7 +81,9 @@ describe('Work library registration', () => {
     const root = await mkdtemp(join(tmpdir(), 'mobile-page-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))
     const account = { connected: true, connectionKey: 'alice', sessionVersion: 'v1' }
-    const events = id => [null, start, presented(['/team/' + id + '.xlsx']), { ...end, time: Number(id) }]
+    const paths = Array.from({ length: 9 }, (_, i) => join(root, i + '.xlsx'))
+    for (const path of paths) await writeFile(path, 'book')
+    const events = id => [null, start, presented([paths[id]]), { ...end, time: Number(id) }]
     let emit, route, missing, active = 0, peak = 0
     const request = async ({ sourceId, sessionId }) => {
       peak = Math.max(peak, ++active)
@@ -94,7 +98,7 @@ describe('Work library registration', () => {
         if (missing && sessionId === '7') throw Object.assign(new Error('missing'), { code: missing })
         return { target: events(sessionId)[seq] }
       } },
-      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: '/team' }), stat: async (_, absolutePath) => ({ absolutePath }) }
+      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: root }), stat: async (_, absolutePath) => ({ absolutePath }) }
     }, { root, state: () => account, refreshState: async () => account, readSession: async () => account, request })
     const list = cursor => route(new Request('http://localhost', { method: 'POST',
       body: JSON.stringify({ operation: 'mobileList', account: 'alice', cursor }) }))
@@ -163,17 +167,26 @@ describe('Work library registration', () => {
   it('keeps valid mobile deliveries when a file disappears, but never masks session or service errors', async ({ onTestFinished }) => {
     const root = await mkdtemp(join(tmpdir(), 'work-mobile-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))
-    const events = [null, start, presented(['/team/a.xlsx', '/team/b.xlsx']), end]
+    const paths = ['a.xlsx', 'b.xlsx'].map(file => join(root, file))
+    for (const path of paths) await writeFile(path, 'book')
+    const events = [null, start, presented(paths), end]
     const account = { connected: true, connectionKey: 'alice', sessionVersion: 's1' }
     const readSession = vi.fn(async () => account)
-    const stat = vi.fn(async (_, absolutePath) => ({ absolutePath }))
-    const request = vi.fn(async ({ sourceId, sessionId, path }) => ({ sourceId, sessionId, filename: path.split('/').pop() }))
+    let statError, brokerError
+    const stat = vi.fn(async (_, absolutePath) => {
+      if (absolutePath === paths[0] && statError) throw statError
+      return { absolutePath }
+    })
+    const request = vi.fn(async ({ sourceId, sessionId, path }) => {
+      if (path === paths[0] && brokerError) throw brokerError
+      return { sourceId, sessionId, filename: path.split('/').pop() }
+    })
     let emit, route
     applyWorkFiles({
       on: (_, fn) => { emit = fn }, effect: fn => fn(),
       connection: { fetch: { register: spec => { route = spec.fetch } } },
       sessionQuery: { readEvent: async ({ seq }) => ({ target: events[seq] }) },
-      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: '/team' }), stat }
+      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: root }), stat }
     }, { root, state: () => account, refreshState: async () => account, readSession, request })
     const list = () => route(new Request('http://localhost', { method: 'POST',
       body: JSON.stringify({ operation: 'mobileList', account: 'alice' }) }))
@@ -184,8 +197,12 @@ describe('Work library registration', () => {
       [stat, { code: 'workspace-file/not-found' }], [stat, { code: 'ENOENT' }],
       [request, { status: 400, errorCode: 'ENOENT' }], [request, { status: 422 }]
     ]) {
-      boundary.mockRejectedValueOnce(Object.assign(new Error('/team/a.xlsx'), error))
+      // Parallel realpath and owner reads can complete in either order.
+      const failure = Object.assign(new Error('/team/a.xlsx'), error)
+      if (boundary === stat) statError = failure
+      else brokerError = failure
       const response = await list()
+      statError = brokerError = undefined
       expect(response.status).toBe(200)
       const result = await response.json()
       expect(result.items).toEqual([{ ...initial[0], unavailable: true }, initial[1]])
@@ -201,8 +218,9 @@ describe('Work library registration', () => {
       expect(await response.json()).toEqual({ error: 'Work file request failed.', code: errorCode })
     }
     for (const status of [401, 403, 503]) {
-      request.mockRejectedValueOnce(Object.assign(new Error('broker'), { status }))
+      brokerError = Object.assign(new Error('broker'), { status })
       const response = await list()
+      brokerError = undefined
       expect(response.status).toBe(status)
       expect(await response.text()).not.toContain('xlsx')
     }
@@ -215,14 +233,17 @@ describe('Work library registration', () => {
   it('uses persisted coordinates, scopes by owner and never accepts renderer paths', async ({ onTestFinished }) => {
     const root = await mkdtemp(join(tmpdir(), 'work-files-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))
-    const events = [null, start, presented(['/a/a.pptx','/b/a.pptx']), end]
+    const paths = ['a', 'b'].map(folder => join(root, folder, 'a.pptx'))
+    for (const folder of ['a', 'b']) await mkdir(join(root, folder))
+    for (const path of paths) await writeFile(path, 'slides')
+    const events = [null, start, presented(paths), end]
     let emit, route, owner = 'alice'
     const broker = vi.fn(async () => ({ items: [] }))
     const install = () => applyWorkFiles({
       on: (_, fn) => { emit = fn }, effect: fn => fn(),
       connection: { fetch: { register: spec => { route = spec.fetch } } },
       sessionQuery: { readEvent: async ({ seq }) => ({ target: events[seq] }) },
-      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: '/' }), stat: async (_, absolutePath) => ({ absolutePath }) }
+      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: root }), stat: async (_, absolutePath) => ({ absolutePath }) }
     }, { root, state: () => ({ connected: true, connectionKey: owner }), refreshState: async () => {}, readSession: async () => ({ connected: true, connectionKey: owner }), request: broker })
     install()
     const post = body => route(new Request('http://localhost', { method: 'POST', body: JSON.stringify(body) }))
@@ -231,7 +252,7 @@ describe('Work library registration', () => {
     const rows = await list()
     expect(rows).toHaveLength(2)
     expect(rows.map(row => row.folder)).toEqual(['a', 'b'])
-    expect(JSON.stringify(rows)).not.toContain('/a/')
+    expect(JSON.stringify(rows)).not.toContain(root)
     expect(rows[0].sourceId).not.toEqual(rows[1].sourceId)
     install()
     for (const item of events.slice(1)) emit(session, item)
@@ -239,7 +260,7 @@ describe('Work library registration', () => {
     const prepare = { operation: 'prepare', sourceId: rows[0].sourceId }
     expect((await post({ ...prepare, path: '/secret' })).status).toBe(400)
     expect((await post(prepare)).status).toBe(200)
-    expect(broker.mock.calls.at(-1)[0].path).toBe('/a/a.pptx')
+    expect(broker.mock.calls.at(-1)[0].path).toBe(paths[0])
     owner = 'bob'
     expect(await list()).toEqual([])
     expect((await post(prepare)).status).toBe(404)

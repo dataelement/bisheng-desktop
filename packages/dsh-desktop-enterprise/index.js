@@ -835,7 +835,7 @@ export function apply(ctx, config) {
   if (typeof ctx.inject === 'function') ctx.inject(['sessionProjections'], scoped => {
     scoped.sessionProjections?.register(completionProjection)
   })
-  if (broker && typeof ctx.inject === 'function') ctx.inject(['connection', 'sessionQuery', 'workspaceFiles'], scoped => {
+  if (broker && typeof ctx.inject === 'function') ctx.inject(['connection', 'sessionQuery', 'workspaceFiles', 'fs', 'desktopFiles'], scoped => {
     applyWorkFiles(scoped, {
       root: join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'enterprise-work-files'),
       state: () => account, refreshState: readBrokerState,
