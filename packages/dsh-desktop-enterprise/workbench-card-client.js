@@ -87,10 +87,11 @@ export const collectionStyles = `
 .bishengWorkbenchActions details{max-width:100%;font-size:12px;position:relative}
 .bishengWorkbenchActions details[open]{position:absolute;inset:16px;z-index:2;overflow:auto;padding:12px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:8px}
 .bishengWorkbenchMedia{position:relative;aspect-ratio:3/1;max-height:120px;flex-shrink:0;margin:16px 16px 0;border-radius:6px;overflow:hidden}
-.bishengWorkbenchTools :is(button,input,select),.bishengWorkbenchCard button,.bishengWorkbenchCollection dialog button{font:inherit;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:inherit}
+/* Installed cards embed the host's run switch. Keep its track and thumb styles intact. */
+.bishengWorkbenchTools :is(button,input,select),.bishengWorkbenchMediaOpen,.bishengWorkbenchActions button,.bishengWorkbenchCollection dialog button{font:inherit;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:inherit}
 .bishengWorkbenchCollection button{cursor:pointer}.bishengWorkbenchCollection button:disabled{opacity:.5;cursor:not-allowed}
 .bishengWorkbenchCollection button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
-.bishengWorkbenchActions button{font-size:12px;line-height:18px;padding:6px 11px}
+.bishengWorkbenchActions button,.bishengWorkbenchCard .dshWbActions .dshWbUninstall{font-size:12px;line-height:18px;padding:6px 11px}
 .bishengWorkbenchCollection .bishengWorkbenchFavorite{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;padding:0;border-radius:50%;color:var(--dsw-alias-label-secondary)}
 .bishengWorkbenchActions .bishengWorkbenchPrimary{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-label-primary-foreground);border-color:var(--dsw-alias-label-primary);border-radius:8px}
 .bishengWorkbenchActions .bishengWorkbenchUninstall{border-radius:999px;border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
