@@ -36,12 +36,8 @@ const wave = await build({
   entryPoints: [fileURLToPath(new URL('tidal-lines.ts', import.meta.url))],
   bundle: true, platform: 'browser', format: 'iife', write: false, minify: true,
 })
-await writeFile(new URL('markup.json', output), JSON.stringify({
-  ...controls.markup, brand, checkingGif, tidalLines: wave.outputFiles[0].text, css: css.join('\n'),
-=======
 const tidalLines = wave.outputFiles[0]?.text
 if (!tidalLines || !/\(\(\)|function\s*\(/.test(tidalLines)) throw new Error('Tidal login animation bundle is empty or invalid')
 await writeFile(new URL('markup.json', output), JSON.stringify({
   ...controls.markup, brand, checkingGif, tidalLines, css: css.join('\n'),
->>>>>>> ea44ef72 (修复登录潮汐动效测试与兼容性问题)
 }))
