@@ -31,7 +31,9 @@ export function drawTide(ctx: Pick<CanvasRenderingContext2D, 'fillRect'>, width:
       const position = y / height
       const from = edge(layer, position, phase)
       const to = edge(layer + 1, position, phase)
-      ctx.fillRect((1 - to) * width, y, (to - from) * width, thickness)
+      const left = Math.min(1 - from, 1 - to)
+      const right = Math.max(1 - from, 1 - to)
+      ctx.fillRect(left * width, y, (right - left) * width, thickness)
     }
   })
 }

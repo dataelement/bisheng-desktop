@@ -31,17 +31,22 @@ function mountTide(canvas: HTMLCanvasElement) {
   }
 
   const observer = new ResizeObserver(sync)
-  observer.observe(canvas, { box: 'device-pixel-content-box' })
+  try { observer.observe(canvas, { box: 'device-pixel-content-box' }) }
+  catch { observer.observe(canvas) }
   const events = new AbortController()
   const { signal } = events
   reduced.addEventListener('change', sync, { signal })
   theme.addEventListener('change', sync, { signal })
   document.addEventListener('visibilitychange', sync, { signal })
-  window.addEventListener('pagehide', () => {
+  const themeObserver = new MutationObserver(sync)
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class'] })
+  const cleanup = () => {
     events.abort()
     observer.disconnect()
+    themeObserver.disconnect()
     cancelAnimationFrame(frame)
-  }, { once: true })
+  }
+  window.addEventListener('pagehide', cleanup, { once: true })
 }
 
 const canvas = document.querySelector<HTMLCanvasElement>('canvas.side-wave')
