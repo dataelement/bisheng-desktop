@@ -323,7 +323,7 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
         [dock ? 'data-enterprise-audit-dock' : 'data-enterprise-audit-inline']: '',
         style: { border: 0, background: 'transparent', cursor: 'help', fontFamily: 'inherit' }
       }, h('svg', { width: size, height: size, style: { flex: 'none' }, viewBox: '0 0 24 24', 'aria-hidden': true },
-        // Match Chat’s Lucide ShieldAlert (ISC; see THIRD_PARTY_NOTICES.md).
+        // Match Chat’s Lucide ShieldAlert (ISC; see LICENSE-lucide).
         content ? h('g', { stroke: 'currentColor', strokeWidth: 2, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round' },
           h('path', { d: 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z' }),
           h('path', { d: 'M12 8v4' }),
@@ -375,13 +375,14 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
     signal.throwIfAborted()
     if (notice) throw new Error(t(notice))
   })
-  // The native dock only mounts after leaving the welcome composer.
+  // An empty workspace may already have a session and mount both slots.
   const styleId = 'enterprise-audit-indicator-style'
   const style = document.getElementById(styleId) ?? document.createElement('style')
   style.id = styleId
   style.textContent = `
-    [data-composer-seat]:has([data-enterprise-audit-dock]) [data-enterprise-audit-inline] { display:none }
-    [data-composer-dock]:has([data-enterprise-audit-dock]) { flex-wrap:wrap; row-gap:0 }
+    [data-content-phase=hero] [data-enterprise-audit-dock] { display:none }
+    [data-content-phase]:not([data-content-phase=hero]) [data-composer-seat]:has([data-enterprise-audit-dock]) [data-enterprise-audit-inline] { display:none }
+    [data-content-phase]:not([data-content-phase=hero]) [data-composer-dock]:has([data-enterprise-audit-dock]) { flex-wrap:wrap; row-gap:0 }
     [data-enterprise-audit-inline] {
       display:inline-grid; place-items:center; flex:none; width:24px; height:28px; padding:0;
       color:var(--dsw-alias-label-secondary);

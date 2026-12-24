@@ -149,8 +149,17 @@ it('renders only on the active enterprise route and updates open sessions withou
   expect(button().querySelector('svg').getAttribute('width')).toBe('16')
   expect(button().querySelector('g').getAttribute('fill')).toBe('none')
   expect(dock.order).toBeGreaterThan(1)
-  await act(async () => root.render(h(React.Fragment, null, h(render, slot.inject('session')), h(dock.component, dock.inject('session')))))
+  document.body.appendChild(container)
+  cleanups.push(() => container.remove())
+  container.dataset.contentPhase = 'hero'
+  await act(async () => root.render(h('div', { 'data-composer-seat': '' },
+    h(render, slot.inject('session')), h(dock.component, dock.inject('session')))))
   const caption = () => container.querySelector('[data-enterprise-audit-dock]')
+  expect(getComputedStyle(button()).display).toBe('inline-grid')
+  expect(getComputedStyle(caption()).display).toBe('none')
+  container.dataset.contentPhase = 'conversation'
+  expect(getComputedStyle(button()).display).toBe('none')
+  expect(getComputedStyle(caption()).display).toBe('inline-flex')
   expect(caption().textContent).toBe('正文审计已开启')
   expect(caption().querySelector('g').outerHTML).toBe(button().querySelector('g').outerHTML)
   expect(caption().querySelector('svg').getAttribute('width')).toBe('14')
