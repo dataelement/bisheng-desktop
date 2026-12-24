@@ -25,6 +25,19 @@ const examples = [
 ]
 
 it.each([
+  ['saved=$HOME HOME=$saved; chrome', false],
+  ['saved=$HOME; HOME=$saved chrome', false],
+  ['saved="$HOME" copy="$saved" HOME="$copy"; chrome', false],
+  ['saved=/tmp/change HOME=$saved; chrome', true],
+  ['saved=$HOME; saved=/tmp/change HOME=$saved; chrome', true],
+  ['saved=$HOME; saved=/tmp/change echo ok; HOME=$saved chrome', false],
+  ['HOME=/tmp/change echo ok; chrome', false],
+  ['HOME=/tmp/change result=$(chrome); echo ok', true]
+])('tracks standalone assignment order and command scope: %s', (command, expected) => {
+  expect(changesChromeHome(command, '/Users/test')).toBe(expected)
+})
+
+it.each([
   'cat <<EOF\nexample\nEOF\nHOME=/tmp/demo chrome --headless',
   'HOME="$HOME/other" chrome --headless',
   'HOME=/tmp/demo > out chrome --headless',
@@ -259,14 +272,14 @@ it.each(['darwin', 'linux', 'win32'])('checks the real Harness dispatch path on 
       })
       return batch.results[0]?.result
     }
-    const blocked = [retry, retry + ' --no-sandbox', wrappedChrome, batch, wrappedEnv, "HOME='$HOME' chrome"]
+    const blocked = ['saved=/tmp/change HOME=$saved; chrome', retry, retry + ' --no-sandbox', wrappedChrome, batch, wrappedEnv, "HOME='$HOME' chrome"]
     for (const command of blocked) {
       const result = await run(command)
       if (platform === 'darwin') expect(result).toMatchObject({ isError: true, error: { message: expect.stringContaining('--user-data-dir') } })
       else expect(result?.isError).toBeFalsy()
     }
     expect(execute).toHaveBeenCalledTimes(platform === 'darwin' ? 0 : blocked.length)
-    for (const command of [...examples, unchangedHome, skippedExport, fallback]) {
+    for (const command of [...examples, unchangedHome, skippedExport, fallback, 'saved=$HOME HOME=$saved; chrome']) {
       await run(command)
       expect(execute.mock.calls.at(-1)?.[0]).toEqual({ command })
     }

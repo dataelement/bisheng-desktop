@@ -215,6 +215,16 @@ function launchesInExpansion(parts, variables, state) {
 
 /** @param {import('unbash').Command} cmd */
 function inspectCommand(cmd, variables, state) {
+  // Bash commits a standalone assignment list from left to right. Keep
+  // command prefixes local so they cannot change subsequent commands.
+  if (!cmd.name) {
+    for (const item of cmd.prefix) {
+      if (item.type !== 'Assignment' || item.value.type !== 'Word') continue
+      if (launchesInExpansion(item.value.parts, variables, state)) return true
+      variables.set(item.name, resolveWord(item.value, variables))
+    }
+    return false
+  }
   const assignments = new Map()
   for (const item of [...cmd.prefix, cmd.name, ...cmd.args]) {
     const word = item?.type === 'Assignment' ? item.value : item
@@ -223,7 +233,7 @@ function inspectCommand(cmd, variables, state) {
   for (const item of cmd.prefix) {
     if (item.type === 'Assignment' && item.value.type === 'Word') assignments.set(item.name, resolveWord(item.value, variables))
   }
-  let executable = cmd.name && resolveWord(cmd.name, variables)
+  let executable = resolveWord(cmd.name, variables)
   let args = cmd.args
   let index = 0
   const next = () => args[index]?.type === 'Word' ? args[index].value : undefined
@@ -283,7 +293,7 @@ function inspectCommand(cmd, variables, state) {
       index++
     }
   }
-  if (!cmd.name || declaration) {
+  if (declaration) {
     for (const [key, value] of assignments) variables.set(key, value)
     return false
   }
