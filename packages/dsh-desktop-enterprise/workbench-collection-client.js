@@ -16,6 +16,38 @@ export async function request(path, body, signal, fetcher = fetch) {
   return value
 }
 
+// renderDefault owns filtering, pagination, and the switch/uninstall callbacks. Compose
+// its keyed cards before mount and keep the original if the host layout is unfamiliar.
+function installedContent(React, Card, content, native, snapshot) {
+  if (content?.type !== React.Fragment || !snapshot.cloudInstalls?.length) return content
+  const byCard = new Map()
+  for (const receipt of snapshot.cloudInstalls) {
+    const item = snapshot.items.find(row => row.id === receipt.id && row.source === 'cloud' && row.packageName === receipt.pluginName)
+    const bundle = native.native?.bundles?.[receipt.pluginName]
+    if (!item || !bundle || bundle.installed === false || (bundle.version && bundle.version !== receipt.version)) continue
+    const entry = native.catalog?.find(row => row.sourcePackage === receipt.pluginName)
+    if (!entry || entry.loadFailure) continue
+    byCard.set(entry.catalogId || entry.id, { ...item, currentVersion: { ...item.currentVersion, version: bundle.version || receipt.version } })
+  }
+  if (!byCard.size) return content
+  const child = (node, name) => React.Children.toArray(node?.props.children).find(el => el.props?.className?.split(' ').includes(name))
+  return React.cloneElement(content, {}, React.Children.map(content.props.children, grid => {
+    if (grid?.props?.['data-tab'] !== 'mine') return grid
+    return React.cloneElement(grid, {}, React.Children.map(grid.props.children, card => {
+      const item = byCard.get(card?.key)
+      if (!item) return card
+      const body = child(card, 'dshWbCardBody')
+      const toggle = child(child(body, 'dshWbCardTitle'), 'dshWbSwitchHint')
+      const actions = child(body, 'dshWbActions')
+      if (!toggle || !actions) return card
+      return React.createElement(Card, {
+        key: card.key, item, kind: 'enterprise', accountKey: snapshot.accountKey, installedOnly: true,
+        description: item.description, installedControls: { toggle, actions }
+      })
+    }))
+  }))
+}
+
 export function createCollection(React, ctx, service) {
   const h = React.createElement
   const t = ctx.locale.bind('enterprise.workbenchCollections')
@@ -53,9 +85,11 @@ export function createCollection(React, ctx, service) {
         let saved = await request(`${ROOT}/favorites`, undefined, controller.signal)
         if (ticket !== generation.current || controller.signal.aborted) return
         setSnapshot(previous => previous.accountKey && previous.accountKey !== saved.accountKey ? { loading: true, items: [], favorites: [], revision: 0, accountKey: '', error: '' } : previous)
+        let cloudInstalls = []
         try {
           const checked = await request('/api/desktop-workbenches/enterprise-access-check', {}, controller.signal)
           if (ticket !== generation.current || controller.signal.aborted) return
+          if (checked.status === 'checked' && checked.accountKey === saved.accountKey && Array.isArray(checked.cloudInstalls)) cloudInstalls = checked.cloudInstalls
           setAccess({ revoked: Array.isArray(checked.revoked) ? checked.revoked : [], restored: Array.isArray(checked.restored) ? checked.restored : [], status: checked.status })
           // A bundle switched off, or one waiting to be switched back on, needs the host's current
           // installation state before the cards render.
@@ -71,7 +105,7 @@ export function createCollection(React, ctx, service) {
         if (ticket !== generation.current || controller.signal.aborted) return
         if (!Array.isArray(catalog.data) || !Array.isArray(saved.items) || catalog.accountKey !== saved.accountKey) throw Object.assign(new Error(t('failed')), { status: 409 })
         if (saved.revision !== savedRevision) updateCounts()
-        setSnapshot({ loading: false, items: catalog.data, favorites: saved.items, market: saved.market || {}, failedSources: catalog.failedSources || [], revision: saved.revision, accountKey: saved.accountKey, error: '' })
+        setSnapshot({ loading: false, cloudInstalls, items: catalog.data, favorites: saved.items, market: saved.market || {}, failedSources: catalog.failedSources || [], revision: saved.revision, accountKey: saved.accountKey, error: '' })
       } catch (error) {
         if (controller.signal.aborted || ticket !== generation.current) return
         setSnapshot(previous => ({ ...([401, 409].includes(error.status) ? { items: [], favorites: [], revision: 0, accountKey: '' } : previous), loading: false, error: error.status === 401 ? t('login') : error.message }))
@@ -158,6 +192,9 @@ export function createCollection(React, ctx, service) {
       if (!current()) return
       if (!['applied', 'restart-required', 'reload-required'].includes(result.application)) throw new Error(result.error || t('unknown'))
       service.recordApplication(item.packageName, result.result, item.workbenchKey || undefined, 'install')
+      if (item.source === 'cloud' && result.install?.id === item.id && result.install.pluginName === item.packageName) {
+        setSnapshot(previous => ({ ...previous, cloudInstalls: [...(previous.cloudInstalls || []).filter(record => record.pluginName !== item.packageName), result.install] }))
+      }
       await service.refreshNative()
       if (current()) setNotice(result.application === 'applied' ? { name: item.packageName, installed: true }
         : t(result.application === 'restart-required' ? 'restart' : 'reload'))
@@ -222,7 +259,7 @@ export function createCollection(React, ctx, service) {
       // The installed tab shows the host's own cards and ours in ONE grid, so a partial host row
       // does not leave a hole before our first card (V1.3.1 bug: staircase layout until refresh).
       h(installedOnly ? 'div' : React.Fragment, installedOnly ? { className: 'bishengWorkbenchInstalledGrid' } : null,
-      defaultContent,
+      installedOnly ? installedContent(React, Card, defaultContent, native, snapshot) : defaultContent,
       snapshot.failedSources?.length > 0 && h('p', { role: 'status' }, t('sourceFailed')),
       snapshot.error && (installedOnly || rows.length > 0) && h('p', { role: 'alert' }, snapshot.error), message && h('p', { role: 'status' }, message),
       !installedOnly && !rows.length && h('div', { className: 'bishengWorkbenchEmpty', role: snapshot.error ? 'alert' : undefined }, h('div', null, h('strong', null, snapshot.error || t(snapshot.loading ? kind === 'enterprise' ? 'enterpriseLoading' : 'loading' : searchText.trim() ? 'noResults' : favoritesOnly ? 'noFavorites' : 'empty')), h('p', null, t('emptyHint')))),
