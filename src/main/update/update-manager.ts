@@ -433,6 +433,9 @@ async function downloadAvailableUpdateOwned(owner?: symbol): Promise<UpdateStatu
   const signal = managed.signal
   try {
     if (updateProvider) {
+      // Reserve the offer through preflight and transfer, even if the native
+      // updater never emits progress (for example, a cached download).
+      transition({ type: 'progress', percent: 0 })
       downloadTask = managed.download()
       await downloadTask
       if (!signal.aborted) transition({ type: 'downloaded', version: expectedVersion ?? '' })
@@ -463,7 +466,7 @@ async function installSpecificVersionOwned(version: unknown, owner?: symbol, sel
   if ((rollbackOwnsUpdater && owner !== ROLLBACK_OWNER) || installing) return getUpdateStatus()
   if (!isVersion(version) || compareVersions(version, app.getVersion()) >= 0) return getUpdateStatus()
   if (!supportsUpdates()) return getUpdateStatus()
-  if (checkPromise || ['checking', 'downloading', 'downloaded'].includes(status.phase)) {
+  if (downloading || downloadTask || checkPromise || ['checking', 'downloading', 'downloaded'].includes(status.phase)) {
     return getUpdateStatus()
   }
 

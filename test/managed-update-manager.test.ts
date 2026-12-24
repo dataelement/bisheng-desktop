@@ -148,6 +148,76 @@ function ipc(name: string) {
   return handler
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+it('locks the target before the asynchronous pre-download policy check', async () => {
+  await login()
+  const [history] = await ipc('list-versions')()
+  const offer = await manager.checkForUpdates(true)
+  const gate = deferred<typeof policy>()
+  resolve.mockReturnValueOnce(gate.promise)
+  const pending = manager.downloadAvailableUpdate()
+  const during = manager.getUpdateStatus()
+  const competing = manager.installSpecificVersion(history.version)
+  expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled()
+  gate.resolve(policy)
+  expect(during).toMatchObject({ phase: 'downloading', percent: 0, presentationId: offer.presentationId })
+  expect(await competing).toEqual(during)
+  expect(await pending).toMatchObject({ phase: 'downloaded', availableVersion: offer.availableVersion })
+})
+
+it.each(['success', 'failure'])('protects the accepted offer before the first download progress event (%s)', async outcome => {
+  await login()
+  const [history] = await ipc('list-versions')()
+  const offer = await manager.checkForUpdates(true)
+  const archive = release(1)
+  archive.updateInfo.version = history.version
+  archive.updateInfo.files[0]!.url = 'setup.exe'
+  const gate = deferred<void>()
+  const stage = mocks.updater.downloadUpdate.getMockImplementation()!
+  mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+    await gate.promise
+    if (outcome === 'failure') throw new Error('transfer failed')
+    await stage()
+  })
+  const pending = ipc('download')({}, offer.presentationId, offer.availableVersion)
+  await vi.waitFor(() => expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce())
+  // B is a genuine historical offer with a different digest. No progress has been emitted for A.
+  mocks.updater.checkForUpdates.mockResolvedValue(archive)
+  const before = resolve.mock.calls.length
+  const competing = await ipc('install-version')({}, history.version, history.selectionId)
+  gate.resolve()
+  const result = await pending
+  if (outcome === 'success') {
+    expect(result).toMatchObject({ phase: 'downloaded', availableVersion: '1.7.1' })
+    expect(await readFile(join(mocks.directory, 'fixture'), 'utf8')).toBe('0')
+  } else {
+    expect(result.phase).toBe('error')
+  }
+  expect(competing).toMatchObject({ phase: 'downloading', availableVersion: '1.7.1', presentationId: offer.presentationId })
+  expect(resolve).toHaveBeenCalledTimes(before)
+  expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce()
+  if (outcome === 'success') {
+    mocks.updater.checkForUpdates.mockResolvedValue(release())
+    await manager.installDownloadedUpdate()
+    expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce()
+  } else {
+    const [fresh] = await ipc('list-versions')()
+    mocks.updater.downloadUpdate.mockImplementationOnce(async () => {
+      const downloadedFile = join(mocks.directory, 'retry')
+      await writeFile(downloadedFile, '1')
+      mocks.updater.once.mock.calls.at(-1)?.[1]({ downloadedFile })
+    })
+    expect(await ipc('install-version')({}, fresh.version, fresh.selectionId))
+      .toMatchObject({ phase: 'downloaded', availableVersion: history.version })
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(2)
+  }
+})
+
 it('rejects an old history selection on a different source with the same version', async () => {
   await login()
   const [row] = await ipc('list-versions')()
