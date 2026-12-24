@@ -643,6 +643,54 @@ it('does not collapse new conversations in different projects into one request',
   } finally { ctx.dispose() }
 })
 
+it.each([
+  ['project-a', 'project-b'],
+  ['project-a', undefined],
+  [undefined, 'project-b']
+])('waits for the new draft in %s → %s and two matching paint frames', async (from, to) => {
+  vi.useFakeTimers()
+  const ctx = retainedChannel()
+  try {
+    const draft = draftProjectId => ctx.state({ ...account, phase: 'ready', path: '/c/new', conversationId: 'new', draftProjectId })
+    draft(from)
+    window.dshEnterpriseChat.open = vi.fn(async () => {})
+    await ctx.navigation.open('new', to)
+    expect(ctx.navigation.snapshot().awaitingRoute).toBe(true)
+    draft(from)
+    vi.advanceTimersByTime(80)
+    expect(ctx.navigation.snapshot()).toMatchObject({ awaitingRoute: true, draftProjectId: to })
+    draft(to ?? null)
+    vi.advanceTimersToNextFrame()
+    expect(ctx.navigation.snapshot().awaitingRoute).toBe(true)
+    vi.advanceTimersToNextFrame()
+    expect(ctx.navigation.snapshot().awaitingRoute).toBe(false)
+  } finally { ctx.dispose(); vi.useRealTimers() }
+})
+
+it('does not reselect A or reveal its late draft while waiting for B', async () => {
+  vi.useFakeTimers()
+  const ctx = retainedChannel()
+  try {
+    window.dshEnterpriseChat.open = vi.fn(async () => {})
+    const draft = draftProjectId => ctx.state({ ...account, phase: 'ready', path: '/c/new', conversationId: 'new', draftProjectId })
+    await ctx.navigation.open('new', 'A')
+    await ctx.navigation.open('new', 'B')
+    draft('A')
+    vi.advanceTimersByTime(80)
+    expect(ctx.navigation.snapshot()).toMatchObject({ awaitingRoute: true, draftProjectId: 'B' })
+    draft('B')
+    vi.advanceTimersToNextFrame()
+    draft('A')
+    vi.advanceTimersByTime(80)
+    expect(ctx.navigation.snapshot()).toMatchObject({ awaitingRoute: true, draftProjectId: 'B' })
+    draft('B')
+    vi.advanceTimersToNextFrame()
+    expect(ctx.navigation.snapshot().awaitingRoute).toBe(true)
+    vi.advanceTimersToNextFrame()
+    expect(ctx.navigation.snapshot()).toMatchObject({ awaitingRoute: false, draftProjectId: 'B' })
+  } finally { ctx.dispose(); vi.useRealTimers() }
+})
+
 it('ignores a delayed dispatch failure after switching to another conversation', async () => {
   const ctx = retainedChannel()
   try {

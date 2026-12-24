@@ -699,6 +699,11 @@ function createChatNavigation(ctx) {
           })
         }
       }
+      // All project drafts use /c/new. Keep the host's committed project
+      // separate from the selected draft while an older route is still visible.
+      let committedDraftProjectId
+      const matchesConversation = (route, target) => route.conversationId === target.id &&
+        (target.id !== 'new' || (route.draftProjectId || undefined) === target.projectId)
       const select = (mode, landingMorph, target) => {
         if (mode === 'chat' && !value.connected) {
           publish({ signInPromptOpen: true })
@@ -708,7 +713,7 @@ function createChatNavigation(ctx) {
         restoringChat = false
         landedOnChat = false
         openRequest++
-        if (target) waitForRoute(next => next.conversationId === target.id, target)
+        if (target) waitForRoute(next => matchesConversation(next, target), target)
         else cancelReveal()
         if (mode === 'chat') leavePanelForChat()
         publish({ mode, awaitingRoute: Boolean(reveal), restoring: false, pageId: undefined, signInPromptOpen: false, landingMorph })
@@ -761,9 +766,11 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
       const open = async (id, projectId) => {
         // Dispatch acknowledgement is not a committed route. A double click
         // must keep the original wait (including its paint frames and deadline).
-        if (reveal?.target && reveal.target.id === id && reveal.target.projectId === projectId) return
-        const changing = value.path && value.conversationId !== id && (value.mode !== 'chat' || reveal)
-        if (!select('chat', undefined, changing ? { id, projectId } : undefined)) return
+        const target = { id, projectId: projectId || undefined }
+        if (reveal?.target && reveal.target.id === id && reveal.target.projectId === target.projectId) return
+        const committed = { conversationId: value.conversationId, draftProjectId: committedDraftProjectId }
+        const changing = value.path && !matchesConversation(committed, target) && (id === 'new' || value.mode !== 'chat' || reveal)
+        if (!select('chat', undefined, changing ? target : undefined)) return
         const epoch = value.epoch
         const request = openRequest
         try {
@@ -828,10 +835,12 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         else if (signedIn || !next.connected) window.clearTimeout(workbenchDeadline)
         const clearHistory = identityChanged || !next.connected
 if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; deletion.reset(); renaming.reset() }
+        committedDraftProjectId = next.draftProjectId || undefined
         observeRoute(next)
         projects.setScope(next.connected ? next.projectScope : undefined, next.epoch)
         publish({
           ...next,
+          draftProjectId: reveal?.target?.id === 'new' ? reveal.target.projectId : committedDraftProjectId,
           awaitingRoute: Boolean(reveal),
           ...(clearHistory ? { items: [], page: 0, hasMore: false, historyPhase: 'idle' } : {}),
           // The host omits an empty activity list, so absence must clear the previous one.
