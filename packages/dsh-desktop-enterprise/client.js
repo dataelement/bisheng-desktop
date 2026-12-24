@@ -312,11 +312,11 @@ window.__ModuleLoader__.load({
         .dshEnterpriseDefaultModelLabel { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
         .dshEnterpriseDefaultModelLabel strong { font-size: 14px; font-weight: 500; line-height: 22px; }
         .dshEnterpriseDefaultModelHint { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); font-size: 12px; line-height: 18px; }
-        .dshEnterpriseDefaultModelSelector { display: inline-flex; align-items: center; gap: 12px; max-width: 320px; height: 36px; padding: 0 14px; border: none; border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-module-platform); font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; cursor: pointer; }
+        .dshEnterpriseDefaultModelSelector { display: inline-flex; align-items: center; gap: 8px; max-width: 320px; height: 34px; padding: 0 12px; border: none; border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-module-platform); font-family: inherit; font-size: 13px; font-weight: 400; line-height: 1.5; cursor: pointer; }
         .dshEnterpriseDefaultModelSelector:disabled { cursor: default; opacity: .6; }
         @media (hover: hover) { .dshEnterpriseDefaultModelSelector:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); } }
         .dshEnterpriseDefaultModelCurrent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .dshEnterpriseDefaultModelChevron { flex: none; }
+        .dshEnterpriseDefaultModelChevron { flex: none; width: 12px; height: 12px; }
         .dshEnterpriseDefaultModelReason, .dshEnterpriseDefaultModelWarning, .dshEnterpriseDefaultModelSaved, .dshEnterpriseDefaultModelError { margin: 6px 0 0; font-size: 12px; line-height: 1.5; }
         .dshEnterpriseDefaultModelReason { color: var(--dsw-alias-label-secondary); }
         .dshEnterpriseDefaultModelWarning { color: var(--dsw-alias-state-warn-primary); }
