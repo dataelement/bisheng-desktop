@@ -257,11 +257,20 @@ it.each([
   expect(page.text()).toContain(reason)
 })
 
-it('keeps the settings selector typography and the same short label in the menu', async () => {
+it('uses the compact model selector and keeps the same short label in the menu', async () => {
   const page = await mount(account(dm({ mode: 'last' }, {}, {}), { source: 'last', selection: route(1) }))
-  const style = page.page.defaultView.getComputedStyle(page.selector())
-  expect(style.fontSize).toBe('14px')
-  expect(style.lineHeight).toBe('22px')
+  const { defaultView } = page.page
+  const style = defaultView.getComputedStyle(page.selector())
+  expect(style.fontSize).toBe('13px')
+  expect(style.lineHeight).toBe('1.5')
+  expect(style.height).toBe('34px')
+  expect(style.paddingLeft).toBe('12px')
+  expect(style.paddingRight).toBe('12px')
+  expect(style.gap).toBe('8px')
+  const chevron = defaultView.getComputedStyle(page.selector().querySelector('.dshEnterpriseDefaultModelChevron'))
+  expect(chevron.width).toBe('12px')
+  expect(chevron.height).toBe('12px')
+  expect(defaultView.getComputedStyle(page.page.querySelector('.dshEnterpriseDefaultModelLabel strong')).fontSize).toBe('14px')
   expect(page.selector().title).toBe('不设置')
   expect((await page.options())[0]).toBe('不设置')
 })
