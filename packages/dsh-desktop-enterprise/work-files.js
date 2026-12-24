@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
 
@@ -105,18 +105,46 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
   const owner = () => state().connected ? state().connectionKey : undefined
   const location = account => join(root, hash(account) + '.json')
   const claims = join(root, 'owners')
+  const blocked = pathKey => join(root, 'pending-' + pathKey)
   const failedClaims = new Set()
   async function read(path) {
     try { return record.array().parse(JSON.parse(await readFile(path, 'utf8'))) }
     catch (error) { if (error.code === 'ENOENT') return []; throw error }
   }
   async function replace(path, data) {
-    const temp = join(root, randomUUID() + '.tmp')
+    const temp = join(dirname(path), randomUUID() + '.tmp')
     try {
       await writeFile(temp, data, { mode: 0o600, flag: 'wx' })
       lifecycle.signal.throwIfAborted()
       await rename(temp, path)
     } finally { await rm(temp, { force: true }) }
+  }
+
+  // A failed rename can leave the former owner's valid claim on disk.
+  // Write the barrier outside owners/ first. A read or a reload never clears
+  // it. Only another verified live delivery can complete the handoff.
+  async function claimPath(pathKey, account) {
+    const marker = blocked(pathKey)
+    const target = join(claims, pathKey)
+    try {
+      await writeFile(marker, '', { mode: 0o600, flag: 'wx' })
+    } catch (error) {
+      if (error.code !== 'EEXIST') {
+        // If the index root refuses a new marker, revoke in owners/ instead.
+        await replace(target, '')
+        throw error
+      }
+    }
+    await mkdir(claims, { recursive: true, mode: 0o700 })
+    await replace(target, hash(account))
+    await rm(marker)
+  }
+
+  async function checkBarrier(pathKey) {
+    if (failedClaims.has(pathKey)) fail(404)
+    try { await lstat(blocked(pathKey)) }
+    catch (error) { if (error.code === 'ENOENT') return; throw error }
+    fail(404)
   }
 
   // Old indexes contain only hash([sessionId, absolutePath]). Never let the
@@ -138,7 +166,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
     // The completed live turn owns this write, even if logout happens before
     // the queue drains. Publish revocation before exposing new coordinates.
     pending = pending.then(async () => {
-      await mkdir(claims, { recursive: true, mode: 0o700 })
+      await mkdir(root, { recursive: true, mode: 0o700 })
       const additions = []
       for (const file of files) {
         let delivery
@@ -146,7 +174,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
         catch { console.warn('[work-files] Skipped unavailable delivery'); continue }
         const { identity, filename, pathKey } = delivery
         try {
-          await replace(join(claims, pathKey), hash(account))
+          await claimPath(pathKey, account)
           failedClaims.delete(pathKey)
           additions.push({ ...file, identity, filename, pathKey })
         } catch {
@@ -194,7 +222,8 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
             if (candidates.some(other => other.pathKey === file.pathKey ||
                 other.identity === hash([other.sessionId, join(dirname(file.path), other.filename)]))) fail(404)
           }
-          if (failedClaims.has(file.pathKey) || (claim !== undefined && claim !== hash(connectionKey))) fail(404)
+          if (claim !== undefined && claim !== hash(connectionKey)) fail(404)
+          await checkBarrier(file.pathKey)
           if (owner() !== connectionKey || state().sessionVersion !== sessionVersion) fail(409)
           return file
         }

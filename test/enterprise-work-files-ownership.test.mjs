@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -198,6 +198,69 @@ it('treats a path through a directory alias as the same delivery location', asyn
   await writeFile(path, 'bob')
   deliver('B', join(alias, 'budget.xlsx'))
   await rows()
+  login('alice')
+  expect((await rows(phone))[0].unavailable).toBe(true)
+})
+
+const useMode = process.platform !== 'win32' && process.getuid() !== 0
+it.each(['owner-write', 'owner-directory', ...(useMode ? ['marker-write'] : [])])('keeps failed ownership changes blocked across reloads (%s)', async failure => {
+  const { path, index, login, deliver, install, post, rows, uploads, request, open } = await setup()
+  await writeFile(path, 'alice')
+  deliver('A')
+  const [{ sourceId, sourceVersion }] = await rows(phone)
+  const { ticket } = await (await post({ operation: 'prepare', sourceId })).json()
+  const owners = join(index, 'owners')
+  const backup = join(index, 'previous-owners')
+  const [{ pathKey }] = JSON.parse(await readFile(join(index, hash('alice') + '.json'), 'utf8'))
+  const claim = join(owners, pathKey)
+  login('bob')
+  await writeFile(path, 'bob!!')
+  // POSIX denies rename in a read-only directory. On Windows and under
+  // root, a directory at the claim path gives a deterministic rename error.
+  const readOnly = failure === 'marker-write' ? index : owners
+  if (failure === 'owner-directory') {
+    await rename(owners, backup)
+    await writeFile(owners, 'unavailable')
+  } else if (useMode) await chmod(readOnly, 0o500)
+  else {
+    await rename(claim, backup)
+    await mkdir(claim)
+  }
+  try {
+    deliver('B')
+    expect(await rows()).toEqual([])
+  } finally {
+    if (failure === 'owner-directory') {
+      await rm(owners)
+      await rename(backup, owners)
+    } else if (useMode) await chmod(readOnly, 0o700)
+    else {
+      await rm(claim, { recursive: true })
+      await rename(backup, claim)
+    }
+  }
+  login('alice')
+  install()
+  request.mockClear()
+  expect(await rows(phone)).toEqual([{ sourceId, filename: 'budget.xlsx', sessionId: 'A', unavailable: true }])
+  expect((await rows())[0]).toMatchObject({ sourceId, unavailable: true })
+  for (const body of [
+    { operation: 'prepare', sourceId }, { operation: 'open', sourceId }, { operation: 'reveal', sourceId },
+    { operation: 'upload', sourceId, ticket, confirmed: true },
+    { operation: 'mobileUpload', account: 'alice', sessionId: 'A', sourceId, sourceVersion,
+      requestId: 'request', grant: 'grant', confirmed: true, expectedVersion: null }
+  ]) expect((await post(body)).status).toBe(404)
+  expect(request.mock.calls.every(([body]) => body.operation === 'list')).toBe(true)
+  expect(open).not.toHaveBeenCalled()
+  expect(uploads).toEqual([])
+  login('bob')
+  deliver('B')
+  const [fresh] = await rows({ ...phone, account: 'bob' })
+  expect(fresh.sourceVersion).toBeTruthy()
+  install()
+  const prepared = await (await post({ operation: 'prepare', sourceId: fresh.sourceId })).json()
+  expect((await post({ operation: 'upload', sourceId: fresh.sourceId, ticket: prepared.ticket, confirmed: true })).ok).toBe(true)
+  expect(uploads).toEqual([['bob', 'bob!!']])
   login('alice')
   expect((await rows(phone))[0].unavailable).toBe(true)
 })
