@@ -207,13 +207,14 @@ print('model summary behavior passed')
     expect(job?.needs).toEqual(['macos', 'sign-windows'])
     if (!job) throw new Error('Missing signed test publication job')
     const expression = job.if.replace(/needs[.]([a-z]+(?:-[a-z]+)+)/g, (_, name: string) => "needs['" + name + "']")
-    const enabled = (target: string, results: Record<string, string>, mode = 'signed') => runInNewContext(expression, {
+    const enabled = (target: string, results: Record<string, string>, mode = 'signed', edition = '') => runInNewContext(expression, {
       github: { event_name: 'workflow_dispatch' },
-      inputs: { mode, target },
+      inputs: { mode, target, edition },
       needs: Object.fromEntries(job.needs.map(name => [name, { result: results[name] ?? 'success' }])),
       always: () => true
     })
     expect(enabled('all', {})).toBe(true)
+    for (const target of ['all', 'macos', 'windows']) expect(enabled(target, {}, 'signed', 'custom')).toBe(false)
     expect(enabled('windows', { macos: 'skipped' })).toBe(true)
     expect(enabled('macos', { 'sign-windows': 'skipped' })).toBe(true)
     for (const result of ['failure', 'cancelled', 'skipped']) {

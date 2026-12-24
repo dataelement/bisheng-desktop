@@ -60,6 +60,8 @@ let intervalTimer: NodeJS.Timeout | undefined
 let checkPromise: Promise<unknown> | undefined
 let lastCheckedAt = 0
 let deferredStartup = false
+let startupFailure: ReturnType<ApplicationRollback['pendingUpgradeFailure']> | undefined
+let presentingFailure = false
 let installing = false
 let downloading = false
 let started = false
@@ -222,22 +224,14 @@ export function startUpdateManager(options: {
 
   configureUpdater()
   if (updateProvider) {
-    const startup = applicationRollback().consumeFailedUpgrade().catch(() => false)
-    let notified = false
+    startupFailure = applicationRollback().pendingUpgradeFailure().catch(() => undefined)
     const changed = () => {
       deferredStartup = false
       managed.invalidate()
       const session = updateProvider?.current()
       if (!session) return
       void Promise.allSettled([checkPromise, downloadTask]).then(async () => {
-        if (await startup && !notified && session === updateProvider?.current()) {
-          notified = true
-          status.presentationId = ++presentationId
-          transition({ type: 'error', message: updateText(updateLocale?.() ?? 'en', 'installationFailed', { version: app.getVersion() }) }, true)
-          lastCheckedAt = Date.now()
-          await managed.refresh().catch(() => undefined)
-          return
-        }
+        if (await startupFailure) return
         if (session === updateProvider?.current()) return checkForUpdates(false, 'startup')
       })
     }
@@ -252,6 +246,25 @@ export function startUpdateManager(options: {
   powerMonitor.on('resume', checkAfterResume)
 }
 
+/** Only the main application document may present the startup failure.
+ * A splash, import or recovery document cannot acknowledge the notice. */
+export async function updateApplicationReady(show: () => Promise<boolean>): Promise<void> {
+  const startup = startupFailure
+  if (!startup || presentingFailure) return
+  presentingFailure = true
+  try {
+    const acknowledge = await startup
+    if (!acknowledge || startup !== startupFailure || !await show()) return
+    startupFailure = undefined
+    lastCheckedAt = Date.now()
+    await acknowledge()
+  } catch {
+    console.warn('[updater] could not present or persist startup installation failure')
+  } finally {
+    presentingFailure = false
+  }
+}
+
 /** Retry only a signed-in startup check that the host readiness gate deferred. */
 export function updateHostReady(): void {
   if (deferredStartup && updateProvider?.current()) void checkForUpdates(false, 'startup')
@@ -259,6 +272,7 @@ export function updateHostReady(): void {
 
 export async function checkForUpdates(manual = false, source: UpdateStatus['source'] = manual ? 'manual' : 'runtime'): Promise<UpdateStatus> {
   if (rollbackOwnsUpdater || installing) return getUpdateStatus()
+  if (!manual && source === 'startup' && await startupFailure) return getUpdateStatus()
   if (!manual && canCheckAutomatically?.() === false) {
     if (source === 'startup' && updateProvider?.current()) deferredStartup = true
     return getUpdateStatus()
@@ -525,23 +539,34 @@ async function installDownloadedUpdateOwned(owner?: symbol): Promise<boolean> {
   const session = updateProvider?.current()
   installing = true
   let prepareStarted = false
+  let journalWritten = false
   let recovery: Promise<void> | undefined
   const recover = (error: unknown) => {
     nativeInstallFailure = undefined
     return recovery ??= (async () => {
       let message = updateProvider ? managedError(error) : errorMessage(error)
+      let presented = false
       if (prepareStarted) {
-        try { await applicationRollback().fail('installation-failed') }
-        catch { console.warn('[updater] could not persist failed installation') }
-        try { await installFailed?.() }
-        catch (recoveryError) {
+        if (journalWritten) {
+          try { await applicationRollback().fail('installation-failed') }
+          catch { console.warn('[updater] could not persist failed installation') }
+        }
+        // The recovering page takes a snapshot before the native dialog closes.
+        // Clear the stale install action first so it cannot reopen as a live error.
+        const nativeNotice = !!updateProvider && !!installFailed
+        if (nativeNotice && session === updateProvider?.current()) transition({ type: 'reset' })
+        try {
+          await installFailed?.()
+          presented = nativeNotice
+        } catch (recoveryError) {
+          if (nativeNotice && session === updateProvider?.current()) status.presentationId = ++presentationId
           if (!updateProvider) message += `; installation failure recovery failed: ${errorMessage(recoveryError)}`
           else console.error('[updater] recovery failed')
         }
         if (updateProvider) message = updateText(updateLocale?.() ?? 'en', 'installationFailed', { version: app.getVersion() })
       }
       installing = false
-      if (session === updateProvider?.current()) transition({ type: 'error', message }, true)
+      if (session === updateProvider?.current()) transition({ type: 'error', message }, !presented)
     })()
   }
 
@@ -549,14 +574,18 @@ async function installDownloadedUpdateOwned(owner?: symbol): Promise<boolean> {
     if (updateProvider) await managed.verifyInstall()
     // Persist all fallible journal work before stopping the runtime. The
     // installer state is not proof that the replacement application launched.
-    if (rollbackTarget) await applicationRollback().markInstalling()
-    else await applicationRollback().recordUpgrade(version)
     if (!prepareToInstall) throw new Error('updater-not-initialized')
+    if (rollbackTarget) {
+      await applicationRollback().markInstalling()
+      journalWritten = true
+    } else {
+      journalWritten = await applicationRollback().recordUpgrade(version)
+    }
     prepareStarted = true
     await prepareToInstall()
-    // Host shutdown can take long enough for an administrator to change
-    // sources. Refresh invalidates the staged offer if the source changed.
-    if (updateProvider && session === updateProvider.current()) await managed.refresh()
+    // The same feed URL can now serve a different release. Re-read the
+    // approved manifest and verify the staged bytes before native handoff.
+    if (updateProvider && session === updateProvider.current()) await managed.verifyInstall()
     if (session !== updateProvider?.current() || status.phase !== 'downloaded' || status.availableVersion !== version) {
       throw new Error('downloaded-update-changed-during-install')
     }
@@ -572,6 +601,7 @@ async function installDownloadedUpdateOwned(owner?: symbol): Promise<boolean> {
 }
 
 export function stopUpdateManager(): void {
+  startupFailure = undefined
   unsubscribe?.()
   deferredStartup = false
   if (updateProvider) managed.invalidate()

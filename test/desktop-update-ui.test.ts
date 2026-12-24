@@ -374,13 +374,43 @@ describe('desktop update presentation at the IPC boundary', () => {
     expect(ui.host.style.display).toBe('none')
   })
 
+  it('shows Ignore on the offer and after download but not during download or installation', async () => {
+    const release = { manual: false, availableVersion: '1.1.0' }
+    const ui = await mount(Promise.resolve(status('available', release)))
+    const ignore = () => Array.from(ui.shadow.querySelectorAll('button')).find(button => button.textContent === 'Ignore')
+    expect(ignore()).toBeDefined()
+    required(ui.shadow.querySelector<HTMLButtonElement>('.actions .primary')).click()
+    expect(ui.shadow.querySelector('.actions')).toBeNull()
+    for (const percent of [0, 28, 100]) {
+      ui.emit(status('downloading', { ...release, percent }))
+      expect(ui.shadow.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow')).toBe(String(percent))
+      expect(ui.shadow.querySelector('.actions')).toBeNull()
+      expect(ignore()).toBeUndefined()
+    }
+    ui.emit(status('downloaded', release))
+    expect(ui.shadow.querySelector('[role=progressbar]')).toBeNull()
+    expect(ignore()).toBeDefined()
+    required(ui.shadow.querySelector<HTMLButtonElement>('.actions .primary')).click()
+    expect(ipc.invoke).toHaveBeenCalledWith('updates:install', 7, release.availableVersion)
+    expect(ignore()).toBeUndefined()
+  })
+
   it('surfaces a fresh failure after historical manual download progress was dismissed', async () => {
     const ui = await mount(Promise.resolve(status('downloading', { availableVersion: '1.1.0', percent: 25 })))
-    Array.from(ui.shadow.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === 'Ignore')?.click()
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
     expect(ui.host.style.display).toBe('none')
     ui.emit(status('error', { message: 'Restored download failed' }))
     expect(ui.shadow.querySelector('[role="dialog"]')?.textContent).toContain('Restored download failed')
     expect(Array.from(ui.shadow.querySelectorAll('button')).some(button => button.textContent === 'Retry')).toBe(true)
+  })
+
+  it('does not repeat a native installation failure after the Host restores the page', async () => {
+    const ui = await mount(Promise.resolve(status('downloaded', { availableVersion: '1.1.0' })))
+    ui.emit(status('idle', { manual: false }))
+    ui.emit(status('error', { manual: false, message: 'Installation failed' }))
+    expect(ui.host.style.display).toBe('none')
+    ui.emit(status('error', { manual: true, presentationId: 12, message: 'Installation failed' }))
+    expect(ui.shadow.querySelector('[role="dialog"]')?.textContent).toContain('Installation failed')
   })
 
   it('keeps live manual errors and explicit retry centered', async () => {

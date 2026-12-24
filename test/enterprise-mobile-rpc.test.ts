@@ -5,6 +5,89 @@ import { expect, it, vi } from 'vitest'
 import { EnterpriseMobileRpc, pageMobileSessions, transcriptFollowValue } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-rpc'
 import { resetMobileTemplateCaches } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-template-page'
 
+it('reads session state and forwards a queue edit', async () => {
+  const invoke = vi.fn(async (endpoint: string) => {
+    if (endpoint === 'session/state') {
+      return { ok: true, value: { running: true, queue: [
+        { id: 'q1', placement: 'queued', rpcId: 'r1', content: [{ type: 'text', text: '排队一句' }] },
+        { id: 'now', placement: 'steering', content: [{ type: 'text', text: '正在插话' }] }
+      ] } }
+    }
+    return { ok: false, error: 'unexpected' }
+  })
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    const sent = JSON.parse(String(init?.body)) as { rpcId: string; payload: { args: { request: unknown } } }
+    return Response.json({ rpcId: sent.rpcId, result: { ok: true, value: { accepted: true } } })
+  })
+  const adapter = new EnterpriseMobileRpc({ port: () => 0, channelToken: () => '', request, forward: vi.fn(), invoke })
+  expect(await adapter.dispatch({ method: 'session.state', payload: { sessionId: 's' } })).toEqual({
+    ok: true,
+    value: { running: true, queue: [{ id: 'q1', rpcId: 'r1', text: '排队一句', editable: true }] }
+  })
+  expect(invoke).toHaveBeenCalledWith('session/state', { request: { sessionId: 's' } })
+  const edited = await adapter.dispatch({
+    method: 'session.updateQueue',
+    payload: { sessionId: 's', itemId: 'q1', action: { kind: 'edit', content: [{ type: 'text', text: '改过' }] } }
+  })
+  expect(edited).toEqual({ ok: true, value: { accepted: true } })
+  const sent = JSON.parse(String(request.mock.calls[0]?.[1]?.body)) as { payload: { args: { request: { action: unknown } } } }
+  expect(sent.payload.args.request).toEqual({
+    sessionId: 's', itemId: 'q1', action: { kind: 'edit', content: [{ type: 'text', text: '改过' }] }
+  })
+  expect((await adapter.dispatch({ method: 'session.updateQueue', payload: { sessionId: 's', itemId: 'q1', action: { kind: 'edit', content: [] } } }))?.ok).toBe(false)
+  adapter.dispose()
+})
+
+it.each([
+  { reason: 'file', queue: [{ id: 'q1', placement: 'queued', content: [{ type: 'text', text: '原文' }, { type: 'file', attachment: { name: '原件.pdf' } }] }] },
+  { reason: 'unnamed image', queue: [{ id: 'q1', placement: 'queued', content: [{ type: 'image' }] }] },
+  { reason: 'steering', queue: [{ id: 'q1', placement: 'steering', content: [{ type: 'text', text: '原文' }] }] },
+  { reason: 'missing item', queue: [{ id: 'other', placement: 'queued', content: [{ type: 'text', text: '其他' }] }] },
+  { reason: 'inactive session', queue: null },
+  { reason: 'read failure', queue: undefined }
+])('does not forward an unsafe queue edit: $reason', async ({ queue }) => {
+  const invoke = vi.fn(async () => queue === undefined
+    ? { ok: false, error: 'State unavailable.' }
+    : { ok: true, value: { queue } })
+  const request = vi.fn()
+  const adapter = new EnterpriseMobileRpc({ port: () => 0, channelToken: () => '', request, forward: vi.fn(), invoke })
+  const result = await adapter.dispatch({
+    method: 'session.updateQueue',
+    payload: { sessionId: 's', itemId: 'q1', editable: true, action: { kind: 'edit', content: [{ type: 'text', text: '改过' }] } }
+  })
+  expect(invoke).toHaveBeenCalledWith('session/state', { request: { sessionId: 's' } })
+  expect(result?.ok).toBe(false)
+  expect(request).not.toHaveBeenCalled()
+  adapter.dispose()
+})
+
+it('treats a steer that lost the race as accepted', async () => {
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    const sent = JSON.parse(String(init?.body)) as { rpcId: string }
+    return Response.json({
+      rpcId: sent.rpcId,
+      result: { ok: false, error: { code: 'session/queue-item-not-found', message: 'gone' } }
+    })
+  })
+  const adapter = new EnterpriseMobileRpc({ port: () => 0, channelToken: () => '', request, forward: vi.fn(), invoke: vi.fn() })
+  expect(await adapter.dispatch({
+    method: 'session.updateQueue',
+    payload: { sessionId: 's', itemId: 'q1', action: { kind: 'steer' } }
+  })).toEqual({ ok: true, value: { accepted: true } })
+  request.mockImplementation(async (_path: string, init?: RequestInit) => {
+    const sent = JSON.parse(String(init?.body)) as { rpcId: string }
+    return Response.json({
+      rpcId: sent.rpcId,
+      result: { ok: false, error: { code: 'session/queue-item-not-found', message: 'gone' } }
+    })
+  })
+  expect((await adapter.dispatch({
+    method: 'session.updateQueue',
+    payload: { sessionId: 's', itemId: 'q1', action: { kind: 'remove' } }
+  }))?.ok).toBe(false)
+  adapter.dispose()
+})
+
 it('pages workspace sessions and omits archived sessions before crossing the gateway', async () => {
   const rows = ['b', 'a', 'hidden', 'other'].map(sessionId => ({ sessionId, updatedAt: 10, projections: { values: { title: sessionId, unused: 'x'.repeat(1000) } } }))
   const transport = { port: () => 0, channelToken: () => 'fixture', request: vi.fn(),

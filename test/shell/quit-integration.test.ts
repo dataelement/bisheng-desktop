@@ -27,12 +27,13 @@ function declaration(name: string): string {
   return (node.parent.flags & ts.NodeFlags.Const ? 'const ' : 'let ') + node.getText(tree)
 }
 
-function call(name: string, event?: string): string {
+function call(name: string, event?: string, callback?: (node: ts.Node) => boolean): string {
   return selectNode(node => {
     if (!ts.isCallExpression(node)) return false
     if (event === undefined) return ts.isIdentifier(node.expression) && node.expression.text === name
     return ts.isPropertyAccessExpression(node.expression) && node.expression.getText(tree) === name
       && node.arguments[0] !== undefined && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === event
+      && (callback === undefined || (node.arguments[1] !== undefined && callback(node.arguments[1])))
   }).getText(tree)
 }
 
@@ -77,7 +78,9 @@ function harness() {
   let update: UpdateCallbacks | undefined
   const selected = [
     ...['quitting', 'skipQuitConfirmation', 'sessionEnding', 'createQuitConfirmation', 'quitConfirmation', 'quitCleanupComplete', 'installingUpdate', 'finishQuit'].map(declaration),
-    call('app.on', 'before-quit'),
+    // Startup owns a separate named handler until normal task confirmation takes over.
+    // Execute the production inline callback here; keep all normal quit assertions intact.
+    call('app.on', 'before-quit', ts.isArrowFunction),
     call('startUpdateManager'),
     '({ systemShutdown() { sessionEnding = true }, state() { return { quitting, complete: quitCleanupComplete, installing: installingUpdate } } })'
   ].join('\n;\n')
@@ -210,4 +213,30 @@ it('update installation bypasses confirmation and failure restores a fresh decis
   expect(h.app.quit()).toBe(false)
   expect(h.allowedQuits()).toBe(1)
   expect(h.dialogs).toHaveLength(2)
+})
+
+it('presents the startup failure through the main window only after the app document loads', async () => {
+  let url = 'file:///splash.html'
+  const webContents = Object.assign(new EventEmitter(), { getURL: () => url })
+  const owner = { webContents, isDestroyed: () => false }
+  const confirmation = deferred<{ response: number }>()
+  const showMessageBox = vi.fn(() => confirmation.promise)
+  const ready = vi.fn((show: () => Promise<boolean>) => show())
+  const script = call('window.webContents.on', 'did-finish-load', ts.isArrowFunction)
+  const context = {
+    window: owner, hostReady: false, quitting: false, SCHEME: 'dsh-app', menuLocale: 'en',
+    updateApplicationReady: ready, dialog: { showMessageBox }, app: { getVersion: () => '1.7.0' },
+    updateText: (_: string, key: string) => key
+  }
+  runInNewContext(ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context)
+  webContents.emit('did-finish-load')
+  context.hostReady = true
+  webContents.emit('did-finish-load')
+  expect(ready).not.toHaveBeenCalled()
+  url = 'dsh-app://app/'
+  webContents.emit('did-finish-load')
+  expect(ready).toHaveBeenCalledOnce()
+  expect(showMessageBox).toHaveBeenCalledWith(owner, expect.objectContaining({ type: 'error', message: 'installationFailed' }))
+  confirmation.resolve({ response: 0 })
+  await expect(ready.mock.results[0]?.value).resolves.toBe(true)
 })

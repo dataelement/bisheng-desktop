@@ -4,7 +4,7 @@ import type { ClientRequest } from 'electron'
 import type { RequestOptions } from 'node:http'
 import type { UpdateHttpExecutor } from '../src/main/update/http-executor'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { UpdateSession } from '../src/main/update/managed-update'
@@ -173,6 +173,25 @@ it('requires a fresh, single-use listing even when returning to the same tenant'
   mocks.updater.checkForUpdates.mockResolvedValue(archive)
   await ipc('install-version')({}, fresh.version, fresh.selectionId)
   expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce()
+})
+
+it.each([true, false])('clears the stale download before Host recovery and falls back only if the native notice fails (%s)', async delivered => {
+  await login()
+  await manager.checkForUpdates(true)
+  await manager.downloadAvailableUpdate()
+  mocks.prepare.mockRejectedValueOnce(new Error('host stopped'))
+  let snapshot
+  mocks.installFailed.mockImplementationOnce(async () => {
+    snapshot = manager.getUpdateStatus()
+    if (!delivered) throw new Error('dialog unavailable')
+  })
+  await manager.installDownloadedUpdate()
+  expect(snapshot).toMatchObject({ phase: 'idle', manual: false })
+  expect(mocks.installFailed).toHaveBeenCalledOnce()
+  expect(manager.getUpdateStatus()).toMatchObject({
+    phase: 'error', manual: !delivered, message: expect.stringContaining('1.7.0')
+  })
+  if (!delivered) expect(manager.getUpdateStatus().presentationId).toBeDefined()
 })
 
 it('recovers exactly once on a late native installation error and allows retry', async () => {
@@ -398,4 +417,111 @@ it.each(['https:', 'http:'])('checks the public version catalog redirect protoco
   } finally {
     request.mockRestore()
   }
+})
+
+it.each(['replaced', 'withdrawn', 'deleted', 'account', 'removed-in-flight', 'modified-in-flight'] as const)(
+  'revalidates the approved installation after Host stop (%s)', async change => {
+    await login()
+    await manager.checkForUpdates(true)
+    expect(await manager.downloadAvailableUpdate()).toMatchObject({ phase: 'downloaded' })
+    mocks.prepare.mockImplementationOnce(async () => {
+      if (change === 'replaced') mocks.updater.checkForUpdates.mockResolvedValue(release(1))
+      if (change === 'withdrawn') mocks.updater.checkForUpdates.mockRejectedValue(new Error('release missing'))
+      if (change === 'deleted') await rm(join(mocks.directory, 'fixture'))
+      if (change === 'removed-in-flight' || change === 'modified-in-flight') {
+        mocks.updater.checkForUpdates.mockImplementationOnce(async () => {
+          const file = join(mocks.directory, 'fixture')
+          if (change === 'removed-in-flight') await rm(file)
+          else await writeFile(file, '1')
+          return release()
+        })
+      }
+      if (change === 'account') {
+        session = { scope: 'second', resolve }
+        changed()
+      }
+    })
+    await manager.installDownloadedUpdate()
+    expect(mocks.prepare).toHaveBeenCalledOnce()
+    expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled()
+    expect(mocks.installFailed).toHaveBeenCalledOnce()
+    expect(await journal()).toMatchObject({ phase: 'failed', upgradedVersion: '1.7.1' })
+  })
+
+async function journal() {
+  return JSON.parse(await readFile(join(mocks.directory, 'application-rollback.json'), 'utf8'))
+}
+
+async function restored(phase: 'ready' | 'upgrade-pending') {
+  manager.stopUpdateManager()
+  vi.resetModules()
+  const [previousVersion, upgradedVersion] = phase === 'ready' ? ['1.6.5', '1.7.0'] : ['1.7.0', '1.7.1']
+  await writeFile(join(mocks.directory, 'application-rollback.json'), JSON.stringify({
+    schema: 1, platform: 'win32', arch: 'x64', previousVersion, upgradedVersion, phase
+  }))
+  mocks.ready = phase === 'ready'
+  session = { scope: 'restored', resolve }
+  const { registerUpdateProvider } = await import('../src/main/update/managed-update')
+  registerUpdateProvider({ current: () => session, subscribe(listener) { changed = listener; return () => {} } })
+  manager = await import('../src/main/update/update-manager')
+  mocks.handle.mockClear()
+  mocks.updater.on.mockClear()
+  manager.registerUpdateHandlers()
+  manager.startUpdateManager({ canCheckAutomatically: () => mocks.ready, prepareToInstall: mocks.prepare,
+    installFailed: mocks.installFailed, rollbackCompatibility: async () => ({ compatible: true }) })
+}
+
+it.each(['prepare', 'native'] as const)('keeps the prior rollback after manual downgrade %s failure', async failure => {
+  await restored('ready')
+  await vi.waitFor(() => expect(resolve).toHaveBeenCalled())
+  const old = release()
+  old.updateInfo.version = '1.6.0'
+  old.updateInfo.files[0]!.url = 'setup.exe'
+  mocks.updater.checkForUpdates.mockResolvedValue(old)
+  const [row] = await ipc('list-versions')()
+  await ipc('install-version')({}, row.version, row.selectionId)
+  expect(manager.getUpdateStatus().phase).toBe('downloaded')
+  const previous = await journal()
+  if (failure === 'prepare') mocks.prepare.mockRejectedValueOnce(new Error('stop failed'))
+  await manager.installDownloadedUpdate()
+  if (failure === 'native') {
+    expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce()
+    mocks.updater.on.mock.calls.find(([event]) => event === 'error')?.[1](new Error('native failed'))
+  }
+  await vi.waitFor(() => expect(mocks.installFailed).toHaveBeenCalledOnce())
+  expect(await journal()).toEqual(previous)
+  const { ApplicationRollback } = await import('../src/main/update/application-rollback')
+  const ledger = new ApplicationRollback(join(mocks.directory, 'application-rollback.json'),
+    { version: '1.7.0', platform: 'win32', arch: 'x64', packaged: true })
+  expect(await ledger.status()).toEqual({ available: true, targetVersion: '1.6.5' })
+})
+
+it('waits for the app page and acknowledgement before consuming a failed upgrade on restored login', async () => {
+  await restored('upgrade-pending')
+  let acknowledge!: (shown: boolean) => void
+  const show = vi.fn(() => new Promise<boolean>(done => { acknowledge = done }))
+  mocks.ready = true
+  manager.updateHostReady()
+  await new Promise(done => setTimeout(done, 40))
+  expect((await journal()).phase).toBe('upgrade-pending')
+  expect(manager.getUpdateStatus().phase).not.toBe('error')
+  const first = manager.updateApplicationReady(show)
+  await vi.waitFor(() => expect(show).toHaveBeenCalledOnce())
+  const reload = manager.updateApplicationReady(show)
+  changed()
+  expect((await journal()).phase).toBe('upgrade-pending')
+  acknowledge(true)
+  await Promise.all([first, reload])
+  await manager.updateApplicationReady(show)
+  expect(show).toHaveBeenCalledOnce()
+  expect(await journal()).toMatchObject({ phase: 'failed', message: 'upgrade-not-verified' })
+})
+
+it('keeps an undelivered startup failure for the next ready application page', async () => {
+  await restored('upgrade-pending')
+  mocks.ready = true
+  await manager.updateApplicationReady(async () => false)
+  expect((await journal()).phase).toBe('upgrade-pending')
+  await manager.updateApplicationReady(async () => true)
+  expect((await journal()).phase).toBe('failed')
 })

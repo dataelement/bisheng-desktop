@@ -53,7 +53,12 @@ describe('release CI scheduling', () => {
     expect(final.run).toContain('sidecar="dist/bisheng-mac-')
     expect(final.run).toContain('final-runtime-manifest.cjs create')
     expect(final.run).toContain('final-runtime-manifest.cjs verify')
-    expect(macSteps[finalIndex + 1].with.path).toContain('.runtime.json')
+    const uploadIndex = macSteps.findIndex(item => item.uses === 'actions/upload-artifact@v4' &&
+      item.with?.path?.includes('dist/bisheng-mac-${{ matrix.arch }}.runtime.json'))
+    expect(uploadIndex).toBeGreaterThan(finalIndex)
+    const delivery = macSteps.findIndex(item => item.name === 'Assemble signed enterprise delivery ZIP')
+    expect(delivery).toBeGreaterThan(finalIndex)
+    expect(macSteps[delivery + 1].with.path).toBe('enterprise-delivery/*.zip')
     const sign = step('sign-windows', 'Sign Windows installer with SafeNet UKey').run
     const create = sign.indexOf('final-runtime-manifest.cjs create')
     const verify = sign.indexOf('final-runtime-manifest.cjs verify')
@@ -76,13 +81,15 @@ describe('release CI scheduling', () => {
     expect(enabled(expression, { event: 'push', ref: 'refs/tags/v1.0.0' })).toBe(false)
   })
 
-  it('shows only five fields with safe build defaults', () => {
+  it('keeps safe build defaults and the enterprise edition optional', () => {
     const inputs = workflow.on.workflow_dispatch.inputs
-    expect(Object.keys(inputs)).toEqual(['mode', 'target', 'version', 'source_run_id', 'checks'])
+    expect(Object.keys(inputs)).toEqual(['mode', 'target', 'version', 'edition', 'source_run_id', 'checks'])
     expect(inputs.mode.default).toBe('development')
     expect(inputs.target.default).toBe('all')
     expect(inputs.checks.default).toBe('standard')
     expect(inputs.version.required).toBe(false)
+    expect(inputs.edition).toMatchObject({ required: false, type: 'string' })
+    expect(inputs.edition.default ?? '').toBe('')
     expect(inputs.source_run_id.required).toBe(false)
     const text = readFileSync('.github/workflows/release.yml', 'utf8')
     for (const [, field] of text.matchAll(/inputs\.([a-z_]+)/g)) {

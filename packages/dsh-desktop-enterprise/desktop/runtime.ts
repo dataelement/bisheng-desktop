@@ -1,11 +1,14 @@
 import { createEnterpriseMobileExtension } from './mobile/mobile-extension'
 import { join } from 'node:path'
 import { adoptLegacyCloudState } from '../legacy-cloud-state.js'
-import { app, ipcMain, net, Notification, safeStorage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, ipcMain, net, Notification, powerMonitor, safeStorage, screen, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { LoginGateController } from './login-gate-controller'
+import { EnterpriseLoginGateView } from './login-gate-view'
 import { PublishTracker, type TrackerEvent } from './publish-tracker'
 import { startEnterpriseDesktop } from './enterprise-desktop'
 import { EnterpriseChatView } from './chat-view'
 import { createElectronEnterpriseFetch } from './platform-fetch'
+import { createEnterpriseDiagnosticLog } from './enterprise-diagnostic-log'
 import { assertEnterpriseSender, isEnterpriseAppUrl } from './ipc-policy'
 import { parseDesktopSettingsAction } from './shared/desktop-settings'
 import { bundledHarnessVersion } from '../../../src/main/version-info'
@@ -19,6 +22,7 @@ export interface EnterpriseProductContext {
   dshHome: string
   safeMode: boolean
   version: string
+  signal?: AbortSignal
 }
 
 export interface EnterpriseHostActions {
@@ -29,25 +33,53 @@ export interface EnterpriseHostActions {
 
 /** Initialized by the shell before Host launch; never mutates the shell environment. */
 export async function createEnterpriseProductRuntime(context: EnterpriseProductContext) {
-  if (context.safeMode) return { hostEnvironment: () => ({}), attachWindow() {}, async dispose() {} }
-  adoptLegacyCloudState(join(context.dshHome, 'desktop-workbenches'))
+  context.signal?.throwIfAborted()
   let mainWindow: BrowserWindow | undefined
+  let loginGateView: EnterpriseLoginGateView | undefined
+  let loginGate: LoginGateController | undefined
   let layoutProbe: { stop(): void } | undefined
   let enterpriseChat: EnterpriseChatView | undefined
+  let lastChatPresentation: unknown
   let disposed = false
   let actions: EnterpriseHostActions | undefined
   const channels = new Set<string>()
+  const diagnosticLog = createEnterpriseDiagnosticLog(join(app.getPath('logs'), 'enterprise-network.log'))
+  const note = (line: string) => {
+    diagnosticLog.note(line)
+    try { console.info(line) } catch {
+      // Disk diagnostics remain available when the optional console sink fails.
+    }
+  }
+  const diagnosticVersion = /^[A-Za-z0-9._-]{1,64}$/.test(context.version) ? context.version : 'unknown'
+  note('[enterprise] diagnostics_ready schemaVersion=1 desktopVersion=' + diagnosticVersion)
   const enterpriseDesktop = await startEnterpriseDesktop({
     updateAppPath: app.getAppPath(),
     userDataPath: context.userDataPath,
+    signal: context.signal,
     desktopVersion: context.version,
     productName: app.getName(),
     activateDesktop: () => { mainWindow?.show(); mainWindow?.focus() },
     safeStorage,
-    fetchImpl: createElectronEnterpriseFetch(net.fetch.bind(net)),
+    fetchImpl: createElectronEnterpriseFetch(net.fetch.bind(net), note),
     allowInsecureLoopback: allowInsecureEnterpriseLoopback(),
-    note: line => console.info(line)
-  })
+    note
+  }).catch(async error => { await diagnosticLog.close(); throw error })
+  if (context.signal?.aborted) {
+    try { await enterpriseDesktop.stop() } finally { await diagnosticLog.close() }
+    context.signal.throwIfAborted()
+  }
+  const recoverSession = (): void => {
+    if (disposed) return
+    const gate = enterpriseDesktop.authGateState()
+    if (loginGate?.blocksRecovery() && gate === 'locked') return
+    if (gate === 'open') {
+      void enterpriseDesktop.refreshIfExpiring()
+      return
+    }
+    const state = enterpriseDesktop.snapshot()
+    if (gate === 'locked' && state.phase === 'degraded' && state.connected) void enterpriseDesktop.retryAuthGate()
+  }
+  powerMonitor.on('resume', recoverSession)
   // F009 F1: follow in-flight publishes and applications; notify on change; hand "online" to the Harness for the version swap.
   const chinese = () => app.getLocale().startsWith('zh')
   const pendingOnline: Array<{ path: string; packageName: string }> = []
@@ -95,14 +127,20 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     void tracker.track(path, progress.action, progress.state, { ...(progress.slug ? { name: progress.slug } : {}), ...(progress.packageName ? { packageName: progress.packageName } : {}) })
   })
   void tracker.restore()
+  async function stopDesktop(): Promise<void> {
+    unsubscribePublish()
+    tracker.stop()
+    try { await enterpriseDesktop.stop() } finally { await diagnosticLog.close() }
+  }
+
   // A missing broker must not silently activate Web/session authentication in Desktop.
   const environment = enterpriseDesktop.harnessEnvironment()
   if (!environment.DSH_DESKTOP_ENTERPRISE_BROKER_URL || !environment.DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY) {
-    unsubscribePublish(); tracker.stop()
-    await enterpriseDesktop.stop()
+    await stopDesktop()
     throw new Error('Enterprise desktop broker failed to initialize.')
   }
   function requireChat(): EnterpriseChatView {
+    if (enterpriseDesktop.authGateState() !== 'open') throw new Error('Enterprise login required.')
     if (disposed || !enterpriseChat) throw new Error('Enterprise desktop is not ready.')
     return enterpriseChat
   }
@@ -111,6 +149,14 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     return assertEnterpriseSender(mainWindow, event)
   }
   function deliverPendingEnterpriseLogin(): void {
+    if (pendingLoginUrl && loginGate && enterpriseDesktop.authGateState() !== 'open') {
+      const url = pendingLoginUrl
+      pendingLoginUrl = undefined
+      void parseEnterpriseLoginLink(url).then(link => {
+        if (!disposed) loginGate?.setBase(link.serverUrl)
+      }).catch(() => { console.warn('[enterprise] login link rejected') })
+      return
+    }
     drainWorkbenchLinks()
     relayOnline()
     if (!pendingLoginUrl || !mainWindow || mainWindow.isDestroyed()) return
@@ -121,6 +167,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   // F009 D1: one link at a time, only with a live main window to host the native confirmation.
   let drainingWorkbenchLinks = false
   function drainWorkbenchLinks(): void {
+    if (enterpriseDesktop.authGateState() !== 'open') return
     if (drainingWorkbenchLinks || disposed || !mainWindow || mainWindow.isDestroyed() || !pendingWorkbenchLinks.length) return
     const link = pendingWorkbenchLinks.shift() as WorkbenchDeepLink
     const parent = mainWindow
@@ -148,6 +195,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       'enterprise-chat:remove',
       'enterprise-chat:rename',
       'enterprise-chat:open-page',
+      'enterprise-chat:prepare-settings',
       'enterprise-chat:focus-settings',
       'enterprise-chat:projects-state',
       'enterprise-chat:project-action',
@@ -162,13 +210,11 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     })
     ipcMain.handle('enterprise-chat:project-action', (event, action: unknown, epoch: unknown) => {
       assertTrustedMainWindowEvent(event)
-      if (!enterpriseChat) throw new Error('Project sync unavailable.')
-      return enterpriseChat.projectAction(action, epoch)
+      return requireChat().projectAction(action, epoch)
     })
     ipcMain.handle('enterprise-chat:project-conversations', (event, page: unknown, epoch: unknown) => {
       assertTrustedMainWindowEvent(event)
-      if (!enterpriseChat) throw new Error('Project sync unavailable.')
-      return enterpriseChat.projectConversations(page, epoch)
+      return requireChat().projectConversations(page, epoch)
     })
     ipcMain.handle('enterprise-chat:landing-geometry', event => {
       const window = assertTrustedMainWindowEvent(event)
@@ -183,13 +229,19 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       const window = assertTrustedMainWindowEvent(event)
       return requireChat().capture(window)
     })
+    ipcMain.handle('enterprise-chat:prepare-settings', (event, section: unknown) => {
+      assertTrustedMainWindowEvent(event)
+      return requireChat().prepareSettings(section)
+    })
     ipcMain.handle('enterprise-chat:focus-settings', (event) => {
       assertTrustedMainWindowEvent(event)
       requireChat().focusSettings()
     })
     ipcMain.handle('enterprise-chat:present', (event, presentation: unknown) => {
       const window = assertTrustedMainWindowEvent(event)
-      return requireChat().present(window, presentation)
+      const result = requireChat().present(window, presentation)
+      lastChatPresentation = presentation
+      return result
     })
     ipcMain.handle('enterprise-chat:state', (event) => {
       assertTrustedMainWindowEvent(event)
@@ -201,8 +253,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     })
     ipcMain.handle('enterprise-chat:usage', (event) => {
       assertTrustedMainWindowEvent(event)
-      if (!enterpriseChat) throw new Error('Enterprise usage unavailable.')
-      return enterpriseChat.usage()
+      return requireChat().usage()
     })
     ipcMain.handle('enterprise-chat:history', (event, page: unknown) => {
       assertTrustedMainWindowEvent(event)
@@ -218,22 +269,25 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     })
     ipcMain.handle('enterprise-chat:remove', (event, id: unknown, epoch: unknown) => {
       assertTrustedMainWindowEvent(event)
-      if (!enterpriseChat) throw new Error('Enterprise Chat unavailable.')
-      return enterpriseChat.remove(id, epoch)
+      return requireChat().remove(id, epoch)
     })
     ipcMain.handle('enterprise-chat:rename', (event, id: unknown, name: unknown, epoch: unknown) => {
       assertTrustedMainWindowEvent(event)
-      if (!enterpriseChat) throw new Error('Enterprise Chat unavailable.')
-      return enterpriseChat.rename(id, name, epoch)
+      return requireChat().rename(id, name, epoch)
     })
   }
 
 
   const stopLayoutProbe = (): void => { layoutProbe?.stop(); layoutProbe = undefined }
   const closeWindow = (): void => {
+    loginGate?.dispose()
+    loginGate = undefined
+    loginGateView?.dispose()
+    loginGateView = undefined
     stopLayoutProbe()
     enterpriseChat?.dispose()
     enterpriseChat = undefined
+    lastChatPresentation = undefined
     mainWindow = undefined
   }
   // `closed` and updater restart can run after Electron has destroyed the native window.
@@ -242,6 +296,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     window.removeListener('closed', closeWindow)
     if (window.isDestroyed()) return
     window.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
+    window.removeListener('focus', recoverSession)
   }
   try {
     registerEnterpriseChatHandlers()
@@ -261,37 +316,72 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     })
     registerEnterpriseLoginProtocol()
     const link = await enterpriseLoginFromArgv(process.argv)
+    context.signal?.throwIfAborted()
     if (link) pendingLoginUrl = link.url
     const workbenchLink = await workbenchLinkFromArgv(process.argv)
+    context.signal?.throwIfAborted()
     if (workbenchLink) pendingWorkbenchLinks.push(workbenchLink)
   } catch (error) {
     for (const channel of channels) ipcMain.removeHandler(channel)
-    unsubscribePublish(); tracker.stop()
-    await enterpriseDesktop.stop()
+    await stopDesktop()
     throw error
   }
   const onLogin = (): void => { deliverPendingEnterpriseLogin() }
   loginListeners.add(onLogin)
   return {
     hostEnvironment: () => disposed ? {} : { ...enterpriseDesktop.harnessEnvironment(), DSH_ENTERPRISE_LEGACY_CLOUD_PROJECTS: join(context.userDataPath, 'cloud-development') },
+    async prepareForHost(signal?: AbortSignal): Promise<void> {
+      signal?.throwIfAborted()
+      context.signal?.throwIfAborted()
+      if (disposed || enterpriseDesktop.authGateState() !== 'open') throw new Error('Enterprise login required.')
+      if (!context.safeMode) adoptLegacyCloudState(join(context.dshHome, 'desktop-workbenches'))
+    },
+    waitForAccess: (signal?: AbortSignal) => {
+      if (!loginGate || disposed) return Promise.reject(new Error('Enterprise login gate is not ready.'))
+      return loginGate.waitForAccess(signal)
+    },
     mobileExtension: () => createEnterpriseMobileExtension(enterpriseDesktop, context.userDataPath, app.getName()),
     attachWindow(window: BrowserWindow, services: EnterpriseHostActions): void {
       if (disposed) throw new Error('Enterprise desktop is stopping.')
       actions = services
       if (mainWindow === window) return
       if (mainWindow) {
+        loginGate?.dispose()
+        loginGateView?.dispose()
         stopLayoutProbe()
         releaseMainWindow(mainWindow)
         enterpriseChat?.dispose()
+        enterpriseChat = undefined
+        lastChatPresentation = undefined
       }
       mainWindow = window
+      loginGateView = new EnterpriseLoginGateView(window, (action, payload) => {
+        void loginGate?.action(action, payload)
+      }, { chinese: chinese() })
+      loginGate = new LoginGateController(enterpriseDesktop, state => {
+        if (state.gateState !== 'open') {
+          // A hidden remote renderer can still focus itself after an async exchange.
+          // Destroy its authority and pending work whenever access is withdrawn.
+          enterpriseChat?.dispose()
+          enterpriseChat = undefined
+        } else if (!enterpriseChat) {
+          enterpriseChat = new EnterpriseChatView(enterpriseDesktop, line => console.info(line), () => mainWindow)
+          enterpriseChat.publishAccount()
+          if (lastChatPresentation !== undefined) enterpriseChat.present(window, lastChatPresentation)
+        }
+        loginGateView?.update(state)
+        if (state.gateState === 'open') deliverPendingEnterpriseLogin()
+      }, url => shell.openExternal(url), {
+        takePasswordSubmission: id => loginGateView?.takePasswordSubmission(id) ?? Promise.resolve(undefined),
+        clearPasswordSubmissions: () => loginGateView?.clearPasswordSubmissions()
+      })
+      window.on('focus', recoverSession)
       // Work mode may never create the Chat view. Watch the host window itself.
       layoutProbe = startWindowLayoutProbe({
         window,
         readScaleFactor: () => screen.getDisplayMatching(window.getBounds()).scaleFactor,
         writeLog: line => appendWindowLayoutLog(join(app.getPath('logs'), 'window-layout.log'), line)
       })
-      enterpriseChat = new EnterpriseChatView(enterpriseDesktop, line => console.info(line), () => mainWindow)
       window.webContents.on('did-finish-load', deliverPendingEnterpriseLogin)
       window.once('closed', closeWindow)
       deliverPendingEnterpriseLogin()
@@ -299,12 +389,12 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
+      powerMonitor.removeListener('resume', recoverSession)
       loginListeners.delete(onLogin)
       for (const channel of channels) ipcMain.removeHandler(channel)
       releaseMainWindow(mainWindow)
       closeWindow()
-      unsubscribePublish(); tracker.stop()
-      await enterpriseDesktop.stop()
+      await stopDesktop()
     }
   }
 }

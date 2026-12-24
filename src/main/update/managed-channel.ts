@@ -183,8 +183,10 @@ export class ManagedChannel {
 
   async verifyInstall() {
     const signal = this.signal
-    await this.verifyFile(signal)
     await this.verify()
+    signal.throwIfAborted()
+    // A pending feed request can outlive the staged file. Check the bytes last.
+    await this.verifyFile(signal)
     signal.throwIfAborted()
   }
 

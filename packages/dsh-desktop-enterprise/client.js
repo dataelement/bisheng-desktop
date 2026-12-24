@@ -101,6 +101,24 @@ window.__ModuleLoader__.load({
       nav: '账号与用量',
       title: '账号与用量',
       managedModels: '企业提供的模型',
+      defaultModel: '默认模型',
+      defaultModelHint: '新建会话时使用，对话和工作共用',
+      defaultModelLast: '不设置',
+      defaultModelChecking: '正在确认新会话可用的模型',
+      defaultModelFallbackPending: '设置的默认模型暂不可用，尚未确认新会话将使用哪个模型',
+      defaultModelCompany: '（公司默认）',
+      defaultModelUnavailableOption: '{model}（暂不可用）',
+      defaultModelUnknown: '已设置的模型',
+      defaultModelNoTenant: '公司未设置默认模型',
+      defaultModelTenantHidden: '公司默认模型对你不可用',
+      defaultModelUnavailable: '你设置的 {model} 暂不可用，新会话将使用 {fallback}',
+      defaultModelUnavailableUnnamed: '你设置的默认模型暂不可用，新会话将使用 {fallback}',
+      defaultModelSaved: '已设为默认模型，新会话生效',
+      defaultModelSaveFailed: '保存失败，请重试',
+      defaultModelConflict: '设置已在别处更新，已显示最新设置',
+      defaultModelConflictUnconfirmed: '设置已在别处更新，本次修改未保存。请刷新后重试',
+      defaultModelNotice: '新会话现在默认使用 {model}。想换成别的，可以在 设置 → 账号与用量 里设置默认模型，或选「不设置」沿用上次使用的模型。',
+      defaultModelNoticeAck: '知道了',
       accountLabel: '当前账号',
       platform: '企业平台地址',
       signInTitle: '登录企业账号',
@@ -175,6 +193,24 @@ window.__ModuleLoader__.load({
       nav: 'Account and usage',
       title: 'Account and usage',
       managedModels: 'Models provided by your enterprise',
+      defaultModel: 'Default model',
+      defaultModelHint: 'Used for new sessions in both Chat and Work',
+      defaultModelLast: 'Not set',
+      defaultModelChecking: 'Checking which model is available for new sessions',
+      defaultModelFallbackPending: 'Your default model is unavailable. The model for new sessions is still being checked.',
+      defaultModelCompany: ' (company default)',
+      defaultModelUnavailableOption: '{model} (unavailable)',
+      defaultModelUnknown: 'The model you set',
+      defaultModelNoTenant: 'Your organization has not set a default model',
+      defaultModelTenantHidden: 'The company default model is not available to you',
+      defaultModelUnavailable: '{model} is unavailable right now. New sessions will use {fallback}.',
+      defaultModelUnavailableUnnamed: 'The default model you set is unavailable right now. New sessions will use {fallback}.',
+      defaultModelSaved: 'Default model saved. It applies to new sessions.',
+      defaultModelSaveFailed: 'Could not save. Try again.',
+      defaultModelConflict: 'The setting was changed elsewhere. The latest one is shown now.',
+      defaultModelConflictUnconfirmed: 'The setting changed elsewhere. Your change was not saved. Refresh and try again.',
+      defaultModelNotice: 'New sessions now use {model} by default. To change it, set a default model in Settings → Account and usage, or choose "Not set" to keep using the last model you used.',
+      defaultModelNoticeAck: 'Got it',
       accountLabel: 'Current account',
       platform: 'Enterprise platform URL',
       signInTitle: 'Sign in to your enterprise account',
@@ -271,6 +307,21 @@ window.__ModuleLoader__.load({
         .dshEnterpriseLoginHelp { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
         .dshEnterprisePendingCopy { flex: 1; }
         .dshEnterpriseManagedModels { margin: 16px 0; }
+        .dshEnterpriseDefaultModel { margin: 0 0 18px; }
+        .dshEnterpriseDefaultModelRow { display: flex; align-items: center; gap: 16px; }
+        .dshEnterpriseDefaultModelLabel { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+        .dshEnterpriseDefaultModelLabel strong { font-size: 14px; font-weight: 500; line-height: 22px; }
+        .dshEnterpriseDefaultModelHint { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); font-size: 12px; line-height: 18px; }
+        .dshEnterpriseDefaultModelSelector { display: inline-flex; align-items: center; gap: 8px; max-width: 320px; height: 34px; padding: 0 12px; border: none; border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-module-platform); font-family: inherit; font-size: 13px; font-weight: 400; line-height: 1.5; cursor: pointer; }
+        .dshEnterpriseDefaultModelSelector:disabled { cursor: default; opacity: .6; }
+        @media (hover: hover) { .dshEnterpriseDefaultModelSelector:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); } }
+        .dshEnterpriseDefaultModelCurrent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .dshEnterpriseDefaultModelChevron { flex: none; width: 12px; height: 12px; }
+        .dshEnterpriseDefaultModelReason, .dshEnterpriseDefaultModelWarning, .dshEnterpriseDefaultModelSaved, .dshEnterpriseDefaultModelError { margin: 6px 0 0; font-size: 12px; line-height: 1.5; }
+        .dshEnterpriseDefaultModelReason { color: var(--dsw-alias-label-secondary); }
+        .dshEnterpriseDefaultModelWarning { color: var(--dsw-alias-state-warn-primary); }
+        .dshEnterpriseDefaultModelSaved { color: var(--dsw-alias-state-success-primary); }
+        .dshEnterpriseDefaultModelError { color: var(--dsw-alias-state-error-primary); }
         .dshEnterprise h3 {
           margin: 0 0 8px;
           font-size: 14px;
@@ -475,6 +526,7 @@ window.__ModuleLoader__.load({
         }
         .dshEnterprisePendingSpinner {
           display: inline-block;
+          color: var(--dsh-enterprise-loading-color,var(--dsw-alias-state-business-primary));
           font: 18px/1 system-ui;
           animation: dshEnterprisePendingSpin .8s linear infinite;
         }
@@ -840,6 +892,22 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function bindAuditIndicator(ctx) {
+      return ctx.inject?.(['slots', 'locale', 'sessions', 'modelDirectories'], scoped => {
+        let disposed = false, cleanup
+        import('/api/enterprise.workbenches/audit-indicator-client.js').then(module => {
+          if (disposed) return
+          cleanup = module.mountAuditIndicator(scoped, {
+            React, Tooltip, provider: BISHENG_PROVIDER_ROUTE, accountEvent: ACCOUNT_CHANGED_EVENT,
+            readState: signal => api('/api/enterprise.audit.policy', undefined, signal)
+          })
+        }).catch(() => {
+          if (!disposed) console.warn('[enterprise-audit] Indicator module unavailable')
+        })
+        return () => { disposed = true; cleanup?.() }
+      })
+    }
+
     function bindEnterpriseWorkUi(ctx) {
       return ctx.inject?.(['slots', 'locale', 'remote', 'remote.session', 'sessions', 'uiWorkspace', 'layout'], scoped => {
         let disposed = false
@@ -864,7 +932,8 @@ window.__ModuleLoader__.load({
     }
 
     function bindEnterpriseWorkbenchCollection(ctx) {
-      return ctx.inject?.(['desktopWorkbenches'], scoped => {
+      // ``layout``: a card's 「打开」 opens a workbench only if no navigation started since the click.
+      return ctx.inject?.(['desktopWorkbenches', 'layout'], scoped => {
         let disposed = false, cleanup
         import('/api/enterprise.workbenches/client.js').then(module => {
           if (!disposed) cleanup = module.mountCollections(React, scoped, scoped.desktopWorkbenches)
@@ -958,10 +1027,399 @@ window.__ModuleLoader__.load({
       return () => { unsubscribeHints(); unsubscribeLocale?.(); document.getElementById(MODEL_RATIO_STYLE_ID)?.remove() }
     }
 
+    const DEFAULT_MODEL_ROUTE = '/api/enterprise.default-model'
+    const DEFAULT_MODEL_LAST = 'last'
+    // Platform answer when the setting changed elsewhere since it was read (12-16).
+    const DEFAULT_MODEL_CONFLICT = '26130'
+    const DEFAULT_MODEL_NOTICE_KEY = 'dshDesktopEnterprise.defaultModelNotice.v1'
+    const DEFAULT_MODEL_STYLE_ID = 'dsh-desktop-enterprise-default-model'
+    const DEFAULT_MODEL_CSS = `
+      .dshDefaultModelNotice { position: fixed; z-index: 1000; display: flex; gap: 10px; align-items: flex-start; box-sizing: border-box; max-width: 340px; padding: 10px 12px; border: .5px solid var(--dsw-alias-border-l3, transparent); border-radius: var(--dsw-radius-md, 10px); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-3); box-shadow: var(--dsw-elevation-prominent); font-size: 13px; line-height: 1.5; }
+      .dshDefaultModelNotice[hidden] { display: none; }
+      .dshDefaultModelNotice button { flex: none; padding: 0; border: 0; color: var(--dsw-alias-state-business-primary); background: transparent; font: inherit; font-weight: 500; cursor: pointer; }
+    `
+
+    /**
+     * What a default-model control needs from one account state: its models, the server state and
+     * the login (connectionKey + generation) a save from it is bound to. Older servers send no
+     * defaultModel: null, and no entry is shown.
+     */
+    function defaultModelSnapshot(state) {
+      if (state?.connected !== true || state.modelsAvailable !== true || !state.defaultModel) return null
+      return {
+        models: Array.isArray(state.models) ? state.models : [],
+        defaultModel: state.defaultModel,
+        view: state.defaultModelView,
+        connectionKey: state.connectionKey,
+        ...(Number.isSafeInteger(state.defaultModelEpoch) ? { epoch: state.defaultModelEpoch } : {})
+      }
+    }
+
+    /** Default-model account snapshot for the one-time notice. */
+    function createDefaultModelStore() {
+      let snapshot = null
+      let key = 'null'
+      let revision = -1
+      const listeners = new Set()
+      return {
+        get: () => snapshot,
+        ingest(state) {
+          // Snapshots arrive from several reads; revisions keep increasing across logins, so a
+          // late one (this login or an earlier one) never replaces a newer one.
+          if (Number.isFinite(state?.revision)) {
+            if (state.revision < revision) return
+            revision = state.revision
+          }
+          const next = defaultModelSnapshot(state)
+          const nextKey = JSON.stringify(next)
+          if (nextKey === key) return
+          snapshot = next
+          key = nextKey
+          for (const listener of [...listeners]) listener()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        }
+      }
+    }
+    const defaultModelStore = createDefaultModelStore()
+
+    // /model and the composer use the same public directory. Selecting its current model
+    // succeeds without a session event, so report that success with the originating session.
+    function bindModelReselection(ctx, store) {
+      let watched, unsubscribe
+      const sync = () => {
+        const list = ctx.sessions.list.getSnapshot()
+        const row = Object.values(list.byId ?? {}).find(item => (item.retainedBy?.mainView ?? 0) > 0)
+        // Started sessions too: a repeat pick there saves "last used" without any session event.
+        const id = store.get() && row?.id ? row.id : undefined
+        if (watched === id) return
+        unsubscribe?.()
+        watched = undefined
+        if (!id) return
+        let directory
+        try { directory = ctx.modelDirectories.directoryFor(id).store } catch { return }
+        watched = id
+        let repeat
+        unsubscribe = directory.subscribe(() => {
+          const { current, status, pending } = directory.getSnapshot()
+          if (status === 'selecting' && pending) {
+            const login = store.get()
+            repeat = login && pending.provider && current?.provider === pending.provider &&
+              current.model === pending.model && current.reasoningEffort === pending.reasoningEffort
+              ? { sessionId: id, selection: pending, connectionKey: login.connectionKey, epoch: login.epoch } : undefined
+          } else if (!pending && repeat) {
+            const choice = repeat
+            repeat = undefined
+            if (status === 'ready' && choice.connectionKey === store.get()?.connectionKey && choice.epoch === store.get()?.epoch) {
+              void api('/api/enterprise.model.reselected', choice).catch(() => {})
+            }
+          }
+        })
+      }
+      const stopSessions = ctx.sessions.list.subscribe(sync)
+      const stopAccount = store.subscribe(sync)
+      sync()
+      return () => { stopSessions(); stopAccount(); unsubscribe?.() }
+    }
+    const catalogListeners = new Set()
+    const enterpriseModelRoute = id => `bisheng:${id}`
+
+    function defaultModelId(choice) {
+      const match = /^bisheng:([1-9][0-9]*)$/u.exec(choice)
+      const id = match && Number(match[1])
+      return Number.isSafeInteger(id) ? id : null
+    }
+
+    /** PUT body for one choice. Choosing the current company default follows future company changes (mode: null). */
+    function defaultModelRequest(choice, defaultModel) {
+      if (choice === DEFAULT_MODEL_LAST) return { mode: 'last' }
+      const id = defaultModelId(choice)
+      if (id === null) return null
+      return defaultModel.tenant.visible && defaultModel.tenant.model_id === id ? { mode: null } : { mode: 'model', model_id: id }
+    }
+
+    /** The settings dropdown: the effective setting, its options and the explanatory copy. */
+    function defaultModelSettingView(snapshot, t) {
+      const { models, defaultModel, view } = snapshot
+      const nameOf = modelId => models.find(model => model.id === modelId)?.display_name
+      const selection = view?.selection
+      const current = selection
+        ? (selection.provider === BISHENG_PROVIDER_ROUTE ? nameOf(selection.model) : undefined) ?? selection.model
+        : undefined
+      const { personal, tenant, effective } = defaultModel
+      const company = tenant.model_id !== null && tenant.visible ? enterpriseModelRoute(tenant.model_id) : undefined
+      const hidden = tenant.model_id != null && !tenant.visible ? enterpriseModelRoute(tenant.model_id) : undefined
+      let value
+      let reason
+      if (personal.mode === 'model') value = enterpriseModelRoute(personal.model_id)
+      else if (personal.mode === 'last') value = DEFAULT_MODEL_LAST
+      else if (effective.source === 'tenant' && nameOf(enterpriseModelRoute(effective.model_id))) value = enterpriseModelRoute(effective.model_id)
+      else if (effective.source === 'tenant') {
+        // Visible on the platform but filtered out of Work (credit policy): new sessions fall back.
+        value = DEFAULT_MODEL_LAST
+        reason = t('defaultModelTenantHidden')
+      } else {
+        // Never set, and nothing to follow: shown as "last", saved as nothing, so a later company default applies.
+        value = DEFAULT_MODEL_LAST
+        reason = t(tenant.model_id === null ? 'defaultModelNoTenant' : 'defaultModelTenantHidden')
+      }
+      const options = [{
+        value: DEFAULT_MODEL_LAST,
+        label: t(value === DEFAULT_MODEL_LAST && view?.pending ? 'defaultModelChecking' : 'defaultModelLast')
+      }]
+      for (const model of models) {
+        if (defaultModelId(model.id) === null || model.id === hidden || (personal.unavailable && model.id === value)) continue
+        // Like the Work picker: a plain ratio, where 1.00x already means the base model.
+        const hint = model.pricing_hint
+        const ratio = hint?.free ? t('ratioFree') : hint?.ratio ? `${hint.ratio}x` : undefined
+        options.push({ value: model.id, label: `${model.display_name}${ratio ? ` · ${ratio}` : ''}${model.id === company ? t('defaultModelCompany') : ''}` })
+      }
+      let warning
+      if (personal.mode === 'model' && (personal.unavailable || !nameOf(value))) {
+        const name = nameOf(value) ?? personal.display_name
+        options.push({ value, disabled: true, label: t('defaultModelUnavailableOption', { model: name ?? t('defaultModelUnknown') }) })
+        warning = view?.pending ? t('defaultModelFallbackPending') : name
+          ? t('defaultModelUnavailable', { model: name, fallback: current ?? '—' })
+          : t('defaultModelUnavailableUnnamed', { fallback: current ?? '—' })
+      }
+      return { value, options, reason, warning }
+    }
+
+    /** Whether a request would store what is already stored (the dropdown value can differ). */
+    function sameStoredDefault(body, personal) {
+      return body.mode === personal.mode && (body.mode !== 'model' || body.model_id === personal.model_id)
+    }
+
+    async function saveDefaultModel(body, snapshot) {
+      // Bound to the login this snapshot was rendered for, and to the setting version it showed.
+      const version = snapshot.defaultModel.personal.version
+      const next = await api(DEFAULT_MODEL_ROUTE, {
+        connectionKey: snapshot.connectionKey,
+        ...(snapshot.epoch === undefined ? {} : { epoch: snapshot.epoch }),
+        request: version === undefined ? body : { ...body, version }
+      })
+      defaultModelStore.ingest(next)
+      return next
+    }
+
+    /**
+     * The settings page's default model control. It renders from the same account state as the rest
+     * of the page (never from a separately refreshed store), so the account shown is the account a
+     * save is bound to; the page remounts it when that account changes.
+     */
+    function DefaultModelSetting({ t, account, onState }) {
+      const snapshot = defaultModelSnapshot(account)
+      const [pending, setPending] = useState(null)
+      const [result, setResult] = useState(null)
+      const [open, setOpen] = useState(false)
+      useEffect(() => {
+        if (result?.kind !== 'saved') return undefined
+        const timer = window.setTimeout(() => setResult(null), 2500)
+        return () => window.clearTimeout(timer)
+      }, [result])
+      if (!snapshot) return null
+      // A foreground refresh can overtake the save response, or arrive while the success
+      // message is visible. Compare with the same accepted state as the selector.
+      const status = result?.kind === 'saved' && !sameStoredDefault(result.request, snapshot.defaultModel.personal)
+        ? { kind: 'error', text: t('defaultModelConflict') } : result
+      const view = defaultModelSettingView(snapshot, t)
+      const change = async (choice) => {
+        setOpen(false)
+        if (pending !== null || !view.options.some(option => option.value === choice && !option.disabled)) return
+        const body = defaultModelRequest(choice, snapshot.defaultModel)
+        if (!body || sameStoredDefault(body, snapshot.defaultModel.personal)) return
+        setPending(choice)
+        setResult(null)
+        try {
+          const next = await saveDefaultModel(body, snapshot)
+          onState?.(next)
+          setResult({ kind: 'saved', request: body, text: t('defaultModelSaved') })
+        } catch (cause) {
+          // The selector falls back to the unchanged effective value.
+          console.warn('[enterprise-default-model] Save failed', cause)
+          if (cause?.errorCode === DEFAULT_MODEL_CONFLICT) {
+            // A conflict alone says nothing about whether the reload reached this page.
+            setResult({ kind: 'error', text: t('defaultModelConflictUnconfirmed'), conflictVersion: snapshot.defaultModel.personal.version })
+            void api('/api/enterprise.models.refresh', {}).then(next => onState?.(next)).catch(() => {})
+          } else {
+            setResult({ kind: 'error', text: t('defaultModelSaveFailed') })
+          }
+        } finally {
+          setPending(null)
+        }
+      }
+      const value = pending ?? view.value
+      const current = view.options.find(option => option.value === value)?.label ?? ''
+      // Same Menu selector as the General settings rows (dsh-client-ui-settings-general DesktopChannelRow).
+      return h('div', { className: 'dshEnterpriseDefaultModel' },
+        h('div', { className: 'dshEnterpriseDefaultModelRow' },
+          h('div', { className: 'dshEnterpriseDefaultModelLabel' },
+            h('strong', { id: 'dsh-enterprise-default-model-title' }, t('defaultModel')),
+            h('span', { className: 'dshEnterpriseDefaultModelHint' }, t('defaultModelHint'))),
+          h(Menu, {
+            open,
+            onClose: () => setOpen(false),
+            portal: true,
+            align: 'end',
+            minWidthFromAnchor: true,
+            maxVisibleRows: 8,
+            selectedId: value,
+            items: view.options.map(option => ({ id: option.value, label: option.label, disabled: option.disabled })),
+            onSelect: id => { void change(id) },
+            listClassName: 'dshEnterpriseDefaultModelMenu',
+            anchor: h('button', {
+              id: 'dsh-enterprise-default-model',
+              type: 'button',
+              className: 'dshEnterpriseDefaultModelSelector',
+              title: current,
+              disabled: pending !== null,
+              'aria-busy': pending !== null,
+              'aria-labelledby': 'dsh-enterprise-default-model-title dsh-enterprise-default-model',
+              'aria-haspopup': 'menu',
+              'aria-expanded': open,
+              'data-value': value,
+              onClick: () => setOpen(previous => !previous)
+            }, h('span', { className: 'dshEnterpriseDefaultModelCurrent' }, current), h(IconChevronDownOutlineRegular, { className: 'dshEnterpriseDefaultModelChevron' }))
+          })),
+        view.reason ? h('p', { className: 'dshEnterpriseDefaultModelReason' }, view.reason) : null,
+        view.warning ? h('p', { className: 'dshEnterpriseDefaultModelWarning', role: 'status' }, view.warning) : null,
+        status ? h('p', {
+          className: status.kind === 'error' ? 'dshEnterpriseDefaultModelError' : 'dshEnterpriseDefaultModelSaved',
+          role: status.kind === 'error' ? 'alert' : 'status'
+        }, status.conflictVersion !== undefined && snapshot.defaultModel.personal.version > status.conflictVersion
+          ? t('defaultModelConflict') : status.text) : null)
+    }
+
+    function defaultModelNoticeSeen() {
+      try {
+        return localStorage.getItem(DEFAULT_MODEL_NOTICE_KEY) === '1'
+      } catch {
+        // Without storage the notice could never be dismissed for good; do not show it.
+        return true
+      }
+    }
+
+    /**
+     * Spec 4.5: tell once, next to the Work model picker, that new sessions no longer follow the
+     * last model. The picker keeps its upstream rendering; its trigger is found through the
+     * `data-provider-id` / `data-model-id` attributes the picker documents for styling.
+     */
+    function bindDefaultModelNotice(ctx, store) {
+      const t = ctx.locale.bind(NS)
+      const style = document.createElement('style')
+      style.id = DEFAULT_MODEL_STYLE_ID
+      style.setAttribute('data-plugin-css', 'dsh-desktop-enterprise')
+      style.textContent = DEFAULT_MODEL_CSS
+      document.head.appendChild(style)
+      let node
+      let timer
+      const close = () => {
+        window.clearInterval(timer)
+        timer = undefined
+        window.removeEventListener('resize', update)
+        node?.remove()
+        node = undefined
+      }
+      // The Work composer stays in the DOM, hidden, while Chat is shown.
+      const visible = element => element.isConnected &&
+        (typeof element.checkVisibility !== 'function' || element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) &&
+        element.getBoundingClientRect().width > 0
+      // The viewed Work session, as the Work UI tracks it (sessions list, mainView retention).
+      let currentSession
+      const disposeSessions = ctx.inject?.(['sessions'], scoped => {
+        const watch = () => {
+          let seen
+          const read = () => {
+            const list = scoped.sessions.list.getSnapshot()
+            const row = Object.values(list.byId ?? {}).find(item => (item.retainedBy?.mainView ?? 0) > 0)
+            // Re-read when the viewed session changes or stops being blank: the host decides and
+            // ends the notice at those moments.
+            const key = row ? `${row.id}:${row.blank === true}` : ''
+            if (key === seen) return
+            seen = key
+            // Only an unused session can still show it: the first message ends the notice.
+            currentSession = row?.blank === true ? row.id : undefined
+            // A missing notice can still be undecided. Only an explicit host decision ends the reads.
+            const snapshot = store.get()
+            if (snapshot && snapshot.view?.noticeDone !== true && !defaultModelNoticeSeen()) {
+              void api('/api/enterprise.state').then(state => store.ingest(state)).catch(() => {
+                // Keep the last snapshot and retry on the next session change.
+              })
+            }
+            update()
+          }
+          const unsubscribe = scoped.sessions.list.subscribe(read)
+          read()
+          return () => { unsubscribe(); currentSession = undefined }
+        }
+        return typeof scoped.effect === 'function' ? scoped.effect(watch, 'enterprise: default model notice session') : watch()
+      })
+      const findTrigger = model => [...document.querySelectorAll(`[data-provider-id=${cssString(BISHENG_PROVIDER_ROUTE)}][data-model-id=${cssString(model)}]`)]
+        .find(element => !element.closest('[role="menu"], [role="menuitemradio"]') && visible(element))
+      function update() {
+        // The host marks the notice for the first new Work session after the upgrade, and only
+        // while that session is unused; the trigger must show the model it names.
+        const notice = store.get()?.view?.notice
+        const due = Boolean(notice && notice.session === currentSession && !defaultModelNoticeSeen())
+        if (!due) { close(); return }
+        if (!timer) {
+          timer = window.setInterval(update, 500)
+          window.addEventListener('resize', update)
+        }
+        const anchor = findTrigger(notice.model)
+        const name = store.get().models.find(model => model.id === notice.model)?.display_name ?? notice.model
+        if (!node) {
+          node = document.createElement('div')
+          node.className = 'dshDefaultModelNotice'
+          node.setAttribute('role', 'status')
+          const copy = document.createElement('span')
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.addEventListener('click', () => {
+            try { localStorage.setItem(DEFAULT_MODEL_NOTICE_KEY, '1') } catch { /* Shown again next time; harmless. */ }
+            close()
+          })
+          node.append(copy, button)
+          document.body.appendChild(node)
+        }
+        node.firstChild.textContent = t('defaultModelNotice', { model: name })
+        node.lastChild.textContent = t('defaultModelNoticeAck')
+        node.hidden = !anchor
+        if (!anchor) return
+        // Below the model button, right-aligned to it, so the composer's own controls stay
+        // visible; above it only when the window has no room underneath.
+        const rect = (anchor.closest('button') ?? anchor).getBoundingClientRect()
+        const below = rect.bottom + 8 + node.offsetHeight <= window.innerHeight - 8
+        node.style.left = `${Math.max(8, Math.min(rect.right - node.offsetWidth, window.innerWidth - node.offsetWidth - 8))}px`
+        node.style.top = `${below ? rect.bottom + 8 : Math.max(8, rect.top - 8 - node.offsetHeight)}px`
+      }
+      const unsubscribe = store.subscribe(update)
+      update()
+      return () => {
+        unsubscribe()
+        if (typeof disposeSessions === 'function') disposeSessions()
+        close()
+        style.remove()
+      }
+    }
+
     let accountActionEpoch = 0
+    let pendingAccountEpoch
     const actionOwner = {}
+    function finishAccountAction(epoch, state) {
+      if (epoch !== accountActionEpoch || pendingAccountEpoch !== epoch) return
+      pendingAccountEpoch = undefined
+      window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, {
+        detail: { actionFinished: true, signedOut: state?.connected === false, connectionKey: state?.connectionKey }
+      }))
+    }
     const observeAction = event => {
-      if (event.detail?.actionStarted && event.detail.source !== actionOwner) accountActionEpoch++
+      if (event.detail?.actionStarted && event.detail.source !== actionOwner) {
+        pendingAccountEpoch = undefined
+        accountActionEpoch++
+      }
     }
     const staleAccountAction = () => Object.assign(new Error('Account action superseded.'), { staleAccountAction: true })
     function pricingHintBadge(hint, t) {
@@ -1026,8 +1484,12 @@ window.__ModuleLoader__.load({
     async function api(path, body, signal) {
       const authorization = path === '/api/enterprise.login.start' || path === '/api/enterprise.deep-link.confirm'
       const mutation = authorization || ['/api/enterprise.logout', '/api/enterprise.refresh', '/api/enterprise.login.manual'].includes(path)
-      if (mutation) { accountActionEpoch++; window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { actionStarted: true, source: actionOwner } })) }
-      const actionEpoch = accountActionEpoch
+      const actionEpoch = mutation ? ++accountActionEpoch : accountActionEpoch
+      let latest
+      if (mutation) {
+        pendingAccountEpoch = actionEpoch
+        window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { actionStarted: true, source: actionOwner } }))
+      }
       try {
         const response = await fetch(path, {
           method: body === undefined ? 'GET' : 'POST',
@@ -1049,11 +1511,7 @@ window.__ModuleLoader__.load({
           if (signal?.aborted || actionEpoch !== accountActionEpoch) throw staleAccountAction()
           // Authorization has its own success contract. Notify readers independently;
           // a failed display-state read must never discard a usable login URL.
-          if (authorization) {
-            window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT))
-            return payload
-          }
-          let latest
+          if (authorization) return payload
           try {
             latest = await api('/api/enterprise.state', undefined, signal)
           } catch (cause) {
@@ -1064,7 +1522,6 @@ window.__ModuleLoader__.load({
             latest = payload
           }
           if (signal?.aborted || actionEpoch !== accountActionEpoch) throw staleAccountAction()
-          window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT))
           // Prefer authoritative current state; only confirmed logout has a safe fallback.
           if (typeof payload.connected === 'boolean') return latest
         }
@@ -1072,6 +1529,8 @@ window.__ModuleLoader__.load({
       } catch (cause) {
         if (mutation && actionEpoch !== accountActionEpoch) throw staleAccountAction()
         throw cause
+      } finally {
+        if (mutation) finishAccountAction(actionEpoch, latest)
       }
     }
 
@@ -1280,6 +1739,7 @@ window.__ModuleLoader__.load({
         lifetime.current.avatar = next.user?.avatar
         stateRef.current = next
         setState(next)
+        defaultModelStore.ingest(next)
         if (next?.connected === true) setConfirmation(null)
       }, [])
 
@@ -1302,7 +1762,7 @@ window.__ModuleLoader__.load({
             const retry = retryImage || current.retryAfterProfile || reason === 'account' || reason === 'foreground'
             current.retryAfterProfile = false
             if (retry) { current.failure = null; setImageAttempt(value => value + 1) }
-            if (reason) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: retry } }))
+            if (reason) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: retry, connectionKey: next.connectionKey } }))
             if (next.base) { setBase(next.base); rememberBase(next.base) }
             return next
           } catch (cause) {
@@ -1362,6 +1822,16 @@ window.__ModuleLoader__.load({
           void refreshState(undefined, event.detail?.retryImage === true).catch(() => {})
         }
         window.addEventListener(ACCOUNT_CHANGED_EVENT, changed)
+        // A foreground catalog refresh can see another device's save before the next account
+        // read. Update the whole snapshot only for the login already shown in this section.
+        const catalogChanged = next => {
+          const shown = stateRef.current
+          if (!shown?.connected || !next?.connected || !shown.connectionKey || next.connectionKey !== shown.connectionKey) return
+          if (Number.isSafeInteger(shown.defaultModelEpoch) && Number.isSafeInteger(next.defaultModelEpoch) &&
+              shown.defaultModelEpoch !== next.defaultModelEpoch) return
+          applyAccountState(next)
+        }
+        catalogListeners.add(catalogChanged)
         refreshState('account').catch(() => {
           // Profile freshness is best effort; a local read keeps sign-in usable offline.
           if (current.alive) void refreshState().catch(cause => { if (current.alive) showFailure(cause) })
@@ -1380,10 +1850,13 @@ window.__ModuleLoader__.load({
           void inspectDeepLink(url)
         })
         return () => {
-          current.alive = false; current.revision++; accountActionEpoch++; current.request?.abort()
+          current.alive = false; current.revision++; current.request?.abort()
+          catalogListeners.delete(catalogChanged)
           unsubscribeAccount?.()
           unsubscribe?.(); window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed)
           window.removeEventListener(ACCOUNT_CHANGED_EVENT, observeAction)
+          finishAccountAction(accountActionEpoch)
+          accountActionEpoch++
         }
       }, [inspectDeepLink, refreshState, applyAccountState])
 
@@ -1449,6 +1922,7 @@ window.__ModuleLoader__.load({
 
       const accountContent = connected
         ? h(React.Fragment, null,
+          h(DefaultModelSetting, { key: `${state?.connectionKey ?? ''}:${state?.defaultModelEpoch ?? ''}`, t, account: state, onState: applyAccountState }),
           h('div', { className: 'dshEnterpriseSectionHeader' },
             h('h3', null, t('managedModels')),
             h('button', {
@@ -1627,36 +2101,17 @@ window.__ModuleLoader__.load({
 
     const inject = ['slots', 'locale']
 
-    function bindWorkToolChanges() {
-      const bridge = window.dshEnterpriseChat
-      if (!bridge?.onToolsChanged) return undefined
-      const controller = new AbortController()
-      const unsubscribe = bridge.onToolsChanged(() => {
-        void fetch('/api/enterprise.work-tools', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ operation: 'refresh' }), signal: controller.signal
-        }).then(async response => {
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          await response.body?.cancel()
-        }).catch(error => {
-          if (controller.signal.aborted) return
-          console.warn('Enterprise tool refresh failed; the next model request will retry.', error)
-        })
-      })
-      return () => { unsubscribe(); controller.abort() }
-    }
-
     const DESKTOP_SETTINGS_NS = 'desktop.settings'
     const DESKTOP_SETTINGS_COPY = {
       zh: {
-        accountMenu: '账号菜单', enterpriseAccount: '企业账号', signedOut: '未登录', deviceOnly: '本机模式', signInHint: '登录后可使用企业功能', identityLoading: '正在读取账号…', identityError: '暂时无法读取账号', settings: '设置', accountSettings: '账号设置', approvals: '消息', approvalsPending: '待处理审批', login: '登录企业账号', logout: '退出登录', logoutBody: '退出后需要重新登录企业账号。本机设置、已安装插件和本地数据保留。', logoutFailed: '退出登录未完成，请重试。', cancel: '取消', again: '重试', close: '关闭', loggingOut: '正在退出登录…',
+        accountMenu: '账号菜单', enterpriseAccount: '企业账号', signedOut: '未登录', deviceOnly: '本机模式', signInHint: '登录后可使用企业功能', identityLoading: '正在读取账号…', identityError: '暂时无法读取账号', settings: '设置', approvals: '消息', approvalsPending: '待处理审批', login: '登录企业账号', logout: '退出登录', logoutBody: '退出后需要重新登录企业账号。本机设置、已安装插件和本地数据保留。', logoutFailed: '退出登录未完成，请重试。', cancel: '取消', again: '重试', close: '关闭', loggingOut: '正在退出登录…',
         creditsRemaining: '剩余积分', creditsUnavailable: '积分暂不可用',
         activity: '用量活动', period: '统计范围：{start} — {end}', less: '少', more: '多', totalTokens: '累计 Token', totalMessages: '累计消息',
         tokenWan: '{value}万', tokenYi: '{value}亿', numberLocale: 'zh-CN', modelUsage: '模型用量', tokens: 'Token 用量', messages: '消息数', storage: '个人存储空间', unlimited: '不限', storageValue: '已使用 {used} / {limit}', breakdown: '输入 {input} Token · 输出 {output} Token', missingUsage: '{count} 条记录缺少 Token 用量', usageError: '用量统计加载失败，请重试。', storageError: '存储空间加载失败，请重试。', noUsage: '暂无用量记录', unavailable: '—',
         openContent: '进入设置内容', usage: '用量与存储', about: '关于与帮助', tasks: '我的审批', requests: '我的申请', notifications: '通知', ai: 'AI 助手接入', loading: '正在加载企业设置…', error: '暂时无法加载企业设置，请检查连接后重试。', restart: '请完全退出并重新启动客户端，以启用统一设置。', unsupported: '平台暂不支持统一设置，请联系管理员更新平台。', retry: '重新连接', signIn: '登录企业账号后可查看', openAccount: '前往账号设置', desktopVersion: `${productName} 版本`, harnessVersion: 'Harness 版本', infoError: '无法读取版本信息', update: '检查更新', logs: '查看日志', recovery: '安全模式与插件恢复', localHint: '本机设置仍可正常使用。', actionError: '操作未完成，请重试。',
       },
       en: {
-        accountMenu: 'Account menu', enterpriseAccount: 'Enterprise account', signedOut: 'Not signed in', deviceOnly: 'Device only', signInHint: 'Sign in to use enterprise features', identityLoading: 'Loading account…', identityError: 'Account unavailable', settings: 'Settings', accountSettings: 'Account settings', approvals: 'Messages', approvalsPending: 'Pending approvals', login: 'Sign in', logout: 'Log out', logoutBody: 'You will need to sign in again. Device settings, installed plugins and local data are kept.', logoutFailed: 'Logout did not complete. Try again.', cancel: 'Cancel', again: 'Retry', close: 'Close', loggingOut: 'Logging out…',
+        accountMenu: 'Account menu', enterpriseAccount: 'Enterprise account', signedOut: 'Not signed in', deviceOnly: 'Device only', signInHint: 'Sign in to use enterprise features', identityLoading: 'Loading account…', identityError: 'Account unavailable', settings: 'Settings', approvals: 'Messages', approvalsPending: 'Pending approvals', login: 'Sign in', logout: 'Log out', logoutBody: 'You will need to sign in again. Device settings, installed plugins and local data are kept.', logoutFailed: 'Logout did not complete. Try again.', cancel: 'Cancel', again: 'Retry', close: 'Close', loggingOut: 'Logging out…',
         creditsRemaining: 'Credits remaining', creditsUnavailable: 'Credits unavailable',
         activity: 'Usage activity', period: 'Reporting period: {start} — {end}', less: 'Less', more: 'More', totalTokens: 'Total tokens', totalMessages: 'Total messages',
         tokenWan: '{value} ten thousand', tokenYi: '{value} hundred million', numberLocale: 'en-US', modelUsage: 'Model usage', tokens: 'Token usage', messages: 'Messages', storage: 'Personal storage', unlimited: 'Unlimited', storageValue: 'Used {used} / {limit}', breakdown: 'Input {input} tokens · Output {output} tokens', missingUsage: '{count} records are missing token usage', usageError: 'Usage statistics failed to load. Please retry.', storageError: 'Storage failed to load. Please retry.', noUsage: 'No usage recorded', unavailable: '—',
@@ -1674,9 +2129,18 @@ window.__ModuleLoader__.load({
       select(next); refs.current[next]?.focus()
     }
 
+    // BiSheng BrandTickSpinner, expressed as twelve rotations of its rounded tick.
+    function remoteLoading(label) {
+      return h('div', { className: 'dshRemoteLoading', role: 'status', 'aria-label': label },
+        h('svg', { viewBox: '0 0 400 400', width: 80, height: 80, fill: 'currentColor', 'aria-hidden': 'true' },
+          ...Array.from({ length: 12 }, (_, i) => h('rect', {
+            key: i, x: 189.868, y: 90, width: 20.264, height: 46.315, rx: 10.132, transform: `rotate(${i * 30} 200 200)`
+          }))))
+    }
+
     function RemoteSettings({ section, t, close, focusShell }) {
       const target = useRef(null)
-      const [state, setState] = useState({ phase: 'idle', connected: false })
+      const [state, setState] = useState({ phase: 'idle', connected: window.dshEnterpriseChat ? undefined : false })
       const [failed, setFailed] = useState(false)
       const alive = useRef(true)
       useEffect(() => {
@@ -1728,13 +2192,14 @@ window.__ModuleLoader__.load({
       const failure = failed || state.settingsFailure || state.phase === 'error'
       const supported = state.settingsProtocolVersion === 1
       const ready = supported && state.settingsSection === section && state.settingsReady
-      return h('div', { ref: target, className: 'dshSettingsRemote', tabIndex: ready ? 0 : -1, role: 'group', 'aria-label': t('openContent'), onFocus: () => { if (ready) void window.dshEnterpriseChat.focusSettings().catch(() => { if (alive.current) setFailed(true) }) }, 'aria-busy': state.connected && supported && !ready && !failure },
-        !state.connected ? h('div', { className: 'dshSettingsStatus' },
+      const loading = !failure && !ready && (state.connected === undefined || (state.connected && supported))
+      return h('div', { ref: target, className: 'dshSettingsRemote', 'data-dsh-native-surface': section, tabIndex: ready ? 0 : -1, role: 'group', 'aria-label': t('openContent'), onFocus: () => { if (ready) void window.dshEnterpriseChat.focusSettings().catch(() => { if (alive.current) setFailed(true) }) }, 'aria-busy': loading },
+        loading ? remoteLoading(t('loading')) : !state.connected ? h('div', { className: 'dshSettingsStatus' },
           h('p', null, t('signIn')), h('p', { className: 'dshSettingsHint' }, t('localHint')),
           h('button', { type: 'button', onClick: openAccount }, t('openAccount')))
           : !supported ? h('div', { className: 'dshSettingsStatus', role: 'status' }, h('p', null, t('restart')))
-          : !ready && h('div', { className: 'dshSettingsStatus', role: failure ? 'alert' : 'status' },
-            h('p', null, t(state.settingsFailure === 'unsupported' ? 'unsupported' : failure ? 'error' : 'loading')),
+          : !ready && h('div', { className: 'dshSettingsStatus', role: 'alert' },
+            h('p', null, t(state.settingsFailure === 'unsupported' ? 'unsupported' : 'error')),
             failure && h('button', { type: 'button', onClick: () => { setFailed(false); setState(previous => ({ ...previous, phase: 'loading', settingsFailure: undefined, settingsReady: false })); void window.dshEnterpriseChat.retry().catch(() => { if (alive.current) setFailed(true) }) } }, t('retry'))))
     }
 
@@ -2014,7 +2479,7 @@ window.__ModuleLoader__.load({
         ? '/api/enterprise.logout'
         : reason ? '/api/enterprise.profile.refresh' : '/api/enterprise.state'
       const body = operation === 'logout' ? '{}' : reason ? JSON.stringify({ reason }) : undefined
-      const response = await fetch(path, { credentials: 'same-origin', signal, ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body }) })
+      const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal, ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body }) })
       const result = await response.json()
       if (!response.ok || !result || typeof result !== 'object' || typeof result.connected !== 'boolean' || result.ok === false || (operation === 'logout' && result.connected)) throw new Error('Enterprise account request failed')
       return result
@@ -2053,7 +2518,7 @@ window.__ModuleLoader__.load({
             if (fresh) setImageAttempt(value => value + 1)
           }
           setAccount(next); setError(false)
-          if (retryImage && fresh) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: true } }))
+          if (retryImage && fresh) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, retryImage: true, connectionKey: next.connectionKey } }))
         } catch (cause) {
           if (!current.alive || revision !== current.revision || request.signal.aborted) return
           // Profile freshness is best effort; the caller decides whether to fall back to a local read.
@@ -2065,12 +2530,34 @@ window.__ModuleLoader__.load({
         const current = lifetime.current
         current.alive = true
         const changed = event => { if (event.detail?.source !== current) void refresh() }
-        let identity
+        let epochConnected
+        let accountRevision
+        let wasConnected
         const unsubscribe = window.dshEnterpriseChat?.subscribe(next => {
+          // Logout and the next login can repeat the same epoch, connected flag and
+          // revision, so a repeated snapshot still has to repair a launcher left signed out.
           const key = `${next.epoch}:${next.connected}`
-          if (key === identity) return
-          identity = key
-          if (!next.connected) setAccount({ connected: false })
+          const revision = Number.isFinite(next.accountRevision) ? next.accountRevision : undefined
+          const same = key === epochConnected && (revision === undefined || revision === accountRevision)
+          // Signing in again keeps the page mounted: the login gate only detaches its overlay.
+          // Account-scoped surfaces reload on the account event alone, so this login must send
+          // it even when the identity repeats. The first connected snapshot is a startup read,
+          // not a change, and focus or phase notifications are neither.
+          const reconnected = next.connected === true && wasConnected === false
+          wasConnected = next.connected === true
+          epochConnected = key
+          if (revision !== undefined) accountRevision = revision
+          // Show signed out before the read. A failed read must not keep the previous name.
+          // A connected login still waiting for that read must not keep the signed-out label.
+          if (!next.connected) {
+            lifetime.current.identity = undefined
+            setAccount({ connected: false })
+          } else if (!lifetime.current.identity) {
+            setError(false)
+            setAccount(undefined)
+          }
+          if (reconnected) window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { source: current, connectionKey: next.projectScope } }))
+          if (same && (!next.connected || lifetime.current.identity)) return
           void refresh()
         })
         window.addEventListener(ACCOUNT_CHANGED_EVENT, changed)
@@ -2132,7 +2619,6 @@ window.__ModuleLoader__.load({
 
     function AccountMenuIcon({ kind }) {
       const frame = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': 'true' }
-      if (kind === 'account') return h('svg', frame, h('circle', { cx: 12, cy: 8, r: 3.5 }), h('path', { d: 'M5 21a7 7 0 0 1 14 0' }))
       return h('svg', frame, h('path', { d: kind === 'login' ? 'M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 8l4 4-4 4M3 12h11' : 'M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M13 7l5 5-5 5M8 12h13' }))
     }
 
@@ -2211,7 +2697,7 @@ window.__ModuleLoader__.load({
         if (identity.account?.connected === false) { setApprovalsOpen(false); setLogoutOpen(false) }
       }, [identity.account?.connected])
       const name = [identity.account?.user?.display_name, identity.account?.user?.username, identity.account?.user?.id].find(value => typeof value === 'string' && value.trim())
-      const label = name || t(identity.account ? 'signedOut' : identity.error ? 'identityError' : 'identityLoading')
+      const label = name || t(identity.account?.connected === false ? 'signedOut' : identity.error ? 'identityError' : 'identityLoading')
       const connected = identity.account?.connected === true
       const quota = identity.account?.usage
       const credits = !identity.error && quota && quota.source !== 'unavailable' && quota.quota_state !== 'unavailable'
@@ -2254,7 +2740,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dshAccountMenuIdentity' }, h(AccountAvatar, avatarProps), h('div', null, h('strong', null, label), h('small', null, t(connected ? 'enterpriseAccount' : 'signInHint'))),
             connected && h('div', { className: 'dshAccountMenuCredits', role: 'status' }, h('strong', null, credits ?? '—'), h('small', null, t(credits === null ? 'creditsUnavailable' : 'creditsRemaining')))),
           h(MenuItemButton, { icon: h(IconSettingsOutlineRegular), shortcut: settingsShortcut, disabled: busy, onSelect: () => { setMenuOpen(false); openSettings() } }, t('settings')),
-          connected && h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'account' }), disabled: busy, onSelect: openAccountSettings }, t('accountSettings')),
           Boolean(window.dshEnterpriseChat) && h(MenuItemButton, { icon: h(IconChecklistOutlineRegular), disabled: busy || !connected, onSelect: () => { setMenuOpen(false); setApprovalsOpen(true) } },
             h('span', { className: 'dshAccountMenuRow' }, t('approvals'), badge)),
           connected
@@ -2271,9 +2756,14 @@ window.__ModuleLoader__.load({
       .dshUsageModel{margin-top:28px}.dshUsageHeader{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px}.dshUsageHeader h3{margin:0;font-size:16px;font-weight:600}.dshUsageCalendarScroll{overflow-x:auto;padding-bottom:4px}.dshUsageMonths{display:grid;min-width:440px;gap:3px;margin-bottom:8px;color:var(--dsw-alias-label-secondary);font-size:12px}.dshUsageMonths span{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:clip}.dshUsageMonths span:last-child{text-align:right}.dshUsageGrid{display:grid;grid-template-rows:repeat(7,1fr);min-width:440px;gap:3px}.dshUsageDay{aspect-ratio:1;border-radius:2px;background:var(--dsw-alias-interactive-bg-hover)}.dshUsageDay[data-level='1']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 25%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='2']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='3']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='4']{background:var(--dsw-alias-state-business-primary)}.dshUsageDay[data-level='unknown']{outline:1px dashed var(--dsw-alias-border-l2);outline-offset:-1px;background:transparent}.dshUsageTotals{margin:26px 0 12px}.dshUsageTotals dt{font-size:14px;color:var(--dsw-alias-label-secondary)}.dshUsageTotals dd{margin:8px 0 0;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}.dshUsage .dshSettingsHint{font-size:12px;line-height:1.6}
       .dshUsageOverview{display:flex;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:14px 0;gap:0}.dshUsageOverview>div{flex:1;min-width:0;text-align:center;padding:0 10px;display:flex;flex-direction:column-reverse;gap:6px}.dshUsageOverview>div+div{border-left:1px solid var(--dsw-alias-border-l2)}.dshUsageOverview dt{font-size:12px;color:var(--dsw-alias-label-secondary)}.dshUsageOverview dd{margin:0;font-size:18px;font-weight:500;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.dshUsagePeriod{margin:10px 0 0}.dshUsageCalendarScroll{display:flex;flex-direction:column}.dshUsageMonths{order:1;margin:8px 0 0}.dshUsageFooter{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin-top:10px}.dshUsageFooter>.dshSettingsHint{margin:0}.dshUsageLegend{display:flex;align-items:center;justify-content:flex-end;flex:none;margin-left:auto;gap:4px;font-size:11px;color:var(--dsw-alias-label-secondary)}.dshUsageLegend .dshUsageDay{width:9px;height:9px}.dshUsageStorage{margin-top:24px;padding-top:20px;border-top:1px solid var(--dsw-alias-border-l2)}
       .dshSettingsSection{color:var(--dsw-alias-label-primary)}.dshSettingsSection h2{font-size:18px;font-weight:600;margin:0 0 20px}.dshSettingsRemote{height:max(360px,calc(min(800px,100vh - 80px) - 220px));position:relative;min-width:0}
+      .dshRemoteLoading{position:absolute;inset:0;display:grid;place-items:center;color:var(--dsh-enterprise-loading-color,var(--dsw-alias-state-business-primary));pointer-events:none}
+      .dshRemoteLoading svg{transform-origin:center;mask-image:conic-gradient(from 90deg,transparent,currentColor);animation:dshRemoteSpin 1.1s linear infinite,dshRemoteBreathe .72s ease-in-out infinite}
+      @keyframes dshRemoteSpin{to{transform:rotate(360deg)}}
+      @keyframes dshRemoteBreathe{0%,100%{opacity:.74}50%{opacity:1}}
+      @media(prefers-reduced-motion:reduce){.dshRemoteLoading svg{animation:none}}
       .dshSettingsStatus{padding:24px 0;font-size:14px}.dshSettingsTabs{display:flex;gap:8px;border-bottom:1px solid var(--dsw-alias-border-l2);padding-bottom:12px;margin-bottom:8px}
-      .dshSettingsSection button:not([role=tab]),.dshSettingsStatus button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 12px;cursor:pointer}
-      .dshSettingsSection button:not([role=tab]):hover,.dshSettingsStatus button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshSettingsSection button:not([role=tab])[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}.dshSettingsSection button:not([role=tab]):disabled{opacity:.5;cursor:default}
+      .dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector),.dshSettingsStatus button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 12px;cursor:pointer}
+      .dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector):hover,.dshSettingsStatus button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector)[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}.dshSettingsSection button:not([role=tab], .dshEnterpriseDefaultModelSelector):disabled{opacity:.5;cursor:default}
       .dshSettingsVersions{display:grid;grid-template-columns:1fr auto;gap:20px;padding:20px 0;border-bottom:1px solid var(--dsw-alias-border-l2);font-size:14px}.dshSettingsVersions dd{margin:0;color:var(--dsw-alias-label-secondary)}.dshSettingsButtons{display:flex;gap:12px;padding:20px 0;flex-wrap:wrap}
       /* flex:1 matches the official settings trigger. width:100% became the row flex base and wrapped the utility buttons. Wide utilities stay one row; the rail still stacks them. */
       .dshAccountLauncher{display:block;flex:1;width:auto;min-width:0}.dshAccountMenuAnchor{display:block;width:100%;min-width:0}[data-dsh-desktop-utilities][data-wide="true"]{flex:none;flex-wrap:nowrap}.dshAccountTrigger{anchor-name:--dsh-desktop-account-trigger;display:flex;align-items:center;gap:10px;width:100%;min-width:0;height:48px;box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}.dshAccountTrigger:hover,.dshAccountTrigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountTrigger:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.dshAccountTrigger:disabled{cursor:default}.dshAccountTriggerRail{width:36px;height:36px;padding:4px;margin:auto;justify-content:center}.dshAccountTrigger>svg{flex:none;color:var(--dsw-alias-label-tertiary)}
@@ -2281,7 +2771,7 @@ window.__ModuleLoader__.load({
       .dshAccountMenu{min-width:248px;max-width:min(320px,calc(100vw - 24px))}.dshAccountMenuWide{position-anchor:--dsh-desktop-account-trigger;box-sizing:border-box;width:anchor-size(width);min-width:0;max-width:none;left:anchor(left)!important}.dshAccountMenuIdentity{display:flex;align-items:center;gap:12px;padding:10px 10px 14px;margin-bottom:4px;border-bottom:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}.dshAccountMenuIdentity>div{display:flex;flex-direction:column;gap:4px;min-width:0}.dshAccountMenuIdentity strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dshAccountMenuError{font-size:12px;line-height:1.5;padding:4px 10px;color:var(--dsw-alias-label-secondary)}
       .dshAccountMenuIdentity>.dshAccountMenuCredits{flex:none;margin-left:auto;text-align:right;max-width:48%}.dshAccountMenuCredits strong{font-variant-numeric:tabular-nums}.dshAccountMenuIdentity>div:not(.dshAccountMenuCredits){flex:1;min-width:0}
       .dshAccountDialog{width:min(420px,100%)}.dshAccountDialogActions{display:flex;justify-content:flex-end;gap:8px}.dshAccountDialogActions button{font:inherit;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-md);padding:7px 14px;cursor:pointer}.dshAccountDialogActions button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dshAccountDialogActions button:disabled{opacity:.5;cursor:default}.dshAccountDialogActions .dshAccountDialogDanger{border-color:transparent;background:var(--dsw-alias-state-error-primary);color:#fff}.dshAccountDialogActions .dshAccountDialogDanger:hover{background:var(--dsw-alias-state-error-primary);opacity:.9}.dshAccountDialogError{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
-      .dshApprovalsDialog{width:min(1080px,100%);height:min(800px,100%);max-height:100%;padding:0;gap:0}.dshApprovalsPanel{display:flex;flex:1;min-height:0;min-width:0}
+      .dshApprovalsDialog[role="dialog"]{width:min(1080px,100%);height:min(800px,100%);max-height:100%;padding:0;gap:0}.dshApprovalsPanel{display:flex;flex:1;min-height:0;min-width:0}
       .dshApprovalsNav{box-sizing:border-box;display:flex;flex-direction:column;flex:none;gap:18px;width:188px;min-height:0;padding:22px 12px;overflow-y:auto}.dshApprovalsNavTitle{padding:0 12px;color:var(--dsw-alias-label-primary);font-size:16px;font-weight:500;line-height:24px}.dshApprovalsNavList{display:flex;flex-direction:column;gap:4px;overflow-y:auto}
       .dshApprovalsNavCell{box-sizing:border-box;display:flex;align-items:center;gap:8px;height:40px;padding:9px 16px 9px 12px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:400;line-height:22px;text-align:left;cursor:pointer}.dshApprovalsNavCell:hover{background:var(--dsw-specific-sidebar-nav-item-hover)}.dshApprovalsNavCell[aria-current=true]{background:var(--dsw-specific-sidebar-nav-item-active)}.dshApprovalsNavIcon{flex:none}.dshApprovalsNavLabel{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .dshApprovalsContent{display:flex;flex-direction:column;flex:1;min-width:0}.dshApprovalsHeader{box-sizing:border-box;display:flex;flex:none;align-items:flex-start;justify-content:flex-end;gap:8px;height:54px;padding:20px 14px 8px 10px}.dshApprovalsClose{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer}.dshApprovalsClose:hover{background:var(--dsw-alias-interactive-bg-hover)}
@@ -2576,7 +3066,6 @@ window.__ModuleLoader__.load({
         if (typeof ctx.inject !== 'function') return undefined
         return ctx.inject(['uiConversation', 'sessions', 'slots'], installClaimedEcho)
       }, 'enterprise: claimed inbox echo')
-      ctx.effect(bindWorkToolChanges, 'enterprise: refresh saved tool availability')
       ctx.effect(bindDesktopSettingsEvents, 'enterprise: desktop settings events')
       ctx.effect(bindWorkbenchDesktopEvents, 'enterprise: local trial install and enterprise replacement')
       installStyles()
@@ -2591,9 +3080,17 @@ window.__ModuleLoader__.load({
       accountTranslate = t
       ctx.effect(() => ctx.locale.register('settings.enterpriseMarket', { zh: marketZh, en: marketEn }), 'enterprise-market: translations')
       marketTranslate = ctx.locale.bind('settings.enterpriseMarket')
+      ctx.effect(() => bindAuditIndicator(ctx), 'enterprise: effective model audit indicator')
       const pricingHints = createPricingHintStore()
-      ctx.effect(() => bindEnterpriseModelSync(pricingHints.ingest), 'enterprise: foreground model catalog sync')
+      ctx.effect(() => bindEnterpriseModelSync(state => {
+        pricingHints.ingest(state)
+        defaultModelStore.ingest(state)
+        for (const listener of catalogListeners) listener(state)
+      }), 'enterprise: foreground model catalog sync')
       ctx.effect(() => bindModelPricingLabel(ctx.locale, pricingHints), 'enterprise: credit ratio in the Work model picker')
+      ctx.effect(() => bindDefaultModelNotice(ctx, defaultModelStore), 'enterprise: one-time default model notice')
+      ctx.effect(() => ctx.inject?.(['sessions', 'modelDirectories'], scoped =>
+        scoped.effect(() => bindModelReselection(scoped, defaultModelStore), 'enterprise: repeated Work model choices')), 'enterprise: Work model directory')
       ctx.effect(() => bindEnterpriseMarketTab(ctx), 'enterprise-market: account-bound plugins tab')
       ctx.effect(() => bindEnterpriseWorkbenchCollection(ctx), 'enterprise-workbench: market collection')
       ctx.effect(() => bindEnterpriseWorkUi(ctx), 'enterprise: Chat and Work composition')
@@ -2674,6 +3171,9 @@ window.__ModuleLoader__.load({
         let disposed = false, disposeEntry, revision = 0
         const sync = (state) => {
           revision++
+          const style = document.documentElement?.style
+          if (state?.connected && state.brandPrimary) style?.setProperty('--dsh-enterprise-loading-color', state.brandPrimary)
+          else style?.removeProperty('--dsh-enterprise-loading-color')
           const allowed = state?.connected && state?.navigation?.settings?.aiAccess === true
           if (allowed && !disposeEntry) {
             disposeEntry = registerSlot(ctx, 'settings.section', 'desktop-ai-access', AiAccess, {
@@ -2695,6 +3195,7 @@ window.__ModuleLoader__.load({
           disposed = true
           unsubscribe?.()
           disposeEntry?.()
+          document.documentElement?.style?.removeProperty('--dsh-enterprise-loading-color')
         }
       }, 'enterprise: account capabilities')
 

@@ -4,6 +4,7 @@ import vm from 'node:vm'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import { moduleThemeScript } from '../packages/dsh-desktop-enterprise/desktop/chat-module-theme'
 
 const ipc = vi.hoisted(() => ({ handlers: new Map(), invoke: vi.fn(async () => ({ phase: 'idle', currentVersion: '1.0.0', manual: false })) }))
 vi.mock('electron', () => ({ ipcRenderer: {
@@ -59,6 +60,32 @@ function fixture({ capture, palette, initialState = {} } = {}) {
   return { context, present, change: async patch => { await act(async () => { state = { ...state, ...patch }; for (const fn of listeners) fn() }) } }
 }
 const flush = async () => { await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }) }
+it('leaves spinner color bound to the platform primary on every module and transition', () => {
+  const doc = document.implementation.createHTMLDocument()
+  const palette = { surface: [30, 30, 30], raised: [50, 50, 50], strong: [60, 60, 60],
+    labelPrimary: [240, 240, 240], labelSecondary: [180, 180, 180], labelTertiary: [150, 150, 150],
+    borderBase: [70, 70, 70], borderDeep: [80, 80, 80] }
+  const location = { pathname: '' }
+  const context = vm.createContext({ document: doc, location, window: new EventTarget(), CustomEvent, MutationObserver: class { observe() {} } })
+  document.body.innerHTML = '<svg class="bs-tick-spinner"></svg><svg></svg>'
+  for (const theme of ['light', 'dark']) {
+    for (const page of ['apps', 'knowledge', 'channel', 'skills', 'square', 'capabilities', 'settings', 'c/new']) {
+      location.pathname = '/workspace/' + page
+      vm.runInContext(moduleThemeScript(theme, palette), context)
+      const style = document.createElement('style')
+      style.textContent = doc.getElementById('dsh-host-palette').textContent
+      document.body.append(style)
+      document.documentElement.dataset.dshHostTheme = theme
+      document.documentElement.dataset.dshPage = doc.documentElement.dataset.dshPage || ''
+      const rule = Array.from(style.sheet.cssRules).find(rule => rule.selectorText.includes('.bs-tick-spinner'))
+      expect(document.querySelectorAll(rule.selectorText)).toHaveLength(1)
+      expect(rule.style.color).toBe('hsl(var(--primary))')
+      style.remove()
+    }
+  }
+  delete document.documentElement.dataset.dshHostTheme
+  delete document.documentElement.dataset.dshPage
+})
 it('yields to the actual preload About dialog in a closed shadow root outside body', async () => {
   const f = fixture()
   vi.resetModules()
@@ -161,6 +188,127 @@ it('yields only where a workspace hover card overlaps Chat and restores Chat on 
   expect(f.present.mock.lastCall[0].visible).toBe(true)
 })
 
+it.each([['settingsOpen', 'desktop-usage'], ['approvalsOpen', 'my-tasks']])('prepares %s once while capture is pending without presenting early', async (flag, section) => {
+  const bounds = { x: 400, y: 130, width: 360, height: 400 }
+  let finishCapture
+  const capture = vi.fn(() => new Promise(resolve => { finishCapture = resolve }))
+  const f = fixture({ capture })
+  const prepare = window.dshEnterpriseChat.prepareSettings = vi.fn(async () => {})
+  const seat = document.createElement('section')
+  seat.dataset.dshNativeSurface = section
+  document.body.append(seat)
+  await f.change({ settingsSurface: { section, bounds } })
+  expect(prepare).not.toHaveBeenCalled()
+  await f.change({ [flag]: true })
+  await f.change({ settingsSurface: { section, bounds: { ...bounds, width: 390 } } })
+  expect(capture).toHaveBeenCalledOnce()
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(section)
+  expect(f.present.mock.lastCall[0].settings).toBeUndefined()
+  finishCapture(undefined); await flush()
+  expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: section, bounds: { width: 390 } })
+  expect(prepare).toHaveBeenCalledOnce()
+})
+it('prepares late-arriving sections during capture and ignores capture after close', async () => {
+  let finishCapture
+  const f = fixture({ capture: () => new Promise(resolve => { finishCapture = resolve }) })
+  const prepare = window.dshEnterpriseChat.prepareSettings = vi.fn(async () => {})
+  await f.change({ approvalsOpen: true })
+  expect(prepare).not.toHaveBeenCalled()
+  for (const section of ['my-tasks', 'notifications']) {
+    await f.change({ settingsSurface: { section, bounds: { x: 400, y: 130, width: 360, height: 400 } } })
+  }
+  expect(prepare.mock.calls).toEqual([['my-tasks'], ['notifications']])
+  await f.change({ approvalsOpen: false })
+  finishCapture(undefined); await flush()
+  expect(f.present.mock.calls.every(([value]) => value.visible && !value.settings)).toBe(true)
+})
+it.each(['settingsOpen', 'approvalsOpen'])('keeps the original Chat frame and tabs throughout %s', async flag => {
+  const bounds = { x: 400, y: 130, width: 360, height: 400 }
+  const capture = vi.fn(async () => ({ dataURL: 'data:image/png;base64,YQ==' }))
+  const f = fixture({ capture, initialState: { conversationId: 'new', landing: true } })
+  const create = document.createElement.bind(document)
+  vi.spyOn(document, 'createElement').mockImplementation((tag, ...args) => {
+    const node = create(tag, ...args)
+    if (tag === 'img') node.decode = async () => {}
+    return node
+  })
+  const tabs = document.querySelector('.dshModesTabs')
+  expect(tabs).not.toBeNull()
+  const modal = create('div')
+  modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true')
+  modal.innerHTML = '<section data-dsh-native-surface="notifications"></section>'
+  document.body.append(modal)
+  await f.change({ [flag]: true })
+  expect(document.querySelector('.dshModesTabs')).toBe(tabs)
+  await f.change({ settingsSurface: { section: 'notifications', bounds } })
+  await vi.waitFor(() => expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: 'notifications' }))
+  const frame = document.querySelector('#dsh-panel-chat [data-dsh-native-frame]')
+  expect(frame.style.width).toBe('800px')
+  await f.change({ settingsSurface: undefined })
+  expect(f.present.mock.lastCall[0].visible).toBe(false)
+  expect(document.querySelector('.dshModesTabs')).toBe(tabs)
+  expect(document.querySelector('[data-dsh-native-frame]')).toBe(frame)
+  expect(capture).toHaveBeenCalledTimes(1)
+  modal.remove()
+  await f.change({ [flag]: false })
+  expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true })
+  expect(frame.isConnected).toBe(false)
+  expect(document.querySelector('.dshModesTabs')).toBe(tabs)
+})
+it.each([['settingsOpen', 'ai-access', 'tooltip'], ['approvalsOpen', 'my-tasks', 'menu']])(
+  'backs %s independently of Chat until its overlapping %s surface is restored', async (flag, section, role) => {
+    const bounds = { x: 400, y: 130, width: 360, height: 400 }
+    const chat = { dataURL: 'data:image/png;base64,YQ==' }
+    const settings = { dataURL: 'data:image/png;base64,Yg==' }
+    const capture = vi.fn().mockResolvedValueOnce(chat).mockResolvedValueOnce(settings)
+    const f = fixture({ capture })
+    const create = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tag, ...args) => {
+      const node = create(tag, ...args)
+      if (tag === 'img') node.decode = async () => {}
+      return node
+    })
+    const seat = create('section')
+    seat.dataset.dshNativeSurface = section
+    document.body.append(seat)
+    await f.change({ [flag]: true, settingsSurface: { section, bounds } })
+    await vi.waitFor(() => expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: section }))
+    const background = document.querySelector('#dsh-panel-chat [data-dsh-native-frame]')
+    const overlay = create('div')
+    overlay.setAttribute('role', role)
+    overlay.getBoundingClientRect = () => ({ x: 390, y: 150, width: 90, height: 30 })
+    document.body.append(overlay)
+    await vi.waitFor(() => expect(f.present.mock.lastCall[0]).toMatchObject({ visible: false, settings: section }))
+    expect(seat.querySelector('img').src).toBe(settings.dataURL)
+    expect(background.src).toBe(chat.dataURL)
+    expect(overlay.hasAttribute('data-dsh-native-overlay-pending')).toBe(false)
+    overlay.remove()
+    await vi.waitFor(() => expect(seat.querySelector('img')).toBeNull())
+    expect(f.present.mock.lastCall[0]).toMatchObject({ visible: true, settings: section })
+    expect(background.isConnected).toBe(true)
+    expect(capture).toHaveBeenCalledTimes(2)
+
+    let finish
+    capture.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    document.body.append(overlay)
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(3))
+    await f.change({ settingsSurface: undefined })
+    finish(settings)
+    await flush()
+    expect(seat.querySelector('img')).toBeNull()
+    expect(f.present.mock.lastCall[0].settings).toBeUndefined()
+    expect(overlay.hasAttribute('data-dsh-native-overlay-pending')).toBe(false)
+  })
+it.each(['settingsOpen', 'approvalsOpen'])('preserves Work landing and non-landing tab visibility for %s', async flag => {
+  const f = fixture({ initialState: { mode: 'work', nativeWork: true, workLanding: true } })
+  const tabs = document.querySelector('.dshModesTabs')
+  expect(tabs).not.toBeNull()
+  await f.change({ [flag]: true })
+  expect(document.querySelector('.dshModesTabs')).toBe(tabs)
+  await f.change({ [flag]: false, workLanding: false })
+  await f.change({ [flag]: true })
+  expect(document.querySelector('.dshModesTabs')).toBeNull()
+})
 it('yields to host settings and work pages', async () => {
   const f = fixture()
   await f.change({ settingsOpen: true })
@@ -205,6 +353,45 @@ it('releases a menu even if its native screenshot never resolves, and ignores a 
   resolveCapture({ dataURL: 'data:image/png;base64,late', bounds: {} }); await flush()
   expect(f.present).toHaveBeenCalledTimes(count)
   expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
+})
+it.each(['/knowledge', '/knowledge/12', '/channel', '/apps', '/skills', '/capabilities', '/square'])('keeps the macOS drag strip outside the native view on %s', async path => {
+  document.documentElement.dataset.platform = 'darwin'
+  const f = fixture({ initialState: { path } })
+  const panel = document.getElementById('dsh-panel-chat')
+  panel.getBoundingClientRect = () => new DOMRect(264, 0, 736, 600)
+  const divider = document.createElement('div')
+  divider.dataset.side = 'sidebar'
+  divider.getBoundingClientRect = () => new DOMRect(260, 0, 8, 600)
+  document.body.append(divider)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 268, y: 48, width: 732, height: 552 })
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('48px')
+  expect(panel.style.getPropertyValue('--dsh-module-drag-left')).toBe('4px')
+
+  divider.remove()
+  panel.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 600)
+  const leading = document.createElement('div')
+  leading.dataset.shellLeading = ''
+  leading.getBoundingClientRect = () => new DOMRect(88, 11, 64, 28)
+  document.body.append(leading)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 0, y: 48, width: 1000, height: 552 })
+  expect(panel.style.getPropertyValue('--dsh-module-drag-left')).toBe('152px')
+  await f.change({ path: '/c/existing' })
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('')
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 152, y: 0, width: 848, height: 600 })
+})
+it('does not add module chrome over the Windows caption', async () => {
+  document.documentElement.dataset.platform = 'win32'
+  const f = fixture({ initialState: { path: '/knowledge' } })
+  const panel = document.getElementById('dsh-panel-chat')
+  panel.getBoundingClientRect = () => new DOMRect(200, 32, 800, 600)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds.y).toBe(32)
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('')
 })
 it('stabilizes square banner presentation without feeding back its own style mutations', async () => {
   document.documentElement.dataset.platform = 'darwin'

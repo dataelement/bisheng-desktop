@@ -6,6 +6,8 @@ import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import WebRuntime from '@deepseek-ai/dsh-web'
 import AgentPresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { applyEnterpriseSearchPolicy } from '../packages/dsh-desktop-enterprise/search-policy.js'
 import { applyWorkCapabilities } from '../packages/dsh-desktop-enterprise/work-capabilities.js'
 
@@ -28,10 +30,9 @@ function presetWebTools(ctx, id) {
 async function fixture() {
   const ctx = new Context()
   contexts.push(ctx)
-  // tool-web asks every current agent whether its route can search. An empty
-  // catalog is enough; the service itself now waits on session projections.
-  ctx.provide('agents', { list: () => [], get: () => undefined })
-  for (const plugin of [SessionProjectionRegistry, Loader, SystemPrompt, ToolRuntime, WebRuntime]) await ctx.plugin(plugin)
+  // sessionData must exist before projections. AgentRegistry replaces the empty
+  // catalog stub: tool-web asks every current agent whether its route can search.
+  for (const plugin of [PersistedSessionDataService, SessionProjectionRegistry, Loader, AgentRegistry, SystemPrompt, ToolRuntime, WebRuntime]) await ctx.plugin(plugin)
   const add = async (id, config = {}) => {
     const entryId = await ctx.loader.create({ id, name: '@deepseek-ai/dsh-tool-web', config })
     const entry = ctx.loader.resolve(entryId)

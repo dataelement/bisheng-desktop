@@ -46,7 +46,9 @@ function declaredHostPluginRows(metadata: unknown): DesktopInsertRow[] {
  */
 const DESKTOP_PRODUCT_PATCH_BASE_ENTRIES: readonly DesktopPatchEntry[] = [
   // Desktop authenticates only through the credential handed to its owned Host.
+  // Official remote connection is a second owner login path; the phone bridge stays separate.
   { id: 'authentication-token', disabled: true },
+  { id: 'remote-connection', disabled: true },
   { id: 'desktop-product-telemetry', disabled: true },
   { id: 'product-analytics', disabled: true },
   { id: 'ui-settings-account', disabled: true },
@@ -95,6 +97,12 @@ const WINDOWS_DEV_HMR_DISABLE_ENTRY: DesktopPatchEntry = {
   disabled: true
 }
 
+// Safe Mode keeps the stock web-app but does not import multi-gigabyte chat archives.
+const SAFE_MODE_CHAT_IMPORT_DISABLE_ENTRY: DesktopPatchEntry = {
+  id: 'deepseek-chat-import',
+  disabled: true
+}
+
 function desktopPatchEntries(
   mode: DesktopProductPatchMode,
   metadata?: unknown,
@@ -106,6 +114,7 @@ function desktopPatchEntries(
   return [
     ...sessionLogPolicy(metadata),
     ...DESKTOP_PRODUCT_PATCH_BASE_ENTRIES,
+    ...(mode === 'safe' ? [SAFE_MODE_CHAT_IMPORT_DISABLE_ENTRY] : []),
     { insert: insertRows },
     ...(options?.skipBlockingHmr === true ? [WINDOWS_DEV_HMR_DISABLE_ENTRY] : [])
   ]
