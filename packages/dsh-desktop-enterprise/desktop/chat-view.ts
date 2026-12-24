@@ -8,6 +8,7 @@ import { app, session, shell, WebContentsView, type BrowserWindow, type Session,
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseWebSession } from './web-session'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
+import { HostedAppWindows } from './hosted-app-window'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
 import { ChatDialogBacking } from './chat-dialog-backing'
@@ -118,11 +119,12 @@ async function loadWithin<T>(operation: Promise<T>, ms: number): Promise<T> {
   } finally { clearTimeout(timer) }
 }
 
-function createWorkspaceView(isolated: Session, base: string, note: (line: string) => void): WebContentsView {
+function createWorkspaceView(isolated: Session, base: string, note: (line: string) => void, openFromChat?: (source: WebContentsView, url: string) => void): WebContentsView {
   const view = new WebContentsView({ webPreferences: { session: isolated, preload: resolvePreloadPath(), additionalArguments: ['--dsh-enterprise-base-path=' + encodeURIComponent(new URL(base).pathname)], contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true } })
   view.setVisible(false)
   view.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => note('[enterprise-chat] external_link_failed'))
+    if (openFromChat) openFromChat(view, url)
+    else if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => note('[enterprise-chat] external_link_failed'))
     return { action: 'deny' }
   })
   const allowNavigation = (event: Electron.Event, url: string): void => {
@@ -171,6 +173,7 @@ export class EnterpriseChatView {
   private running: string[] = []
   private view?: WebContentsView
   private isolated?: Session
+  private readonly hostedApps = new HostedAppWindows(line => this.note(line))
   private owner?: BrowserWindow
   private ownerContents?: WebContents
   private readonly ownerClosed = (): void => {
@@ -454,7 +457,7 @@ export class EnterpriseChatView {
       this.syncSettings()
       return
     }
-    this.clear(); void this.connect()
+    this.clear('chat'); void this.connect()
   }
 
   private presentedView(): WebContentsView | undefined {
@@ -1106,12 +1109,15 @@ export class EnterpriseChatView {
         const origin = new URL(credential.base).origin
         this.origin = origin
         this.base = credential.base
-        const isolated = session.fromPartition(`enterprise-chat-${randomUUID()}`)
+        const isolated = this.isolated ?? session.fromPartition(`enterprise-chat-${randomUUID()}`)
         isolated.setPermissionRequestHandler((_contents, permission, callback, details) => {
           callback(permission === 'clipboard-sanitized-write' && details.requestingUrl.startsWith(origin + '/'))
         })
         isolated.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin)
-        const view = createWorkspaceView(isolated, credential.base, this.note)
+        const view = createWorkspaceView(isolated, credential.base, this.note, (source, url) => {
+          if (generation !== this.generation || this.view !== source || !this.owner || this.owner.isDestroyed()) return
+          this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation)
+        })
         // Observe successful saves on this identity-owned browser session. Use the
         // server's current profile and permissions rather than request data.
         isolated.webRequest.onCompleted({ urls: [
@@ -1241,7 +1247,7 @@ export class EnterpriseChatView {
         })
         view.webContents.on('render-process-gone', () => {
           if (generation !== this.generation || this.view !== view) return
-          this.clear(); this.state = { phase: 'error' }; this.note('[enterprise-chat] renderer_gone'); this.notify()
+          this.clear('chat'); this.state = { phase: 'error' }; this.note('[enterprise-chat] renderer_gone'); this.notify()
         })
         view.webContents.on('did-finish-load', () => {
           if (generation !== this.generation) return
@@ -1353,7 +1359,7 @@ export class EnterpriseChatView {
   }
 
   private failExchange(key: string, error: unknown, stage: ExchangeStage): void {
-    this.clear()
+    this.clear(isRetryableChatExchangeError(error) ? 'chat' : 'account')
     this.connectionError = error
     this.key = key
     this.state = { phase: 'error' }
@@ -1389,7 +1395,7 @@ export class EnterpriseChatView {
     this.note(`[enterprise-chat] session_retry stage=${stage} attempt=${this.initialAttempt} ${exchangeErrorLabel(error)}`)
     if (this.view) {
       const attempt = this.initialAttempt
-      this.clear()
+      this.clear('chat')
       this.initialAttempt = attempt
       this.key = key
     }
@@ -1455,7 +1461,12 @@ export class EnterpriseChatView {
     this.discardDialogBacking()
   }
 
-  private clear(): void {
+  private clear(scope: 'chat' | 'account' = 'account'): void {
+    // Hosted documents share the cookie jar. Keep its identity key while Chat is
+    // down so an account change still invalidates the partition before reconnect.
+    const account = this.enterprise.snapshot()
+    const retainSession = scope === 'chat' && this.hostedApps.hasOpenWindows &&
+      account.connected && !!this.key && account.connectionKey === this.key
     this.releaseSpare()
     this.connectionError = undefined
     // A new account must not inherit the previous session's focus floor.
@@ -1484,7 +1495,7 @@ export class EnterpriseChatView {
     clearTimeout(this.timer)
     this.timer = undefined
     this.pending = undefined
-    this.key = undefined
+    if (!retainSession) this.key = undefined
     this.origin = undefined
     this.base = undefined
     this.routes.clear()
@@ -1493,13 +1504,16 @@ export class EnterpriseChatView {
     const view = this.view
     const isolated = this.isolated
     this.view = undefined
-    this.isolated = undefined
+    if (!retainSession) {
+      this.isolated = undefined
+      this.hostedApps.clear()
+    }
     if (view) {
       if (this.owner && !this.owner.isDestroyed()) this.owner.contentView.removeChildView(view)
       liveWebContents(view)?.close()
     }
-    if (isolated) {
-      isolated.webRequest.onCompleted(null)
+    isolated?.webRequest.onCompleted(null)
+    if (isolated && !retainSession) {
       void isolated.clearStorageData().then(() => isolated.closeAllConnections()).catch(() => this.note('[enterprise-chat] session_cleanup_failed'))
     }
     this.state = { phase: 'idle' }

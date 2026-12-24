@@ -57,6 +57,8 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   let brokerDisconnected = false
   let switching = false
   let revision
+  let accountKey
+  let accountEpoch = 0
   let unsubscribe
   const publish = next => {
     // Clearing an icon for a profile refresh is not evidence of a sign-out.
@@ -76,6 +78,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     for (const request of pending.values()) request.abort()
   }
   const clearAccount = () => {
+    accountKey = undefined
     baseline = undefined
     lastKnown = undefined
   }
@@ -93,35 +96,58 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   const read = key => {
     host.clearTimeout(refreshTimer)
     const request = new AbortController()
-    const order = ++sequence
+    let order
     pending.set(key, request)
     return new Promise(resolve => {
+      let retried = false
       const finish = (policy, state) => {
         if (pending.get(key) !== request) return
         pending.delete(key)
         host.clearTimeout(timeout)
         if (policy !== undefined) {
-          // An older session's late reply must not roll back a newer confirmed policy.
+          const verifiedKey = state?.connected === true && state.connectionKey
+          const unverified = retried && !verifiedKey
+          const switched = verifiedKey && accountKey && verifiedKey !== accountKey
           if (order < applied) {
-            policy = lastKnown ?? UNKNOWN
-          } else {
-            // Even a 404/405 response carries the broker's current account.
-            const switched = state?.unsupported === true && state.connectionKey && state.connectionKey !== baseline?.account
-            if (baseline?.account && (state?.connected === false || switched)) {
-              brokerDisconnected = state.connected === false
-              clearAccount()
-              cancelAll()
-              publish(null)
+            // Another session cannot confirm this sender's identity. A late
+            // escalation still protects this draft but must not change the UI
+            // or acknowledge a policy newer than the response.
+            scheduleRefresh()
+            if (unverified || switched || brokerDisconnected) resolve(undefined)
+            else if (policy?.account && lastKnown && SCOPE[policy.mode] > SCOPE[lastKnown.mode]) {
+              resolve({ ...policy, superseded: true })
+            } else resolve(lastKnown ?? UNKNOWN)
+            return
+          }
+          // A temporary loss of the broker is not proof of logout. Keep
+          // unacknowledged increases, but do not send without revalidation.
+          if (unverified) {
+            brokerDisconnected = true
+            publish(null)
+            scheduleRefresh()
+            resolve(undefined)
+            return
+          }
+          if (switched) {
+            accountEpoch++
+            clearAccount()
+            cancelAll()
+            publish(null)
+            // A passive read can establish the new account. Never transfer
+            // a draft that was checked on behalf of a different account.
+            if (key !== background) {
+              scheduleRefresh()
               resolve(undefined)
               return
             }
-            if (policy?.account) {
-              brokerDisconnected = false
-              applied = order
-            }
-            if (listeners.size) publish(policy)
-            else if (policy?.account) lastKnown = policy
           }
+          if (verifiedKey) {
+            accountKey = verifiedKey
+            brokerDisconnected = false
+          }
+          if (policy?.account) applied = order
+          if (listeners.size) publish(policy)
+          else if (policy?.account) lastKnown = policy
           if (policy || baseline) scheduleRefresh()
         }
         resolve(brokerDisconnected ? undefined : policy)
@@ -131,20 +157,32 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
         request.abort()
       }, 8000)
       request.signal.addEventListener('abort', () => finish(undefined), { once: true })
-      try {
-        Promise.resolve(readState(request.signal)).then(
-          state => finish(readAuditPolicy(state), state),
-          () => finish(UNKNOWN)
-        )
-      } catch {
-        finish(UNKNOWN)
+      // Both reads share the same cancellation signal and eight-second budget.
+      // A Web host without a desktop account continues to use the legacy path.
+      const attempt = () => {
+        order = ++sequence
+        try {
+          Promise.resolve(readState(request.signal)).then(state => {
+            if (pending.get(key) !== request) return
+            if (!retried && state?.connected === false && (accountKey || host.dshEnterpriseChat || brokerDisconnected)) {
+              retried = true
+              attempt()
+              return
+            }
+            finish(readAuditPolicy(state), state)
+          }, () => finish(UNKNOWN))
+        } catch {
+          finish(UNKNOWN)
+        }
       }
+      attempt()
     })
   }
   // A hover or focus read may have started before the administrator's change.
   // Recheck on submission and never replay the draft automatically.
   const beforeSubmit = async (signal, sessionId = Symbol('submit')) => {
     if (signal.aborted || switching || connected === false) return 'changed'
+    const epoch = accountEpoch
     const previous = baseline
     pending.get(background)?.abort()
     pending.get(sessionId)?.abort()
@@ -154,7 +192,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     signal.addEventListener('abort', abort, { once: true })
     try {
       const policy = await result
-      if (signal.aborted || policy === undefined || switching || connected === false) return 'changed'
+      if (signal.aborted || epoch !== accountEpoch || policy === undefined || switching || connected === false) return 'changed'
       if (previous?.account && policy?.account && previous.account !== policy.account) {
         baseline = policy
         return 'changed'
@@ -168,34 +206,36 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
         }
         return
       }
-      baseline = policy
+      if (!policy.superseded) baseline = policy
       if (SCOPE[policy.mode] > SCOPE[previous?.mode ?? 'OFF']) {
         return policy.mode === 'CONTENT' ? 'moreContent' : 'moreMetadata'
       }
     } finally {
       signal.removeEventListener('abort', abort)
-      if (signal.aborted) scheduleRefresh()
+      if (!listeners.size) disconnect()
+      else if (signal.aborted) scheduleRefresh()
     }
   }
-  const invalidate = ({ actionStarted, actionFinished, signedOut, connectionKey } = {}) => {
+  const invalidate = ({ actionStarted, actionFinished, signedOut, identityChanged, connectionKey } = {}) => {
+    const switched = connectionKey && accountKey && accountKey !== connectionKey
     if (actionStarted) switching = true
     if (actionFinished) switching = false
-    if (signedOut) {
-      brokerDisconnected = true
-      clearAccount()
-    } else if (connectionKey) {
+    if (signedOut || switched || identityChanged) clearAccount()
+    if (signedOut) brokerDisconnected = true
+    else if (connectionKey) {
+      accountKey = connectionKey
       brokerDisconnected = false
-      if (connectionKey !== baseline?.account) clearAccount()
-      else if (!actionStarted && !actionFinished) {
-        // Usage and profile updates also advance accountRevision. Keep the shield
-        // until the policy resolves. refresh() coalesces with a read or send in flight.
-        void refresh()
-        return
-      }
     }
+    if (!actionStarted && !actionFinished && !signedOut && !identityChanged && !switched) {
+      // The first chat snapshot, usage revisions and profile notifications
+      // are not account changes. The broker validates the pending check's key.
+      void refresh()
+      return
+    }
+    accountEpoch++
     cancelAll()
     publish(null)
-    if (!switching) void refresh()
+    if (!switching && !signedOut) void refresh()
   }
   // The send hook outlives individual composers. Keep the account action guard
   // across slot remounts, but poll only while a shield is subscribed.
@@ -204,16 +244,17 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   const connect = () => {
     host.addEventListener('focus', refresh)
     page.addEventListener('visibilitychange', refresh)
-    unsubscribe = host.dshEnterpriseChat?.subscribe?.(state => {
+    unsubscribe ??= host.dshEnterpriseChat?.subscribe?.(state => {
       const wasConnected = connected
       connected = state?.connected === true
       if (!connected) {
+        accountEpoch++
         brokerDisconnected = true
         clearAccount()
         revision = undefined
         cancelAll()
         publish(null)
-      } else if (!wasConnected || state.accountRevision !== revision || (state.projectScope && baseline && state.projectScope !== baseline.account)) {
+      } else if (!wasConnected || state.accountRevision !== revision || (state.projectScope && state.projectScope !== accountKey)) {
         brokerDisconnected = false
         revision = state.accountRevision
         invalidate({ connectionKey: state.projectScope })
@@ -222,14 +263,18 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     if (!pending.size) void refresh()
   }
   const disconnect = () => {
-    cancelAll()
+    host.clearTimeout(refreshTimer)
+    pending.get(background)?.abort()
+    host.removeEventListener('focus', refresh)
+    page.removeEventListener('visibilitychange', refresh)
+    snapshot = null
+    // The input controller owns submissions. A slot remount only releases
+    // presentation work. Keep listening for real sign-outs until sends settle.
+    if (pending.size) return
     unsubscribe?.()
     unsubscribe = undefined
     connected = undefined
     revision = undefined
-    host.removeEventListener('focus', refresh)
-    page.removeEventListener('visibilitychange', refresh)
-    snapshot = null
   }
   return {
     getSnapshot: () => snapshot,
@@ -246,6 +291,8 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     dispose() {
       host.removeEventListener(accountEvent, accountChanged)
       listeners.clear()
+      accountEpoch++
+      cancelAll()
       clearAccount()
       disconnect()
     }
@@ -283,13 +330,28 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   }
 
   function isEnterprise(directory) {
-    const { current, routable } = directory.getSnapshot()
-    return routable === true && current?.provider === provider && Boolean(current.model)
+    const { current, routable, status } = directory.getSnapshot()
+    // The selection persists during a catalog reload. A send during that gap
+    // must still run the policy check, even when the indicator is remounting.
+    return current?.provider === provider && Boolean(current.model) &&
+      (routable === true || (routable === null && status === 'loading'))
   }
 
   function Indicator({ directory, sessionId }) {
     const subscribe = React.useCallback(notify => directory.subscribe(notify), [directory])
-    const active = React.useSyncExternalStore(subscribe, () => isEnterprise(directory))
+    const { current, routable, status } = React.useSyncExternalStore(subscribe, () => directory.getSnapshot())
+    // While the catalog reloads it retains the selected model but briefly sets
+    // routable to null. Keep only the previously confirmed seat mounted.
+    const confirmed = React.useRef(null)
+    const model = current?.provider === provider && current.model
+    const ready = !!model && routable === true
+    const retained = !!model && routable === null && status === 'loading'
+      && confirmed.current?.directory === directory && confirmed.current.sessionId === sessionId && confirmed.current.model === model
+    const active = ready || retained
+    React.useLayoutEffect(() => {
+      if (!active) confirmed.current = null
+      else if (ready) confirmed.current = { directory, sessionId, model }
+    }, [active, ready, directory, sessionId, model])
     return active ? h(Shield, { key: sessionId }) : null
   }
 
@@ -302,6 +364,9 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
     const directory = directoryFor(sessionId)
     if (!directory || !isEnterprise(directory)) return
     const notice = await store.beforeSubmit(signal, sessionId)
+    // The host checks its own signal and binding after this hook. Propagate
+    // cancellation instead of misreporting a destroyed controller as logout.
+    signal.throwIfAborted()
     if (notice) throw new Error(t(notice))
   })
   const unregisterSlot = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({

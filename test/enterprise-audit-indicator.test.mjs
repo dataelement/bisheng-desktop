@@ -167,6 +167,16 @@ it('renders only on the active enterprise route and updates open sessions withou
     const other = { sessionId: 'second', signal: new AbortController().signal }
     await expect(Promise.all([submit(request), submit(other)])).resolves.toEqual([undefined, undefined])
   })
+  // The host owns cancellation. It must never be mislabeled as an account switch.
+  const aborted = new AbortController()
+  aborted.abort()
+  await expect(submit({ ...request, signal: aborted.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  state = account('OFF')
+  await act(async () => window.dispatchEvent(new Event('focus')))
+  model = { ...model, routable: null, status: 'loading' }
+  await act(async () => { for (const notify of [...listeners]) notify() })
+  state = account('CONTENT')
+  await act(async () => { await expect(submit(request)).rejects.toThrow(copy.moreContent) })
   await switchModel('custom')
   const count = readState.mock.calls.length
   await submit(request)
@@ -635,4 +645,224 @@ it('does not share a cancellation key between sends without a session id', async
   store.subscribe(vi.fn())
   const send = () => store.beforeSubmit(new AbortController().signal)
   expect(await Promise.all([send(), send()])).toEqual([undefined, undefined])
+})
+
+it.each(['unroutable', 'error', 'provider', 'model', 'session', 'signout'])('keeps the shield only while reloading the same enterprise model, until %s', async exit => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const listeners = new Set()
+  let snapshot = { current: { provider, model: 'demo' }, routable: null, status: 'loading' }
+  const directory = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) }
+  }
+  let render, native
+  vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { native = fn; return () => {} } })
+  const ctx = {
+    on() {}, locale: { register() {}, bind: () => key => key },
+    slots: { inject: (_, install) => install(), register: (_, component) => { render = component } }
+  }
+  const readState = vi.fn(async () => account('CONTENT'))
+  const dispose = mountAuditIndicator(ctx, { React, Tooltip: ({ children }) => children, provider, readState, accountEvent })
+  cleanups.push(dispose, () => act(() => root.unmount()))
+  const draw = sessionId => act(async () => root.render(h(render, { directory, sessionId })))
+  const change = delta => act(async () => {
+    snapshot = { ...snapshot, ...delta }
+    for (const notify of [...listeners]) notify()
+  })
+  const shield = () => container.querySelector('[data-dsh-enterprise-audit]')
+  await draw('one')
+  expect(shield()).toBeNull()
+  await change({ routable: true, status: 'ready' })
+  const original = shield()
+  expect(original?.dataset.dshEnterpriseAudit).toBe('CONTENT')
+  for (let i = 0; i < 3; i++) {
+    await change({ routable: null, status: 'loading' })
+    expect(shield()).toBe(original)
+    await change({ routable: true, status: 'ready' })
+    expect(shield()).toBe(original)
+  }
+  expect(readState).toHaveBeenCalledTimes(1)
+  await change({ routable: null, status: 'loading' })
+  if (exit === 'unroutable') await change({ routable: false, status: 'ready' })
+  if (exit === 'error') await change({ status: 'error' })
+  if (exit === 'provider') await change({ current: { provider: 'custom', model: 'demo' } })
+  if (exit === 'model') await change({ current: { provider, model: 'different' } })
+  if (exit === 'session') await draw('two')
+  if (exit === 'signout') await act(async () => native({ connected: false }))
+  expect(shield()).toBeNull()
+})
+
+function pendingAdmission() {
+  let notify
+  const unsubscribe = vi.fn()
+  vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { notify = fn; return unsubscribe } })
+  const queue = []
+  const store = setup(signal => new Promise(resolve => queue.push({ signal, resolve })))
+  const stop = store.subscribe(vi.fn())
+  const send = (signal = new AbortController().signal) => store.beforeSubmit(signal, 'a')
+  return { store, stop, send, queue, unsubscribe, chat: state => notify(state) }
+}
+
+it.each(['same', 'upgrade', 'logout', 'switch', 'dispose'])('keeps admission independent of the last composer unmount (%s)', async kind => {
+  const { store, send, stop, queue, chat, unsubscribe } = pendingAdmission()
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  const check = send()
+  const request = queue.shift()
+  stop()
+  expect(request.signal.aborted).toBe(false)
+  if (kind === 'logout') chat({ connected: false })
+  if (kind === 'switch') chat({ connected: true, projectScope: 'two' })
+  if (kind === 'dispose') store.dispose()
+  if (kind === 'same' || kind === 'upgrade') store.subscribe(vi.fn())
+  request.resolve(account(kind === 'upgrade' ? 'CONTENT' : 'OFF'))
+  expect(await check).toBe(kind === 'same' ? undefined : kind === 'upgrade' ? 'moreContent' : 'changed')
+  if (kind === 'same') expect(queue).toHaveLength(0)
+  else if (kind !== 'upgrade') expect(unsubscribe).toHaveBeenCalledTimes(1)
+})
+
+it.each(['initial', 'revision', 'profile'])('does not mistake an ordinary %s notification for a different identity', async kind => {
+  const { store, send, queue, chat } = pendingAdmission()
+  const first = queue.shift()
+  if (kind !== 'initial') {
+    first.resolve(account('METADATA'))
+    await Promise.resolve()
+  }
+  const check = send()
+  const request = queue.shift()
+  if (kind === 'profile') window.dispatchEvent(new CustomEvent(accountEvent, { detail: { retryImage: true } }))
+  else chat({ connected: true, accountRevision: 1, projectScope: kind === 'initial' ? 'one' : undefined })
+  expect(request.signal.aborted).toBe(false)
+  request.resolve(account(kind === 'initial' ? 'OFF' : 'METADATA'))
+  expect(await check).toBeUndefined()
+  expect(queue).toHaveLength(0)
+  expect(store.getSnapshot().account).toBe('one')
+})
+
+it('checks the first native account against the in-flight policy before accepting a draft', async () => {
+  const { send, queue, chat } = pendingAdmission()
+  const check = send()
+  chat({ connected: true, projectScope: 'two', accountRevision: 1 })
+  queue[1].resolve(account('OFF', 'one'))
+  expect(await check).toBe('changed')
+})
+
+it.each(['same', 'switch', 'upgrade', 'failure', 'timeout'])('rechecks an ambiguous broker response once within the original deadline (%s)', async kind => {
+  vi.useFakeTimers()
+  const { send, queue, store } = pendingAdmission()
+  queue.shift().resolve(account('METADATA'))
+  await Promise.resolve()
+  const check = send()
+  await vi.advanceTimersByTimeAsync(6000)
+  queue.shift().resolve({ connected: false })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(queue).toHaveLength(1)
+  expect(store.getSnapshot()?.mode).toBe('METADATA')
+  if (kind === 'timeout') await vi.advanceTimersByTimeAsync(2000)
+  else queue.shift().resolve(kind === 'failure' ? { connected: false } :
+    account(kind === 'upgrade' ? 'CONTENT' : 'METADATA', kind === 'switch' ? 'two' : 'one'))
+  expect(await check).toBe(kind === 'same' ? undefined : kind === 'upgrade' ? 'moreContent' : 'changed')
+})
+
+it('does not accept a completed check if a login started before the submit continuation', async () => {
+  const { send, queue } = pendingAdmission()
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  const check = send()
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionStarted: true } }))
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionFinished: true, connectionKey: 'two' } }))
+  expect(await check).toBe('changed')
+})
+
+it('does not erase a pending escalation on a broker interruption or send the draft while unverified', async () => {
+  const read = vi.fn().mockResolvedValueOnce(account('OFF')).mockResolvedValueOnce(account('CONTENT'))
+    .mockResolvedValueOnce({ connected: false }).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ connected: true, connectionKey: 'one', unsupported: true })
+  const store = setup(read)
+  store.subscribe(vi.fn())
+  await Promise.resolve()
+  await store.refresh()
+  const send = () => store.beforeSubmit(new AbortController().signal)
+  expect(await send()).toBe('changed')
+  expect(await send()).toBe('recentContent')
+  expect(await send()).toBeUndefined()
+})
+
+it('continues to block a real switch after an initial snapshot without a baseline', async () => {
+  const { queue, send, chat } = pendingAdmission()
+  const check = send()
+  chat({ connected: true, projectScope: 'one', accountRevision: 1 })
+  chat({ connected: true, projectScope: 'two', accountRevision: 2 })
+  expect(queue[1].signal.aborted).toBe(true)
+  expect(await check).toBe('changed')
+})
+
+it('cancels an in-flight broker retry immediately on logout', async () => {
+  const { queue, send, chat } = pendingAdmission()
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  const check = send()
+  queue.shift().resolve({ connected: false })
+  await Promise.resolve()
+  const retry = queue.shift()
+  chat({ connected: false })
+  expect(retry.signal.aborted).toBe(true)
+  retry.resolve(account('OFF'))
+  expect(await check).toBe('changed')
+  expect(await send()).toBe('changed')
+})
+
+it.each(['offline', 'switch', 'escalated', 'stale-escalation', 'direct-switch'])(
+  'does not use another session to authorize an uncertain or stricter response (%s)', async kind => {
+    const { store, send, queue } = pendingAdmission()
+    queue.shift().resolve(account('OFF'))
+    await Promise.resolve()
+    const a = send()
+    const b = store.beforeSubmit(new AbortController().signal, 'b')
+    const [first, second] = queue.splice(0)
+    const earlyRetry = kind === 'offline' || kind === 'switch'
+    if (earlyRetry) {
+      first.resolve({ connected: false })
+      await Promise.resolve()
+    }
+    second.resolve(account('OFF'))
+    expect(await b).toBeUndefined()
+    if (kind === 'escalated') {
+      first.resolve({ connected: false })
+      await Promise.resolve()
+    }
+    if (kind === 'direct-switch') first.resolve(account('OFF', 'two'))
+    else if (kind === 'stale-escalation') first.resolve(account('CONTENT'))
+    else queue.shift().resolve(kind === 'offline' ? { connected: false } :
+      kind === 'switch' ? account('OFF', 'two') : account('CONTENT'))
+    const higher = kind === 'escalated' || kind === 'stale-escalation'
+    expect(await a).toBe(higher ? 'moreContent' : 'changed')
+    // Retries were issued after b, so a failed retry hides the unverified identity.
+    if (earlyRetry) expect(store.getSnapshot()).toBeNull()
+    else expect(store.getSnapshot()).toEqual({ account: 'one', mode: kind === 'escalated' ? 'CONTENT' : 'OFF' })
+    if (kind === 'stale-escalation') {
+      const next = send()
+      queue.shift().resolve(account('CONTENT'))
+      expect(await next).toBe('moreContent')
+    }
+  })
+
+it.each(['offline', 'switch'])('holds a stale retry without clearing another session’s more recent policy (%s)', async kind => {
+  const { store, send, queue } = pendingAdmission()
+  queue.shift().resolve(account('OFF'))
+  await Promise.resolve()
+  const a = send()
+  queue.shift().resolve({ connected: false })
+  await Promise.resolve()
+  const retry = queue.shift()
+  const b = store.beforeSubmit(new AbortController().signal, 'b')
+  queue.shift().resolve(account('METADATA'))
+  expect(await b).toBe('moreMetadata')
+  retry.resolve(kind === 'offline' ? { connected: false } : account('OFF', 'two'))
+  expect(await a).toBe('changed')
+  expect(store.getSnapshot()).toEqual({ account: 'one', mode: 'METADATA' })
 })
