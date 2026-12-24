@@ -116,7 +116,7 @@ it('renders only on the active enterprise route and updates open sessions withou
     getSnapshot: () => model,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) }
   } }
-  let render, slot, native, copy, submit
+  let render, slot, dock, native, copy, submit
   const disconnect = vi.fn()
   const remove = vi.fn()
   vi.stubGlobal('dshEnterpriseChat', { subscribe(fn) { native = fn; return disconnect } })
@@ -126,8 +126,12 @@ it('renders only on the active enterprise route and updates open sessions withou
     modelDirectories: { directoryFor: () => directory },
     sessions: { subagentAddress: id => id === 'locked' ? { mode: 'readonly' } : undefined },
     slots: {
-      inject: (name, install) => { expect(name).toBe('conversation.input.right'); return install() },
-      register: (options, component) => { slot = options; render = component; return remove }
+      inject: (_, install) => install(),
+      register: (options, component) => {
+        if (options.name === 'conversation.composer.dock') dock = { ...options, component }
+        else { expect(options.name).toBe('conversation.input.right'); slot = options; render = component }
+        return remove
+      }
     }
   }
   let state = account('CONTENT')
@@ -142,9 +146,17 @@ it('renders only on the active enterprise route and updates open sessions withou
   await act(async () => root.render(h(React.Fragment, null, h(render, slot.inject('session')), h(render, slot.inject('locked')))))
   expect(container.querySelectorAll('button')).toHaveLength(1)
   expect(button().getAttribute('aria-label')).toContain('正文审计')
-  expect(container.querySelector('path').getAttribute('fill')).toBe('currentColor')
+  expect(button().querySelector('svg').getAttribute('width')).toBe('16')
+  expect(button().querySelector('g').getAttribute('fill')).toBe('none')
+  expect(dock.order).toBeGreaterThan(1)
+  await act(async () => root.render(h(React.Fragment, null, h(render, slot.inject('session')), h(dock.component, dock.inject('session')))))
+  const caption = () => container.querySelector('[data-enterprise-audit-dock]')
+  expect(caption().textContent).toBe('正文审计已开启')
+  expect(caption().querySelector('g').outerHTML).toBe(button().querySelector('g').outerHTML)
+  expect(caption().querySelector('svg').getAttribute('width')).toBe('14')
   state = account('METADATA')
   await act(async () => native({ connected: true, accountRevision: 2 }))
+  expect(caption().textContent).toBe('仅记录元数据')
   expect(button().getAttribute('aria-label')).toContain('仅元数据')
   expect(container.querySelector('path').getAttribute('fill')).toBe('none')
   state = account('CONTENT')
@@ -209,7 +221,7 @@ it('renders only on the active enterprise route and updates open sessions withou
   expect(listeners.size).toBe(0)
   expect(disconnect).toHaveBeenCalled()
   for (const cleanup of cleanups.splice(0).reverse()) cleanup()
-  expect(remove).toHaveBeenCalledOnce()
+  expect(remove).toHaveBeenCalledTimes(2)
 })
 
 it.each([

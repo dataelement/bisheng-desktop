@@ -3,6 +3,7 @@
 const NS = 'enterprise.auditIndicator'
 const COPY = {
   zh: {
+    contentShort: '正文审计已开启', metadataShort: '仅记录元数据', unknownShort: '审计状态未知',
     content: '正文审计：后台记录本轮输入和回复。',
     metadata: '仅元数据：模型审计记录时间、模型和用量等，不保存输入和回复正文。',
     moreContent: '已开启正文审计，可能记录历史对话。本次未发送，确认后请再次发送。',
@@ -13,6 +14,7 @@ const COPY = {
     unknown: '暂时无法获取审计状态，请勿输入敏感内容。'
   },
   en: {
+    contentShort: 'Content auditing on', metadataShort: 'Metadata only', unknownShort: 'Audit status unknown',
     content: 'Content auditing: your organization records this input and reply.',
     metadata: 'Metadata only: model auditing records time, model and usage, without saving the input or reply.',
     moreContent: 'Content auditing is now on and may include chat history. Message held. Send again to continue.',
@@ -306,27 +308,31 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   const unregisterLocale = ctx.locale.register(NS, COPY)
   const t = ctx.locale.bind(NS)
 
-  function Shield() {
+  function Shield({ dock }) {
     const policy = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
     if (!policy || policy.mode === 'OFF') return null
     const content = policy.mode === 'CONTENT'
     const unknown = policy.mode === 'UNKNOWN'
-    const label = t(content ? 'content' : unknown ? 'unknown' : 'metadata')
-    const color = content ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-secondary)'
+    const kind = content ? 'content' : unknown ? 'unknown' : 'metadata'
+    const label = t(kind)
+    const size = dock ? 14 : content ? 16 : 15
     return h(Tooltip, { label, side: 'top', portal: true, openOnClick: true, maxWidth: 240 },
       h('button', {
         type: 'button', 'aria-label': label, 'data-dsh-enterprise-audit': policy.mode,
         onPointerEnter: store.refresh, onFocus: store.refresh,
-        style: { display: 'inline-grid', placeItems: 'center', flex: 'none', width: 24, height: 28,
-          padding: 0, border: 0, background: 'transparent', cursor: 'help', color }
-      }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', 'aria-hidden': true },
-        h('path', { d: 'M12 22s7-3.5 7-10V6l-7-3-7 3v6c0 6.5 7 10 7 10Z',
-          stroke: 'currentColor', strokeWidth: 1.7, fill: content ? 'currentColor' : 'none' }),
-        content && h('path', { d: 'M12 8v5m0 3.5v.1', strokeLinecap: 'round', strokeWidth: 2.2,
-          stroke: 'var(--dsw-alias-bg-module-platform)' }),
+        [dock ? 'data-enterprise-audit-dock' : 'data-enterprise-audit-inline']: '',
+        style: { border: 0, background: 'transparent', cursor: 'help', fontFamily: 'inherit' }
+      }, h('svg', { width: size, height: size, style: { flex: 'none' }, viewBox: '0 0 24 24', 'aria-hidden': true },
+        // Match Chat’s Lucide ShieldAlert (ISC; see THIRD_PARTY_NOTICES.md).
+        content ? h('g', { stroke: 'currentColor', strokeWidth: 2, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('path', { d: 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z' }),
+          h('path', { d: 'M12 8v4' }),
+          h('path', { d: 'M12 16h.01' })
+        ) : h('path', { d: 'M12 22s7-3.5 7-10V6l-7-3-7 3v6c0 6.5 7 10 7 10Z',
+          stroke: 'currentColor', strokeWidth: 1.7, fill: 'none' }),
         unknown && h('path', { d: 'M10 9a2 2 0 1 1 3 1.8c-.8.5-1 1-1 2m0 3v.1',
           fill: 'none', stroke: 'currentColor', strokeLinecap: 'round', strokeWidth: 1.8 })
-      )))
+      ), dock && h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, t(kind + 'Short'))))
   }
 
   function isEnterprise(directory) {
@@ -337,7 +343,7 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
       (routable === true || (routable === null && status === 'loading'))
   }
 
-  function Indicator({ directory, sessionId }) {
+  function Indicator({ directory, sessionId, dock }) {
     const subscribe = React.useCallback(notify => directory.subscribe(notify), [directory])
     const { current, routable, status } = React.useSyncExternalStore(subscribe, () => directory.getSnapshot())
     // While the catalog reloads it retains the selected model but briefly sets
@@ -352,7 +358,7 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
       if (!active) confirmed.current = null
       else if (ready) confirmed.current = { directory, sessionId, model }
     }, [active, ready, directory, sessionId, model])
-    return active ? h(Shield, { key: sessionId }) : null
+    return active ? h(Shield, { key: sessionId, dock }) : null
   }
 
   const directoryFor = sessionId => {
@@ -369,13 +375,37 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
     signal.throwIfAborted()
     if (notice) throw new Error(t(notice))
   })
-  const unregisterSlot = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-    name: 'conversation.input.right', id: 'enterprise-audit-indicator', order: 100, locale: NS,
-    inject: sessionId => ({ directory: directoryFor(sessionId), sessionId })
+  // The native dock only mounts after leaving the welcome composer.
+  const styleId = 'enterprise-audit-indicator-style'
+  const style = document.getElementById(styleId) ?? document.createElement('style')
+  style.id = styleId
+  style.textContent = `
+    [data-composer-seat]:has([data-enterprise-audit-dock]) [data-enterprise-audit-inline] { display:none }
+    [data-composer-dock]:has([data-enterprise-audit-dock]) { flex-wrap:wrap; row-gap:0 }
+    [data-enterprise-audit-inline] {
+      display:inline-grid; place-items:center; flex:none; width:24px; height:28px; padding:0;
+      color:var(--dsw-alias-label-secondary);
+    }
+    [data-enterprise-audit-dock] {
+      display:inline-flex; align-items:center; gap:6px; order:1; min-width:0; max-width:100%;
+      padding:1px 8px; color:var(--dsw-alias-label-tertiary); font-weight:400;
+      font-size:calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+      line-height:calc(20px + var(--dsh-content-font-delta-secondary, 0px)); white-space:nowrap;
+    }
+  `
+  if (!style.isConnected) document.head.appendChild(style)
+
+  const register = (name, dock) => ctx.slots.inject(name, () => ctx.slots.register({
+    name, id: dock ? 'enterprise-audit-caption' : 'enterprise-audit-indicator', order: 100, locale: NS,
+    inject: sessionId => ({ directory: directoryFor(sessionId), sessionId, dock })
   }, props => props.directory ? h(Indicator, props) : null))
+  const unregisterSlot = register('conversation.input.right', false)
+  const unregisterDock = register('conversation.composer.dock', true)
   return () => {
     unregisterRefresh?.()
+    unregisterDock?.()
     unregisterSlot?.()
+    style.remove()
     unregisterLocale?.()
     store.dispose()
   }
