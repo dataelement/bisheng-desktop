@@ -32,10 +32,6 @@ const css = await Promise.all(['base.css', 'design-platform.css', 'gradient-shad
 ))
 css.push(await readFile(new URL('controls.css', output), 'utf8'))
 const checkingGif = await readFile(new URL('../../../../build/bisheng-startup.gif', import.meta.url), 'base64')
-const wave = await build({
-  entryPoints: [fileURLToPath(new URL('tidal-lines.ts', import.meta.url))],
-  bundle: true, platform: 'browser', format: 'iife', write: false, minify: true,
-})
 await writeFile(new URL('markup.json', output), JSON.stringify({
-  ...controls.markup, brand, checkingGif, tidalLines: wave.outputFiles[0].text, css: css.join('\n'),
+  ...controls.markup, brand, checkingGif, css: css.join('\n'),
 }))

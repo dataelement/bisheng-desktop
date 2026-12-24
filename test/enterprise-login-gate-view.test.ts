@@ -3,7 +3,6 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
-import { drawTide } from '../packages/dsh-desktop-enterprise/desktop/login-controls/tidal-geometry'
 const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window } }
 class FakeWebContents extends EventEmitter {
   urls: string[] = []; document!: Document; window!: Window; closed = false; destroyed = false
@@ -33,24 +32,6 @@ function setup(chinese = false) {
   return { window, gate, actions, view, get document() { return view.webContents.document } }
 }
 describe('EnterpriseLoginGateView', () => {
-  it('keeps six staggered strokes on a fixed pitch as the tide moves and the window grows', () => {
-    const sample = (height: number, phase: number) => {
-      const fillRect = vi.fn<CanvasRenderingContext2D['fillRect']>()
-      drawTide({ fillRect }, 240, height, phase)
-      return fillRect.mock.calls
-    }
-    const short = sample(480, 0)
-    const tall = sample(800, 0)
-    const later = sample(480, 1)
-    expect(short).toHaveLength(6 * 60)
-    expect(tall).toHaveLength(6 * 100)
-    expect(new Set(short.map(row => row[3])).size).toBeGreaterThan(1)
-    expect(new Set(short.filter(row => row[1] < 8).map(row => row[1])).size).toBe(6)
-    const strokes = (rows: typeof short) => rows.map(([, y, , thickness]) => [y, thickness])
-    expect(strokes(tall.filter(row => row[1] < 480))).toEqual(strokes(short))
-    expect(strokes(later)).toEqual(strokes(short))
-    expect(later).not.toEqual(short)
-  })
   const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
   it('shows a frameless brand instead of the portal and skips the intro on input', async () => {
     const f = setup()
@@ -72,7 +53,7 @@ describe('EnterpriseLoginGateView', () => {
     gates.push(f.gate)
     await flush()
     const wave = f.document.querySelector('.side-wave[aria-hidden="true"][inert]')
-    expect(wave?.tagName).toBe('CANVAS')
+    expect(wave?.children.length).toBe(30)
     f.gate.update({ gateState: 'locked', mode: 'browser' })
     await flush()
     expect(f.document.querySelector('.side-wave')).toBe(wave)
