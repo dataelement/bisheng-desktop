@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 import { EventEmitter } from 'node:events'
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EnterpriseChatView } from '../packages/dsh-desktop-enterprise/desktop/chat-view'
 import { chatLandingTextMotionScript } from '../packages/dsh-desktop-enterprise/desktop/chat-landing-text-motion'
@@ -10,7 +10,14 @@ import { EnterprisePlatformError } from '../packages/dsh-desktop-enterprise/desk
 import { parseChatPresentation } from '../packages/dsh-desktop-enterprise/desktop/shared/enterprise-chat-view'
 import { parseWebSession } from '../packages/dsh-desktop-enterprise/desktop/web-session'
 
-const fake = vi.hoisted(() => ({ views: [] as any[], sessions: [] as any[], hangLoads: false, loadFailures: 0, loadErrorCode: 'ERR_CONNECTION_RESET', emitCloseAsGone: false, loadLanding: undefined as string | undefined }))
+interface AppWindowFixture {
+  options: Electron.BrowserWindowConstructorOptions
+  webContents: EventEmitter
+  loadURL: (url: string) => Promise<void>
+  close: () => void
+  destroy: () => void
+}
+const fake = vi.hoisted(() => ({ windows: [] as AppWindowFixture[], views: [] as any[], sessions: [] as any[], appFailures: 0, hangLoads: false, loadFailures: 0, loadErrorCode: 'ERR_CONNECTION_RESET', emitCloseAsGone: false, loadLanding: undefined as string | undefined }))
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   return {
@@ -22,6 +29,23 @@ vi.mock('electron', async () => {
       return isolated
     } },
     shell: { openExternal: vi.fn(async () => {}) },
+    BrowserWindow: class extends EventEmitter {
+      constructor(public options: Electron.BrowserWindowConstructorOptions) {
+        super()
+        fake.windows.push(this)
+      }
+      webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+      loadURL = vi.fn(async (url: string) => {
+        if (fake.appFailures && url.startsWith('https:')) {
+          fake.appFailures -= 1
+          throw new Error('offline')
+        }
+        Object.assign(this.webContents, { getURL: () => url })
+      })
+      isDestroyed = () => false
+      close = vi.fn(() => this.emit('closed'))
+      destroy = vi.fn(() => this.emit('closed'))
+    },
     WebContentsView: class {
       webContents: any
       bounds = { x: 0, y: 0, width: 0, height: 0 }
@@ -46,7 +70,7 @@ vi.mock('electron', async () => {
   }
 })
 
-afterEach(() => { fake.views.length = 0; fake.sessions.length = 0; fake.hangLoads = false; fake.loadFailures = 0; fake.loadErrorCode = 'ERR_CONNECTION_RESET'; fake.emitCloseAsGone = false; fake.loadLanding = undefined })
+afterEach(() => { fake.appFailures = 0; fake.windows.length = 0; fake.views.length = 0; fake.sessions.length = 0; fake.hangLoads = false; fake.loadFailures = 0; fake.loadErrorCode = 'ERR_CONNECTION_RESET'; fake.emitCloseAsGone = false; fake.loadLanding = undefined })
 const networkError = () => new EnterprisePlatformError('Could not reach the BiSheng platform.', { code: 'network_error' })
 const elapse = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await flush() }
 const presentation = { visible: true, theme: 'dark', bounds: { x: 0, y: 56, width: 1100, height: 700 } }
@@ -55,12 +79,238 @@ function fixture(hasMainWindow = false) {
   let state: { connected: boolean; connectionKey: string; revision?: number; user?: { id: string; display_name: string; avatar?: string } } = { connected: true, connectionKey: 'tenant-a' }
   let change: (state: any) => void = () => {}
   const enterprise = { snapshot: () => state, subscribe: (listener: typeof change) => { change = listener; return vi.fn() }, profileUpdated: vi.fn(async () => {}), profileWindowFocused: vi.fn(async () => {}), webSession: vi.fn(async () => ({ base: 'https://enterprise.example', cookie: 'test-cookie', cookieName: 'bs_credits_3007', connectionKey: 'tenant-a', expiresAt: Date.now() + 300_000 })) }
-  const owner: any = Object.assign(new EventEmitter(), { isDestroyed: () => false, getContentSize: () => [1100, 800], contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }, webContents: Object.assign(new EventEmitter(), { send: vi.fn(), focus: vi.fn(), getZoomFactor: () => 1, isDestroyed: () => false, executeJavaScript: vi.fn(async () => true) }) })
+  const owner: any = Object.assign(new EventEmitter(), { isDestroyed: () => false, getBounds: vi.fn(() => ({ x: 80, y: 50, width: 1280, height: 860 })), getContentSize: () => [1100, 800], contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }, webContents: Object.assign(new EventEmitter(), { send: vi.fn(), focus: vi.fn(), getZoomFactor: () => 1, isDestroyed: () => false, executeJavaScript: vi.fn(async () => true) }) })
   const host = new EnterpriseChatView(enterprise as any, vi.fn(), hasMainWindow ? () => owner : undefined)
   return { host, owner, enterprise, change: (next: typeof state) => { state = next; change(next) } }
 }
 
 describe('enterprise Chat host boundary', () => {
+  it('opens hosted apps in isolated desktop windows and closes them on logout', async () => {
+    const f = fixture()
+    const base = 'https://enterprise.example/team'
+    f.enterprise.webSession.mockResolvedValue({ ...await f.enterprise.webSession(), base })
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      const url = base + '/apps/app-d3509cc2/?view=grid#logos'
+      contents.setURL(base + '/workspace/apps?embed=dsh')
+      expect(open({ url })).toEqual({ action: 'deny' })
+      expect(shell.openExternal).not.toHaveBeenCalled()
+      const child = fake.windows[0]
+      if (!child) throw new Error('Missing hosted app window')
+      expect(child.loadURL).toHaveBeenCalledWith(url)
+      expect(child.options).toMatchObject({ width: 1280, height: 860 })
+      const prefs = child.options.webPreferences
+      expect(prefs?.session).toBe(contents.session)
+      expect(prefs?.preload).toBeUndefined()
+      expect(prefs).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false })
+      const event = { preventDefault: vi.fn() }
+      child.webContents.emit('will-navigate', event, base + '/apps/app-d3509cc2/logo')
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      child.webContents.emit('will-redirect', event, base + '/apps/app-d3509cc2-other/')
+      expect(event.preventDefault).toHaveBeenCalledOnce()
+      for (const link of ['https://other.example/team/apps/demo/', 'https://enterprise.example/apps/demo/', base + '/workspace/chat']) {
+        open({ url: link })
+        expect(shell.openExternal).toHaveBeenCalledWith(link)
+      }
+      contents.setURL(base + '/workspace/c/new')
+      open({ url })
+      expect(shell.openExternal).toHaveBeenCalledWith(url)
+      expect(fake.windows).toHaveLength(1)
+      f.change({ connected: false, connectionKey: '' })
+      expect(child.destroy).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it.each(['retry', 'crash', 'network retry'])('preserves the hosted document and refreshes its session on Chat %s', async reason => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      open({ url: 'https://enterprise.example/apps/editor/' })
+      const child = fake.windows[0]
+      if (!child) throw new Error('Missing editor')
+      if (reason === 'crash') {
+        contents.emit('render-process-gone')
+        expect(f.host.snapshot().phase).toBe('error')
+      }
+      if (reason === 'network retry') {
+        fake.loadFailures = 1
+        f.host.retry()
+        await flush()
+      }
+      f.host.retry()
+      await flush()
+      expect(f.host.snapshot().phase).toBe('ready')
+      expect(contents.close).toHaveBeenCalledOnce()
+      expect(fake.views.at(-1).webContents.session).toBe(contents.session)
+      expect(contents.session.cookies.set.mock.calls.length).toBeGreaterThan(1)
+      expect(contents.session.clearStorageData).not.toHaveBeenCalled()
+      expect(contents.session.closeAllConnections).not.toHaveBeenCalled()
+      expect(child.destroy).not.toHaveBeenCalled()
+      expect(child.loadURL).toHaveBeenCalledOnce()
+      open({ url: 'https://enterprise.example/apps/stale/' })
+      expect(fake.windows).toHaveLength(1)
+      f.change({ connected: false, connectionKey: '' })
+      await flush()
+      expect(child.destroy).toHaveBeenCalledOnce()
+      expect(contents.session.clearStorageData).toHaveBeenCalledOnce()
+      expect(contents.session.closeAllConnections).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it('keeps the hosted window across refresh and 503 retry but revokes it on account switch', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const view = fake.views[0], wc = view.webContents, shell = f.owner.webContents
+      wc.setURL('https://enterprise.example/workspace/apps')
+      wc.setWindowOpenHandler.mock.calls[0][0]({ url: 'https://enterprise.example/apps/editor/' })
+      const child = fake.windows[0]
+      if (!child) throw new Error('Expected the hosted editor window to open')
+      shell.emit('did-start-navigation', {}, 'dsh-app://app/', false, true)
+      expect(view.getVisible()).toBe(false)
+      shell.emit('did-navigate', {}, 'dsh-app://app/')
+      f.host.present(f.owner, presentation)
+      expect(view.getVisible()).toBe(true)
+      wc.emit('did-navigate', {}, wc.getURL(), 503, '')
+      wc.emit('did-finish-load')
+      wc.reload = vi.fn()
+      wc.isLoadingMainFrame = vi.fn(() => false)
+      expect(view.getVisible()).toBe(false)
+      f.host.retry()
+      expect(wc.reload).toHaveBeenCalledOnce()
+      wc.emit('did-navigate', {}, wc.getURL(), 200, '')
+      wc.emit('did-finish-load')
+      expect(f.host.snapshot().documentFailed).toBe(false)
+      expect(child.destroy).not.toHaveBeenCalled()
+      expect(wc.close).not.toHaveBeenCalled()
+      f.host.retry()
+      await flush()
+      expect(fake.views.at(-1).webContents.session).toBe(wc.session)
+      expect(child.destroy).not.toHaveBeenCalled()
+      f.enterprise.webSession.mockResolvedValue({ ...await f.enterprise.webSession(), connectionKey: 'tenant-b' })
+      f.change({ connected: true, connectionKey: 'tenant-b' })
+      await flush()
+      expect(child.destroy).toHaveBeenCalledOnce()
+      expect(wc.session.clearStorageData).toHaveBeenCalledOnce()
+      expect(fake.views.at(-1).webContents.session).not.toBe(wc.session)
+    } finally { f.host.dispose() }
+  })
+
+  it('drops the retained session if the account changes before Chat recovers', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      contents.setWindowOpenHandler.mock.calls[0][0]({ url: 'https://enterprise.example/apps/editor/' })
+      contents.emit('render-process-gone')
+      expect(fake.windows[0]?.destroy).not.toHaveBeenCalled()
+      f.enterprise.webSession.mockResolvedValue({ ...await f.enterprise.webSession(), connectionKey: 'tenant-b' })
+      f.change({ connected: true, connectionKey: 'tenant-b' })
+      await flush()
+      expect(fake.windows[0]?.destroy).toHaveBeenCalledOnce()
+      expect(contents.session.clearStorageData).toHaveBeenCalledOnce()
+      expect(fake.views[1].webContents.session).not.toBe(contents.session)
+    } finally { f.host.dispose() }
+  })
+
+  it('shows offline artwork and retries the original hosted URL in the same window', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      const url = 'https://enterprise.example/apps/editor/?draft=private#tab'
+      fake.appFailures = 2
+      contents.setWindowOpenHandler.mock.calls[0][0]({ url })
+      await flush()
+      const child = fake.windows[0]
+      if (!child) throw new Error('Missing editor')
+      const loads = vi.mocked(child.loadURL)
+      const page = decodeURIComponent(loads.mock.lastCall?.[0] ?? '')
+      expect(page).toContain('<svg')
+      expect(page).toContain('重新加载')
+      expect(page).toContain('class="dark"')
+      expect(page).not.toContain('private')
+      const retry = page.match(/<a href="([^"]+)"/u)?.[1]
+      if (!retry) throw new Error('Missing retry link')
+      const event = { preventDefault: vi.fn() }
+      for (let i = 0; i < 3; i++) {
+        child.webContents.emit('will-navigate', event, retry)
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      expect(event.preventDefault).toHaveBeenCalledTimes(3)
+      expect(loads).toHaveBeenCalledTimes(5)
+      expect(loads).toHaveBeenLastCalledWith(url)
+      expect(fake.windows).toHaveLength(1)
+      expect(child.destroy).not.toHaveBeenCalled()
+    } finally { f.host.dispose() }
+  })
+
+  it('uses the current outer workspace size for each new hosted window', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      open({ url: 'https://enterprise.example/apps/one/' })
+      f.owner.getBounds.mockReturnValue({ x: 120, y: 60, width: 1030, height: 720 })
+      open({ url: 'https://enterprise.example/apps/two/' })
+      expect(fake.windows.map(({ options }) => [options.width, options.height])).toEqual([[1280, 860], [1030, 720]])
+    } finally { f.host.dispose() }
+  })
+
+  it.each([
+    { os: 'darwin', meta: true, control: false },
+    { os: 'win32', meta: false, control: true },
+    { os: 'linux', meta: false, control: true }
+  ])('handles the close shortcut only in the receiving hosted window on $os', async ({ os, meta, control }) => {
+    const f = fixture()
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: os })
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps')
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      for (const slug of ['one', 'two']) open({ url: 'https://enterprise.example/apps/' + slug + '/' })
+      const [first, second] = fake.windows
+      if (!first || !second) throw new Error('Missing hosted app windows')
+      const event = { preventDefault: vi.fn() }
+      const input = { type: 'keyDown', meta, control, key: 'w' }
+      for (const extra of [
+        { meta: false, control: false }, { meta: !meta, control: !control }, { meta: true, control: true },
+        { shift: true }, { alt: true }, { key: 'q' }, { type: 'keyUp' },
+        { meta: false, control: false, alt: true, key: 'F4' }
+      ]) {
+        second.webContents.emit('before-input-event', event, { ...input, ...extra })
+      }
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      second.webContents.emit('before-input-event', event, { ...input, isAutoRepeat: true })
+      expect(second.close).not.toHaveBeenCalled()
+      second.webContents.emit('before-input-event', event, input)
+      expect(event.preventDefault).toHaveBeenCalledTimes(2)
+      expect(second.close).toHaveBeenCalledOnce()
+      expect(first.close).not.toHaveBeenCalled()
+      f.change({ connected: false, connectionKey: '' })
+      expect(second.destroy).not.toHaveBeenCalled()
+      expect(first.destroy).toHaveBeenCalledOnce()
+    } finally { Object.defineProperty(process, 'platform', { value: platform }); f.host.dispose() }
+  })
+
   it('releases owner listeners across repeated Chat replacements and hidden presentations', () => {
     const first = fixture()
     const owner = first.owner

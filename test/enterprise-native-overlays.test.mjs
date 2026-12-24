@@ -383,6 +383,45 @@ it('releases a menu even if its native screenshot never resolves, and ignores a 
   expect(f.present).toHaveBeenCalledTimes(count)
   expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
 })
+it.each(['/knowledge', '/knowledge/12', '/channel', '/apps', '/skills', '/capabilities', '/square'])('keeps the macOS drag strip outside the native view on %s', async path => {
+  document.documentElement.dataset.platform = 'darwin'
+  const f = fixture({ initialState: { path } })
+  const panel = document.getElementById('dsh-panel-chat')
+  panel.getBoundingClientRect = () => new DOMRect(264, 0, 736, 600)
+  const divider = document.createElement('div')
+  divider.dataset.side = 'sidebar'
+  divider.getBoundingClientRect = () => new DOMRect(260, 0, 8, 600)
+  document.body.append(divider)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 268, y: 48, width: 732, height: 552 })
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('48px')
+  expect(panel.style.getPropertyValue('--dsh-module-drag-left')).toBe('4px')
+
+  divider.remove()
+  panel.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 600)
+  const leading = document.createElement('div')
+  leading.dataset.shellLeading = ''
+  leading.getBoundingClientRect = () => new DOMRect(88, 11, 64, 28)
+  document.body.append(leading)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 0, y: 48, width: 1000, height: 552 })
+  expect(panel.style.getPropertyValue('--dsh-module-drag-left')).toBe('152px')
+  await f.change({ path: '/c/existing' })
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('')
+  expect(f.present.mock.lastCall[0].bounds).toEqual({ x: 152, y: 0, width: 848, height: 600 })
+})
+it('does not add module chrome over the Windows caption', async () => {
+  document.documentElement.dataset.platform = 'win32'
+  const f = fixture({ initialState: { path: '/knowledge' } })
+  const panel = document.getElementById('dsh-panel-chat')
+  panel.getBoundingClientRect = () => new DOMRect(200, 32, 800, 600)
+  window.dispatchEvent(new Event('resize'))
+  await flush()
+  expect(f.present.mock.lastCall[0].bounds.y).toBe(32)
+  expect(panel.style.getPropertyValue('--dsh-module-chrome-height')).toBe('')
+})
 it('stabilizes square banner presentation without feeding back its own style mutations', async () => {
   document.documentElement.dataset.platform = 'darwin'
   const f = fixture({ palette: { squareBanner: [20, 30, 40] }, initialState: { path: '/square' } })
