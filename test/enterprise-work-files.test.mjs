@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { createHash } from 'node:crypto'
 import { readResourceJson } from '../packages/dsh-desktop-enterprise/desktop/work-resources.ts'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyWorkFiles, observeWorkTurns } from '../packages/dsh-desktop-enterprise/work-files.js'
@@ -117,6 +118,48 @@ describe('Work library registration', () => {
     expect((await list()).ok).toBe(false)
   })
 
+  it('isolates a workbook saved mid-read without losing its position or the next mobile page', async ({ onTestFinished }) => {
+    const root = await workRoot(onTestFinished)
+    const paths = Array.from({ length: 9 }, (_, i) => join(root, i + '.xlsx'))
+    for (const path of paths) await writeFile(path, 'workbook')
+    const events = [null, start, presented(paths), end]
+    const account = { connected: true, connectionKey: 'alice', sessionVersion: 's1' }
+    const files = new WorkFiles()
+    let emit, route, saved = false
+    applyWorkFiles({
+      on: (_, fn) => { emit = fn }, effect: fn => fn(),
+      connection: { fetch: { register: spec => { route = spec.fetch } } },
+      sessionQuery: { readEvent: async ({ seq }) => ({ target: events[seq] }) },
+      workspaceFiles: { scopeOf: async () => ({ workspaceRoot: root }), stat: async (_, absolutePath) => ({ absolutePath }) }
+    }, {
+      root, state: () => account, refreshState: async () => account, readSession: async () => account,
+      request: input => {
+        let checks = 0
+        return files.describe(input, 'device', () => {
+          // The first check authorizes the request. The next runs after openAsBlob, before read().
+          if (input.path === paths[7] && !saved && ++checks === 2) {
+            writeFileSync(input.path, 'edited workbook')
+            saved = true
+          }
+        })
+      }
+    })
+    for (const item of events.slice(1)) emit(session, item)
+    const list = async cursor => {
+      const response = await route(new Request('http://localhost', { method: 'POST',
+        body: JSON.stringify({ operation: 'mobileList', account: 'alice', cursor }) }))
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    const page = await list()
+    expect(saved).toBe(true)
+    expect(page.items.slice(0, 7).map(item => item.size)).toEqual(Array(7).fill(8))
+    expect(page.items[7]).toMatchObject({ filename: '7.xlsx', unavailable: true })
+    expect(page.nextCursor).toBe(page.items[7].sourceId)
+    expect(await list(page.nextCursor)).toMatchObject({ items: [{ filename: '8.xlsx', size: 8 }], nextCursor: null })
+    expect((await list()).items[7]).toMatchObject({ filename: '7.xlsx', size: 15 })
+  })
+
   it('keeps valid mobile deliveries when a file disappears, but never masks session or service errors', async ({ onTestFinished }) => {
     const root = await mkdtemp(join(tmpdir(), 'work-mobile-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))
@@ -207,9 +250,14 @@ describe('Work library registration', () => {
   })
 })
 
-async function fixture(onTestFinished) {
-  const root = await mkdtemp(join(tmpdir(), 'work-source-'))
+async function workRoot(onTestFinished) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'work-source-')))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
+  return root
+}
+
+async function fixture(onTestFinished) {
+  const root = await workRoot(onTestFinished)
   const path = join(root, 'source.xlsx')
   await writeFile(path, 'workbook')
   const files = new WorkFiles()
@@ -227,6 +275,17 @@ async function fixture(onTestFinished) {
 }
 
 describe('Work file transfer', () => {
+  it.each([401, 403, 503])('preserves a concurrent access check failure %i during an Office save', async status => {
+    const { source } = await fixture(onTestFinished)
+    const failure = Object.assign(new Error('access check failed'), { status })
+    let checks = 0
+    const check = () => {
+      if (++checks === 2) writeFileSync(source.path, 'edited workbook')
+      if (checks > 2) throw failure
+    }
+    await expect(new WorkFiles().describe(source, 'device', check)).rejects.toBe(failure)
+  })
+
   it('changes the phone source version on a same-size replacement and refuses the stale upload', async ({ onTestFinished }) => {
     const { run, source, call } = await fixture(onTestFinished)
     const before = await run({ operation: 'describe', ...source })

@@ -2573,7 +2573,8 @@ export class EnterpriseService {
         },
         enterprise: this.snapshot().tenant?.name || new URL(credential.base).host,
         call: async (path, method = 'GET', payload, headers) => {
-          const { endpoint } = await resolveEnterpriseEndpoint(credential.base, path, this.options.allowInsecureLoopback)
+          const { endpoint } = await resolveEnterpriseEndpoint(credential.base, path,
+            this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
           check()
           const binary = payload instanceof Blob
           const response = await createEnterpriseFetch(this.options.fetchImpl)(endpoint.toString(), {

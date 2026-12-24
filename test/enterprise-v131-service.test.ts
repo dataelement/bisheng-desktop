@@ -1270,6 +1270,43 @@ describe('enterprise market credential boundary', () => {
 })
 
 describe('enterprise browser session handoff', () => {
+  it.each([true, false])('requires the current session’s HTTP confirmation for work files (confirmed=%s)', async confirmed => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const base = 'http://10.0.0.8'
+    const calls: string[] = []
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/dsh/work-files') {
+        calls.push(url.origin)
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        return Response.json({ status_code: 200, data: { items: [] } })
+      }
+      const response = await fetch(new URL(url.pathname + url.search, origin), init)
+      if (!confirmed || !url.pathname.endsWith('/authorizations')) return response
+      const body = await response.json()
+      const authorize = new URL(body.authorize_url)
+      return Response.json({ ...body, authorize_url: base + authorize.pathname + authorize.search })
+    }))
+    const login = await service.startLogin(confirmed ? base : origin, { confirmInsecurePrivateHttp: confirmed })
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const request = { operation: 'list', connectionKey: service.snapshot().connectionKey }
+    if (!confirmed) {
+      // A credential alone must not grant permission to use a different HTTP origin.
+      const session = await service.webSession(request.connectionKey!)
+      vi.spyOn(service, 'webSession').mockResolvedValue({ ...session, base })
+    }
+    const result = service.workFiles(request, new AbortController().signal)
+    if (confirmed) await expect(result).resolves.toEqual({ items: [] })
+    else await expect(result).rejects.toThrow('HTTP addresses require explicit confirmation.')
+    expect(calls).toEqual(confirmed ? [base] : [])
+  })
+
   it('checks effective space visibility across picker groups and rejects incomplete permission results', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()

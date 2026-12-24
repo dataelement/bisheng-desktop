@@ -31,10 +31,14 @@ const fail = status => { throw Object.assign(new Error('Work file unavailable.')
 export function observeWorkTurns(onComplete) {
   const turns = new WeakMap()
   return (session, event, account) => {
-    if (session.header.origin || session.header.delegationDepth > 0 || !account) {
+    // A rewind replaces the archived main session. Keep its own ID and skip
+    // both the inherited prefix and any later turns restored from disk.
+    const { origin, delegationDepth } = session.header
+    if ((origin !== undefined && origin !== 'rewind') || delegationDepth > 0 || !account) {
       turns.delete(session)
       return
     }
+    if (event.seq < Math.max(session.firstLiveSeq ?? 0, session.inheritedEventCount ?? 0)) return
     if (event.type === 'turn/start') {
       turns.set(session, { account, turn: event.data.turn, files: new Map() })
       return

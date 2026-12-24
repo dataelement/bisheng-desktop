@@ -60,12 +60,12 @@ async function directory(call: Call) {
 
 // A file-backed Blob streams without staging another plaintext copy. Node
 // refuses further reads if the underlying file changes after openAsBlob.
-async function snapshot(input: Local, check: () => void) {
+async function snapshot(input: Local, check: () => void, deniedPathStatus: 403 | 404 = 403) {
   const { root, path } = input
-  if (!isAbsolute(root) || !isAbsolute(path) || !/\.(docx|xlsx|pptx)$/i.test(path)) fail(403)
+  if (!isAbsolute(root) || !isAbsolute(path) || !/\.(docx|xlsx|pptx)$/i.test(path)) fail(deniedPathStatus)
   const canonical = await realpath(path)
   const within = relative(await realpath(root), canonical)
-  if (canonical !== path || !within || within === '..' || within.startsWith('..' + sep) || isAbsolute(within)) fail(403)
+  if (canonical !== path || !within || within === '..' || within.startsWith('..' + sep) || isAbsolute(within)) fail(deniedPathStatus)
   const info = await lstat(path)
   if (!info.isFile() || info.nlink !== 1 || !info.size) fail(422)
   if (info.size > 100 * 1024 * 1024) throw Object.assign(new Error('File too large.'), { status: 413, code: 'file_too_large' })
@@ -75,11 +75,21 @@ async function snapshot(input: Local, check: () => void) {
   try {
     for (;;) {
       check()
-      const next = await reader.read()
+      const next = await reader.read().catch(error => {
+        // An Office save can invalidate the file-backed Blob before the final stat.
+        if (error instanceof DOMException && error.name === 'NotReadableError') {
+          check()
+          fail(409)
+        }
+        throw error
+      })
       if (next.done) break
       hash.update(next.value)
     }
-  } finally { await reader.cancel() }
+  } finally {
+    // An errored stream rejects cancel() with the same cause. Preserve the original failure.
+    await reader.cancel().catch(() => undefined)
+  }
   const after = await lstat(path)
   if (after.ino !== info.ino || after.dev !== info.dev || after.ctimeMs !== info.ctimeMs ||
       blob.size !== info.size || await realpath(path) !== canonical) fail(409)
@@ -148,11 +158,8 @@ export class WorkFiles {
   async describe(input: Local, desktopId: string | undefined, check: () => void) {
     check()
     if (!desktopId) fail(503)
-    const data = await snapshot(input, check).catch(error => {
-      // A refused local path is unavailable to the phone. Never suppress a broker auth failure.
-      if (error.status === 403) fail(404)
-      throw error
-    })
+    // Hide only refused local paths from the phone. An authorization failure must reject the page.
+    const data = await snapshot(input, check, 404)
     check()
     return { sourceId: input.sourceId, sessionId: input.sessionId, filename: data.filename,
       size: data.blob.size, modified: data.modified, sourceVersion: data.version }
