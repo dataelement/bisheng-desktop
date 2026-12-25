@@ -6,6 +6,9 @@ import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { AgentRegistry, assembleContextFor } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
+import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
+import * as Fork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
@@ -242,6 +245,31 @@ it('discards catalog responses after logout or plugin disposal', async () => {
     await rejected
     expect(f.ctx.tools.getAll()).toEqual([])
   }
+})
+
+it('dispatches enterprise tools from nested subagents without refreshing the shared catalog', async () => {
+  const f = await fixture()
+  f.ctx.provide('workingDirectory', { ensure: async () => process.cwd(), set() {} })
+  for (const plugin of [SubagentRuntime, Spawn, Fork]) await f.ctx.plugin(plugin)
+  const parent = await f.create(), reads = f.reads()
+  expireCatalog()
+  const delegate = async (agent, provider) => {
+    f.toolNext()
+    return f.ctx.subagents.startActivation({
+      provider, parent: agent, name: provider, label: 'lookup', delivery: 'caller',
+      prompt: [{ type: 'text', text: '北京天气' }], signal: new AbortController().signal
+    })
+  }
+  const gate = f.holdModelToolCall()
+  const child = await delegate(parent.agent, 'spawn')
+  await gate.started.promise
+  try {
+    const nested = await delegate(f.ctx.agents.get(child.childId), 'fork')
+    await nested.result
+  } finally { gate.finish.resolve() }
+  await child.result
+  expect(f.toolCalls()).toBe(2)
+  expect(f.reads()).toBe(reads)
 })
 
 it('preserves scope restrictions and avoids enterprise refresh for child agents', async () => {
