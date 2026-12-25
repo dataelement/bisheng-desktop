@@ -90,6 +90,9 @@ async function harness(initialization?: Promise<void>, stage?: 'choice' | 'copy'
     installDesktopShortcuts: () => ({ attach: vi.fn(), dispose: vi.fn() }),
     shouldStartDesktopProduct: () => true, readDesktopPackageMetadata: () => ({}),
     checkForUpdates: vi.fn(async () => {}), restartInSafeMode: vi.fn(),
+    showMainWindow: vi.fn(), focusExistingInstance: () => {},
+    presentUpdateCheck: vi.fn(async () => {}), presentAbout: vi.fn(async () => {}),
+    desktopDialog: { dismiss: vi.fn(), restack: vi.fn() }, menuLocale: 'en',
     shell: { showItemInFolder: vi.fn() }, showSplash: vi.fn(async () => {}),
     defaultWebHome: () => '/fixture/web',
     askWebImport: vi.fn((_window, _page, _preview, _notice, signal: AbortSignal) => new Promise(resolve => {

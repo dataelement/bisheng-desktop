@@ -44,7 +44,8 @@ function startupCaption(doc: Document, language: string): HTMLSpanElement {
 }
 
 const boot = '[data-dsh-boot]'
-const loading = boot + ':has([data-dsh-boot-spinner])'
+// Hidden spinner means Harness is showing a boot retry, not the loading card.
+const loading = boot + ':has([data-dsh-boot-spinner]:not([hidden]))'
 const status = '[data-bisheng-startup]'
 
 // Harness owns the spinner and removes it on failure. Keep its diagnostics
@@ -69,7 +70,7 @@ export function installHarnessSplash(doc: Document, language: string): void {
       ${splashTheme(loading)}
       ${startupStatusStyle(status)}
       ${status} { font: 14px/1.5 system-ui, sans-serif; }
-      ${loading} > :not(${status}), ${boot}:not(:has([data-dsh-boot-spinner])) > ${status} { display: none; }
+      ${loading} > :not(${status}), ${boot}:not(:has([data-dsh-boot-spinner]:not([hidden]))) > ${status} { display: none; }
     `
     const caption = doc.createElement('span')
     caption.textContent = language.startsWith('zh') ? '正在启动 Harness' : 'Starting Harness'
