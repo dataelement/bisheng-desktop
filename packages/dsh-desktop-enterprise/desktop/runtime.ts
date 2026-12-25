@@ -27,6 +27,10 @@ export interface EnterpriseProductContext {
 
 export interface EnterpriseHostActions {
   checkForUpdates(): Promise<void>
+  showAbout(): Promise<void>
+  dismissDesktopDialog(): void
+  restackDesktopDialog(): void
+  setDesktopOverlayVisible(visible: boolean): void
   showLogs(): Promise<void>
   restartInSafeMode(): void
 }
@@ -40,8 +44,10 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   let layoutProbe: { stop(): void } | undefined
   let enterpriseChat: EnterpriseChatView | undefined
   let lastChatPresentation: unknown
+  let overlayVisible = false
   let disposed = false
   let actions: EnterpriseHostActions | undefined
+  let stopDialogVisibility: (() => void) | undefined
   const channels = new Set<string>()
   const diagnosticLog = createEnterpriseDiagnosticLog(join(app.getPath('logs'), 'enterprise-network.log'))
   const note = (line: string) => {
@@ -280,6 +286,8 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
 
   const stopLayoutProbe = (): void => { layoutProbe?.stop(); layoutProbe = undefined }
   const closeWindow = (): void => {
+    stopDialogVisibility?.()
+    stopDialogVisibility = undefined
     loginGate?.dispose()
     loginGate = undefined
     loginGateView?.dispose()
@@ -294,6 +302,8 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   const releaseMainWindow = (window: BrowserWindow | undefined): void => {
     if (!window) return
     window.removeListener('closed', closeWindow)
+    stopDialogVisibility?.()
+    stopDialogVisibility = undefined
     if (window.isDestroyed()) return
     window.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
     window.removeListener('focus', recoverSession)
@@ -356,16 +366,24 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       }
       mainWindow = window
       loginGateView = new EnterpriseLoginGateView(window, (action, payload) => {
+        if (action === 'about') { void actions?.showAbout(); return }
+        if (action === 'checkForUpdates') { void actions?.checkForUpdates(); return }
         void loginGate?.action(action, payload)
       }, { chinese: chinese() })
       loginGate = new LoginGateController(enterpriseDesktop, state => {
+        const locked = state.gateState !== 'open'
+        actions?.setDesktopOverlayVisible(locked)
+        if (locked !== overlayVisible) {
+          overlayVisible = locked
+          actions?.dismissDesktopDialog()
+        }
         if (state.gateState !== 'open') {
           // A hidden remote renderer can still focus itself after an async exchange.
           // Destroy its authority and pending work whenever access is withdrawn.
           enterpriseChat?.dispose()
           enterpriseChat = undefined
         } else if (!enterpriseChat) {
-          enterpriseChat = new EnterpriseChatView(enterpriseDesktop, line => console.info(line), () => mainWindow)
+          enterpriseChat = new EnterpriseChatView(enterpriseDesktop, line => console.info(line), () => mainWindow, () => actions?.restackDesktopDialog())
           enterpriseChat.publishAccount()
           if (lastChatPresentation !== undefined) enterpriseChat.present(window, lastChatPresentation)
         }
@@ -375,6 +393,19 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
         takePasswordSubmission: id => loginGateView?.takePasswordSubmission(id) ?? Promise.resolve(undefined),
         clearPasswordSubmissions: () => loginGateView?.clearPasswordSubmissions()
       })
+      const onDialogVisibility = (open: unknown): void => {
+        loginGateView?.setDialogOpen(open === true)
+      }
+      const onDialogWindowClosed = (): void => {
+        app.off('dsh-desktop-dialog-visibility' as 'window-all-closed', onDialogVisibility as () => void)
+      }
+      // Electron's App type omits custom events; this listener stays inside the desktop process.
+      app.on('dsh-desktop-dialog-visibility' as 'window-all-closed', onDialogVisibility as () => void)
+      window.once('closed', onDialogWindowClosed)
+      stopDialogVisibility = () => {
+        window.removeListener('closed', onDialogWindowClosed)
+        app.off('dsh-desktop-dialog-visibility' as 'window-all-closed', onDialogVisibility as () => void)
+      }
       window.on('focus', recoverSession)
       // Work mode may never create the Chat view. Watch the host window itself.
       layoutProbe = startWindowLayoutProbe({

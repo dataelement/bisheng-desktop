@@ -513,8 +513,8 @@ const MODES_NS = 'desktop.chatWork';
 const UNGROUPED_COPY = { zh: { ungrouped: '未分组' }, en: { ungrouped: 'Ungrouped' } }
 
 const MODES_COPY = {
-      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', documentError: '页面暂时无法加载，请稍后重试', reloadPage: '重新加载', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
-      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', documentError: 'This page is temporarily unavailable. Try again later.', reloadPage: 'Reload page', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
+      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', library: '资料库', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', documentError: '页面暂时无法加载，请稍后重试', reloadPage: '重新加载', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
+      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', library: 'Library', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', documentError: 'This page is temporarily unavailable. Try again later.', reloadPage: 'Reload page', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
     };
 
 const PALETTE_TOKENS = {
@@ -890,6 +890,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         } catch { /* Keep the last host snapshot. A missed read is not a dead session. */ }
       }
       return {
+        enableWorkFiles: () => publish({ workFiles: true }),
         snapshot: () => value,
         subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
         select, open, refreshHistory, deletion, renaming, projects,
@@ -1577,7 +1578,7 @@ function observeCloudHostOcclusion() {
           const bounds = rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
             : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
           const occluded = Boolean(document.getElementById('root')?.inert ||
-            html.hasAttribute('data-dsh-about-open') || html.hasAttribute('data-dsh-safe-mode-page') ||
+            html.hasAttribute('data-dsh-desktop-dialog-open') || html.hasAttribute('data-dsh-about-open') || html.hasAttribute('data-dsh-safe-mode-page') ||
             overlays.isModal(surface) || overlays.intersects(bounds, surface))
           // Preserve the cloud page under host menus/settings before yielding the native sibling.
           if (presenter) presenter.present({ visible: true, bounds }, occluded, () => overlays.defer(bounds, surface))
@@ -1590,7 +1591,7 @@ function observeCloudHostOcclusion() {
         const overlays = observeHostOverlays(sync, { gateName: 'cloud', gateModals: true })
         const interaction = new MutationObserver(sync)
         interaction.observe(document.documentElement, { subtree: true, attributes: true,
-          attributeFilter: ['inert', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
+          attributeFilter: ['inert', 'data-dsh-desktop-dialog-open', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         // Track seat ownership independently of overlay changes; a workbench can unmount
         // while settings stay open. Ignore ordinary streamed text/content mutations.
         const seats = new MutationObserver(records => {
@@ -2234,7 +2235,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
 const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mode-page')
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
-const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-about-open')
+const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
 const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
@@ -2282,7 +2283,7 @@ return presenter.present({ ...presentation, visible, ...(revealChat ? { landingH
         const interaction = new MutationObserver(present)
         if (appRoot) interaction.observe(appRoot, { attributes: true, attributeFilter: ['inert'] })
 // About covers Chat and remote settings. The recovery page covers Chat only.
-interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-about-open', 'data-dsh-safe-mode-page'] })
+interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-desktop-dialog-open', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         const resize = new ResizeObserver(entries => {
           if (entries.some(({ target }) => target !== observedComposer && target !== observedScrollport) ||
               !sameLandingHorizontalGeometry(workLandingHorizontalGeometry(observedComposer), presentedComposer.current)) present()
@@ -2401,6 +2402,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
     }
 
 const NAV_ICON_PATHS = {
+      library: [{ d: 'M4 5h4v15H4zM10 5h4v15h-4zm6 1 3-1 4 14-3 1z' }],
       // Outlined artwork from bisheng-icons 0.2.38 (see LICENSE-bisheng-icons).
       channel: [ // Rss
         { d: 'M4 22V3C4 2.44771 4.44771 2 5 2H19C19.5523 2 20 2.44771 20 3V22L12 17.8636L4 22Z' },
@@ -2548,14 +2550,17 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
+      const library = state.connected && state.workFiles
+      const knowledge = library && entries.find(entry => entry.id === 'knowledge')
+      const localPanels = panels.filter(panel => panel.id !== 'enterprise-work-files')
       const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
       const pluginPanel = panels.find(panel => panel.id === 'plugins')
       const pluginRow = pluginPanel || { id: 'plugins', label: t('plugins') }
-      const pinnedPanels = panels.filter(panel => panel.id !== 'plugins' && !unpinned.includes(panel.id))
-      const unpinnedPanels = panels.filter(panel => panel.id !== 'plugins' && unpinned.includes(panel.id))
+      const pinnedPanels = localPanels.filter(panel => panel.id !== 'plugins' && !unpinned.includes(panel.id))
+      const unpinnedPanels = localPanels.filter(panel => panel.id !== 'plugins' && unpinned.includes(panel.id))
       const activePanel = state.mode === 'work' && !state.settingsOpen ? state.activePanelId : undefined
-      const webItems = entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) }))
+      const webItems = entries.filter(entry => entry !== knowledge).map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) }))
       const localItems = unpinnedPanels.map(panel => ({ id: `local:${panel.id}`, panelId: panel.id, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }), pinnable: true }))
       const menuItems = [...webItems, ...localItems]
       const hasMore = menuItems.length > 0
@@ -2563,13 +2568,17 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       const selectedId = state.settingsOpen ? undefined : activeId ? `web:${activeId}` : activePanel ? `local:${activePanel}` : undefined
       const openPanel = id => { navigation.select('work'); selectPanel(id) }
       const sidebarPanels = [pluginRow, ...pinnedPanels]
-      const trigger = (id, label, onClick) => React.createElement(Tooltip, { label, delayMs: 500, side: 'right', disabled: wide },
+      const trigger = (id, label, onClick, current = activePanel === id, icon = React.createElement(PanelNavigationIcon, { id })) => React.createElement(Tooltip, { label, delayMs: 500, side: 'right', disabled: wide },
         React.createElement('button', {
           type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': id, 'aria-label': label,
-          'aria-current': activePanel === id || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
+          'aria-current': current || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
           onClick
-        }, React.createElement(PanelNavigationIcon, { id }), wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
+        }, icon, wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
+        library && trigger('library', t('library'), () => { setMenuOpen(false); openPanel('enterprise-work-files') },
+          activePanel === 'enterprise-work-files', React.createElement(NavigationIcon, { id: 'library' })),
+        knowledge && trigger('knowledge', knowledge.label, () => { setMenuOpen(false); void navigation.openPage(knowledge.id) },
+          !state.settingsOpen && activeId === knowledge.id, React.createElement(NavigationIcon, { id: 'knowledge' })),
         sidebarPanels.map(({ id, label }) => {
           const onClick = () => {
             setMenuOpen(false)
@@ -3482,6 +3491,7 @@ function apply(ctx) {
   ctx.inject(['commandUi', 'inputTriggers', 'conversation', 'remote.skills'], installWorkResources)
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', id: 'enterprise-welcome-mark', priority: -100, inject: () => ({ navigation }) }, ConversationBrandMark))
   ctx.slots.inject('conversation.hero.brand.title', () => ctx.slots.register({ name: 'conversation.hero.brand.title', id: 'enterprise-welcome-title', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, ConversationBrandTitle))
+  return navigation
 }
 return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource: createToolReferenceSource(), installWorkCompletionNotifications }
 }

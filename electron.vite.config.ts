@@ -9,6 +9,9 @@ const { packagedImportsPlugin } = require('./scripts/release/packaged-imports.cj
   packagedImportsPlugin(dependencies: Record<string, string>, preload?: boolean): import('rollup').Plugin
 }
 const { dependencies } = require('./package.json') as { dependencies: Record<string, string> }
+const brandMarkAlias = {
+  '../../build/brand-mark.svg?raw': resolve('packages/dsh-desktop-enterprise/desktop/update-brand.ts')
+}
 
 // Sandboxed app preload cannot load shared chunks. Bundle the dialog preload on its own.
 function desktopDialogPreloadPlugin(): Plugin {
@@ -18,6 +21,7 @@ function desktopDialogPreloadPlugin(): Plugin {
       await viteBuild({
         configFile: false,
         publicDir: false,
+        resolve: { alias: brandMarkAlias },
         plugins: [externalizeDepsPlugin(), packagedImportsPlugin(dependencies, true)].filter(Boolean) as Plugin[],
         build: {
           ssr: true,
@@ -55,9 +59,7 @@ export default defineConfig({
   },
   preload: {
     resolve: {
-      alias: {
-        '../../build/brand-mark.svg?raw': resolve('packages/dsh-desktop-enterprise/desktop/update-brand.ts')
-      }
+      alias: brandMarkAlias
     },
     plugins: [externalizeDepsPlugin(), packagedImportsPlugin(dependencies, true), desktopDialogPreloadPlugin()],
     build: {

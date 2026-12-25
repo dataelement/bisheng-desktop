@@ -231,7 +231,7 @@ export class EnterpriseChatView {
   private appearance?: string
   private landingTextMotionRevision = 0
 
-  constructor(private enterprise: EnterpriseDesktopRuntime, private note: (line: string) => void, private notificationWindow?: () => BrowserWindow | undefined) {
+  constructor(private enterprise: EnterpriseDesktopRuntime, private note: (line: string) => void, private notificationWindow?: () => BrowserWindow | undefined, private restackDesktopDialog?: () => void) {
     app.on('browser-window-focus', this.refreshProfileOnFocus)
     let profile = enterprise.snapshot().user
     this.unsubscribe = enterprise.subscribe((state) => {
@@ -922,6 +922,7 @@ export class EnterpriseChatView {
       this.layout(); this.notify()
     })
     owner.contentView.addChildView(view)
+    this.restackDesktopDialog?.()
     waitForReady()
     void contents.loadURL(this.entryURL(`/workspace${route}`, base)).catch(error => {
       if (request === this.settingsRequest) fail(`navigation_failed ${exchangeErrorLabel(error)}`)
@@ -1347,6 +1348,7 @@ export class EnterpriseChatView {
         this.isolated = isolated
         this.view = view
         this.owner.contentView.addChildView(view)
+        this.restackDesktopDialog?.()
       }
       const view = this.view
       if (!view) throw new Error('Enterprise page unavailable.')

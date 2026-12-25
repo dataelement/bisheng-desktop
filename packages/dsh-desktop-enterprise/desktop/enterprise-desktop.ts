@@ -133,6 +133,7 @@ export async function startEnterpriseDesktop(options: {
     return { connected: service.authState().connected && state.connected, phase: state.phase }
   })
   const service = new EnterpriseService({
+    userDataPath: options.userDataPath,
     onStateChange: (state) => {
       authGate.onStateChange({ ...state, connected: state.connected && service.authState().connected })
       for (const listener of listeners) {

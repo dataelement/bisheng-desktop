@@ -934,7 +934,13 @@ window.__ModuleLoader__.load({
         const deadline = window.setTimeout(release, 10000)
         import('/api/enterprise.workbenches/work-ui-client.js').then(module => {
           release()
-          if (!disposed) module.createWorkUi(React, primitives).apply(scoped)
+          if (disposed) return
+          const navigation = module.createWorkUi(React, primitives).apply(scoped)
+          if (window.dshEnterpriseChat && navigation) return import('/api/enterprise.workbenches/work-files-client.js').then(files => {
+            if (disposed) return
+            files.installWorkFiles(scoped, React, primitives, navigation)
+            navigation.enableWorkFiles()
+          })
         }).catch(error => {
           release()
           if (!disposed) console.error('[enterprise-work-ui] Client module failed to load', error)

@@ -10,6 +10,7 @@ const services: DesktopProductServices = {
   showAbout: async () => {},
   dismissDesktopDialog: () => {},
   restackDesktopDialog: () => {},
+  setDesktopOverlayVisible: () => {},
   showLogs: async () => {},
   restartInSafeMode: () => {}
 }
