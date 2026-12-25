@@ -14,7 +14,7 @@ class FakeWebContents extends EventEmitter {
     vm.runInNewContext(script, { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console })
     this.document = dom.window.document; this.window = dom.window
   }
-  setWindowOpenHandler() { return { action: 'deny' } }; focus() {} close() { this.closed = true }; isDestroyed() { return this.destroyed }
+  setWindowOpenHandler() { return { action: 'deny' } }; focus = vi.fn(); close() { this.closed = true }; isDestroyed() { return this.destroyed }
   executeJavaScript(source: string) { return Promise.resolve(vm.runInNewContext(source, { window: this.window })) }
 }
 const createdViews: FakeWebContentsView[] = []
@@ -326,6 +326,7 @@ describe('EnterpriseLoginGateView', () => {
     expect(caption).toContain('id="checkForUpdates"')
     expect(caption).toContain('关于')
     expect(caption).toContain('检查更新')
+    expect(caption).not.toContain('login-caption[hidden]')
     expect(loginGatePage('nonce', true, false)).not.toContain('id="loginCaption"')
   })
 
@@ -337,12 +338,14 @@ describe('EnterpriseLoginGateView', () => {
     f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=checkForUpdates')
     expect(f.actions).toEqual([{ action: 'about' }, { action: 'checkForUpdates' }])
     const attaches = f.window.contentView.addChildView.mock.calls.length
+    const focuses = f.view.webContents.focus.mock.calls.length
     f.gate.update({ gateState: 'locked', phase: 'refreshing' })
     f.gate.update({ gateState: 'checking' })
     expect(f.window.contentView.addChildView.mock.calls.length).toBe(attaches)
+    expect(f.view.webContents.focus.mock.calls.length).toBe(focuses)
   })
 
   it('covers attachment, resize, dispose and renderer crash recovery', async () => {
-    const f = setup(); gates.push(f.gate); await flush(); expect(f.window.contentView.addChildView).toHaveBeenCalled(); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 }); f.gate.update({ gateState: 'open' }); expect(f.window.contentView.removeChildView).toHaveBeenCalled(); f.gate.update({ gateState: 'locked' }); f.window.size = [1024, 768]; f.window.emit('resize'); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 1024, height: 768 }); f.view.webContents.emit('render-process-gone'); await flush(); expect((f.document.getElementById('status') as HTMLElement).textContent).toContain('Sign in'); f.view.webContents.destroyed = true; expect(() => f.gate.dispose()).not.toThrow(); expect(f.view.webContents.closed).toBe(false)
+    const f = setup(); gates.push(f.gate); await flush(); expect(f.window.contentView.addChildView).toHaveBeenCalled(); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 }); f.gate.update({ gateState: 'open' }); expect(f.window.contentView.removeChildView).toHaveBeenCalled(); f.gate.update({ gateState: 'locked' }); f.window.size = [1024, 768]; f.window.emit('resize'); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 1024, height: 768 }); const focuses = f.view.webContents.focus.mock.calls.length; f.view.webContents.emit('render-process-gone'); await flush(); expect(f.view.webContents.focus.mock.calls.length).toBeGreaterThan(focuses); expect((f.document.getElementById('status') as HTMLElement).textContent).toContain('Sign in'); f.view.webContents.destroyed = true; expect(() => f.gate.dispose()).not.toThrow(); expect(f.view.webContents.closed).toBe(false)
   })
 })

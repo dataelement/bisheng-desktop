@@ -275,6 +275,9 @@ describe('enterprise desktop product runtime', () => {
     expect(granted).toHaveBeenCalledOnce()
     expect(mocks.views).toHaveLength(1)
     expect(handler('enterprise-chat:state')(event).phase).toBe('ready')
+    expect(mocks.protocol).toHaveBeenCalledOnce()
+    await runtime.dispose()
+    expect(mocks.desktop.stop).toHaveBeenCalledOnce()
   })
 
   it('reports the login overlay as hidden only after the gate publishes open', async () => {
@@ -306,6 +309,26 @@ describe('enterprise desktop product runtime', () => {
     expect(actions.setDesktopOverlayVisible).toHaveBeenCalledWith(true)
     mocks.app.emit('dsh-desktop-dialog-visibility', true)
     expect(mocks.gateViews[0].setDialogOpen).toHaveBeenCalledWith(true)
+  })
+
+  it('forwards login-page About and update actions to the shell instead of the login controller', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    const { actions } = attach(runtime)
+    mocks.gateViews[0].update.mockClear()
+    mocks.gateViews[0].action('about')
+    mocks.gateViews[0].action('checkForUpdates')
+    expect(actions.showAbout).toHaveBeenCalledOnce()
+    expect(actions.checkForUpdates).toHaveBeenCalledOnce()
+    expect(mocks.desktop.startLogin).not.toHaveBeenCalled()
+    expect(mocks.gateViews[0].update).not.toHaveBeenCalled()
+  })
+
+  it('keeps the corner update notice behind a hidden login overlay', async () => {
+    const source = await readFile('src/main/shell/app.ts', 'utf8')
+    expect(source).toContain("let desktopOverlayState: 'unknown' | 'visible' | 'hidden' = 'unknown'")
+    expect(source).toContain("noticeReady: () => !safeMode && aboutUsesPage(window.webContents.getURL(), SCHEME) && desktopOverlayState === 'hidden'")
+    expect(source).toContain("setDesktopOverlayVisible: visible => { desktopOverlayState = visible ? 'visible' : 'hidden' }")
   })
 
   it('requires an explicitly attached main window before serving any IPC', async () => {

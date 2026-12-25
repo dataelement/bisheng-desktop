@@ -78,7 +78,7 @@ export class EnterpriseLoginGateView {
     this.view.setBackgroundColor('#0c121c')
     this.view.webContents.on('will-navigate', this.navigateHandler)
     this.view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    this.view.webContents.on('render-process-gone', () => { if (!this.disposed) { this.snapshot = { ...this.snapshot, gateState: 'locked' }; this.attach(); void this.load() } })
+    this.view.webContents.on('render-process-gone', () => { if (!this.disposed) { this.snapshot = { ...this.snapshot, gateState: 'locked' }; this.attach(); this.view.webContents.focus(); void this.load() } })
     this.window.on('resize', this.resizeHandler)
     this.window.once('closed', this.closedHandler)
     this.attach()

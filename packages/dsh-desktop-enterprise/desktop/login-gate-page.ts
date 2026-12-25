@@ -12,7 +12,6 @@ const gateStyle = `
     display: flex; align-items: center; gap: 8px; padding: 0 12px;
     -webkit-app-region: drag; z-index: 2;
   }
-  .login-caption[hidden] { display: none !important; }
   .login-caption .caption-title { font-size: 12px; color: var(--dsw-alias-label-secondary); }
   .login-caption .caption-drag { flex: 1; min-width: 24px; height: 100%; }
   .login-caption button {
