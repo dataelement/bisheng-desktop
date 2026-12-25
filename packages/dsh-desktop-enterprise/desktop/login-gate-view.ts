@@ -1,15 +1,16 @@
 import { randomBytes } from 'node:crypto'
 import { loginGatePage } from './login-gate-page'
+import { usesDesktopCaption } from '../../../src/shared/desktop-menu'
 import { BrowserWindow, WebContentsView, type Event } from 'electron'
 
 export type LoginGateState = 'locked' | 'checking' | 'open'
-export type LoginGateAction = 'login' | 'confirmHttp' | 'dismissHttp' | 'retry' | 'cancel' | 'manual' | 'reopen' | 'passwordLogin' | 'mode' | 'captcha'
+export type LoginGateAction = 'login' | 'confirmHttp' | 'dismissHttp' | 'retry' | 'cancel' | 'manual' | 'reopen' | 'passwordLogin' | 'mode' | 'captcha' | 'about' | 'checkForUpdates'
 export interface LoginGateActionPayload { base?: string; identityTicket?: string; confirmationId?: string; submissionId?: string; mode?: string }
 export interface LoginGateSnapshot { gateState: LoginGateState; canRetry?: boolean; phase?: string; error?: string; errorCode?: string; base?: string; confirmationId?: string; mode?: string; captchaImage?: string }
 export interface LoginGateOptions { chinese?: boolean }
 export type LoginGateActionHandler = (action: LoginGateAction, payload?: LoginGateActionPayload) => void
 
-const ACTIONS = new Set<LoginGateAction>(['login', 'confirmHttp', 'dismissHttp', 'retry', 'cancel', 'manual', 'reopen', 'passwordLogin', 'mode', 'captcha'])
+const ACTIONS = new Set<LoginGateAction>(['login', 'confirmHttp', 'dismissHttp', 'retry', 'cancel', 'manual', 'reopen', 'passwordLogin', 'mode', 'captcha', 'about', 'checkForUpdates'])
 
 function parseAction(url: string): { action: LoginGateAction; payload?: LoginGateActionPayload } | undefined {
   let parsed: URL
@@ -59,6 +60,7 @@ export class EnterpriseLoginGateView {
   private readonly view: WebContentsView
   private readonly dataUrl: string
   private attached = false
+  private overlayVisible = false
   private disposed = false
   private snapshot: LoginGateSnapshot = { gateState: 'locked', canRetry: false }
   private readonly resizeHandler = (): void => this.resize()
@@ -71,7 +73,7 @@ export class EnterpriseLoginGateView {
 
   constructor(private readonly window: BrowserWindow, private readonly onAction: LoginGateActionHandler, options: LoginGateOptions = {}) {
     const nonce = randomBytes(16).toString('base64url')
-    this.dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(loginGatePage(nonce, options.chinese === true))
+    this.dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(loginGatePage(nonce, options.chinese === true, usesDesktopCaption(process.platform)))
     this.view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, webSecurity: true, nodeIntegration: false } })
     this.view.setBackgroundColor('#0c121c')
     this.view.webContents.on('will-navigate', this.navigateHandler)
@@ -80,6 +82,7 @@ export class EnterpriseLoginGateView {
     this.window.on('resize', this.resizeHandler)
     this.window.once('closed', this.closedHandler)
     this.attach()
+    this.overlayVisible = true
     void this.load()
   }
 
@@ -95,7 +98,12 @@ export class EnterpriseLoginGateView {
       ...(snapshot.mode === 'password' || snapshot.mode === 'browser' ? { mode: snapshot.mode } : {}),
       ...(snapshot.captchaImage && snapshot.captchaImage.startsWith('data:image/') ? { captchaImage: snapshot.captchaImage.slice(0, 400000) } : {})
     }
-    if (snapshot.gateState === 'open') this.detach(); else this.attach()
+    const locked = snapshot.gateState !== 'open'
+    if (locked !== this.overlayVisible) {
+      this.overlayVisible = locked
+      if (locked) this.attach()
+      else this.detach()
+    } else if (locked) this.resize()
     try { void this.view.webContents.executeJavaScript('window.__setGateState(' + JSON.stringify(this.snapshot) + ')').catch(() => undefined) } catch { /* renderer may have been destroyed */ }
   }
 
@@ -109,6 +117,11 @@ export class EnterpriseLoginGateView {
   clearPasswordSubmissions(): void {
     if (this.disposed) return
     void this.view.webContents.executeJavaScript('window.__clearPasswordSubmissions && window.__clearPasswordSubmissions()').catch(() => undefined)
+  }
+
+  setDialogOpen(open: boolean): void {
+    if (this.disposed) return
+    try { void this.view.webContents.executeJavaScript('window.__setDialogOpen && window.__setDialogOpen(' + JSON.stringify(open) + ')').catch(() => undefined) } catch { /* renderer may have been destroyed */ }
   }
 
   dispose(): void {
@@ -129,7 +142,7 @@ export class EnterpriseLoginGateView {
   }
 
   private async load(): Promise<void> { try { await this.view.webContents.loadURL(this.dataUrl); this.update(this.snapshot) } catch { if (!this.disposed) this.attach() } }
-  private attach(): void { if (this.disposed || this.window.isDestroyed()) return; if (this.attached) this.window.contentView.removeChildView(this.view); this.window.contentView.addChildView(this.view); this.attached = true; this.resize(); this.view.webContents.focus() }
+  private attach(): void { if (this.disposed || this.window.isDestroyed()) return; if (!this.attached) { this.window.contentView.addChildView(this.view); this.attached = true; this.view.webContents.focus() } this.resize() }
   private detach(): void { if (!this.attached || this.window.isDestroyed()) return; this.window.contentView.removeChildView(this.view); this.attached = false }
   private resize(): void { if (!this.attached || this.disposed || this.window.isDestroyed()) return; const [width = 0, height = 0] = this.window.getContentSize(); this.view.setBounds({ x: 0, y: 0, width: Math.max(0, width ?? 0), height: Math.max(0, height ?? 0) }) }
 }

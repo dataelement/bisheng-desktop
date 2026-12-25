@@ -1577,7 +1577,7 @@ function observeCloudHostOcclusion() {
           const bounds = rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
             : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
           const occluded = Boolean(document.getElementById('root')?.inert ||
-            html.hasAttribute('data-dsh-about-open') || html.hasAttribute('data-dsh-safe-mode-page') ||
+            html.hasAttribute('data-dsh-desktop-dialog-open') || html.hasAttribute('data-dsh-about-open') || html.hasAttribute('data-dsh-safe-mode-page') ||
             overlays.isModal(surface) || overlays.intersects(bounds, surface))
           // Preserve the cloud page under host menus/settings before yielding the native sibling.
           if (presenter) presenter.present({ visible: true, bounds }, occluded, () => overlays.defer(bounds, surface))
@@ -1590,7 +1590,7 @@ function observeCloudHostOcclusion() {
         const overlays = observeHostOverlays(sync, { gateName: 'cloud', gateModals: true })
         const interaction = new MutationObserver(sync)
         interaction.observe(document.documentElement, { subtree: true, attributes: true,
-          attributeFilter: ['inert', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
+          attributeFilter: ['inert', 'data-dsh-desktop-dialog-open', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         // Track seat ownership independently of overlay changes; a workbench can unmount
         // while settings stay open. Ignore ordinary streamed text/content mutations.
         const seats = new MutationObserver(records => {
@@ -2234,7 +2234,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
 const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mode-page')
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
-const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-about-open')
+const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
 const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
@@ -2282,7 +2282,7 @@ return presenter.present({ ...presentation, visible, ...(revealChat ? { landingH
         const interaction = new MutationObserver(present)
         if (appRoot) interaction.observe(appRoot, { attributes: true, attributeFilter: ['inert'] })
 // About covers Chat and remote settings. The recovery page covers Chat only.
-interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-about-open', 'data-dsh-safe-mode-page'] })
+interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-desktop-dialog-open', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         const resize = new ResizeObserver(entries => {
           if (entries.some(({ target }) => target !== observedComposer && target !== observedScrollport) ||
               !sameLandingHorizontalGeometry(workLandingHorizontalGeometry(observedComposer), presentedComposer.current)) present()

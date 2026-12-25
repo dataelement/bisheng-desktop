@@ -15,6 +15,7 @@ export interface DesktopProductServices {
   showAbout(): Promise<void>
   dismissDesktopDialog(): void
   restackDesktopDialog(): void
+  setDesktopOverlayVisible(visible: boolean): void
   showLogs(): Promise<void>
   restartInSafeMode(): void
 }

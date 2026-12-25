@@ -65,7 +65,7 @@ describe('installed Desktop product entry', () => {
       await runtime.startDesktopProduct({ userDataPath: '/fixture', dshHome: '/fixture/harness', safeMode: true, version: '1' })
       expect(runtime.readDesktopProductEnvironment()).toEqual({ PRODUCT_SAFE_MODE: 'true' })
       runtime.attachDesktopProductWindow({} as BrowserWindow, {
-        checkForUpdates: async () => {}, showAbout: async () => {}, dismissDesktopDialog: () => {}, restackDesktopDialog: () => {}, showLogs: async () => {}, restartInSafeMode: () => {}
+        checkForUpdates: async () => {}, showAbout: async () => {}, dismissDesktopDialog: () => {}, restackDesktopDialog: () => {}, setDesktopOverlayVisible: () => {}, showLogs: async () => {}, restartInSafeMode: () => {}
       })
       expect(attachWindow).toHaveBeenCalledOnce()
       await expect(loadDesktopProductEntry({
@@ -97,7 +97,7 @@ describe('installed Desktop product entry', () => {
       expect(runtime.readDesktopProductEnvironment()).toEqual({ PRODUCT_SAFE_MODE: 'true' })
       const showLogs = vi.fn(async () => {})
       runtime.attachDesktopProductWindow({} as BrowserWindow, {
-        checkForUpdates: async () => {}, showAbout: async () => {}, dismissDesktopDialog: () => {}, restackDesktopDialog: () => {}, showLogs, restartInSafeMode: () => {}
+        checkForUpdates: async () => {}, showAbout: async () => {}, dismissDesktopDialog: () => {}, restackDesktopDialog: () => {}, setDesktopOverlayVisible: () => {}, showLogs, restartInSafeMode: () => {}
       })
       expect(showLogs).toHaveBeenCalledOnce()
     } finally {
