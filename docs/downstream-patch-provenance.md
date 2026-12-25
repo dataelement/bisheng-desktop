@@ -42,6 +42,7 @@
 | `@deepseek-ai+dsh-skill+0.3.0-rc.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-subprocess-local+0.3.0-rc.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-system-prompt+0.3.0-rc.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+dsh-tool-web+0.3.0-rc.2.patch` | 下游白名单（企业版专属） | 柔和调整 `web_fetch` 与外部网页内容提示词，仅在企业版通过白名单保留 |
 | `@deepseek-ai+dsh-web-frontend+0.3.0-rc.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-workspace+0.3.0-rc.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+libreoffice-kit+0.2.5.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
@@ -51,7 +52,7 @@
 | `sherpa-onnx-node+1.13.8.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `undici+8.12.4.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 
-共 46 个 patch，当前相对 `upstream/V0.14.1` 的 patch 文件差异为 0。
+共 47 个 patch，其中 46 个相对 `upstream/V0.14.1` 字节一致，1 个为企业版白名单补丁（`@deepseek-ai+dsh-tool-web+0.3.0-rc.2.patch`）。
 
 本地开发功能不依赖修改这些 patch 文件。公共源码覆盖登记在 `scripts/downstream-public-overrides.mjs`，门禁按 blob hash 精确校验，未登记的底座改动仍会失败。
 
