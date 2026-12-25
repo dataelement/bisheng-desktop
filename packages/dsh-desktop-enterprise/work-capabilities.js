@@ -1,5 +1,6 @@
 import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client'
 import { withWorkMcp, readMcpPages } from './work-mcp.js'
+import { resolveWorkTask } from './work-session.js'
 
 const PREFIX = 'mcp__bisheng__'
 const CATALOG_REFRESH_INTERVAL_MS = 5 * 60_000
@@ -28,10 +29,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     const account = state()
     if (stopped || !account.connected || account.connectionKey !== key) throw new Error('Enterprise account changed.')
   }
-  const mainSession = exec => {
-    const session = exec.agent?.session
-    return session && (session.header?.delegationDepth ?? 0) === 0 && ctx.sessions.get(session.id) === session
-  }
+  const workTask = agent => resolveWorkTask(ctx.sessions, agent)
   const unpublish = () => {
     for (const tool of publishedTools.values()) tool.dispose?.()
     publishedTools = new Map(); pickerTools = []; signature = ''; connectionKey = undefined; ready = false
@@ -85,13 +83,19 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
         name: PREFIX + tool.name, rawName: tool.name, description,
         inputSchema: tool.inputSchema,
         call: async (args, exec) => {
-          if (!mainSession(exec)) throw new Error('An active main Work task is required.')
+          const task = workTask(exec.agent)
+          if (!task) throw new Error('An active Work task is required.')
           await refreshState()
           // Existing model steps keep their snapshot. The service authorizes each call.
           if (generation !== epoch) {
             throw new Error('Enterprise capability authorization expired.')
           }
-          return rpc(key, exec.signal, client => client.callTool({ name: tool.name, arguments: args }, { signal: exec.signal, timeout: 65_000 }))
+          const result = await rpc(key, exec.signal, client => {
+            if (workTask(exec.agent) !== task) throw new Error('Work task changed.')
+            return client.callTool({ name: tool.name, arguments: args }, { signal: exec.signal, timeout: 65_000 })
+          })
+          if (workTask(exec.agent) !== task) throw new Error('Work task changed.')
+          return result
         }
       })
       nextTools.set(tool.name, { signature: definitionSignature, definition, dispose: undefined })
@@ -185,7 +189,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
   // A new or restored agent is a natural opportunity to update the account
   // catalog. Do not hold its startup or model steps on a network round trip.
   ctx.on('agent/created', ({ agent, source }) => {
-    if (!['startup', 'resume'].includes(source) || !mainSession({ agent }) || !state().connected) return
+    if (!['startup', 'resume'].includes(source) || !agent?.session || workTask(agent) !== agent.session || !state().connected) return
     const key = state().connectionKey
     // Never queue a trailing request for a batch of restored sessions.
     if (!key || currentSync(key) || recentRead(key)) return
@@ -225,7 +229,7 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     }
   })
 
-  ctx.tools.guard(exec => exec.name.startsWith(PREFIX) && !mainSession(exec) ? 'Enterprise tools require an active main Work task.' : undefined)
+  ctx.tools.guard(exec => exec.name.startsWith(PREFIX) && !workTask(exec.agent) ? 'Enterprise tools require an active Work task.' : undefined)
   // Approval follows the shared tool policy; do not turn an allowed call into a prompt.
   void sync().catch(error => ctx.logger.warn('Enterprise Work capabilities: %s', error.message))
   ctx.effect(() => async () => {

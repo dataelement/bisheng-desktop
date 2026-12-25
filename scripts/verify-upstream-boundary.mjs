@@ -30,6 +30,7 @@ const ALLOWED_PATTERNS = [
   /^test\/release\.test\.ts$/,
   /^test\/signed-test-build\.test\.ts$/,
   /^test\/(?:product-release|verify-release-assets)\.test\.mjs$/,
+  /^patches\/@deepseek-ai\+dsh-tool-web\+0\.3\.0-rc\.2\.patch$/,
   /^(?:package\.json|package-lock\.json|tsconfig\.node\.json|electron\.vite\.config\.ts|electron-builder(?:\.[^/]+)?\.cjs|AGENTS\.md|\.gitignore)$/
 ]
 

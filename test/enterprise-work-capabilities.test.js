@@ -428,13 +428,15 @@ it('negotiates the real SDK protocol and follows all catalog pages', async () =>
   await expect(readMcpPages(async () => ({ tools: [], nextCursor: 'same' }), 'tools')).rejects.toThrow('cursor')
 })
 
-it('registers native tools without overriding approval policy, isolates children and clears identity', async () => {
+it('allows live delegated tools without overriding approval policy or account checks', async () => {
   const f = fixture(), tools = new Map(), events = new Map()
   const session = { id: 'main', header: { delegationDepth: 0 } }
+  const child = { id: 'child', header: { origin: 'subagent', parentSession: session.id, delegationDepth: 1 } }
+  const sessions = new Map([[session.id, session], [child.id, child]])
   let account = { connected: true, connectionKey: 'account-a' }, provider, guard
   const ctx = {
     connection: { fetch: { register: vi.fn() } },
-    logger: { warn: vi.fn() }, sessions: { get: id => id === 'main' ? session : undefined },
+    logger: { warn: vi.fn() }, sessions,
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) }, guard: fn => { guard = fn } },
     skills: { registerProvider: factory => { provider = factory({ invalidate: vi.fn(), signal: new AbortController().signal }); return vi.fn() } },
     on: (name, fn) => events.set(name, fn), effect: fn => cleanups.push(fn())
@@ -447,7 +449,10 @@ it('registers native tools without overriding approval policy, isolates children
   expect(tool.description).toContain('Customer lookup')
   const exec = { name: tool.name, agent: { session }, signal: new AbortController().signal }
   expect(guard(exec)).toBeUndefined()
-  expect(guard({ ...exec, agent: { session: { id: 'child', header: { delegationDepth: 1 } } } })).toContain('main')
+  const delegated = { ...exec, agent: { session: child, ctx: { get: () => ({ rootOf: () => exec.agent }) } } }
+  expect(guard(delegated)).toBeUndefined()
+  expect(guard({ ...exec, agent: { session: child } })).toBeTruthy()
+  expect(guard({ ...exec, agent: { ...delegated.agent, session: { ...child } } })).toBeTruthy()
   // No enterprise-specific hook may override the shared policy (including full-access allow).
   expect(events.has('tools/pre-execute')).toBe(false)
   expect((await tool.execute({ query: 'customer' }, exec)).content[0].text).toBe('customer result')
@@ -460,9 +465,17 @@ it('registers native tools without overriding approval policy, isolates children
   expect(f.messages.filter(row => row.method === 'tools/call')).toHaveLength(2)
   f.catalog.tools = catalog
   await api.refresh()
+  const currentTool = tools.get(tool.name)
+  sessions.delete(session.id)
+  expect(guard(delegated)).toBeTruthy()
+  await expect(currentTool.execute({ query: 'customer' }, delegated)).rejects.toThrow()
+  expect(f.messages.filter(row => row.method === 'tools/call')).toHaveLength(2)
+  sessions.set(session.id, session)
   f.fail()
+  await expect(currentTool.execute({ query: 'customer' }, delegated)).rejects.toThrow('denied')
   await expect(tool.execute({ query: 'customer' }, exec)).rejects.toThrow('denied')
   account = { connected: true, connectionKey: 'account-b' }
+  await expect(currentTool.execute({ query: 'customer' }, delegated)).rejects.toThrow('account changed')
   await expect(tool.execute({ query: 'customer' }, exec)).rejects.toThrow('account changed')
   api.clear()
   expect(tools.size).toBe(0)

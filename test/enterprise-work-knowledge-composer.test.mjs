@@ -322,6 +322,57 @@ it('native claimed-goal submit aborts while scope admission is pending', async (
   expect(fixture.shell.dispatchRun).not.toHaveBeenCalled()
 })
 
+it('uses only the live root selection for delegated prompts, retrieval and concurrent access', async () => {
+  const { applyWorkResources } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
+  const root = { id: 'one', header: {} }, other = { id: 'two', header: {} }
+  const child = { id: 'child', header: { origin: 'subagent', parentSession: root.id, delegationDepth: 1 } }
+  const nested = { id: 'nested', header: { origin: 'subagent', parentSession: child.id, delegationDepth: 2 } }
+  const sessions = new Map([root, other, child, nested].map(s => [s.id, s]))
+  let tool, context, release
+  const account = { connected: true, connectionKey: 'account-a' }
+  const request = vi.fn(async body => body.operation === 'list'
+    ? { spaces: [a, b] } : new Promise(resolve => { release = resolve }))
+  const resources = applyWorkResources({
+    sessions, on() {}, effect() {}, connection: { fetch: { register() {} } },
+    tools: { register: value => { tool = value } }, systemPrompt: { context: value => { context = value } }
+  }, { request, state: () => account, refreshState: async () => {} })
+  let attached = true
+  const subagents = {
+    rootOf() {
+      if (!attached) throw new Error('Detached child')
+      return { session: root }
+    }
+  }
+  const agent = session => ({ session, ctx: { get: () => subagents } })
+  const prompt = session => context.text({ scope: agent(session) })
+  const search = session => tool.execute({ query: 'policy' }, { agent: agent(session) })
+  await resources.select(other.id, [b.id])
+  expect(prompt(child)).toBe('')
+  await expect(search(child)).rejects.toThrow('Select knowledge spaces')
+  await expect(resources.select(child.id, [b.id])).rejects.toThrow()
+  await resources.select(root.id, [a.id])
+  expect(prompt(nested)).toContain(a.name)
+  expect(prompt(nested)).not.toContain(b.name)
+  const pending = search(nested)
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+  expect(request.mock.lastCall[0].spaceIds).toEqual([a.id])
+  await expect(search(root)).rejects.toThrow('already running')
+  release({ chunks: [] })
+  await expect(pending).resolves.toEqual({ chunks: [] })
+  release = undefined
+  const interrupted = search(nested)
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+  attached = false
+  release({ chunks: [{ content: 'stale result' }] })
+  await expect(interrupted).rejects.toThrow('Work task changed')
+  expect(prompt(nested)).toBe('')
+  await expect(search(nested)).rejects.toThrow()
+  attached = true
+  account.connectionKey = 'account-b'
+  expect(prompt(nested)).toBe('')
+  await expect(search(nested)).rejects.toThrow('Select knowledge spaces')
+})
+
 it('makes the submitted goal scope available to the registered retrieval tool and system prompt', async () => {
   const { applyWorkResources } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
   let tool, context

@@ -1,4 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { resolveWorkTask } from './work-session.js'
 
 /** Session-owned selection; account and live-session identity are checked on every use. */
 export function createWorkResourceSelections({ sessionFor, request, state }) {
@@ -94,15 +95,19 @@ export function applyWorkResources(ctx, { request, state, refreshState }) {
     isConcurrencySafe: () => false,
     presentCall: args => ({ card: 'generic', kind: 'search', title: 'Knowledge spaces', rawInput: args }),
     async execute({ query }, exec) {
-      if (!exec.agent?.session) throw new Error('An active Work task is required.')
+      const task = resolveWorkTask(ctx.sessions, exec.agent)
+      if (!task) throw new Error('An active Work task is required.')
       await refreshState()
-      return resources.retrieve(exec.agent.session.id, query, exec.signal)
+      if (resolveWorkTask(ctx.sessions, exec.agent) !== task) throw new Error('Work task changed.')
+      const result = await resources.retrieve(task.id, query, exec.signal)
+      if (resolveWorkTask(ctx.sessions, exec.agent) !== task) throw new Error('Work task changed.')
+      return result
     }
   }))
   ctx.systemPrompt.context({ name: 'desktop:selected-knowledge', order: 115, text: ({ scope }) => {
-    const id = scope?.session?.id
-    if (!id || scope.session.header?.delegationDepth > 0) return ''
-    const selected = resources.get(id)
+    const task = resolveWorkTask(ctx.sessions, scope)
+    if (!task) return ''
+    const selected = resources.get(task.id)
     return selected.length ? `The user selected these enterprise knowledge spaces for this task: ${JSON.stringify(selected.map(({ id, name }) => ({ id, name })))}. Use bisheng_knowledge_search to retrieve relevant passages before answering questions about them. Cite the returned document sources.` : ''
   } })
   return resources
