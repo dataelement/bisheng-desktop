@@ -8,7 +8,7 @@ const tree = ts.createSourceFile('app.ts', source, ts.ScriptTarget.Latest, true)
 const main = tree.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'main')
 if (!main?.body) throw new Error('Expected production main')
 const statements = main.body.statements
-const start = statements.findIndex(node => ts.isIfStatement(node) && node.expression.getText(tree).includes('continueAfterHostStartup(startup)'))
+const start = statements.findIndex(node => ts.isIfStatement(node) && node.expression.getText(tree).includes('continueAfterHostStartup(startup'))
 const end = statements.findIndex((node, index) => index > start && ts.isExpressionStatement(node)
   && ts.isCallExpression(node.expression) && node.expression.expression.getText(tree) === 'window.show')
 if (start < 0 || end < start) throw new Error('Expected Host-to-window production continuation')
@@ -30,6 +30,8 @@ function harness(startup: Promise<void>, load: Promise<boolean> = Promise.resolv
   const context = {
     quitting: false, startup, hostReady: false, backendReady: false,
     continueAfterHostStartup: async (pending: Promise<void>) => { await pending; return true },
+    hostFailures: {}, backend: { state: { phase: 'ready' } }, bootSession: { ready: {} },
+    app: { isPackaged: false }, safeMode: false, startAutomaticUpdateChecks: vi.fn(),
     hostUrl: () => 'http://127.0.0.1:12345/',
     mobileBridge, loadDesktopPage, window, windowState: { restoreMaximized },
     SCHEME: 'dsh-app',

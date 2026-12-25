@@ -18,8 +18,9 @@ export function parseWorkResourceRequest(input: unknown): WorkResourceRequest {
   return { connectionKey: value.connectionKey, operation: 'retrieve', spaceIds: [...new Set(value.spaceIds as number[])], query: value.query.trim() }
 }
 
-export async function readResourceJson(response: Response): Promise<unknown> {
-  if (!response.ok) { await response.body?.cancel(); throw Object.assign(new Error(`Knowledge request failed (${response.status}).`), { status: response.status }) }
+export async function readResourceJson(response: Response, workFile = false): Promise<unknown> {
+  // Work upload limits carry a safe discriminator in the body even on HTTP 413.
+  if (!response.ok && !(workFile && response.status === 413)) { await response.body?.cancel(); throw Object.assign(new Error(`Knowledge request failed (${response.status}).`), { status: response.status }) }
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Knowledge response is empty.')
   const chunks: Uint8Array[] = []
@@ -33,7 +34,21 @@ export async function readResourceJson(response: Response): Promise<unknown> {
       chunks.push(next.value)
     }
   } finally { await reader.cancel(); reader.releaseLock() }
-  const result = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  const raw = Buffer.concat(chunks).toString('utf8')
+  let result
+  try { result = JSON.parse(raw) }
+  catch (error) {
+    if (response.ok) throw error
+    throw Object.assign(new Error('Work file request failed.'), { status: response.status })
+  }
+  if (workFile && (!response.ok || result?.status_code !== 200)) {
+    const status = response.ok ? result?.status_code : response.status
+    const reason = response.ok ? result?.data?.code : result?.detail?.code
+    const code = status === 413 && ['file_too_large', 'personal_quota', 'tenant_quota'].includes(reason) ? reason : undefined
+    throw Object.assign(new Error('Work file request failed.'), {
+      status: Number.isInteger(status) && status >= 400 && status < 600 ? status : 502, code
+    })
+  }
   if (result?.status_code !== 200 || result.data === undefined) throw new Error('Knowledge service could not complete the request.')
   return result.data
 }

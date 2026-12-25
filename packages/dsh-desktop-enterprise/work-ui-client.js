@@ -513,8 +513,8 @@ const MODES_NS = 'desktop.chatWork';
 const UNGROUPED_COPY = { zh: { ungrouped: '未分组' }, en: { ungrouped: 'Ungrouped' } }
 
 const MODES_COPY = {
-      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
-      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
+      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', library: '资料库', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', documentError: '页面暂时无法加载，请稍后重试', reloadPage: '重新加载', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
+      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', library: 'Library', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', documentError: 'This page is temporarily unavailable. Try again later.', reloadPage: 'Reload page', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
     };
 
 const PALETTE_TOKENS = {
@@ -578,18 +578,62 @@ function createChatNavigation(ctx) {
       const projects = createChatProjects()
       let openRequest = 0
       let repairSessionId
+      // The native Chat view outlives its renderer. Store only the owner of the
+      // visible area, never a URL, conversation, or credentials. pagehide runs on
+      // actual navigation, unlike beforeunload which may be cancelled.
+      const resumeKey = 'dsh.enterprise.navigation.v1'
+      const readResume = () => {
+        try {
+          const saved = JSON.parse(window.sessionStorage?.getItem(resumeKey) || 'null')
+          if (saved?.scope && typeof saved.scope === 'string' && ['work', 'chat'].includes(saved.mode)) return saved
+        } catch { /* Storage can be unavailable in a restricted renderer. */ }
+      }
+      const enteringRepair = () => {
+        try {
+          const marker = JSON.parse(window.localStorage?.getItem('dsh.desktop.repair-navigation.v1') || 'null')
+          if (!marker?.sessionId || !Number.isFinite(marker.createdAt)) return false
+          const age = Date.now() - marker.createdAt
+          return age >= 0 && age <= 300000 &&
+            JSON.parse(window.localStorage.getItem('dsh.sessions.current') || 'null')?.sessionId === marker.sessionId
+        } catch { return false }
+      }
+      let resume = readResume()
+      let chosen = false
+      let restoringChat = false
+      const marketPanel = 'desktop-workbenches'
+      let workbench, loadingWorkbench, beforeSignOut
+      let restoringMarket = false
+      // A visible panel owns the main area even when a workbench is active underneath.
+      const onWorkbench = () => value.mode === 'work' &&
+        (value.panelOpen ? value.activePanelId === marketPanel : !value.nativeWork)
+      const repairRequested = enteringRepair()
+      if (resume) value.restoring = true
+      const saveTarget = () => {
+        if (!value.connected || !value.projectScope || value.restoring) return
+        try {
+          window.sessionStorage?.setItem(resumeKey, JSON.stringify({
+            scope: value.projectScope, mode: value.mode, panel: value.activePanelId, workbench: !value.nativeWork
+          }))
+        } catch { /* Fall back to ordinary launch behavior. */ }
+      }
+      const clearTarget = () => {
+        resume = undefined
+        try { window.sessionStorage?.removeItem(resumeKey) } catch {}
+      }
       // Whether the main area is on Chat only because signing in put it there: not chosen, and not
       // used yet (no conversation started in it).
-      let landedOnChat = false
-      // Whether this document has already had a connected account, and the mode it was on when that
-      // account went away. Signing out forces Work because Chat is unavailable, so signing in again
-      // restores the remembered mode; only a first sign-in lands on Chat.
-      let connectedBefore = false
-      let modeBeforeSignOut
+      let landedOnChat = false, workbenchDeadline
+      const awaitWorkbench = (bound) => {
+        window.clearTimeout(workbenchDeadline)
+        workbenchDeadline = window.setTimeout(() => {
+          if (active && value.restoring) publish({ restoring: false })
+        }, bound ? 10000 : 2000)
+      }
       // Chat and an open panel (the workbench market) must not coexist: the panel would stay selected
       // under Chat, and the sidebar's 「工作台」 would select the same panel again and change nothing.
       const leavePanelForChat = () => {
-        if (value.panelOpen) ctx.layout.selectPanel(null)
+        const snapshot = workbench?.getSnapshot()
+        if (value.panelOpen || loadingWorkbench || snapshot?.ready === false || snapshot?.pending) ctx.layout.selectPanel(null)
       }
       let active = false, revision = 0, historyRequest = 0, historyDirty = false
       let startupStateRetryTimer, startupStateRetryCount = 0
@@ -603,7 +647,11 @@ function createChatNavigation(ctx) {
         startupStateRetryTimer = undefined
       }
       const scheduleStartupStateRetry = () => {
-        if (!active || startupStateRetryTimer !== undefined || startupStateRetryCount >= startupStateRetryDelays.length) return
+        if (!active || startupStateRetryTimer !== undefined) return
+        if (startupStateRetryCount >= startupStateRetryDelays.length) {
+          if (value.restoring && !value.connected) publish({ restoring: false })
+          return
+        }
         const delay = startupStateRetryDelays[startupStateRetryCount]
         startupStateRetryCount += 1
         startupStateRetryTimer = window.setTimeout(() => {
@@ -612,14 +660,63 @@ function createChatNavigation(ctx) {
         }, delay)
       }
       const publish = (patch) => { value = { ...value, ...patch }; listeners.forEach(fn => fn()) }
-      const select = (mode, landingMorph) => {
+      // The retained native view paints above our DOM and may still contain the
+      // previous page. openPage() acknowledges dispatch, not a committed route.
+      let reveal
+      const cancelReveal = () => {
+        if (!reveal) return
+        window.clearTimeout(reveal.timeout)
+        if (reveal.frame !== undefined) window.cancelAnimationFrame(reveal.frame)
+        reveal = undefined
+      }
+      const waitForRoute = (matches, target) => {
+        cancelReveal()
+        const ticket = reveal = { matches, target }
+        const finish = (failed = false) => {
+          if (ticket !== reveal) return
+          cancelReveal()
+          if (active) publish({ awaitingRoute: false, ...(failed ? { mode: 'work', pageId: undefined } : {}) })
+        }
+        // A rejected or stalled navigation must not expose the retained old page.
+        // The host allows 45s for document load. Leave room for IPC and paint.
+        ticket.timeout = window.setTimeout(() => finish(true), 46_000)
+        ticket.finish = finish
+      }
+      const observeRoute = next => {
+        const ticket = reveal
+        if (!ticket) return
+        if (!next.connected || next.epoch !== value.epoch || next.phase === 'error') {
+          cancelReveal()
+          return
+        }
+        if (!ticket.matches(next)) {
+          if (ticket.frame !== undefined) window.cancelAnimationFrame(ticket.frame)
+          ticket.frame = undefined
+        } else if (ticket.frame === undefined) {
+          // Allow the new route to paint before attaching its native surface.
+          ticket.frame = window.requestAnimationFrame(() => {
+            if (reveal === ticket) ticket.frame = window.requestAnimationFrame(() => ticket.finish())
+          })
+        }
+      }
+      // All project drafts use /c/new. Keep the host's committed project
+      // separate from the selected draft while an older route is still visible.
+      let committedDraftProjectId
+      const matchesConversation = (route, target) => route.conversationId === target.id &&
+        (target.id !== 'new' || (route.draftProjectId || undefined) === target.projectId)
+      const select = (mode, landingMorph, target) => {
         if (mode === 'chat' && !value.connected) {
           publish({ signInPromptOpen: true })
           return false
         }
+        chosen = true
+        restoringChat = false
         landedOnChat = false
+        openRequest++
+        if (target) waitForRoute(next => matchesConversation(next, target), target)
+        else cancelReveal()
         if (mode === 'chat') leavePanelForChat()
-        publish({ mode, pageId: undefined, signInPromptOpen: false, landingMorph })
+        publish({ mode, awaitingRoute: Boolean(reveal), restoring: false, pageId: undefined, signInPromptOpen: false, landingMorph })
         return true
       }
       const refreshHistory = async (more = false) => {
@@ -667,15 +764,26 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         void refreshHistory()
       })
       const open = async (id, projectId) => {
-        if (!select('chat')) return
+        // Dispatch acknowledgement is not a committed route. A double click
+        // must keep the original wait (including its paint frames and deadline).
+        const target = { id, projectId: projectId || undefined }
+        if (reveal?.target && reveal.target.id === id && reveal.target.projectId === target.projectId) return
+        const committed = { conversationId: value.conversationId, draftProjectId: committedDraftProjectId }
+        const changing = value.path && !matchesConversation(committed, target) && (id === 'new' || value.mode !== 'chat' || reveal)
+        if (!select('chat', undefined, changing ? target : undefined)) return
         const epoch = value.epoch
-        const request = ++openRequest
+        const request = openRequest
         try {
           if (projectId) await window.dshEnterpriseChat.open(id, projectId)
           else await window.dshEnterpriseChat.open(id)
-          if (active && request === openRequest && epoch === value.epoch) { publish({ conversationId: id, draftProjectId: projectId }); void refreshHistory() }
+          if (active && request === openRequest && epoch === value.epoch) { publish({ draftProjectId: projectId }); void refreshHistory() }
         }
-        catch { if (active && epoch === value.epoch) void readHostState() }
+        catch {
+          if (active && request === openRequest && epoch === value.epoch) {
+            reveal?.finish(true)
+            void readHostState()
+          }
+        }
       }
       // Account notifications also follow ordinary enterprise reads. The host epoch,
       // shared by history responses and state updates, owns the in-memory history.
@@ -684,32 +792,68 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
         const signedIn = next.connected && !value.connected
         const conversationChanged = next.conversationId !== value.conversationId
         const becameReady = next.phase === 'ready' && value.phase !== 'ready'
-        const landing = signedIn && !connectedBefore && !repairSessionId && value.nativeWork !== false && !value.panelOpen
-        const resumedMode = signedIn && connectedBefore ? modeBeforeSignOut ?? value.mode : undefined
-        if (!next.connected && value.connected) modeBeforeSignOut = value.mode
-        if (next.connected) { connectedBefore = true; modeBeforeSignOut = undefined }
+        // Logout destroys the enterprise view but leaves this renderer mounted.
+        // Remember only the visible mode, never an old route or a session ID.
+        if (!next.connected && value.connected) beforeSignOut = { workbench: onWorkbench(), scope: value.projectScope }
+        const returning = signedIn && beforeSignOut
+        const returnToWork = returning && returning.workbench && returning.scope === next.projectScope && onWorkbench()
+        if (signedIn) beforeSignOut = undefined
+        const target = signedIn && !returning && !chosen && !repairRequested && resume?.scope === next.projectScope ? resume : undefined
+        // A second reload during the first load must still have a destination.
+        if (target) resume = undefined
+        else if (signedIn || !next.connected || identityChanged) clearTarget()
+        // Creating the native view bumps its epoch even for the same account.
+        // Invalidate old requests below, but keep the pending workbench landing
+        // and any explicit selection while that account is still connected.
+        const sameScope = next.projectScope && next.projectScope === value.projectScope
+        if (!next.connected || (value.connected && identityChanged && !sameScope)) {
+          chosen = false
+          restoringChat = false
+          landedOnChat = false
+        }
+        const resumeChat = target?.mode === 'chat' || (returning && !returnToWork)
+        if (resumeChat) {
+          restoringChat = true
+          ctx.layout.selectPanel(null)
+        } else if (typeof target?.panel === 'string' &&
+          ctx.slots?.entries('main').some(entry => entry.options.key === target.panel)) {
+          ctx.layout.selectPanel(target.panel)
+        }
+        const wb = workbench?.getSnapshot()
+        const landing = signedIn && !returning && !target && !chosen && !repairRequested && !repairSessionId && value.nativeWork !== false && !value.panelOpen
+        // Only an unused Chat (no conversation yet, nothing running) is the landing's to give back: a
+        // reload can keep the Chat view and report a real conversation in the very first state.
+        const unused = (!next.conversationId || next.conversationId === 'new') && !(Array.isArray(next.running) && next.running.length) &&
+          !next.navigation?.entries?.some(entry => entry.active)
+        // On a process restart there is no window record. Keep a provisional
+        // empty Chat hidden until local workbench state has been read.
+        // Plugin registration itself can follow the account notification. Give
+        // an absent optional service a short registration window, not a full load timeout.
+        const waiting = Boolean(!value.panelOpen && (!wb || ((wb.ready === false || loadingWorkbench) && wb.enabled !== false && !wb.error)) &&
+          ((target?.workbench && target.mode === 'work') || (landing && unused)))
+        if (waiting) awaitWorkbench(Boolean(wb))
+        else if (signedIn || !next.connected) window.clearTimeout(workbenchDeadline)
         const clearHistory = identityChanged || !next.connected
 if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; deletion.reset(); renaming.reset() }
+        committedDraftProjectId = next.draftProjectId || undefined
+        observeRoute(next)
         projects.setScope(next.connected ? next.projectScope : undefined, next.epoch)
         publish({
           ...next,
+          draftProjectId: reveal?.target?.id === 'new' ? reveal.target.projectId : committedDraftProjectId,
+          awaitingRoute: Boolean(reveal),
           ...(clearHistory ? { items: [], page: 0, hasMore: false, historyPhase: 'idle' } : {}),
           // The host omits an empty activity list, so absence must clear the previous one.
           running: next.connected && Array.isArray(next.running) ? next.running : [],
           signInPromptOpen: next.connected ? false : value.signInPromptOpen,
           pageId: next.navigation?.entries.find(entry => entry.active)?.id,
-          // Signing in lands on Chat, except when a workbench or a panel (the workbench market) is
-          // open: the sidebar still shows it, so Chat would hide what the sidebar points at.
-          mode: next.connected ? landing ? 'chat' : resumedMode ?? value.mode : 'work'
+          restoring: signedIn || !next.connected ? waiting : value.restoring,
+          mode: !next.connected ? 'work' : resumeChat || landing ? 'chat' : target?.mode ?? value.mode
         })
-        // Only an unused Chat (no conversation yet, nothing running) is the landing's to give back: a
-        // reload can keep the Chat view and report a real conversation in the very first state.
-        const unused = (!next.conversationId || next.conversationId === 'new') && !(Array.isArray(next.running) && next.running.length) &&
-          !next.navigation?.entries?.some(entry => entry.active)
         if (landing && unused) landedOnChat = true
         // A conversation started (or running) in the Chat signing in landed on is the employee's.
         else if (landedOnChat && ((conversationChanged && next.conversationId && next.conversationId !== 'new') || (Array.isArray(next.running) && next.running.length))) landedOnChat = false
-        if (signedIn) window.dispatchEvent(new CustomEvent('dsh-desktop:close-settings'))
+        if (signedIn && !target && !chosen) window.dispatchEvent(new CustomEvent('dsh-desktop:close-settings'))
         if (next.connected && next.phase === 'ready' && (refresh || identityChanged || signedIn || conversationChanged || becameReady)) void refreshHistory()
       }
       const readEnterpriseState = async (recover) => {
@@ -721,6 +865,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           if (!active || request !== revision) return
           if (!next) {
             if (recover) scheduleStartupStateRetry()
+            else if (value.restoring && !value.connected) publish({ restoring: false })
             return
           }
           const pendingNavigation = recover && next.connected === true && (next.navigation == null || typeof next.navigation !== 'object')
@@ -729,6 +874,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           applyState(next, refreshHistory)
           if (pendingNavigation) scheduleStartupStateRetry()
         } catch {
+          if (active && request === revision && !recover && value.restoring && !value.connected) publish({ restoring: false })
           // A missed focus or account read must not paint the reconnect page.
           if (active && request === revision && recover) scheduleStartupStateRetry()
         }
@@ -744,6 +890,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         } catch { /* Keep the last host snapshot. A missed read is not a dead session. */ }
       }
       return {
+        enableWorkFiles: () => publish({ workFiles: true }),
         snapshot: () => value,
         subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
         select, open, refreshHistory, deletion, renaming, projects,
@@ -768,8 +915,27 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           if (value.connected && epoch === value.epoch && (value.items.some(item => item.id === id) || Object.hasOwn(projects.snapshot().assignments, id))) deletion.request(id, title, epoch)
         },
         bindWorkbench(service) {
+          workbench = service
+          if (value.connected && value.restoring) awaitWorkbench(true)
+          // V1.6.0 publishes ready *before* opening its saved session or market.
+          // Join the existing load promise rather than treating that event as completion.
+          const initial = service.getSnapshot()
+          const load = initial.ready === false && !initial.error ? service.load?.() : undefined
+          loadingWorkbench = load
+          let ready = false
           const sync = () => {
             const snapshot = service.getSnapshot()
+            if (load && !ready && snapshot.ready) {
+              restoringMarket = Boolean(snapshot.marketOpen)
+              // open() starts layout navigation synchronously and awaits its first
+              // write. Supersede just that startup navigation before it opens a
+              // session. Later explicit workbench clicks must still work.
+              Promise.resolve().then(() => {
+                if (loadingWorkbench !== load || !active || !service.getSnapshot().pending) return
+                if (value.panelOpen || (value.mode === 'chat' && !landedOnChat)) ctx.layout.beginNavigation()
+              })
+            }
+            ready = snapshot.ready
             const nativeWork = snapshot.enabled === false || snapshot.state.active == null
             // After a reload the service restores its active workbench, possibly after signing in
             // already landed on Chat: the restored workbench takes the main area back. A Chat the
@@ -777,11 +943,25 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
             const unused = (!value.conversationId || value.conversationId === 'new') && !value.running?.length && !value.pageId
             const reclaim = !nativeWork && value.nativeWork !== false && value.mode === 'chat' && landedOnChat && unused
             if (reclaim) landedOnChat = false
-            publish({ nativeWork, ...(reclaim ? { mode: 'work', pageId: undefined } : {}) })
+            publish({ nativeWork, ...(value.connected && ((snapshot.ready && !loadingWorkbench) || snapshot.error || snapshot.enabled === false) ? { restoring: false } : {}), ...(reclaim ? { mode: 'work', pageId: undefined } : {}) })
           }
           const unsubscribe = service.subscribe(sync)
           sync()
-          return () => { unsubscribe(); publish({ nativeWork: true }) }
+          if (load) {
+            const finish = () => {
+              if (loadingWorkbench !== load) return
+              loadingWorkbench = undefined
+              restoringMarket = false
+              sync()
+            }
+            load.then(finish, finish)
+          }
+          return () => {
+            unsubscribe()
+            workbench = loadingWorkbench = undefined
+            restoringMarket = false
+            publish({ nativeWork: true, restoring: false })
+          }
         },
         dismissSignIn() { publish({ signInPromptOpen: false }) },
         signIn() {
@@ -789,18 +969,36 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id: 'enterprise-account' } }))
         },
         async openPage(id) {
-          if (!value.connected || !value.navigation?.entries.some(entry => entry.id === id)) return
-          openRequest++
+          const entry = value.navigation?.entries.find(item => item.id === id)
+          if (!value.connected || !entry) return
+          const request = ++openRequest
+          chosen = true
+          restoringChat = false
           landedOnChat = false
           ctx.layout.selectPanel(null)
-          publish({ mode: 'chat', pageId: id })
+          const path = entry.path?.split('?')[0]
+          if (path && value.path !== path && (value.mode !== 'chat' || reveal)) {
+            const previous = value.path
+            waitForRoute(next => next.path !== previous && (next.path === path ||
+              next.navigation?.entries.some(item => item.id === id && item.active)))
+          } else cancelReveal()
+          publish({ mode: 'chat', restoring: false, awaitingRoute: Boolean(reveal), pageId: id })
           const epoch = value.epoch
           try { await window.dshEnterpriseChat.openPage(id) }
-          catch { if (active && epoch === value.epoch) void readHostState() }
+          catch {
+            if (active && request === openRequest && epoch === value.epoch) {
+              reveal?.finish(true)
+              void readHostState()
+            }
+          }
         },
         choose(mode, landingMorph) {
+          if (mode === 'chat' && value.connected && value.conversationId !== 'new') {
+            // open() selects Chat and arms the route guard in the same update.
+            void open('new')
+            return true
+          }
           if (!select(mode, landingMorph)) return false
-          if (mode === 'chat' && value.conversationId !== 'new') void open('new')
           if (mode === 'work' && (!value.workLanding || value.panelOpen)) ctx.uiWorkspace.startSession()
           return true
         },
@@ -869,7 +1067,7 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
             // The preset can arrive after enterprise sign-in, so observe it separately.
             if (current && repairSessionId !== current.id && session?.projections?.faceOf('agentPreset').getSnapshot() === 'desktop-repair') {
               repairSessionId = current.id
-              select('work')
+              if (!chosen && !restoringChat && (repairRequested || resume?.mode !== 'chat')) select('work')
             }
             const live = session?.getSnapshot()
             const blank = live ? live.blank && live.pendingSubmissions.length === 0 && !live.running && !live.awaitingFirstTurn : current?.blank
@@ -878,7 +1076,16 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
           const panel = () => {
             const { activePanelId } = ctx.layout.panelInfo.getSnapshot()
             const panelOpen = activePanelId !== null
-            publish({ panelOpen, activePanelId, ...(panelOpen ? { mode: 'work' } : {}) })
+            // Unlike open(), loadLocal's market restore does not use a navigation
+            // signal. Do not publish that stale panel over a newer destination.
+            if (restoringMarket && activePanelId === marketPanel &&
+              ((value.mode === 'chat' && !landedOnChat) || (value.panelOpen && value.activePanelId !== marketPanel))) {
+              restoringMarket = false
+              ctx.layout.selectPanel(value.activePanelId)
+              return
+            }
+            if (panelOpen) { openRequest++; restoringMarket = restoringChat = false; cancelReveal() }
+            publish({ panelOpen, activePanelId, ...(panelOpen ? { mode: 'work', awaitingRoute: false, restoring: false } : {}) })
           }
           const unsubscribe = ctx.layout.panelInfo.subscribe(panel)
           const unsubscribeSessions = ctx.sessions.list.subscribe(workState)
@@ -894,6 +1101,7 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
             if (next.epoch === value.epoch && next.revision !== previous) void refreshHistory()
           })
           workState(); panel()
+          window.addEventListener('pagehide', saveTarget)
           window.addEventListener('dsh-desktop:enterprise-account-changed', account)
           window.addEventListener('dsh-desktop:settings-visibility', settings)
           window.addEventListener('dsh-desktop:approvals-visibility', approvals)
@@ -904,10 +1112,13 @@ if (revealNewWorkSession) ctx.uiWorkspace.startSession = revealNewWorkSession
           void readEnterpriseState(true)
           return () => {
 active = false
+window.clearTimeout(workbenchDeadline)
+cancelReveal()
 startupStateRetryCount = startupStateRetryDelays.length
 cancelStartupStateRetry()
 deletion.reset(); renaming.reset(); projects.setScope(undefined); revision++; historyRequest++; unsubscribe(); unsubscribeSessions(); unsubscribeWork(); unsubscribePreset(); unsubscribeChat?.(); unsubscribeProjects?.()
             window.removeEventListener('dsh-desktop:enterprise-account-changed', account)
+            window.removeEventListener('pagehide', saveTarget)
             disposeNavigation()
             if (revealWorkSession && ctx.uiWorkspace.openSession === revealWorkSession) ctx.uiWorkspace.openSession = originalOpenSession
             if (revealNewWorkSession && ctx.uiWorkspace.startSession === revealNewWorkSession) ctx.uiWorkspace.startSession = originalStartSession
@@ -1173,7 +1384,7 @@ function observeHostOverlays(report, { passive = false, gateName = '', gateModal
       if (!passive && !style) {
         style = document.createElement('style')
         style.dataset.pluginCss = styleId
-        style.textContent = `[${pendingAttribute}]{opacity:0!important;pointer-events:none!important}html[${handoffAttribute}] [data-menu-backing]{opacity:0!important}`
+        style.textContent = `[data-dsh-expired-hint]{display:none!important}[${pendingAttribute}]{opacity:0!important;pointer-events:none!important}html[${handoffAttribute}] [data-menu-backing]{opacity:0!important}`
         document.head.append(style)
       }
       if (!passive) style.dataset.observers = String(Number(style.dataset.observers || 0) + 1)
@@ -1201,6 +1412,7 @@ function observeHostOverlays(report, { passive = false, gateName = '', gateModal
           if (!element.isConnected || !element.matches(selector)) {
             resize.unobserve(element); elements.delete(element); continue
           }
+          if (element.hasAttribute('data-dsh-expired-hint')) continue
           // Our paint gate must not look like a dismissed menu to this observer.
           // Another native sibling may own a separate gate, including the Modal's mask wrapper.
           let gated = false
@@ -1261,6 +1473,18 @@ function observeHostOverlays(report, { passive = false, gateName = '', gateModal
         // Settings/approvals may own this very native surface. Only a different
         // foreground layer should cover their content, including nested confirmations.
         isModal: surface => modals.some(element => !surface || !element.contains(surface)),
+        // A failed document has no safe backing to keep. On recovery the native
+        // view must paint before another capture. Retire only the current transient
+        // hover nodes; their next hover mounts new nodes. Never dismiss a menu.
+        expireHints: (bounds, surface) => {
+          rectangles = rectangles.filter(rect => {
+            const node = rect.element
+            if (!intersects(rect, bounds, surface) || node.contains(document.activeElement) ||
+                !node.matches('[role="tooltip"]:not([data-pinned]), [style*="position-anchor: --dsh-hover-card-"]')) return true
+            node.setAttribute('data-dsh-expired-hint', '')
+            return false
+          })
+        },
         intersects: (bounds, surface) => rectangles.some(rect => intersects(rect, bounds, surface)),
         defer: (bounds, surface) => {
           if (passive) return () => {}
@@ -1354,7 +1578,7 @@ function observeCloudHostOcclusion() {
           const bounds = rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
             : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
           const occluded = Boolean(document.getElementById('root')?.inert ||
-            html.hasAttribute('data-dsh-about-open') || html.hasAttribute('data-dsh-safe-mode-page') ||
+            html.hasAttribute('data-dsh-desktop-dialog-open') || html.hasAttribute('data-dsh-about-open') || html.hasAttribute('data-dsh-safe-mode-page') ||
             overlays.isModal(surface) || overlays.intersects(bounds, surface))
           // Preserve the cloud page under host menus/settings before yielding the native sibling.
           if (presenter) presenter.present({ visible: true, bounds }, occluded, () => overlays.defer(bounds, surface))
@@ -1367,7 +1591,7 @@ function observeCloudHostOcclusion() {
         const overlays = observeHostOverlays(sync, { gateName: 'cloud', gateModals: true })
         const interaction = new MutationObserver(sync)
         interaction.observe(document.documentElement, { subtree: true, attributes: true,
-          attributeFilter: ['inert', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
+          attributeFilter: ['inert', 'data-dsh-desktop-dialog-open', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         // Track seat ownership independently of overlay changes; a workbench can unmount
         // while settings stay open. Ignore ordinary streamed text/content mutations.
         const seats = new MutationObserver(records => {
@@ -1855,6 +2079,7 @@ function observeWorkTriggerMenu(panel) {
 
 function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
+      const waitingForContent = state.restoring || state.awaitingRoute
       const projectState = React.useSyncExternalStore(navigation.projects.subscribe, navigation.projects.snapshot)
       const projectDialogOpen = projectState.editor !== null
       const deletionRequest = React.useSyncExternalStore(navigation.deletion.subscribe, navigation.deletion.getSnapshot)
@@ -1872,6 +2097,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const panel = React.useRef(null)
       const workPanel = React.useRef(null)
       const surfacePresenter = React.useRef(null)
+      const failedDocument = React.useRef(null)
       const presentSurface = React.useRef(null)
       const presentedComposer = React.useRef(undefined)
       const revealMorph = React.useRef(null)
@@ -1996,48 +2222,56 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
           // The panel follows the grid edge while the clipped sidebar holds its old width during collapse.
           const chrome = leading?.getBoundingClientRect()
           const overlapsLeading = chrome && chrome.bottom > rect.y && chrome.left < rect.right && chrome.right > rect.x
-          // Square keeps its tab height while the buttons move. Its banner paints the
-          // reserved strip in both states. Other module pages only reserve it on overlap.
-          // Chat uses the inline title row and still needs horizontal clearance.
+          // Keep the macOS drag strip in the host, above the native view even with the
+          // sidebar expanded. Chat has its own inline header and only needs horizontal clearance.
           const x = overlapsLeading && !macModuleFrame ? chrome.right : rect.x
-          const reserveTitlebar = macModuleFrame && (squarePage || overlapsLeading)
-          const titlebarHeight = reserveTitlebar ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')) || 48 : 0
-          const y = reserveTitlebar ? Math.min(rect.bottom, Math.max(rect.y, titlebarHeight, overlapsLeading ? chrome.bottom : 0)) : rect.y
+          const titlebarHeight = macModuleFrame ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')) || 48 : 0
+          const y = macModuleFrame ? Math.min(rect.bottom, Math.max(rect.y, titlebarHeight, overlapsLeading ? chrome.bottom : 0)) : rect.y
           const palette = hostPalette()
           // Paint behind the original native controls. The web view stays below them for input.
-          const squareBanner = squarePage && reserveTitlebar ? palette?.squareBanner : undefined
-          for (const [property, value] of [
-            ['--dsh-square-chrome-height', squareBanner ? String(y - rect.y) + 'px' : ''],
-            ['--dsh-square-chrome-fill', squareBanner ? 'rgb(' + squareBanner.join(' ') + ')' : '']
-          ]) {
-            // Visibility observes this seat's style; do not feed it unchanged chrome.
-            if (panel.current.style.getPropertyValue(property) !== value) panel.current.style.setProperty(property, value)
-          }
+          const squareBanner = squarePage && macModuleFrame ? palette?.squareBanner : undefined
           const surfaceOpen = settingsOpen || state.approvalsOpen || state.accountDialogOpen
           const remote = surfaceOpen && state.settingsProtocolVersion === 1 && settingsSurface
 const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mode-page')
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
-const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-about-open')
+const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
 const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
 const keepChatUntilWorkPaints = morph?.to === 'work' && yieldedWorkMorph.current !== morph
-const chatVisible = ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
+const chatVisible = !state.documentFailed && !waitingForContent && ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
 // Native siblings do not inherit a hidden DOM page. Ignore opacity during landing
 // animation, but require a connected, laid out host seat before revealing the view.
 const seat = remote ? surface : panel.current?.hidden ? workPanel.current : panel.current
 observeSeatVisibility(seat || panel.current)
 const seatVisible = seat?.isConnected && seat.checkVisibility({ checkVisibilityCSS: true }) && bounds.width > 0 && bounds.height > 0
 const visible = Boolean(seatVisible && !hostModalOpen && (remote ? state.connected : chatVisible))
+if (state.documentFailed) failedDocument.current = state.epoch
+else if (visible && !remote && failedDocument.current === state.epoch) {
+  failedDocument.current = null
+  overlays.expireHints(bounds, surface)
+}
 const occluded = overlays.intersects(bounds, surface)
+          // Exclude the sidebar opener and resize handles from native hit testing.
+          const draggable = macModuleFrame && visible && !remote && y > rect.y &&
+            !overlays.intersects({ x: rect.x, y: rect.y, width: rect.width, height: y - rect.y }, surface)
+          for (const [property, value] of [
+            ['--dsh-module-chrome-height', macModuleFrame ? (y - rect.y) + 'px' : ''],
+            ['--dsh-square-chrome-fill', squareBanner ? 'rgb(' + squareBanner.join(' ') + ')' : ''],
+            ['--dsh-module-drag-left', draggable ? (Math.max(bounds.x, overlapsLeading ? chrome.right : rect.x) - rect.x) + 'px' : ''],
+            ['--dsh-module-drag-right', draggable ? (rect.right - bounds.x - bounds.width) + 'px' : '']
+          ]) {
+            // Visibility observes this seat's style; do not feed it unchanged chrome.
+            if (panel.current.style.getPropertyValue(property) !== value) panel.current.style.setProperty(property, value)
+          }
 const revealChat = visible && !remote && !occluded && mode === 'chat' &&
   (chatHandoff && landingHandoff === true || !morph && enterChatCases.current)
 if (revealChat) enterChatCases.current = false
 const presentation = { ...(palette ? { palette } : {}), ...composerGeometry, theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light', locale: locale.getSnapshot().active === 'zh' ? 'zh' : 'en' }
 // The modal may mount before its visibility event, and a remote section may
 // arrive before capture finishes. Treat both as one uninterrupted occlusion.
-if (bridge.capture && mode === 'chat' && state.connected && !safeModePageOpen &&
+if (bridge.capture && !state.documentFailed && mode === 'chat' && state.connected && !safeModePageOpen &&
     (surfaceOpen || overlays.isModal(panel.current)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
   const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible } : undefined
   return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground, occluded)
@@ -2049,7 +2283,7 @@ return presenter.present({ ...presentation, visible, ...(revealChat ? { landingH
         const interaction = new MutationObserver(present)
         if (appRoot) interaction.observe(appRoot, { attributes: true, attributeFilter: ['inert'] })
 // About covers Chat and remote settings. The recovery page covers Chat only.
-interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-about-open', 'data-dsh-safe-mode-page'] })
+interaction.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-desktop-dialog-open', 'data-dsh-about-open', 'data-dsh-safe-mode-page'] })
         const resize = new ResizeObserver(entries => {
           if (entries.some(({ target }) => target !== observedComposer && target !== observedScrollport) ||
               !sameLandingHorizontalGeometry(workLandingHorizontalGeometry(observedComposer), presentedComposer.current)) present()
@@ -2089,7 +2323,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (presentSurface.current === present) presentSurface.current = null
           stopWarmup(); seatVisibility.disconnect(); overlays.dispose(); interaction.disconnect(); resize.disconnect(); composerMount?.disconnect(); chromeLayout.disconnect(); theme.disconnect(); unsubscribeLocale(); window.removeEventListener('resize', present)
         }
-      }, [mode, morph, workLanding, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
+      }, [mode, waitingForContent, state.documentFailed, morph, workLanding, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
       React.useEffect(() => { surfacePresenter.current?.invalidate() }, [state.path, state.pageId, state.phase])
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})
@@ -2147,10 +2381,11 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
             React.createElement(Button, { type: 'button', variant: 'outline', onClick: navigation.dismissSignIn }, t('continueWork')),
             React.createElement(Button, { type: 'button', variant: 'primary', onClick: navigation.signIn }, t('signIn')))
         }, React.createElement('p', { className: 'dshChatSignInDescription' }, t('signInDescription'))),
-        showModePicker && React.createElement('header', { className: 'dshModesHeader' },
+        waitingForContent && React.createElement('div', { className: 'dshChatStatus', role: 'progressbar', 'aria-label': t('loading') }),
+        !waitingForContent && showModePicker && React.createElement('header', { className: 'dshModesHeader' },
           React.createElement('div', { role: 'tablist', 'aria-label': t('label'), className: 'dshModesTabs', onKeyDown: keyDown },
             ...['chat', 'work'].map((key) => React.createElement('button', { key, id: `dsh-mode-${key}`, type: 'button', role: 'tab', 'aria-selected': mode === key, 'aria-controls': `dsh-panel-${key}`, tabIndex: mode === key ? 0 : -1, ref: (node) => { tabs.current[key] = node }, onClick: () => chooseMode(key) }, t(key))))),
-        React.createElement('div', { className: 'dshModeStage' }, React.createElement('section', {
+        React.createElement('div', { className: 'dshModeStage', style: waitingForContent ? { visibility: 'hidden' } : undefined }, React.createElement('section', {
           ref: workPanel, id: 'dsh-panel-work', role: 'tabpanel', 'aria-label': t('work'), hidden: mode !== 'work' && !morph,
           inert: mode !== 'work' || morph ? '' : undefined, 'aria-hidden': mode !== 'work' || undefined,
           'data-keep-landing-layout': hasWorkLanding(state) ? '' : undefined,
@@ -2162,11 +2397,12 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         }, work, resizeHandle),
         React.createElement('section', { ref: panel, id: 'dsh-panel-chat', 'data-dsh-native-surface': '', role: 'tabpanel', 'aria-label': t('chat'), hidden: mode !== 'chat' || Boolean(morph), className: 'dshModeBody' },
           React.createElement('div', { className: 'dshChatStatus', role: 'status' },
-            React.createElement('p', null, state.phase === 'error' ? t('error') : state.phase === 'ready' ? '' : t('loading')),
-            state.connected && state.phase === 'error' && React.createElement('button', { type: 'button', onClick: () => { void window.dshEnterpriseChat.retry().catch(() => {}) } }, t('retry'))))))
+            React.createElement('p', null, state.documentFailed ? t('documentError') : state.phase === 'error' ? t('error') : state.phase === 'ready' ? '' : t('loading')),
+            state.connected && (state.documentFailed || state.phase === 'error') && React.createElement('button', { type: 'button', onClick: () => { void window.dshEnterpriseChat.retry().catch(() => {}) } }, t(state.documentFailed ? 'reloadPage' : 'retry'))))))
     }
 
 const NAV_ICON_PATHS = {
+      library: [{ d: 'M4 5h4v15H4zM10 5h4v15h-4zm6 1 3-1 4 14-3 1z' }],
       // Outlined artwork from bisheng-icons 0.2.38 (see LICENSE-bisheng-icons).
       channel: [ // Rss
         { d: 'M4 22V3C4 2.44771 4.44771 2 5 2H19C19.5523 2 20 2.44771 20 3V22L12 17.8636L4 22Z' },
@@ -2314,14 +2550,17 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       }, [menuOpen])
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
+      const library = state.connected && state.workFiles
+      const knowledge = library && entries.find(entry => entry.id === 'knowledge')
+      const localPanels = panels.filter(panel => panel.id !== 'enterprise-work-files')
       const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
       const pluginPanel = panels.find(panel => panel.id === 'plugins')
       const pluginRow = pluginPanel || { id: 'plugins', label: t('plugins') }
-      const pinnedPanels = panels.filter(panel => panel.id !== 'plugins' && !unpinned.includes(panel.id))
-      const unpinnedPanels = panels.filter(panel => panel.id !== 'plugins' && unpinned.includes(panel.id))
+      const pinnedPanels = localPanels.filter(panel => panel.id !== 'plugins' && !unpinned.includes(panel.id))
+      const unpinnedPanels = localPanels.filter(panel => panel.id !== 'plugins' && unpinned.includes(panel.id))
       const activePanel = state.mode === 'work' && !state.settingsOpen ? state.activePanelId : undefined
-      const webItems = entries.map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) }))
+      const webItems = entries.filter(entry => entry !== knowledge).map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) }))
       const localItems = unpinnedPanels.map(panel => ({ id: `local:${panel.id}`, panelId: panel.id, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }), pinnable: true }))
       const menuItems = [...webItems, ...localItems]
       const hasMore = menuItems.length > 0
@@ -2329,13 +2568,17 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       const selectedId = state.settingsOpen ? undefined : activeId ? `web:${activeId}` : activePanel ? `local:${activePanel}` : undefined
       const openPanel = id => { navigation.select('work'); selectPanel(id) }
       const sidebarPanels = [pluginRow, ...pinnedPanels]
-      const trigger = (id, label, onClick) => React.createElement(Tooltip, { label, delayMs: 500, side: 'right', disabled: wide },
+      const trigger = (id, label, onClick, current = activePanel === id, icon = React.createElement(PanelNavigationIcon, { id })) => React.createElement(Tooltip, { label, delayMs: 500, side: 'right', disabled: wide },
         React.createElement('button', {
           type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': id, 'aria-label': label,
-          'aria-current': activePanel === id || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
+          'aria-current': current || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
           onClick
-        }, React.createElement(PanelNavigationIcon, { id }), wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
+        }, icon, wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
       return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
+        library && trigger('library', t('library'), () => { setMenuOpen(false); openPanel('enterprise-work-files') },
+          activePanel === 'enterprise-work-files', React.createElement(NavigationIcon, { id: 'library' })),
+        knowledge && trigger('knowledge', knowledge.label, () => { setMenuOpen(false); void navigation.openPage(knowledge.id) },
+          !state.settingsOpen && activeId === knowledge.id, React.createElement(NavigationIcon, { id: 'knowledge' })),
         sidebarPanels.map(({ id, label }) => {
           const onClick = () => {
             setMenuOpen(false)
@@ -2394,6 +2637,30 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
                   }
                 }, NavigationPinIcon(false))))))
         }))
+    }
+
+// After the bootstrap timeout the host can already have a native PanelMoreMenu
+// open. Replacing the single slot then unmounts the menu, including its portal.
+// Let the host finish that interaction; no other slot has to wait for it.
+function registerPrimaryNavigation(ctx, navigation) {
+      const register = () => ctx.slots.register({ name: 'sidebar.primaryNavigation', id: 'desktop-primary-navigation', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, PrimaryNavigation)
+      const trigger = document.querySelector('[data-dsh-sidebar-root] [data-dsh-sidebar-quick-switcher] + nav button[aria-haspopup="menu"][aria-expanded="true"]:not([data-navigation-id])')
+      if (!trigger) return register()
+      let unregister
+      const observer = new MutationObserver(() => {
+        if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') return
+        observer.disconnect()
+        unregister = register()
+      })
+      observer.observe(trigger, { attributes: true, attributeFilter: ['aria-expanded'] })
+      // Watch direct removal along this one path, not the document subtree.
+      for (let node = trigger.parentElement; node; node = node.parentElement) {
+        observer.observe(node, { childList: true })
+      }
+      return () => {
+        observer.disconnect()
+        unregister?.()
+      }
     }
 
 function installDesktopModes(ctx) {
@@ -2485,7 +2752,8 @@ function installDesktopModes(ctx) {
           /* Chat is measured and revealed before its DOM panel is unhidden. Keep the grip
              inside the sidebar throughout the shared landing so the native view never resizes at handoff. */
           :has(.dshModes :is(#dsh-panel-chat:not([hidden]), #dsh-panel-work[data-keep-landing-layout])) > [data-side="sidebar"]{margin-left:-8px}
-          #dsh-panel-chat::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-square-chrome-height,0px);background:var(--dsh-square-chrome-fill,transparent);pointer-events:none}
+          #dsh-panel-chat::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-module-chrome-height,0px);background:var(--dsh-square-chrome-fill,transparent);pointer-events:none}
+          html[data-platform=darwin] #dsh-panel-chat::after{content:'';position:absolute;inset:0 var(--dsh-module-drag-right,0px) auto var(--dsh-module-drag-left,100%);height:var(--dsh-module-chrome-height,0px);-webkit-app-region:drag}
           .dshWorkContent{display:grid;grid-template-rows:minmax(0,1fr);isolation:isolate}.dshWorkContent[hidden]{display:none}
           /* The contributed handle keeps frame coordinates; anchor it to the nested right track. */
           .dshWorkContent > [data-side="rightbar"]{grid-column:2;left:0!important}
@@ -2682,7 +2950,7 @@ function installDesktopModes(ctx) {
         document.head.appendChild(style)
         return () => style.remove()
       })
-      ctx.slots.inject('sidebar.primaryNavigation', () => ctx.slots.register({ name: 'sidebar.primaryNavigation', id: 'desktop-primary-navigation', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, PrimaryNavigation))
+      ctx.slots.inject('sidebar.primaryNavigation', () => registerPrimaryNavigation(ctx, navigation))
       ctx.slots.inject('sidebar.workspaces.title', () => ctx.slots.register({ name: 'sidebar.workspaces.title', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, WorkspaceSectionTitle))
       ctx.slots.inject('desktop.mode.content', () => ctx.slots.register({ name: 'desktop.mode.content', id: 'desktop-chat-work', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS), locale: ctx.locale }) }, DesktopModes))
       ctx.slots.inject('sidebar.workspaces.collection', () => ctx.slots.register({ name: 'sidebar.workspaces.collection', id: 'desktop-shared-collection', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS), projectText: ctx.locale.bind(PROJECTS_NS), deleteText: ctx.locale.bind(CLOUD_DELETE_NS) }) }, SharedCollection))
@@ -3223,6 +3491,7 @@ function apply(ctx) {
   ctx.inject(['commandUi', 'inputTriggers', 'conversation', 'remote.skills'], installWorkResources)
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', id: 'enterprise-welcome-mark', priority: -100, inject: () => ({ navigation }) }, ConversationBrandMark))
   ctx.slots.inject('conversation.hero.brand.title', () => ctx.slots.register({ name: 'conversation.hero.brand.title', id: 'enterprise-welcome-title', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, ConversationBrandTitle))
+  return navigation
 }
 return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource: createToolReferenceSource(), installWorkCompletionNotifications }
 }

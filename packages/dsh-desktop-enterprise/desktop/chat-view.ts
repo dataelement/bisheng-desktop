@@ -8,6 +8,7 @@ import { app, session, shell, WebContentsView, type BrowserWindow, type Session,
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseWebSession } from './web-session'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
+import { HostedAppWindows } from './hosted-app-window'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
 import { ChatDialogBacking } from './chat-dialog-backing'
@@ -118,11 +119,12 @@ async function loadWithin<T>(operation: Promise<T>, ms: number): Promise<T> {
   } finally { clearTimeout(timer) }
 }
 
-function createWorkspaceView(isolated: Session, base: string, note: (line: string) => void): WebContentsView {
+function createWorkspaceView(isolated: Session, base: string, note: (line: string) => void, openFromChat?: (source: WebContentsView, url: string) => void): WebContentsView {
   const view = new WebContentsView({ webPreferences: { session: isolated, preload: resolvePreloadPath(), additionalArguments: ['--dsh-enterprise-base-path=' + encodeURIComponent(new URL(base).pathname)], contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true } })
   view.setVisible(false)
   view.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => note('[enterprise-chat] external_link_failed'))
+    if (openFromChat) openFromChat(view, url)
+    else if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => note('[enterprise-chat] external_link_failed'))
     return { action: 'deny' }
   })
   const allowNavigation = (event: Electron.Event, url: string): void => {
@@ -163,6 +165,8 @@ export class EnterpriseChatView {
   private landingPath?: string
   private navigation?: ReturnType<typeof parseEnterpriseNavigation>
   private navigationRequest = 0
+  private pendingRoutePaint?: Promise<boolean>
+  private paintingRoute?: Promise<boolean>
   private origin?: string
   private base?: string
   private routes = new Map<string, string>()
@@ -170,7 +174,11 @@ export class EnterpriseChatView {
   /** Reported by the current enterprise document; a new document starts empty and reports again. */
   private running: string[] = []
   private view?: WebContentsView
+  // A response may commit to the right URL but contain only a server error.
+  // This belongs to the document, independently of the signed-in session.
+  private documentFailed = false
   private isolated?: Session
+  private readonly hostedApps = new HostedAppWindows(line => this.note(line))
   private owner?: BrowserWindow
   private ownerContents?: WebContents
   private readonly ownerClosed = (): void => {
@@ -178,8 +186,12 @@ export class EnterpriseChatView {
     this.clear()
     this.owner = undefined
   }
-  private readonly ownerNavigation = (_event: Electron.Event, _url: string, _inPlace: boolean, isMainFrame: boolean): void => {
-    if (isMainFrame && this.presentation) {
+  private ownerNavigating = false
+  private readonly acceptPresentation = (): void => { this.ownerNavigating = false }
+  private readonly ownerNavigation = (_event: Electron.Event, _url: string, inPlace: boolean, isMainFrame: boolean): void => {
+    if (isMainFrame && !inPlace && this.presentation) {
+      // The outgoing document can send one last layout before the next document commits.
+      this.ownerNavigating = true
       this.preparingLanding = undefined
       this.presentation.visible = false
       this.presentation.settings = undefined
@@ -219,7 +231,7 @@ export class EnterpriseChatView {
   private appearance?: string
   private landingTextMotionRevision = 0
 
-  constructor(private enterprise: EnterpriseDesktopRuntime, private note: (line: string) => void, private notificationWindow?: () => BrowserWindow | undefined) {
+  constructor(private enterprise: EnterpriseDesktopRuntime, private note: (line: string) => void, private notificationWindow?: () => BrowserWindow | undefined, private restackDesktopDialog?: () => void) {
     app.on('browser-window-focus', this.refreshProfileOnFocus)
     let profile = enterprise.snapshot().user
     this.unsubscribe = enterprise.subscribe((state) => {
@@ -247,6 +259,7 @@ export class EnterpriseChatView {
     const projectId = url?.pathname === '/workspace/c/new' ? url.searchParams.get('projectId') : undefined
     return {
       ...this.state,
+      documentFailed: this.documentFailed,
       settingsProtocolVersion: 1,
       brandPrimary: this.brandPrimary,
       settingsSection: this.presentation?.settings === this.settingsSection ? this.settingsSection : undefined,
@@ -288,6 +301,7 @@ export class EnterpriseChatView {
   }
 
   private applyPresentation(window: BrowserWindow, presentation: EnterpriseChatPresentation): EnterpriseChatViewState {
+    if (this.ownerNavigating && this.owner === window && presentation.visible) return this.snapshot()
     const adopting = presentation.settings && !this.presentation?.settings && presentation.settings === this.settingsSection
     this.presentation = presentation
     if (!presentation.visible || presentation.settings) this.preparingLanding = undefined
@@ -299,6 +313,9 @@ export class EnterpriseChatView {
       window.on('resize', this.fitVisibleViewToWindow)
       window.once('closed', this.ownerClosed)
       this.ownerContents.on('did-start-navigation', this.ownerNavigation)
+      this.ownerContents.on('did-navigate', this.acceptPresentation)
+      // A cancelled navigation has no commit.
+      this.ownerContents.on('did-stop-loading', this.acceptPresentation)
     }
     this.layout()
     if (this.presentation.visible && this.state.phase !== 'error' && this.enterprise.snapshot().connected && !this.view) void this.connect()
@@ -311,7 +328,7 @@ export class EnterpriseChatView {
   async presentWithLandingHandoff(window: BrowserWindow, input: unknown): Promise<EnterpriseChatViewState> {
     const presentation = parseChatPresentation(input)
     const view = this.view, epoch = this.generation
-    if (!presentation.visible || !presentation.landingHandoff || presentation.settings ||
+    if (this.ownerNavigating || !presentation.visible || !presentation.landingHandoff || presentation.settings ||
         !view || view.getVisible() || this.preparingLanding || this.owner !== window || window.isDestroyed() ||
         window.webContents.isDestroyed() || view.webContents.isDestroyed() || this.state.phase !== 'ready' ||
         this.landing !== true || this.landingPath !== '/workspace/c/new' || this.modalOpen || this.settingsSection ||
@@ -359,7 +376,7 @@ export class EnterpriseChatView {
     try {
       const image = await loadWithin(view.webContents.capturePage(), 1_500)
       // Navigation, logout and native resizing invalidate a frame captured for the old surface.
-      if (epoch !== this.generation || view !== this.presentedView() || !this.presentation?.visible || window.isDestroyed() ||
+      if (epoch !== this.generation || view !== this.presentedView() || (view === this.view && this.documentFailed) || !this.presentation?.visible || window.isDestroyed() ||
         url !== view.webContents.getURL() || zoom !== window.webContents.getZoomFactor() ||
         JSON.stringify(bounds) !== JSON.stringify(view.getBounds()) || image.isEmpty()) return
       return { dataURL: image.toDataURL(), bounds: { x: bounds.x / zoom, y: bounds.y / zoom, width: bounds.width / zoom, height: bounds.height / zoom } }
@@ -453,8 +470,14 @@ export class EnterpriseChatView {
       this.closeSettings()
       this.syncSettings()
       return
+    } else if (this.documentFailed && this.view && this.onWorkspace()) {
+      const account = this.enterprise.snapshot()
+      if (account.connected && this.key === account.connectionKey && !this.view.webContents.isLoadingMainFrame()) {
+        this.view.webContents.reload()
+      }
+      return
     }
-    this.clear(); void this.connect()
+    this.clear('chat'); void this.connect()
   }
 
   private presentedView(): WebContentsView | undefined {
@@ -899,6 +922,7 @@ export class EnterpriseChatView {
       this.layout(); this.notify()
     })
     owner.contentView.addChildView(view)
+    this.restackDesktopDialog?.()
     waitForReady()
     void contents.loadURL(this.entryURL(`/workspace${route}`, base)).catch(error => {
       if (request === this.settingsRequest) fail(`navigation_failed ${exchangeErrorLabel(error)}`)
@@ -914,13 +938,29 @@ export class EnterpriseChatView {
     current.searchParams.delete('dshLocale')
     // A new-conversation action must reset the web draft even at the same URL.
     // Existing conversations and module pages retain their idempotent navigation.
-    if (!resetDraft && current.pathname + current.search === route) return
+    if (!this.documentFailed && !resetDraft && current.pathname + current.search === route) return
     const request = ++this.navigationRequest
-    const accepted = await view.webContents.executeJavaScript(`(() => {
+    // Routing a parked WebContentsView changes its URL before the compositor
+    // replaces the cached frame. Its first visible frame can still be the old page.
+    const parked = !view.getVisible() || Boolean(this.paintingRoute)
+    // Error responses have no trusted SPA navigation handler. Load the validated
+    // destination directly, including a second selection of the failed page.
+    const navigation: Promise<boolean> = this.documentFailed ? Promise.resolve(false) : view.webContents.executeJavaScript(`(() => {
+      // The router can update history before KeepAlive detaches the previous panel.
+      const panel = ${parked} && document.querySelector('main [data-workbench-panel]')
       const event = new CustomEvent('dsh:navigate', { detail: { path: ${JSON.stringify(route.slice('/workspace'.length))}, resetDraft: ${resetDraft} }, cancelable: true });
       window.dispatchEvent(event);
-      return event.defaultPrevented;
+      if (!event.defaultPrevented || !panel || !panel.isConnected) return event.defaultPrevented;
+      return new Promise(resolve => {
+        const finish = () => { observer.disconnect(); clearTimeout(timer); resolve(true) };
+        const observer = new MutationObserver(() => { if (!panel.isConnected) finish() });
+        const timer = setTimeout(finish, 450);
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
     })()`)
+    this.pendingRoutePaint = parked ? navigation : undefined
+    if (this.paintingRoute) this.paintRoute(view, navigation)
+    const accepted = await navigation
     if (request !== this.navigationRequest || epoch !== this.generation || this.view !== view) return
     if (accepted === true) return
     this.state = { phase: 'loading' }
@@ -949,7 +989,7 @@ export class EnterpriseChatView {
   private readonly fitVisibleViewToWindow = (): void => {
     const owner = this.owner
     const view = this.presentedView()
-    if (!owner || owner.isDestroyed() || !view?.getVisible()) return
+    if (!owner || owner.isDestroyed() || !view?.getVisible() || this.paintingRoute) return
     if (this.modalOpen) { this.layout(); return }
     const [width = 0, height = 0] = owner.getContentSize()
     const bounds = view.getBounds()
@@ -960,12 +1000,33 @@ export class EnterpriseChatView {
     if (nextWidth !== bounds.width || nextHeight !== bounds.height) view.setBounds({ ...bounds, width: nextWidth, height: nextHeight })
   }
 
+  private paintRoute(view: WebContentsView, navigation: Promise<boolean>): void {
+    this.pendingRoutePaint = undefined
+    this.paintingRoute = navigation
+    const code = 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))'
+    const wait = async () => {
+      await navigation
+      if (this.paintingRoute !== navigation) return
+      await view.webContents.executeJavaScriptInIsolatedWorld(CHAT_PRESENTATION_WORLD, [{ code }])
+      // Wait for a compositor copy after the renderer callbacks. Discard the pixel.
+      if (this.paintingRoute === navigation) await view.webContents.capturePage({ x: 0, y: 0, width: 1, height: 1 })
+    }
+    void loadWithin(wait(), 1000)
+      .catch(() => this.note('[enterprise-chat] route_paint_unavailable'))
+      .finally(() => {
+        if (this.paintingRoute !== navigation || this.view !== view) return
+        this.paintingRoute = undefined
+        this.layout()
+      })
+  }
+
   private layout(measureHiddenLanding = false): void {
     if (!this.view || !this.owner || this.owner.isDestroyed() || !this.presentation) return
     // A WebContentsView has independent Chromium zoom. Resize alone only changes
     // its native bounds, leaving remote text and controls at their original size.
     const zoom = this.owner.webContents.getZoomFactor()
     const { bounds, visible, theme } = this.presentation
+    if (!visible || this.presentation.settings || this.state.phase !== 'ready') this.paintingRoute = undefined
     const [width = 0, height = 0] = this.owner.getContentSize()
     const x = Math.max(0, Math.round(bounds.x * zoom))
     const y = Math.max(0, Math.round(bounds.y * zoom))
@@ -991,6 +1052,11 @@ export class EnterpriseChatView {
       return
     }
     if (this.view.webContents.getZoomFactor() !== zoom) this.view.webContents.setZoomFactor(zoom)
+    if (this.documentFailed) {
+      this.paintingRoute = undefined
+      if (this.view.getVisible()) this.view.setVisible(false)
+      return
+    }
     const shown = visible && this.state.phase === 'ready' && !/\/workspace\/settings\//u.test(this.view.webContents.getURL())
     if (!shown) this.discardDialogBacking()
     if (!shown && this.view.getVisible()) this.view.setVisible(false)
@@ -1026,7 +1092,12 @@ export class EnterpriseChatView {
       this.dialogViewport = { pathname, script: viewportScript, ready }
     }
     if (!visible && !measureHiddenLanding) return
-    const nextBounds = windowDialog ? { x: 0, y: 0, width, height } : contentBounds
+    const target = windowDialog ? { x: 0, y: 0, width, height } : contentBounds
+    // macOS can present a retained WebContentsView above a sibling cover for
+    // one frame. Keep its full viewport outside the window until it has painted.
+    // Recompute from the current presentation on reveal, including any resize.
+    const park = shown && (this.paintingRoute || (this.pendingRoutePaint && !this.view.getVisible()))
+    const nextBounds = park ? { ...target, x: -target.width - 1 } : target
     const currentBounds = this.view.getBounds()
     if (!currentBounds || currentBounds.x !== nextBounds.x || currentBounds.y !== nextBounds.y ||
       currentBounds.width !== nextBounds.width || currentBounds.height !== nextBounds.height) this.view.setBounds(nextBounds)
@@ -1036,7 +1107,10 @@ export class EnterpriseChatView {
     if (this.state.phase === 'ready') this.applyTheme()
     // A newly visible native view can otherwise composite with its previous bounds or backing.
     const preparing = this.preparingLanding?.view === this.view && this.preparingLanding.url === this.view.webContents.getURL()
-    if (shown && !preparing && !this.view.getVisible()) this.view.setVisible(true)
+    if (shown && !preparing && !this.view.getVisible()) {
+      if (this.pendingRoutePaint) this.paintRoute(this.view, this.pendingRoutePaint)
+      this.view.setVisible(true)
+    }
   }
 
   /** Theme reaches the document on every presentation, load and in-page route change. */
@@ -1106,12 +1180,15 @@ export class EnterpriseChatView {
         const origin = new URL(credential.base).origin
         this.origin = origin
         this.base = credential.base
-        const isolated = session.fromPartition(`enterprise-chat-${randomUUID()}`)
+        const isolated = this.isolated ?? session.fromPartition(`enterprise-chat-${randomUUID()}`)
         isolated.setPermissionRequestHandler((_contents, permission, callback, details) => {
           callback(permission === 'clipboard-sanitized-write' && details.requestingUrl.startsWith(origin + '/'))
         })
         isolated.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin)
-        const view = createWorkspaceView(isolated, credential.base, this.note)
+        const view = createWorkspaceView(isolated, credential.base, this.note, (source, url) => {
+          if (generation !== this.generation || this.view !== source || !this.owner || this.owner.isDestroyed()) return
+          this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation)
+        })
         // Observe successful saves on this identity-owned browser session. Use the
         // server's current profile and permissions rather than request data.
         isolated.webRequest.onCompleted({ urls: [
@@ -1241,13 +1318,27 @@ export class EnterpriseChatView {
         })
         view.webContents.on('render-process-gone', () => {
           if (generation !== this.generation || this.view !== view) return
-          this.clear(); this.state = { phase: 'error' }; this.note('[enterprise-chat] renderer_gone'); this.notify()
+          this.clear('chat'); this.state = { phase: 'error' }; this.note('[enterprise-chat] renderer_gone'); this.notify()
+        })
+        // did-navigate reports only committed main-frame responses. A failed
+        // API request, iframe or settings view must not blank a healthy page.
+        let serverError = false
+        view.webContents.on('did-navigate', (_event, url, status) => {
+          if (generation !== this.generation || this.view !== view) return
+          serverError = status >= 500 && status < 600 && /^\/workspace(?:\/|$)/u.test(this.pageURL(url).pathname)
+          if (!serverError) return
+          this.documentFailed = true
+          this.resetModalPresentation()
+          this.layout()
+          this.notify()
         })
         view.webContents.on('did-finish-load', () => {
-          if (generation !== this.generation) return
+          if (generation !== this.generation || this.view !== view) return
+          // Keep the error visible throughout a retry until the replacement loads.
+          this.documentFailed = serverError
           if (this.pageURL(view.webContents.getURL()).pathname.match(/^\/workspace(?:\/|$)/u) !== null) {
             // Host-owned module styles live in this document until the next full load replaces it.
-            void view.webContents.insertCSS(`${MODULE_THEME_CSS}\n${chatLayoutCss(process.platform)}`).catch(() => this.note('[enterprise-chat] module_style_failed'))
+            if (!serverError) void view.webContents.insertCSS(`${MODULE_THEME_CSS}\n${chatLayoutCss(process.platform)}`).catch(() => this.note('[enterprise-chat] module_style_failed'))
             this.dialogViewport = undefined
             this.state = { phase: 'ready' }; this.syncSettings(); this.layout(); this.notify()
           } else {
@@ -1257,6 +1348,7 @@ export class EnterpriseChatView {
         this.isolated = isolated
         this.view = view
         this.owner.contentView.addChildView(view)
+        this.restackDesktopDialog?.()
       }
       const view = this.view
       if (!view) throw new Error('Enterprise page unavailable.')
@@ -1353,7 +1445,7 @@ export class EnterpriseChatView {
   }
 
   private failExchange(key: string, error: unknown, stage: ExchangeStage): void {
-    this.clear()
+    this.clear(isRetryableChatExchangeError(error) ? 'chat' : 'account')
     this.connectionError = error
     this.key = key
     this.state = { phase: 'error' }
@@ -1389,7 +1481,7 @@ export class EnterpriseChatView {
     this.note(`[enterprise-chat] session_retry stage=${stage} attempt=${this.initialAttempt} ${exchangeErrorLabel(error)}`)
     if (this.view) {
       const attempt = this.initialAttempt
-      this.clear()
+      this.clear('chat')
       this.initialAttempt = attempt
       this.key = key
     }
@@ -1455,8 +1547,16 @@ export class EnterpriseChatView {
     this.discardDialogBacking()
   }
 
-  private clear(): void {
+  private clear(scope: 'chat' | 'account' = 'account'): void {
+    // Hosted documents share the cookie jar. Keep its identity key while Chat is
+    // down so an account change still invalidates the partition before reconnect.
+    const account = this.enterprise.snapshot()
+    const retainSession = scope === 'chat' && this.hostedApps.hasOpenWindows &&
+      account.connected && !!this.key && account.connectionKey === this.key
     this.releaseSpare()
+    this.documentFailed = false
+    this.pendingRoutePaint = undefined
+    this.paintingRoute = undefined
     this.connectionError = undefined
     // A new account must not inherit the previous session's focus floor.
     this.profileFocusAt = -Infinity
@@ -1484,7 +1584,7 @@ export class EnterpriseChatView {
     clearTimeout(this.timer)
     this.timer = undefined
     this.pending = undefined
-    this.key = undefined
+    if (!retainSession) this.key = undefined
     this.origin = undefined
     this.base = undefined
     this.routes.clear()
@@ -1493,13 +1593,16 @@ export class EnterpriseChatView {
     const view = this.view
     const isolated = this.isolated
     this.view = undefined
-    this.isolated = undefined
+    if (!retainSession) {
+      this.isolated = undefined
+      this.hostedApps.clear()
+    }
     if (view) {
       if (this.owner && !this.owner.isDestroyed()) this.owner.contentView.removeChildView(view)
       liveWebContents(view)?.close()
     }
-    if (isolated) {
-      isolated.webRequest.onCompleted(null)
+    isolated?.webRequest.onCompleted(null)
+    if (isolated && !retainSession) {
       void isolated.clearStorageData().then(() => isolated.closeAllConnections()).catch(() => this.note('[enterprise-chat] session_cleanup_failed'))
     }
     this.state = { phase: 'idle' }
@@ -1511,6 +1614,10 @@ export class EnterpriseChatView {
     // Keep the original WebContents reference: a destroyed native window may
     // no longer allow its webContents getter to be read during updater cleanup.
     this.ownerContents?.removeListener('did-start-navigation', this.ownerNavigation)
+    this.ownerContents?.removeListener('did-navigate', this.acceptPresentation)
+    // A cancelled navigation has no commit.
+    this.ownerContents?.removeListener('did-stop-loading', this.acceptPresentation)
+    this.ownerNavigating = false
     this.ownerContents = undefined
   }
 
