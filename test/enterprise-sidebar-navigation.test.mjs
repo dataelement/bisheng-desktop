@@ -29,11 +29,11 @@ afterEach(() => {
   delete document.documentElement.dataset.platform
   window.localStorage.removeItem(NAVIGATION_UNPINNED_KEY)
 })
-function mount({ panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, activePanelId = 'tools', primitives = {}, t = key => key } = {}) {
+function mount({ workFiles = false, panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, activePanelId = 'tools', primitives = {}, t = key => key } = {}) {
   if (root) act(() => root.unmount())
   root = undefined
   host?.remove()
-  const state = { mode: 'work', connected, epoch: 1, activePanelId, navigation: { entries } }
+  const state = { mode: 'work', workFiles, connected, epoch: 1, activePanelId, navigation: { entries } }
   const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
   const context = vm.createContext({ React, window, document, CustomEvent,
@@ -370,4 +370,27 @@ it('keeps the workbench switcher on the same gap as the navigation rows', async 
   style.remove()
   seat.remove()
   navigation.remove()
+})
+
+it('exposes Library and the granted Knowledge entry side by side without duplicating More actions', () => {
+  const { open, selectPanel, navigation } = mount({ workFiles: true,
+    panels: [{ id: 'enterprise-work-files', label: 'Library' }, { id: 'tools', label: 'Tools' }],
+    entries: [{ id: 'knowledge', label: 'Knowledge' }, { id: 'apps', label: 'Apps' }]
+  })
+  const links = [...host.querySelectorAll('[data-navigation-id]')]
+  expect(links.map(b => b.dataset.navigationId)).toEqual(['library', 'knowledge', 'plugins', 'tools', 'more'])
+  act(() => links[0].click())
+  expect(selectPanel).toHaveBeenCalledWith('enterprise-work-files')
+  act(() => links[1].click())
+  expect(navigation.openPage).toHaveBeenCalledWith('knowledge')
+  open()
+  expect(host.querySelector('[data-id="web:apps"]')).toBeTruthy()
+  expect(host.querySelector('[data-id="web:knowledge"]')).toBeNull()
+  expect(host.querySelector('[data-id="local:enterprise-work-files"]')).toBeNull()
+})
+
+it.each([true,false])('does not invent a missing Knowledge grant, connected=%s', connected => {
+  mount({ workFiles: true, connected, entries: [], wide: false })
+  expect(!!host.querySelector('[data-navigation-id="library"]')).toBe(connected)
+  expect(host.querySelector('[data-navigation-id="knowledge"]')).toBeNull()
 })

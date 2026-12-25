@@ -315,3 +315,43 @@ it('returns one workspace image and refuses a document or a path that leaves the
     await rm(outside, { recursive: true, force: true })
   }
 })
+
+it('limits Work delivery RPC to account-bound coordinates and rejects file paths', async () => {
+  let owner = 'alice'
+  const transport = { port: () => 0, channelToken: () => 'fixture', forward: vi.fn(), invoke: vi.fn(),
+    request: vi.fn(async (_path: string, _init: RequestInit) => Response.json({ items: [] })) }
+  const adapter = new EnterpriseMobileRpc(transport, () => owner)
+  const method = 'work.listDeliverables'
+  expect((await adapter.dispatch({ method, payload: { path: '/private' } }))?.ok).toBe(false)
+  expect((await adapter.dispatch({ method: 'work.requestUpload', payload: { confirmed: true } }))?.ok).toBe(false)
+  expect(transport.request).not.toHaveBeenCalled()
+  expect((await adapter.dispatch({ method, payload: { sessionId: 'session' } }))?.ok).toBe(true)
+  expect(JSON.parse(String(transport.request.mock.calls[0]?.[1].body))).toEqual({
+    operation: 'mobileList', account: 'alice', sessionId: 'session'
+  })
+  transport.request.mockImplementationOnce(async () => { owner = 'bob'; return Response.json({ items: [] }) })
+  expect((await adapter.dispatch({ method }))?.ok).toBe(false)
+})
+
+it('passes only stable upload rejection codes through the mobile bridge', async () => {
+  const payload = { sessionId: 'session', sourceId: 'src', sourceVersion: 'v1', requestId: 'req',
+    grant: 'secret', expectedVersion: null, confirmed: true }
+  const request = vi.fn<() => Promise<Response>>()
+  const adapter = new EnterpriseMobileRpc({ port: () => 0, channelToken: () => '', request,
+    forward: vi.fn(), invoke: vi.fn() }, () => 'alice')
+  const upload = () => adapter.dispatch({ method: 'work.requestUpload', payload })
+  for (const [status, code, error] of [
+    [401, null, 'permission_denied'], [403, null, 'permission_denied'], [404, null, 'source_unavailable'],
+    [422, null, 'source_unavailable'], [409, null, 'source_changed'], [429, null, 'busy'],
+    [409, 'version_conflict', 'version_conflict'], [413, 'personal_quota', 'personal_quota'], [413, 'tenant_quota', 'tenant_quota'],
+    [413, 'file_too_large', 'file_too_large'], [413, '/private', 'unavailable'],
+    [500, 'tenant_quota', 'unavailable'], [200, null, 'unavailable']
+  ] as const) {
+    request.mockResolvedValueOnce(Response.json({ code, error: 'private detail' }, { status }))
+    expect(await upload()).toEqual({ ok: false, error })
+  }
+  request.mockRejectedValueOnce(new Error('private detail'))
+  expect(await upload()).toEqual({ ok: false, error: 'unavailable' })
+  request.mockResolvedValueOnce(Response.json({ accepted: true, taskId: 't' }))
+  expect(await upload()).toEqual({ ok: true, value: { accepted: true, taskId: 't' } })
+})

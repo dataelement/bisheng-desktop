@@ -453,6 +453,46 @@ it('does not save a URL or a conversation identifier in the resume record', () =
 const client = await readFile('packages/dsh-desktop-enterprise/client.js', 'utf8')
 const boot = client.slice(client.indexOf('function bindEnterpriseWorkUi('), client.indexOf('function bindEnterpriseWelcomeCases('))
   .replace("import('/api/enterprise.workbenches/work-ui-client.js')", 'moduleReady')
+  .replace("import('/api/enterprise.workbenches/work-files-client.js')", 'filesReady')
+
+it.each(['ready', 'failed', 'disposed'])('releases the navigation cover before loading the library (%s)', async outcome => {
+  window.dshEnterpriseChat = {}
+  reloadFrom('work')
+  const seats = new Set()
+  const scoped = { slots: {
+    inject: (_, run) => run(),
+    register: ({ name }) => { seats.add(name); return () => seats.delete(name) }
+  } }
+  const navigation = { enableWorkFiles: vi.fn() }
+  const apply = vi.fn(() => navigation)
+  const installWorkFiles = vi.fn()
+  const files = Promise.withResolvers()
+  const context = vm.createContext({
+    window, React: {}, primitives: {}, console: { error: vi.fn() },
+    moduleReady: Promise.resolve({ createWorkUi: () => ({ apply }) }), filesReady: files.promise
+  })
+  vm.runInContext(boot, context)
+  const stop = context.bindEnterpriseWorkUi({ inject: (_, run) => run(scoped) })
+  try {
+    expect(seats.size).toBe(2)
+    await Promise.resolve()
+    expect(apply).toHaveBeenCalledExactlyOnceWith(scoped)
+    expect(seats.size).toBe(0)
+    expect(navigation.enableWorkFiles).not.toHaveBeenCalled()
+    if (outcome === 'disposed') stop()
+    if (outcome === 'failed') files.reject(new Error('library unavailable'))
+    else files.resolve({ installWorkFiles })
+    await Promise.resolve()
+    expect(installWorkFiles).toHaveBeenCalledTimes(outcome === 'ready' ? 1 : 0)
+    expect(navigation.enableWorkFiles).toHaveBeenCalledTimes(outcome === 'ready' ? 1 : 0)
+    if (outcome === 'ready') {
+      expect(installWorkFiles).toHaveBeenCalledWith(scoped, context.React, context.primitives, navigation)
+      expect(installWorkFiles).toHaveBeenCalledBefore(navigation.enableWorkFiles)
+    }
+    expect(seats.size).toBe(0)
+  } finally { stop() }
+})
+
 it.each(['loaded', 'failure', 'disposed', 'timeout', 'cold', 'cold-failure', 'cold-timeout', 'blocked-storage'])(
   'keeps native plugin-only More out of the sidebar until enterprise navigation is ready or unavailable (%s)', async outcome => {
     vi.useFakeTimers()
