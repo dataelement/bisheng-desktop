@@ -1,10 +1,6 @@
 import { startupStyle } from './startup-style'
 import controls from '../../../.build/login-controls/markup.json'
 
-const waveRows = Array.from({ length: 30 }, (_, row) =>
-  `<i style="--row: ${row}"></i>`
-).join('')
-
 const gateStyle = `
   :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
   * { box-sizing: border-box; }
@@ -24,30 +20,15 @@ const gateStyle = `
   .brand { position: absolute; inset: 0; pointer-events: none; }
   .brand svg { display: block; margin: auto; width: 176px; height: 34px; scale: .85; }
   .side-wave { display: none; }
-  @media (min-width: 760px) and (min-height: 480px) {
+  @media (min-width: 760px) {
     .side-wave {
-      position: fixed; left: 0; top: 7vh; width: min(19vw, 320px); height: 86vh;
-      display: flex; flex-direction: column; justify-content: space-between;
-      pointer-events: none; opacity: .14;
+      position: fixed; left: 0; top: 7vh; width: min(14vw, 236px); height: 86vh;
+      display: block; pointer-events: none; opacity: .24;
       mask-image: linear-gradient(transparent, currentColor 18%, currentColor 82%, transparent);
     }
-    .side-wave i {
-      width: 76%; height: min(1.45vh, 1vw, 14px); background: currentColor;
-      clip-path: inset(0 0 0 0 round 999px);
-    }
-    .side-wave i:nth-child(4n+2) { width: 57%; }
-    .side-wave i:nth-child(4n+3) { width: 67%; }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .side-wave i {
-      --pulse: linePulse 4800ms ease-in-out calc(-240ms * var(--row)) infinite;
-      animation: var(--pulse);
-    }
-    .intro .side-wave i {
-      transform-origin: left center;
-      animation: var(--pulse), rollIn 380ms cubic-bezier(.22,.75,.25,1)
-        calc(var(--form-at) + var(--row) * 36ms) backwards;
-    }
+    .intro .side-wave { animation: rollIn 1400ms ease-in-out var(--form-at) backwards; }
     .intro .brand::before {
       content: ''; position: absolute; left: calc(50% - 7px); top: 10px;
       width: 14px; height: 14px; border-radius: 50%; background: currentColor;
@@ -75,13 +56,8 @@ const gateStyle = `
     .intro .content { animation: arrive 450ms cubic-bezier(.2,.8,.2,1) var(--form-at) backwards; }
   }
   @keyframes rollIn {
-    from { transform: translateY(-10px) scaleX(0); }
-    to { transform: translateY(0) scaleX(1); }
-  }
-  /* Clip only the right edge so the left ends stay aligned and the caps stay round. */
-  @keyframes linePulse {
-    0%, 100% { clip-path: inset(0 0 0 0 round 999px); }
-    50% { clip-path: inset(0 36% 0 0 round 999px); }
+    from { clip-path: inset(0 0 100%); }
+    to { clip-path: inset(0); }
   }
   @keyframes bounce {
     0% { transform: translateY(0); animation-timing-function: ease-out; }
@@ -349,7 +325,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;nonce-' + nonce + '&#39;">',
     '<style>' + controls.css + gateStyle + '</style></head>',
     '<body><main id="panel" class="intro" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title">',
-    '<div class="side-wave" aria-hidden="true" inert>', waveRows, '</div>',
+    '<canvas class="side-wave" aria-hidden="true" inert></canvas>',
     '<div class="brand">', controls.brand, '</div>',
     '<div class="content"><h1 id="title"></h1><p id="status" role="status" aria-live="polite"></p>',
     '<div id="modeSwitch">', controls.tabs[lang], '</div>',
@@ -358,6 +334,7 @@ export function loginGatePage(nonce: string, chinese: boolean): string {
     controls.confirmation,
     '</div></main>',
     '<div id="verification" role="status" tabindex="-1" hidden><img alt="" src="data:image/gif;base64,' + controls.checkingGif + '"><span>' + copy.checking + '</span></div>',
-    '<script nonce="' + nonce + '">' + script + '</script></body></html>'
+    '<script nonce="' + nonce + '">' + script + '</script>',
+    '<script nonce="' + nonce + '">' + controls.tidalLines + '</script></body></html>'
   ].join('\n')
 }

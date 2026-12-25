@@ -3,15 +3,72 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
-const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window } }
+import { drawTide } from '../packages/dsh-desktop-enterprise/desktop/login-controls/tidal-geometry'
+const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window & typeof globalThis } }
+const tidalBundle = createRequire(import.meta.url)('../.build/login-controls/markup.json').tidalLines as string
+class FakeCanvasContext { clearRect = vi.fn(); fillRect = vi.fn(); setTransform = vi.fn(); fillStyle = '' }
+function tideFixture(win: Window & typeof globalThis) {
+  const canvas = win.document.querySelector('canvas.side-wave')
+  if (!canvas) throw new Error('Missing login canvas')
+  const ctx = new FakeCanvasContext()
+  Object.defineProperties(canvas, {
+    clientWidth: { value: 160 }, clientHeight: { value: 520 },
+    getContext: { value: () => ctx }
+  })
+  let hidden = false
+  Object.defineProperty(win.document, 'hidden', { get: () => hidden })
+  const reduced = Object.assign(new win.EventTarget(), { matches: false })
+  const theme = Object.assign(new win.EventTarget(), { matches: false })
+  let resize: () => void = () => { throw new Error('ResizeObserver not registered') }
+  const observe = vi.fn((_target: Element, options?: ResizeObserverOptions) => {
+    if (options?.box === 'device-pixel-content-box') throw new TypeError('unsupported box')
+  })
+  const disconnect = vi.fn()
+  const frames = new Map<number, FrameRequestCallback>()
+  let nextId = 0
+  const cancelAnimationFrame = vi.fn((id: number) => frames.delete(id))
+  const globals = {
+    // JSDOM event targets require an AbortSignal from their own realm.
+    AbortController: win.AbortController, MutationObserver: win.MutationObserver,
+    matchMedia: (query: string) => query.includes('reduced-motion') ? reduced : theme,
+    ResizeObserver: class {
+      constructor(callback: () => void) { resize = callback }
+      observe = observe
+      disconnect = disconnect
+    },
+    requestAnimationFrame(callback: FrameRequestCallback) {
+      frames.set(++nextId, callback)
+      return nextId
+    },
+    cancelAnimationFrame, devicePixelRatio: 2, performance: win.performance,
+    // JSDOM returns the unresolved CSS variable for inherited theme tokens.
+    getComputedStyle: () => ({ color: win.document.body.hasAttribute('data-ds-dark-theme') ? 'white' : 'black' })
+  }
+  return {
+    globals, canvas, ctx, observe, disconnect, frames, cancelAnimationFrame,
+    resize: () => resize(),
+    visibility(value: boolean) {
+      hidden = !value
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+    },
+    motion(value: boolean) {
+      reduced.matches = value
+      reduced.dispatchEvent(new win.Event('change'))
+    },
+    pagehide: () => win.dispatchEvent(new win.Event('pagehide'))
+  }
+}
 class FakeWebContents extends EventEmitter {
   urls: string[] = []; document!: Document; window!: Window; closed = false; destroyed = false
+  tide!: ReturnType<typeof tideFixture>
   async loadURL(url: string) {
     this.urls.push(url); const html = decodeURIComponent(url.slice(url.indexOf(',') + 1)); const dom = new JSDOM(html)
-    const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const scripts = Array.from(dom.window.document.scripts, script => script.textContent)
     const owner = this
     const location = { set href(value: string) { owner.emit('will-navigate', { preventDefault() {} }, value) } }
-    vm.runInNewContext(script, { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console })
+    this.tide = tideFixture(dom.window)
+    const context = vm.createContext({ window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console, ...this.tide.globals })
+    for (const script of scripts) vm.runInContext(script, context)
     this.document = dom.window.document; this.window = dom.window
   }
   setWindowOpenHandler() { return { action: 'deny' } }; focus() {} close() { this.closed = true }; isDestroyed() { return this.destroyed }
@@ -32,6 +89,24 @@ function setup(chinese = false) {
   return { window, gate, actions, view, get document() { return view.webContents.document } }
 }
 describe('EnterpriseLoginGateView', () => {
+  it('keeps six staggered strokes on a fixed pitch as the tide moves and the window grows', () => {
+    const sample = (height: number, phase: number) => {
+      const fillRect = vi.fn<CanvasRenderingContext2D['fillRect']>()
+      drawTide({ fillRect }, 240, height, phase)
+      return fillRect.mock.calls
+    }
+    const short = sample(480, 0)
+    const tall = sample(800, 0)
+    const later = sample(480, 1)
+    expect(short).toHaveLength(6 * 60)
+    expect(tall).toHaveLength(6 * 100)
+    expect(new Set(short.map(row => row[3])).size).toBeGreaterThan(1)
+    expect(new Set(short.filter(row => row[1] < 8).map(row => row[1])).size).toBe(6)
+    const strokes = (rows: typeof short) => rows.map(([, y, , thickness]) => [y, thickness])
+    expect(strokes(tall.filter(row => row[1] < 480))).toEqual(strokes(short))
+    expect(strokes(later)).toEqual(strokes(short))
+    expect(later).not.toEqual(short)
+  })
   const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
   it('shows a frameless brand instead of the portal and skips the intro on input', async () => {
     const f = setup()
@@ -53,11 +128,61 @@ describe('EnterpriseLoginGateView', () => {
     gates.push(f.gate)
     await flush()
     const wave = f.document.querySelector('.side-wave[aria-hidden="true"][inert]')
-    expect(wave?.children.length).toBe(30)
+    expect(wave?.tagName).toBe('CANVAS')
     f.gate.update({ gateState: 'locked', mode: 'browser' })
     await flush()
     expect(f.document.querySelector('.side-wave')).toBe(wave)
     expect(f.document.activeElement?.id).toBe('server')
+  })
+
+  it('executes the tidal bundle, falls back from device-pixel observation and cleans up on pagehide', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const tide = f.view.webContents.tide
+    expect(f.document.scripts[1]?.textContent).toBe(tidalBundle)
+    expect(tide.observe.mock.calls).toEqual([[tide.canvas, { box: 'device-pixel-content-box' }], [tide.canvas]])
+    tide.resize()
+    expect(tide.ctx.setTransform).toHaveBeenCalledWith(2, 0, 0, 2, 0, 0)
+    expect(tide.ctx.fillRect).toHaveBeenCalled()
+    expect(tide.frames.size).toBe(1)
+    const [pending] = tide.frames.keys()
+    expect(tide.disconnect).not.toHaveBeenCalled()
+    tide.pagehide()
+    expect(tide.disconnect).toHaveBeenCalledOnce()
+    expect(tide.cancelAnimationFrame).toHaveBeenLastCalledWith(pending)
+    expect(tide.frames.size).toBe(0)
+    tide.visibility(true)
+    tide.motion(false)
+    f.document.documentElement.classList.add('theme-change')
+    await flush()
+    expect(tide.frames.size).toBe(0)
+  })
+
+  it('pauses hidden pages and redraws a static tide when motion is reduced', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const tide = f.view.webContents.tide
+    tide.resize()
+    tide.visibility(false)
+    expect(tide.frames.size).toBe(0)
+    tide.visibility(true)
+    expect(tide.frames.size).toBe(1)
+    tide.ctx.clearRect.mockClear()
+    tide.motion(true)
+    expect(tide.ctx.clearRect).toHaveBeenCalledOnce()
+    expect(tide.frames.size).toBe(0)
+    const light = tide.ctx.fillStyle
+    f.document.body.toggleAttribute('data-ds-dark-theme', true)
+    await flush()
+    expect(tide.ctx.fillStyle).not.toBe(light)
+    f.document.body.toggleAttribute('data-ds-dark-theme', false)
+    await flush()
+    expect(tide.ctx.fillStyle).toBe(light)
+    expect(tide.frames.size).toBe(0)
+    tide.motion(false)
+    expect(tide.frames.size).toBe(1)
   })
 
   it('keeps labels and keyboard focus on the native inputs inside the DSH wrappers', async () => {
