@@ -58,6 +58,7 @@ function harness() {
   const emitter = new EventEmitter()
   let allowedQuits = 0
   const app = {
+    getVersion: () => '1.7.0',
     on: emitter.on.bind(emitter),
     quit() {
       const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
@@ -71,6 +72,7 @@ function harness() {
   const inspect = vi.fn(async () => ({ activeTasks: true, scheduledTasks: false }))
   const close = vi.fn(() => cleanup.promise)
   const stop = vi.fn(async () => {})
+  const restartDesktop = vi.fn(async () => true)
   const markCleanExit = vi.fn()
   const flush = vi.fn()
   let update: UpdateCallbacks | undefined
@@ -85,7 +87,7 @@ function harness() {
   const javascript = ts.transpileModule(selected, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
   // The VM runs trusted repository code; its only native collaborators are these explicitly scoped test doubles.
   const controls = runInNewContext(javascript, {
-    app, DesktopQuitConfirmation, runQuitSteps, console, setTimeout, clearTimeout,
+    app, restartDesktop, DesktopQuitConfirmation, runQuitSteps, console, setTimeout, clearTimeout,
     menuLocale: 'en', desktopHost: { inspectQuit: inspect }, backend: { state: { phase: 'ready' }, close, stop },
     window: { isDestroyed: () => false }, showMainWindow: vi.fn(),
     dialog: { showMessageBox: (...args: { type?: string }[]) => {
@@ -104,7 +106,7 @@ function harness() {
     process: { execPath: '/fixture/electron' }, desktopDailyText: () => 'Installation failed', updateText: () => 'OK'
   }) as QuitControls
   if (update === undefined) throw new Error('Production update callbacks were not installed')
-  return { app, controls, dialogs, inspect, close, stop, cleanup, update, markCleanExit, flush, allowedQuits: () => allowedQuits }
+  return { app, restartDesktop, controls, dialogs, inspect, close, stop, cleanup, update, markCleanExit, flush, allowedQuits: () => allowedQuits }
 }
 
 it('cancels without cleanup, merges confirmation and blocks repeated quit until production cleanup finishes', async () => {
@@ -179,6 +181,7 @@ it('restores task confirmation after Host stop rejects during installation prepa
   expect(h.app.quit()).toBe(true)
   expect(h.allowedQuits()).toBe(0)
   await h.update.installFailed()
+  expect(h.restartDesktop).toHaveBeenCalledOnce()
   expect(h.controls.state()).toMatchObject({ quitting: false, installing: false })
   expect(h.app.quit()).toBe(true)
   await vi.waitFor(() => expect(h.dialogs).toHaveLength(1))
@@ -196,6 +199,7 @@ it('update installation bypasses confirmation and failure restores a fresh decis
   expect(h.stop).toHaveBeenCalledOnce()
   expect(h.controls.state()).toMatchObject({ quitting: true, installing: true })
   await h.update.installFailed()
+  expect(h.restartDesktop).toHaveBeenCalledOnce()
   expect(h.controls.state()).toMatchObject({ quitting: false, installing: false })
   h.dialogs[0]?.resolve({ response: 0 })
   await new Promise<void>(resolve => setImmediate(resolve))
@@ -209,4 +213,30 @@ it('update installation bypasses confirmation and failure restores a fresh decis
   expect(h.app.quit()).toBe(false)
   expect(h.allowedQuits()).toBe(1)
   expect(h.dialogs).toHaveLength(2)
+})
+
+it('presents the startup failure through the main window only after the app document loads', async () => {
+  let url = 'file:///splash.html'
+  const webContents = Object.assign(new EventEmitter(), { getURL: () => url })
+  const owner = { webContents, isDestroyed: () => false }
+  const confirmation = deferred<{ response: number }>()
+  const showMessageBox = vi.fn(() => confirmation.promise)
+  const ready = vi.fn((show: () => Promise<boolean>) => show())
+  const script = call('window.webContents.on', 'did-finish-load', ts.isArrowFunction)
+  const context = {
+    window: owner, hostReady: false, quitting: false, SCHEME: 'dsh-app', menuLocale: 'en',
+    updateApplicationReady: ready, dialog: { showMessageBox }, app: { getVersion: () => '1.7.0' },
+    updateText: (_: string, key: string) => key
+  }
+  runInNewContext(ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context)
+  webContents.emit('did-finish-load')
+  context.hostReady = true
+  webContents.emit('did-finish-load')
+  expect(ready).not.toHaveBeenCalled()
+  url = 'dsh-app://app/'
+  webContents.emit('did-finish-load')
+  expect(ready).toHaveBeenCalledOnce()
+  expect(showMessageBox).toHaveBeenCalledWith(owner, expect.objectContaining({ type: 'error', message: 'installationFailed' }))
+  confirmation.resolve({ response: 0 })
+  await expect(ready.mock.results[0]?.value).resolves.toBe(true)
 })

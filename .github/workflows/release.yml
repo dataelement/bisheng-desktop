@@ -30,6 +30,10 @@ on:
         description: 版本（开发包留空；测试包如 0.13.0-test.4；继续正式发布如 v0.13.0）
         required: false
         type: string
+      edition:
+        description: 企业内网交付发行版标识（仅 signed 正式版本号使用，留空沿用普通流程）
+        required: false
+        type: string
       source_run_id:
         description: 来源任务 ID（仅继续正式发布或重签需要）
         required: false
@@ -62,6 +66,7 @@ jobs:
       - name: Validate workflow_dispatch inputs
         if: github.event_name == 'workflow_dispatch'
         env:
+          EDITION: ${{ inputs.edition }}
           MODE: ${{ inputs.mode }}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ inputs.version }}
@@ -72,6 +77,10 @@ jobs:
           semver_re='^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'
           if ! [[ "$TARGET" =~ ^(all|windows|macos)$ ]] || ! [[ "$CHECKS" =~ ^(standard|extended)$ ]]; then
             echo "::error::Choose a valid platform and validation level"
+            exit 1
+          fi
+          if [[ -n "$EDITION" ]] && { [[ "$MODE" != signed ]] || ! [[ "$EDITION" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || ! [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,8})([.](0|[1-9][0-9]{0,8})){2}$ ]]; }; then
+            echo "::error::Enterprise delivery requires signed mode and an X.Y.Z version"
             exit 1
           fi
           case "$MODE" in
@@ -114,7 +123,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         run: echo "No dispatch inputs to validate."
       - name: Validate signed test upload and notification secrets
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'signed'
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'signed' && inputs.edition == ''
         env:
           MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
           FEISHU_RELEASE_WEBHOOK: ${{ secrets.FEISHU_RELEASE_WEBHOOK }}
@@ -172,6 +181,12 @@ jobs:
       - name: Set app version from signed version
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'signed' && inputs.version != ''
         run: npm version --no-git-tag-version --allow-same-version "${{ inputs.version }}"
+      - name: Embed enterprise edition before building
+        if: inputs.edition != '' && inputs.mode == 'signed'
+        shell: bash
+        env:
+          EDITION: ${{ inputs.edition }}
+        run: npm pkg set "dshDesktopUpdates.edition=$EDITION" "build.extraMetadata.dshDesktopUpdates.edition=$EDITION"
       - name: Configure native download caches before dependency installation
         shell: bash
         run: |
@@ -353,6 +368,21 @@ jobs:
           sidecar="dist/bisheng-mac-${{ matrix.arch }}.runtime.json"
           node scripts/release/final-runtime-manifest.cjs create "$resources" "$sidecar" darwin ${{ matrix.arch }}
           node scripts/release/final-runtime-manifest.cjs verify "$resources" "$sidecar" darwin ${{ matrix.arch }}
+      - name: Assemble signed enterprise delivery ZIP
+        if: inputs.edition != '' && inputs.mode == 'signed'
+        env:
+          BISHENG_UPDATE_EDITION: ${{ inputs.edition }}
+          BISHENG_UPDATE_SIGNING_KEY: ${{ secrets.BISHENG_UPDATE_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node ops/ci/enterprise-release.mjs dist macos ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: inputs.edition != '' && inputs.mode == 'signed'
+        with:
+          name: delivery-${{ inputs.edition }}-${{ inputs.version }}-macos-${{ matrix.arch }}
+          path: enterprise-delivery/*.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'signed' || inputs.mode == 'prerelease'))
         with:
@@ -420,6 +450,12 @@ jobs:
       - name: Set app version from signed version
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'signed' && inputs.version != ''
         run: npm version --no-git-tag-version --allow-same-version "${{ inputs.version }}"
+      - name: Embed enterprise edition before building
+        if: inputs.edition != '' && inputs.mode == 'signed'
+        shell: bash
+        env:
+          EDITION: ${{ inputs.edition }}
+        run: npm pkg set "dshDesktopUpdates.edition=$EDITION" "build.extraMetadata.dshDesktopUpdates.edition=$EDITION"
       - name: Configure native download caches before dependency installation
         shell: bash
         run: |
@@ -781,6 +817,21 @@ jobs:
             "$version"
           test -f "$WINDOWS_SIGNING_WORK_DIR/release/latest.yml"
           test -f "$WINDOWS_SIGNING_WORK_DIR"/release/*.exe.blockmap
+      - name: Assemble signed enterprise delivery ZIP
+        if: inputs.edition != '' && inputs.mode == 'signed'
+        env:
+          BISHENG_UPDATE_EDITION: ${{ inputs.edition }}
+          BISHENG_UPDATE_SIGNING_KEY: ${{ secrets.BISHENG_UPDATE_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node ops/ci/enterprise-release.mjs "$WINDOWS_SIGNING_WORK_DIR/release" windows x64
+      - uses: actions/upload-artifact@v4
+        if: inputs.edition != '' && inputs.mode == 'signed'
+        with:
+          name: delivery-${{ inputs.edition }}-${{ inputs.version }}-windows-x64
+          path: enterprise-delivery/*.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
@@ -805,7 +856,7 @@ jobs:
     name: Upload signed test installers and notify
     needs: [macos, sign-windows]
     if: >-
-      always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'signed' &&
+      always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'signed' && inputs.edition == '' &&
       (inputs.target == 'windows' || needs.macos.result == 'success') &&
       (inputs.target == 'macos' || needs.sign-windows.result == 'success')
     runs-on: ubuntu-24.04

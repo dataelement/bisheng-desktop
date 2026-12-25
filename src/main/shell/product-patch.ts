@@ -16,6 +16,18 @@ type DesktopPatchEntry =
   | { id: string, config: Record<string, unknown> }
   | { insert: readonly DesktopInsertRow[] }
 
+// The application overlay is applied after existing profile and user settings.
+// Keep local logs, downloads and enterprise integrations independent.
+function sessionLogPolicy(metadata: unknown): DesktopPatchEntry[] {
+  if (!metadata || typeof metadata !== 'object' || Reflect.get(metadata, 'dshDesktopSessionLog') !== false) return []
+  return [
+    { id: 'session-log-deepseek', disabled: true },
+    // The separate FEEDBACK_ONLY exporter can replay prior session events on a rating.
+    { id: 'session-telemetry-otel', disabled: true },
+    { id: 'ui-settings-session-log', disabled: true }
+  ]
+}
+
 function jsExpr(expression: string): Scalar<string> {
   const node = new Scalar(expression)
   node.tag = '!!js'
@@ -100,6 +112,7 @@ function desktopPatchEntries(
     ? [DESKTOP_CLIENT_UI_ROW]
     : [DESKTOP_CLIENT_UI_ROW, ...declaredHostPluginRows(metadata), ...desktopNormalRows()]
   return [
+    ...sessionLogPolicy(metadata),
     ...DESKTOP_PRODUCT_PATCH_BASE_ENTRIES,
     ...(mode === 'safe' ? [SAFE_MODE_CHAT_IMPORT_DISABLE_ENTRY] : []),
     { insert: insertRows },

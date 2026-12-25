@@ -1,3 +1,4 @@
+import { withinFeed, type ManagedFeed } from './managed-update'
 import type { ClientRequest, IncomingMessage } from 'electron'
 import type { EventEmitter } from 'node:events'
 import type { RequestOptions } from 'node:http'
@@ -78,5 +79,69 @@ export class UpdateHttpExecutor extends ElectronHttpExecutor {
     // Electron 44 emits writable request close after finish, before response headers.
     // The response close/end events own cleanup; request close must not disarm the deadline.
     refresh()
+  }
+}
+
+// Keep the packaged updater's CDN support, but never follow a downgrade. The
+// locked updater can reset redirectCount between hops, so bound each chain here.
+export class PublicUpdateExecutor extends UpdateHttpExecutor {
+  private readonly hops = new WeakMap<RequestOptions, number>()
+
+  override createRequest(options: RequestOptions, callback: (response: IncomingMessage) => void): ClientRequest {
+    if (options.protocol !== 'https:' || options.auth) throw new Error('Invalid public update URL')
+    return super.createRequest({ ...options, redirect: 'manual', useSessionCookies: false }, callback)
+  }
+
+  protected override addRedirectHandlers(request: ClientRequest, options: RequestOptions, reject: (error: Error) => void,
+    count: number, handler: (options: RequestOptions) => void): void {
+    const hop = this.hops.get(options) ?? count
+    super.addRedirectHandlers(request, options, reject, hop, next => {
+      if (next.protocol !== 'https:' || next.auth || hop >= this.maxRedirects) {
+        return reject(new Error('Invalid public update redirect'))
+      }
+      this.hops.set(next, hop + 1)
+      handler(next)
+    })
+  }
+}
+
+/** Pin even requests created internally by the updater, including retries and blockmaps. */
+export class ScopedUpdateExecutor extends UpdateHttpExecutor {
+  constructor(private readonly feed: ManagedFeed, private readonly signal: AbortSignal) {
+    super()
+  }
+
+  override createRequest(options: RequestOptions, callback: (response: IncomingMessage) => void): ClientRequest {
+    this.signal.throwIfAborted()
+    const base = new URL(this.feed.root)
+    const url = new URL(options.path ?? '/', base)
+    if (options.hostname !== base.hostname || String(options.port ?? '') !== base.port ||
+      options.protocol !== 'https:' || !withinFeed(this.feed.root, url)) throw new Error('unmatched')
+    const headers = { ...options.headers, ...(this.feed.authorization ? { Authorization: this.feed.authorization } : {}) }
+    const request = super.createRequest({ ...options, headers, redirect: 'error', useSessionCookies: false }, callback)
+    const abort = () => {
+      request.emit('error', new Error('Cancelled update'))
+      request.abort()
+    }
+    this.signal.addEventListener('abort', abort, { once: true })
+    const clear = () => this.signal.removeEventListener('abort', abort)
+    request.once('error', clear)
+    request.once('abort', clear)
+    // A truncated stream may only emit close. Release the scope listener
+    // before a later account switch can surface a second request error.
+    request.once('response', (response: EventEmitter) => {
+      response.once('close', clear)
+      response.once('end', clear)
+      response.once('error', clear)
+      response.once('aborted', clear)
+    })
+    return request
+  }
+
+  protected override addRedirectHandlers(request: ClientRequest, _options: RequestOptions, reject: (error: Error) => void): void {
+    request.on('redirect', () => {
+      request.abort()
+      reject(new Error('Redirect forbidden'))
+    })
   }
 }

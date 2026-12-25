@@ -97,10 +97,13 @@ jobs:
           test/enterprise-market.test.ts
           test/enterprise-proxy.test.mjs
           test/enterprise-content-safety-runtime.test.ts
+          test/enterprise-session-log.test.ts
+          test/enterprise-v131-enterprise-audit-feedback.test.ts
           test/enterprise-cloud-workbench-tools.test.mjs
           test/enterprise-cloud-session-store.test.mjs
           test/workbench-client.test.mjs
           test/web-runtime-ci-workflows.test.mjs
+          test/web-runtime-offline-launcher.test.mjs
           test/enterprise-boundary-gate.test.mjs
           test/enterprise-ci-baseline.test.mjs
           test/enterprise-release-workflow.test.mjs

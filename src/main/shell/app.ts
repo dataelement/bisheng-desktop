@@ -23,7 +23,7 @@ import { RepairSessionStore } from '../recovery/repair-agent-sessions'
 import { LanMobileBridge } from '../mobile/lan-mobile-bridge'
 import { createFilePairingPinStore, pairingPinStorePath } from '../mobile/pairing-pin-store'
 import { ensureSafeModeProfile, SAFE_MODE_PROFILE } from '../recovery/safe-mode-profile'
-import { checkForUpdates, getUpdateStatus, initializeUpdateManager, publishUpdateStatus, registerUpdateHandlers, startAutomaticUpdateChecks, startUpdateManager, trustUpdateContents } from '../update/update-manager'
+import { checkForUpdates, getUpdateStatus, initializeUpdateManager, publishUpdateStatus, registerUpdateHandlers, startAutomaticUpdateChecks, startUpdateManager, trustUpdateContents, updateApplicationReady, updateHostReady } from '../update/update-manager'
 import { bindMainWindowOpenUpdateDialog, DesktopDialogView } from './desktop-dialog-view'
 import { aboutDetail, bundledHarnessVersion } from '../version-info'
 import {
@@ -1266,6 +1266,20 @@ async function main(): Promise<void> {
   let quitConfirmation = createQuitConfirmation()
   let installingUpdate = false
   if (app.isPackaged) {
+    window.webContents.on('did-finish-load', () => {
+      const inApp = () => hostReady && !quitting && !window.isDestroyed() &&
+        window.webContents.getURL().startsWith(`${SCHEME}://app/`)
+      if (!inApp()) return
+      void updateApplicationReady(async () => {
+        if (!inApp()) return false
+        await dialog.showMessageBox(window, {
+          type: 'error',
+          message: updateText(menuLocale, 'installationFailed', { version: app.getVersion() }),
+          buttons: [updateText(menuLocale, 'ok')]
+        })
+        return !window.isDestroyed()
+      })
+    })
     startUpdateManager({
       canCheckAutomatically: () => hostReady && !quitting && !safeMode,
       prepareToInstall: async () => {
@@ -1290,9 +1304,13 @@ async function main(): Promise<void> {
         installingUpdate = false
         quitting = false
         quitConfirmation = createQuitConfirmation()
+        // Installation preparation has stopped the host. Reconnect the renderer
+        // through the normal restart sequence before offering another attempt.
+        const resumed = await restartDesktop()
+        if (!resumed) harnessLog.note('[desktop] update recovery could not resume the current page')
         await dialog.showMessageBox({
           type: 'error',
-          message: desktopDailyText(menuLocale, 'appInstallFailed'),
+          message: updateText(menuLocale, 'installationFailed', { version: app.getVersion() }),
           buttons: [updateText(menuLocale, 'ok')]
         })
       }
@@ -1877,8 +1895,9 @@ async function main(): Promise<void> {
   }) || quitting) return
   hostReady = true
   backendReady = true
-  if (app.isPackaged) startAutomaticUpdateChecks(() => hostReady && !quitting && !safeMode)
   if (hostUrl() === undefined) throw new Error('Desktop Host is unavailable')
+  if (app.isPackaged) startAutomaticUpdateChecks(() => hostReady && !quitting && !safeMode)
+  updateHostReady()
   if (mobileBridge !== undefined) {
     void mobileBridge.start().catch((error: unknown) => { console.error(error) })
   }
