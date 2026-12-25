@@ -843,6 +843,49 @@ describe('phone session queue', () => {
     expect(projectSessionState(null)).toBeUndefined()
   })
 
+  it('keeps pending approval kinds and drops unknown ones', () => {
+    expect(projectSessionState({
+      running: true,
+      pendingInput: ['approval', 'nope', 'approval', 'question']
+    })).toEqual({
+      running: true,
+      pendingInput: ['approval', 'question']
+    })
+    expect(projectSessionState({ pendingInput: 'approval' })).toEqual({})
+  })
+
+  it('keeps a failed tool reason without the result body', () => {
+    const history = projectTranscriptHistory({
+      events: [{
+        type: 'tool/result',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            source: { kind: 'tool', callId: 'call-9' },
+            isError: true,
+            content: [{ type: 'text', text: 'the user rejected escalating this command to "danger-full-access"' }]
+          },
+          error: {
+            message: 'the user rejected escalating this command to "danger-full-access"',
+            info: { name: 'SandboxEscalationError', code: 'SANDBOX_ESCALATION_REJECTED' }
+          }
+        }
+      }]
+    }) as { events: Array<Record<string, unknown>> }
+    expect(history.events).toEqual([{
+      type: 'tool/status',
+      data: {
+        phase: 'error',
+        callId: 'call-9',
+        detail: 'the user rejected escalating this command to "danger-full-access"',
+        turn: 1,
+        step: 1
+      }
+    }])
+    expect(JSON.stringify(history)).not.toContain('content')
+  })
+
   it('forwards an inbox splice as a refetch signal without the message', () => {
     expect(projectTranscriptFrame({
       type: 'event',
