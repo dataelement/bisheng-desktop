@@ -162,9 +162,17 @@ const PASSWORD_COPY = {
 
 const ERROR_COPY = {
   zh: {
+    authorization_expired: '登录授权已过期，请重新登录。',
+    access_denied: '本次登录授权被拒绝。',
+    authorization_failed: '本次登录授权失败，请重新发起登录。',
+    login_action_failed: '登录操作执行失败。',
     password_invalid: '账号或密码错误', password_expired: '密码已过期，请先在网页端修改', password_unset: '账号未设置密码，请联系管理员', captcha_invalid: '验证码错误', tenant_invalid: '当前账号的租户配置不符合登录要求，请联系管理员', auth_unavailable: '服务暂时不可用，请稍后重试', network: '暂时无法连接服务器，请检查网络后重试', network_error: '暂时无法连接服务器，请检查网络后重试', verify_network: '暂时无法验证登录状态，请检查网络后重新验证', unsupported_session: '当前服务器不支持桌面长期登录，请联系管理员', storage_failed: '无法安全保存登录状态，请重新登录', session_revoked: '当前登录已失效，请重新登录', session_expired: '登录已过期，请重新登录', password_too_long: '密码过长，请缩短后重试'
   },
   en: {
+    authorization_expired: 'This sign-in authorization has expired. Sign in again.',
+    access_denied: 'Sign-in authorization was denied.',
+    authorization_failed: 'This sign-in authorization failed. Start sign-in again.',
+    login_action_failed: 'The sign-in action failed.',
     password_invalid: 'The account or password is incorrect', password_expired: 'Your password has expired. Change it in the browser first.', password_unset: 'This account has no password. Contact an administrator.', captcha_invalid: 'The verification code is incorrect', tenant_invalid: 'This account cannot sign in with its current tenant setup. Contact an administrator.', auth_unavailable: 'The service is temporarily unavailable. Try again later.', network: 'Cannot reach the server. Check your network and try again.', network_error: 'Cannot reach the server. Check your network and try again.', verify_network: 'Cannot verify the session. Check your network and try again.', unsupported_session: 'This server does not support staying signed in on desktop. Contact an administrator.', storage_failed: 'The sign-in could not be saved securely. Sign in again.', session_revoked: 'This sign-in is no longer valid. Sign in again.', session_expired: 'The sign-in has expired. Sign in again.', password_too_long: 'The password is too long.'
   }
 }

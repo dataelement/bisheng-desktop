@@ -8,7 +8,7 @@ const tree = ts.createSourceFile('app.ts', source, ts.ScriptTarget.Latest, true)
 const main = tree.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'main')
 if (!main?.body) throw new Error('Expected production main')
 const statements = main.body.statements
-const start = statements.findIndex(node => ts.isIfStatement(node) && node.expression.getText(tree).includes('continueAfterHostStartup(startup)'))
+const start = statements.findIndex(node => ts.isIfStatement(node) && node.expression.getText(tree).includes('continueAfterHostStartup(startup'))
 const end = statements.findIndex((node, index) => index > start && ts.isExpressionStatement(node)
   && ts.isCallExpression(node.expression) && node.expression.expression.getText(tree) === 'window.show')
 if (start < 0 || end < start) throw new Error('Expected Host-to-window production continuation')
@@ -31,6 +31,8 @@ function harness(startup: Promise<void>, load: Promise<boolean> = Promise.resolv
     quitting: false, startup, hostReady: false, backendReady: false,
     continueAfterHostStartup: async (pending: Promise<void>) => { await pending; return true },
     updateHostReady: vi.fn(),
+    hostFailures: {}, backend: { state: { phase: 'ready' } }, bootSession: { ready: {} },
+    app: { isPackaged: true }, safeMode: false, startAutomaticUpdateChecks: vi.fn(),
     hostUrl: () => 'http://127.0.0.1:12345/',
     mobileBridge, loadDesktopPage, window, windowState: { restoreMaximized },
     SCHEME: 'dsh-app',
@@ -50,6 +52,7 @@ it('does not restart services or load the page when startup settles after quit',
   expect(f.context.hostReady).toBe(false)
   expect(f.context.backendReady).toBe(false)
   expect(f.context.updateHostReady).not.toHaveBeenCalled()
+  expect(f.context.startAutomaticUpdateChecks).not.toHaveBeenCalled()
   expect(f.mobileBridge.start).not.toHaveBeenCalled()
   expect(f.loadDesktopPage).not.toHaveBeenCalled()
   expect(f.window.show).not.toHaveBeenCalled()
@@ -69,6 +72,7 @@ it('does not show the window when quit begins while the page is loading', async 
 it('continues normal startup and shows the loaded window', async () => {
   const f = harness(Promise.resolve())
   await f.running
+  expect(f.context.startAutomaticUpdateChecks).toHaveBeenCalledOnce()
   expect(f.context.updateHostReady).toHaveBeenCalledOnce()
   expect(f.mobileBridge.start).toHaveBeenCalledOnce()
   expect(f.loadDesktopPage).toHaveBeenCalledOnce()

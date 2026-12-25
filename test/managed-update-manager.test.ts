@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import type { ClientRequest } from 'electron'
+import type { ClientRequest, WebContents } from 'electron'
 import type { RequestOptions } from 'node:http'
 import type { UpdateHttpExecutor } from '../src/main/update/http-executor'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -22,6 +22,7 @@ vi.mock('electron', () => ({
 }))
 vi.mock('electron-updater', () => ({ default: { autoUpdater: mocks.updater } }))
 vi.mock('../src/main/desktop-service', () => ({ checkDesktopUpdate: vi.fn() }))
+let sender: WebContents
 let manager: typeof import('../src/main/update/update-manager')
 let session: UpdateSession | undefined
 let changed: () => void
@@ -37,6 +38,7 @@ const release = (digest = 0) => ({
 beforeEach(async () => {
   vi.resetModules()
   vi.clearAllMocks()
+  sender = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as WebContents
   session = undefined
   mocks.translated = false
   mocks.ready = true
@@ -52,7 +54,9 @@ beforeEach(async () => {
   registerUpdateProvider({ current: () => session, subscribe(listener) { changed = listener; return () => {} } })
   manager = await import('../src/main/update/update-manager')
   manager.registerUpdateHandlers()
+  manager.trustUpdateContents(sender)
   manager.startUpdateManager({ canCheckAutomatically: () => mocks.ready, prepareToInstall: mocks.prepare, installFailed: mocks.installFailed })
+  manager.startAutomaticUpdateChecks()
 })
 afterEach(async () => {
   manager.stopUpdateManager()
@@ -145,7 +149,7 @@ it('cancels an outstanding transfer and cannot install after logout', async () =
 function ipc(name: string) {
   const handler = mocks.handle.mock.calls.find(([channel]) => channel === 'updates:' + name)?.[1]
   if (!handler) throw new Error('Missing update handler')
-  return handler
+  return (...args: unknown[]) => handler({ sender }, ...args)
 }
 
 function deferred<T>() {
@@ -153,6 +157,67 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done })
   return { promise, resolve }
 }
+
+it('requires both an owned dialog and the current enterprise offer for update actions', async () => {
+  await login()
+  const offer = await ipc('check')()
+  const other = { isDestroyed: () => false }
+  for (const action of ['download', 'install']) {
+    const handler = mocks.handle.mock.calls.find(([channel]) => channel === 'updates:' + action)?.[1]
+    expect(() => handler({ sender: other }, offer.presentationId, offer.availableVersion)).toThrow('unowned renderer')
+    expect(() => ipc(action)(offer.presentationId - 1, offer.availableVersion)).toThrow('changed')
+    expect(() => ipc(action)(offer.presentationId, '1.6.0')).toThrow('changed')
+  }
+  expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled()
+  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled()
+})
+
+async function initializeBeforeHost() {
+  manager.stopUpdateManager()
+  vi.resetModules()
+  const { registerUpdateProvider } = await import('../src/main/update/managed-update')
+  registerUpdateProvider({ current: () => session, subscribe(listener) { changed = listener; return () => {} } })
+  manager = await import('../src/main/update/update-manager')
+  manager.initializeUpdateManager()
+}
+
+it.each(['signed out', 'previous account'])('checks the new account once after a pre-Host manual check for %s', async prior => {
+  await initializeBeforeHost()
+  const late = deferred<typeof policy>()
+  if (prior === 'previous account') {
+    session = { scope: 'old', resolve: () => late.promise }
+    changed()
+  }
+  const pending = manager.checkForUpdates(true)
+  if (!session) await pending
+  session = { scope: 'new', resolve }
+  changed()
+  manager.startAutomaticUpdateChecks()
+  await new Promise(done => setImmediate(done))
+  if (prior === 'previous account') expect(resolve).not.toHaveBeenCalled()
+  late.resolve(policy)
+  await pending
+  await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce())
+  expect(mocks.updater.checkForUpdates).not.toHaveBeenCalled()
+})
+
+it('invalidates pre-Host manual downloads on logout without starting automatic checks', async () => {
+  await initializeBeforeHost()
+  session = { scope: 'early', resolve }
+  changed()
+  await new Promise(done => setImmediate(done))
+  expect(resolve).not.toHaveBeenCalled()
+  await manager.checkForUpdates(true)
+  expect(await manager.downloadAvailableUpdate()).toMatchObject({ phase: 'downloaded', installReady: false })
+  await manager.installDownloadedUpdate()
+  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled()
+  session = undefined
+  changed()
+  expect(manager.getUpdateStatus().phase).toBe('idle')
+  manager.registerUpdateInstallLifecycle({ prepareToInstall: mocks.prepare })
+  await manager.installDownloadedUpdate()
+  expect(mocks.prepare).not.toHaveBeenCalled()
+})
 
 it('locks the target before the asynchronous pre-download policy check', async () => {
   await login()
@@ -184,12 +249,12 @@ it.each(['success', 'failure'])('protects the accepted offer before the first do
     if (outcome === 'failure') throw new Error('transfer failed')
     await stage()
   })
-  const pending = ipc('download')({}, offer.presentationId, offer.availableVersion)
+  const pending = ipc('download')(offer.presentationId, offer.availableVersion)
   await vi.waitFor(() => expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce())
   // B is a genuine historical offer with a different digest. No progress has been emitted for A.
   mocks.updater.checkForUpdates.mockResolvedValue(archive)
   const before = resolve.mock.calls.length
-  const competing = await ipc('install-version')({}, history.version, history.selectionId)
+  const competing = await ipc('install-version')(history.version, history.selectionId)
   gate.resolve()
   const result = await pending
   if (outcome === 'success') {
@@ -212,7 +277,7 @@ it.each(['success', 'failure'])('protects the accepted offer before the first do
       await writeFile(downloadedFile, '1')
       mocks.updater.once.mock.calls.at(-1)?.[1]({ downloadedFile })
     })
-    expect(await ipc('install-version')({}, fresh.version, fresh.selectionId))
+    expect(await ipc('install-version')(fresh.version, fresh.selectionId))
       .toMatchObject({ phase: 'downloaded', availableVersion: history.version })
     expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(2)
   }
@@ -222,10 +287,10 @@ it('rejects an old history selection on a different source with the same version
   await login()
   const [row] = await ipc('list-versions')()
   resolve.mockResolvedValueOnce({ ...policy, root: 'https://other.invalid/' })
-  await ipc('install-version')({}, row.version, row.selectionId)
+  await ipc('install-version')(row.version, row.selectionId)
   expect(mocks.updater.checkForUpdates).not.toHaveBeenCalled()
   expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled()
-  expect(() => ipc('install-version')({}, row.version, row.selectionId)).toThrow('changed')
+  expect(() => ipc('install-version')(row.version, row.selectionId)).toThrow('changed')
 })
 
 it('requires a fresh, single-use listing even when returning to the same tenant', async () => {
@@ -234,14 +299,14 @@ it('requires a fresh, single-use listing even when returning to the same tenant'
   session = undefined
   changed()
   await login()
-  expect(() => ipc('install-version')({}, row.version, row.selectionId)).toThrow('changed')
+  expect(() => ipc('install-version')(row.version, row.selectionId)).toThrow('changed')
   const [fresh] = await ipc('list-versions')()
   expect(fresh.selectionId).not.toEqual(row.selectionId)
   const archive = release()
   archive.updateInfo.version = '1.6.0'
   archive.updateInfo.files = archive.updateInfo.files.map(file => ({ ...file, url: 'setup.exe' }))
   mocks.updater.checkForUpdates.mockResolvedValue(archive)
-  await ipc('install-version')({}, fresh.version, fresh.selectionId)
+  await ipc('install-version')(fresh.version, fresh.selectionId)
   expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce()
 })
 
@@ -308,6 +373,7 @@ it('catches up once when restored login and startup timer both precede host read
   registerUpdateProvider({ current: () => session, subscribe: () => () => {} })
   manager = await import('../src/main/update/update-manager')
   manager.startUpdateManager({ prepareToInstall: async () => {}, canCheckAutomatically: () => mocks.ready })
+  manager.startAutomaticUpdateChecks()
   await vi.advanceTimersByTimeAsync(31_000)
   expect(resolve).not.toHaveBeenCalled()
   mocks.ready = true
@@ -537,8 +603,10 @@ async function restored(phase: 'ready' | 'upgrade-pending') {
   mocks.handle.mockClear()
   mocks.updater.on.mockClear()
   manager.registerUpdateHandlers()
+  manager.trustUpdateContents(sender)
   manager.startUpdateManager({ canCheckAutomatically: () => mocks.ready, prepareToInstall: mocks.prepare,
     installFailed: mocks.installFailed, rollbackCompatibility: async () => ({ compatible: true }) })
+  manager.startAutomaticUpdateChecks()
 }
 
 it.each(['prepare', 'native'] as const)('keeps the prior rollback after manual downgrade %s failure', async failure => {
@@ -549,7 +617,7 @@ it.each(['prepare', 'native'] as const)('keeps the prior rollback after manual d
   old.updateInfo.files[0]!.url = 'setup.exe'
   mocks.updater.checkForUpdates.mockResolvedValue(old)
   const [row] = await ipc('list-versions')()
-  await ipc('install-version')({}, row.version, row.selectionId)
+  await ipc('install-version')(row.version, row.selectionId)
   expect(manager.getUpdateStatus().phase).toBe('downloaded')
   const previous = await journal()
   if (failure === 'prepare') mocks.prepare.mockRejectedValueOnce(new Error('stop failed'))

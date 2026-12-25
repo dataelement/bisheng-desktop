@@ -65,7 +65,7 @@ describe('installed Desktop product entry', () => {
       await runtime.startDesktopProduct({ userDataPath: '/fixture', dshHome: '/fixture/harness', safeMode: true, version: '1' })
       expect(runtime.readDesktopProductEnvironment()).toEqual({ PRODUCT_SAFE_MODE: 'true' })
       runtime.attachDesktopProductWindow({} as BrowserWindow, {
-        checkForUpdates: async () => {}, showLogs: async () => {}, restartInSafeMode: () => {}
+        checkForUpdates: async () => {}, showAbout: async () => {}, dismissDesktopDialog: () => {}, restackDesktopDialog: () => {}, showLogs: async () => {}, restartInSafeMode: () => {}
       })
       expect(attachWindow).toHaveBeenCalledOnce()
       await expect(loadDesktopProductEntry({
@@ -97,7 +97,7 @@ describe('installed Desktop product entry', () => {
       expect(runtime.readDesktopProductEnvironment()).toEqual({ PRODUCT_SAFE_MODE: 'true' })
       const showLogs = vi.fn(async () => {})
       runtime.attachDesktopProductWindow({} as BrowserWindow, {
-        checkForUpdates: async () => {}, showLogs, restartInSafeMode: () => {}
+        checkForUpdates: async () => {}, showAbout: async () => {}, dismissDesktopDialog: () => {}, restackDesktopDialog: () => {}, showLogs, restartInSafeMode: () => {}
       })
       expect(showLogs).toHaveBeenCalledOnce()
     } finally {
@@ -111,7 +111,8 @@ describe('installed Desktop product entry', () => {
     expect(source).toContain('await loadDesktopProductEntry(readDesktopPackageMetadata(), app.getAppPath(), safeMode)')
     expect(source).toContain('...(shouldStartDesktopProduct(readDesktopPackageMetadata(), safeMode) ? readDesktopProductEnvironment() : {})')
     expect(source).toMatch(/if \(!shouldStartDesktopProduct\(readDesktopPackageMetadata\(\), safeMode\)\) return\s*await startDesktopProduct\([\s\S]*attachDesktopProductWindow\(window,/u)
-    expect(source).toMatch(/attachDesktopProductWindow\(window,[\s\S]*?await waitForDesktopProductAccess\(signal\)[\s\S]*?const startup = backend.start\(prepareDesktopHost\)/u)
+    expect(source).toMatch(/attachDesktopProductWindow\(window,[\s\S]*?await waitForDesktopProductAccess\(signal\)[\s\S]*?const startup = startHost\(\)/u)
+    expect(source).toContain('bootSession.track(backend.start(prepareDesktopHost))')
   })
 
   it('rejects entries outside the installed application', async () => {

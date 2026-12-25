@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { ApplicationRollback, type ApplicationRollbackStatus } from './application-rollback'
 import { checkDesktopUpdate } from '../desktop-service'
 import { isPrereleaseVersion, isVersion } from '../desktop-service/service'
-import { app, BrowserWindow, ipcMain, net, powerMonitor } from 'electron'
+import { app, BrowserWindow, ipcMain, net, powerMonitor, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { readPackageUpdateConfig } from './package-update-config'
 import { stableFeedUrl, type DesktopUpdateConfig } from './update-config'
 import electronUpdater from 'electron-updater'
@@ -65,7 +65,12 @@ let presentingFailure = false
 let installing = false
 let downloading = false
 let started = false
+let checkReady = false
+let updaterConfigured = false
+let automaticChecksStarted = false
 let handlersRegistered = false
+const trustedUpdateContents = new Set<WebContents>()
+const updateStatusWatchers = new Set<WebContents>()
 let updateLocale: (() => DesktopLocale) | undefined
 let skippedVersion: string | undefined
 let skipLoaded = false
@@ -148,28 +153,72 @@ export async function rollbackApplication(): Promise<UpdateStatus> {
 }
 
 export function getUpdateStatus(): UpdateStatus {
-  return { ...status, locale: updateLocale?.() }
+  return { ...status, locale: updateLocale?.(), installReady: isUpdateInstallReady() }
+}
+
+export function isUpdateCheckReady(): boolean {
+  return checkReady
+}
+
+export function isUpdateInstallReady(): boolean {
+  return prepareToInstall !== undefined && installFailed !== undefined
+}
+
+export function trustUpdateContents(contents: WebContents): () => void {
+  trustedUpdateContents.add(contents)
+  const forget = (): void => { trustedUpdateContents.delete(contents) }
+  contents.once('destroyed', forget)
+  return forget
+}
+
+export function watchUpdateStatus(contents: WebContents): () => void {
+  updateStatusWatchers.add(contents)
+  const forget = (): void => { updateStatusWatchers.delete(contents) }
+  contents.once('destroyed', forget)
+  return forget
+}
+
+function assertUpdateSender(event: IpcMainInvokeEvent | undefined): void {
+  const sender = event?.sender
+  if (sender === undefined || sender.isDestroyed() || !trustedUpdateContents.has(sender)) {
+    throw new Error('dsh desktop: rejected update IPC from an unowned renderer')
+  }
 }
 
 export function registerUpdateHandlers(options: { locale?: () => DesktopLocale } = {}): void {
   updateLocale = options.locale ?? updateLocale
   if (handlersRegistered) return
   handlersRegistered = true
-  ipcMain.handle('updates:status', () => getUpdateStatus())
-  ipcMain.handle('updates:check', () => checkForUpdates(true))
-  ipcMain.handle('updates:install', (_event, id: unknown, version: unknown) => {
+  ipcMain.handle('updates:status', event => {
+    assertUpdateSender(event)
+    return getUpdateStatus()
+  })
+  ipcMain.handle('updates:check', event => {
+    assertUpdateSender(event)
+    return checkForUpdates(true)
+  })
+  ipcMain.handle('updates:install', (event, id: unknown, version: unknown) => {
+    assertUpdateSender(event)
     if (updateProvider && (id !== status.presentationId || version !== status.availableVersion)) throw new Error('changed')
     return installDownloadedUpdate()
   })
-  ipcMain.handle('updates:skip', (_event, version: unknown) => skipUpdate(version))
-  ipcMain.handle('updates:download', (_event, id: unknown, version: unknown) => {
+  ipcMain.handle('updates:skip', (event, version: unknown) => {
+    assertUpdateSender(event)
+    return skipUpdate(version)
+  })
+  ipcMain.handle('updates:download', (event, id: unknown, version: unknown) => {
+    assertUpdateSender(event)
     if (updateProvider && (id !== status.presentationId || version !== status.availableVersion)) throw new Error('changed')
     return downloadAvailableUpdate()
   })
-  ipcMain.handle('updates:list-versions', () => updateProvider ? managed.listForSelection() : fetchDesktopReleases())
-  ipcMain.handle('updates:install-version', (_event, version: unknown, id: unknown) =>
-    updateProvider ? installSpecificVersionOwned(version, undefined, managed.consumeSelection(id, version)) : installSpecificVersion(version)
-  )
+  ipcMain.handle('updates:list-versions', event => {
+    assertUpdateSender(event)
+    return updateProvider ? managed.listForSelection() : fetchDesktopReleases()
+  })
+  ipcMain.handle('updates:install-version', (event, version: unknown, id: unknown) => {
+    assertUpdateSender(event)
+    return updateProvider ? installSpecificVersionOwned(version, undefined, managed.consumeSelection(id, version)) : installSpecificVersion(version)
+  })
 }
 
 function skipFile(): string {
@@ -201,19 +250,21 @@ export function skipUpdate(version: unknown): UpdateStatus {
   return getUpdateStatus()
 }
 
-export function startUpdateManager(options: {
+export function registerUpdateInstallLifecycle(options: {
   prepareToInstall: () => Promise<void>
   installFailed?: () => Promise<void>
-  canCheckAutomatically?: () => boolean
   rollbackCompatibility?: (targetVersion: string) => Promise<{ compatible: boolean; reason?: string }>
 }): void {
   prepareToInstall = options.prepareToInstall
-  installFailed = options.installFailed
-  canCheckAutomatically = options.canCheckAutomatically
-  rollbackCompatibility = options.rollbackCompatibility
-  if (started) return
-  started = true
+  installFailed = options.installFailed ?? (async () => {})
+  rollbackCompatibility = options.rollbackCompatibility ?? rollbackCompatibility
+  broadcastUpdateStatus()
+}
 
+/** Configure updater events so a manual check can finish before Host is ready. */
+export function initializeUpdateManager(): void {
+  if (checkReady) return
+  checkReady = true
   if (!supportsUpdates()) {
     transition({
       type: 'unsupported',
@@ -221,25 +272,41 @@ export function startUpdateManager(options: {
     })
     return
   }
-
   configureUpdater()
   if (updateProvider) {
     startupFailure = applicationRollback().pendingUpgradeFailure().catch(() => undefined)
     const changed = () => {
       deferredStartup = false
+      lastCheckedAt = 0
       managed.invalidate()
-      const session = updateProvider?.current()
-      if (!session) return
-      void Promise.allSettled([checkPromise, downloadTask]).then(async () => {
-        if (await startupFailure) return
-        if (session === updateProvider?.current()) return checkForUpdates(false, 'startup')
-      })
+      if (automaticChecksStarted) checkManagedStartup()
     }
     unsubscribe = updateProvider.subscribe(changed)
-    changed()
   }
+}
+
+// A manual check in the login window may still belong to a previous account.
+// Wait for its updater lock without treating it as the new account's check.
+function checkManagedStartup(): void {
+  const session = updateProvider?.current()
+  if (!session || lastCheckedAt) return
+  const signal = managed.signal
+  void Promise.allSettled([checkPromise, downloadTask]).then(() => {
+    if (!signal.aborted && session === updateProvider?.current() && !lastCheckedAt) {
+      return checkForUpdates(false, 'startup')
+    }
+  })
+}
+
+export function startAutomaticUpdateChecks(nextCanCheckAutomatically?: () => boolean): void {
+  if (nextCanCheckAutomatically) canCheckAutomatically = nextCanCheckAutomatically
+  if (automaticChecksStarted) return
+  automaticChecksStarted = true
+  initializeUpdateManager()
+  if (!supportsUpdates()) return
+  if (updateProvider) checkManagedStartup()
   startupTimer = setTimeout(
-    () => { if (!updateProvider || !lastCheckedAt) void checkForUpdates(false, 'startup') },
+    () => updateProvider ? checkManagedStartup() : void checkForUpdates(false, 'startup'),
     UPDATE_STARTUP_DELAY_MS + Math.random() * UPDATE_STARTUP_JITTER_MS
   )
   intervalTimer = setInterval(() => void checkForUpdates(), UPDATE_CHECK_INTERVAL_MS)
@@ -268,6 +335,19 @@ export async function updateApplicationReady(show: () => Promise<boolean>): Prom
 /** Retry only a signed-in startup check that the host readiness gate deferred. */
 export function updateHostReady(): void {
   if (deferredStartup && updateProvider?.current()) void checkForUpdates(false, 'startup')
+}
+
+export function startUpdateManager(options: {
+  prepareToInstall: () => Promise<void>
+  installFailed?: () => Promise<void>
+  canCheckAutomatically?: () => boolean
+  rollbackCompatibility?: (targetVersion: string) => Promise<{ compatible: boolean; reason?: string }>
+}): void {
+  registerUpdateInstallLifecycle(options)
+  canCheckAutomatically = options.canCheckAutomatically
+  if (started) return
+  started = true
+  initializeUpdateManager()
 }
 
 export async function checkForUpdates(manual = false, source: UpdateStatus['source'] = manual ? 'manual' : 'runtime'): Promise<UpdateStatus> {
@@ -539,6 +619,8 @@ async function installDownloadedUpdateOwned(owner?: symbol): Promise<boolean> {
     transition({ type: 'error', message: 'downloaded-version-mismatch' }, true)
     return false
   }
+  // Refuse before any install side effect: journal, runtime stop, or quit.
+  if (!isUpdateInstallReady() || !prepareToInstall) return false
   const session = updateProvider?.current()
   installing = true
   let prepareStarted = false
@@ -577,7 +659,6 @@ async function installDownloadedUpdateOwned(owner?: symbol): Promise<boolean> {
     if (updateProvider) await managed.verifyInstall()
     // Persist all fallible journal work before stopping the runtime. The
     // installer state is not proof that the replacement application launched.
-    if (!prepareToInstall) throw new Error('updater-not-initialized')
     if (rollbackTarget) {
       await applicationRollback().markInstalling()
       journalWritten = true
@@ -612,10 +693,12 @@ export function stopUpdateManager(): void {
   if (intervalTimer) clearInterval(intervalTimer)
   startupTimer = undefined
   intervalTimer = undefined
-  if (started && app.isReady()) powerMonitor.removeListener('resume', checkAfterResume)
+  if (automaticChecksStarted && app.isReady()) powerMonitor.removeListener('resume', checkAfterResume)
 }
 
 function configureUpdater(): void {
+  if (updaterConfigured) return
+  updaterConfigured = true
   setUpdateHttpExecutor(autoUpdater, new UpdateHttpExecutor(undefined, (authInfo, callback) => {
     autoUpdater.emit('login', authInfo, callback)
   }))
@@ -698,9 +781,21 @@ function transition(event: UpdateStateEvent, manualOverride?: boolean): void {
   if (pendingDowngrade && event.type !== 'reset') status.downgrade = true
 
   console.info('[updater] status', status.phase, status.percent ?? '')
+  broadcastUpdateStatus()
+}
+
+function broadcastUpdateStatus(): void {
+  const payload = getUpdateStatus()
   for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) window.webContents.send('updates:status-changed', getUpdateStatus())
+    if (!window.isDestroyed()) window.webContents.send('updates:status-changed', payload)
   }
+  for (const contents of updateStatusWatchers) {
+    if (!contents.isDestroyed()) contents.send('updates:status-changed', payload)
+  }
+}
+
+export function publishUpdateStatus(contents: WebContents): void {
+  if (!contents.isDestroyed()) contents.send('updates:status-changed', getUpdateStatus())
 }
 
 function checkAfterResume(): void {
