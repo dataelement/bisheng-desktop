@@ -4,34 +4,72 @@ import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
 import { drawTide } from '../packages/dsh-desktop-enterprise/desktop/login-controls/tidal-geometry'
-const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window } }
+const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window & typeof globalThis } }
 const tidalBundle = createRequire(import.meta.url)('../.build/login-controls/markup.json').tidalLines as string
 class FakeCanvasContext { clearRect = vi.fn(); fillRect = vi.fn(); setTransform = vi.fn(); fillStyle = '' }
-class FakeResizeObserver { static last: FakeResizeObserver | undefined; callback: ResizeObserverCallback; disconnected = false; constructor(callback: ResizeObserverCallback) { this.callback = callback; FakeResizeObserver.last = this }; observe = vi.fn((_target: Element, options?: ResizeObserverOptions) => { if (options?.box === 'device-pixel-content-box') throw new Error('unsupported box') }); disconnect = vi.fn(() => { this.disconnected = true }) }
+function tideFixture(win: Window & typeof globalThis) {
+  const canvas = win.document.querySelector('canvas.side-wave')
+  if (!canvas) throw new Error('Missing login canvas')
+  const ctx = new FakeCanvasContext()
+  Object.defineProperties(canvas, {
+    clientWidth: { value: 160 }, clientHeight: { value: 520 },
+    getContext: { value: () => ctx }
+  })
+  let hidden = false
+  Object.defineProperty(win.document, 'hidden', { get: () => hidden })
+  const reduced = Object.assign(new win.EventTarget(), { matches: false })
+  const theme = Object.assign(new win.EventTarget(), { matches: false })
+  let resize: () => void = () => { throw new Error('ResizeObserver not registered') }
+  const observe = vi.fn((_target: Element, options?: ResizeObserverOptions) => {
+    if (options?.box === 'device-pixel-content-box') throw new TypeError('unsupported box')
+  })
+  const disconnect = vi.fn()
+  const frames = new Map<number, FrameRequestCallback>()
+  let nextId = 0
+  const cancelAnimationFrame = vi.fn((id: number) => frames.delete(id))
+  const globals = {
+    // JSDOM event targets require an AbortSignal from their own realm.
+    AbortController: win.AbortController, MutationObserver: win.MutationObserver,
+    matchMedia: (query: string) => query.includes('reduced-motion') ? reduced : theme,
+    ResizeObserver: class {
+      constructor(callback: () => void) { resize = callback }
+      observe = observe
+      disconnect = disconnect
+    },
+    requestAnimationFrame(callback: FrameRequestCallback) {
+      frames.set(++nextId, callback)
+      return nextId
+    },
+    cancelAnimationFrame, devicePixelRatio: 2, performance: win.performance,
+    // JSDOM returns the unresolved CSS variable for inherited theme tokens.
+    getComputedStyle: () => ({ color: win.document.body.hasAttribute('data-ds-dark-theme') ? 'white' : 'black' })
+  }
+  return {
+    globals, canvas, ctx, observe, disconnect, frames, cancelAnimationFrame,
+    resize: () => resize(),
+    visibility(value: boolean) {
+      hidden = !value
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+    },
+    motion(value: boolean) {
+      reduced.matches = value
+      reduced.dispatchEvent(new win.Event('change'))
+    },
+    pagehide: () => win.dispatchEvent(new win.Event('pagehide'))
+  }
+}
 class FakeWebContents extends EventEmitter {
-  urls: string[] = []; document!: Document; window!: Window; pagehide?: () => void; closed = false; destroyed = false
+  urls: string[] = []; document!: Document; window!: Window; closed = false; destroyed = false
+  tide!: ReturnType<typeof tideFixture>
   async loadURL(url: string) {
     this.urls.push(url); const html = decodeURIComponent(url.slice(url.indexOf(',') + 1)); const dom = new JSDOM(html)
-    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1] ?? '')
+    const scripts = Array.from(dom.window.document.scripts, script => script.textContent)
     const owner = this
     const location = { set href(value: string) { owner.emit('will-navigate', { preventDefault() {} }, value) } }
-    const originalAddEventListener = dom.window.addEventListener.bind(dom.window)
-    dom.window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
-      if (type === 'pagehide') owner.pagehide = typeof listener === 'function' ? listener as () => void : undefined
-      return originalAddEventListener(type, listener, options)
-    }) as typeof dom.window.addEventListener
-    const raf = vi.fn(() => 0)
-    const canvas = dom.window.document.querySelector('canvas.side-wave') as (HTMLCanvasElement & { getContext: () => FakeCanvasContext, clientWidth: number, clientHeight: number }) | null
-    if (canvas) { Object.defineProperties(canvas, { clientWidth: { value: 160 }, clientHeight: { value: 520 } }); canvas.getContext = () => new FakeCanvasContext() }
-    const matchMedia = (query: string) => ({ matches: query.includes('prefers-reduced-motion') ? false : false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
-    const context = { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console }
-    const tidalContext = { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console, requestAnimationFrame: raf, cancelAnimationFrame: vi.fn(), matchMedia, ResizeObserver: FakeResizeObserver, MutationObserver: class { observe = vi.fn(); disconnect = vi.fn() }, devicePixelRatio: 1, performance: { now: () => 100 }, getComputedStyle: () => ({ color: 'rgb(0, 0, 0)' }), AbortController }
+    this.tide = tideFixture(dom.window)
+    const context = vm.createContext({ window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console, ...this.tide.globals })
+    for (const script of scripts) vm.runInContext(script, context)
     this.document = dom.window.document; this.window = dom.window
-    scripts.forEach((script, index) => {
-      try { vm.runInNewContext(script, index === scripts.length - 1 ? tidalContext : context) }
-      catch (error) { throw new Error(`login script ${index} failed: ${String(error)}`) }
-    })
-    expect(scripts.at(-1)).toContain(tidalBundle.slice(0, 20))
   }
   setWindowOpenHandler() { return { action: 'deny' } }; focus() {} close() { this.closed = true }; isDestroyed() { return this.destroyed }
   executeJavaScript(source: string) { return Promise.resolve(vm.runInNewContext(source, { window: this.window })) }
@@ -101,12 +139,50 @@ describe('EnterpriseLoginGateView', () => {
     const f = setup()
     gates.push(f.gate)
     await flush()
-    expect(FakeResizeObserver.last).toBeDefined()
-    expect(FakeResizeObserver.last?.observe).toHaveBeenCalledTimes(2)
-    const observer = FakeResizeObserver.last!
-    expect(observer.disconnected).toBe(false)
-    f.view.webContents.pagehide?.()
-    expect(observer.disconnected).toBe(false)
+    const tide = f.view.webContents.tide
+    expect(f.document.scripts[1]?.textContent).toBe(tidalBundle)
+    expect(tide.observe.mock.calls).toEqual([[tide.canvas, { box: 'device-pixel-content-box' }], [tide.canvas]])
+    tide.resize()
+    expect(tide.ctx.setTransform).toHaveBeenCalledWith(2, 0, 0, 2, 0, 0)
+    expect(tide.ctx.fillRect).toHaveBeenCalled()
+    expect(tide.frames.size).toBe(1)
+    const [pending] = tide.frames.keys()
+    expect(tide.disconnect).not.toHaveBeenCalled()
+    tide.pagehide()
+    expect(tide.disconnect).toHaveBeenCalledOnce()
+    expect(tide.cancelAnimationFrame).toHaveBeenLastCalledWith(pending)
+    expect(tide.frames.size).toBe(0)
+    tide.visibility(true)
+    tide.motion(false)
+    f.document.documentElement.classList.add('theme-change')
+    await flush()
+    expect(tide.frames.size).toBe(0)
+  })
+
+  it('pauses hidden pages and redraws a static tide when motion is reduced', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const tide = f.view.webContents.tide
+    tide.resize()
+    tide.visibility(false)
+    expect(tide.frames.size).toBe(0)
+    tide.visibility(true)
+    expect(tide.frames.size).toBe(1)
+    tide.ctx.clearRect.mockClear()
+    tide.motion(true)
+    expect(tide.ctx.clearRect).toHaveBeenCalledOnce()
+    expect(tide.frames.size).toBe(0)
+    const light = tide.ctx.fillStyle
+    f.document.body.toggleAttribute('data-ds-dark-theme', true)
+    await flush()
+    expect(tide.ctx.fillStyle).not.toBe(light)
+    f.document.body.toggleAttribute('data-ds-dark-theme', false)
+    await flush()
+    expect(tide.ctx.fillStyle).toBe(light)
+    expect(tide.frames.size).toBe(0)
+    tide.motion(false)
+    expect(tide.frames.size).toBe(1)
   })
 
   it('keeps labels and keyboard focus on the native inputs inside the DSH wrappers', async () => {

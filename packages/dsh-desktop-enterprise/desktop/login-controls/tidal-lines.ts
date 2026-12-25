@@ -39,7 +39,9 @@ function mountTide(canvas: HTMLCanvasElement) {
   theme.addEventListener('change', sync, { signal })
   document.addEventListener('visibilitychange', sync, { signal })
   const themeObserver = new MutationObserver(sync)
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class'] })
+  for (const root of [document.documentElement, document.body]) {
+    themeObserver.observe(root, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class'] })
+  }
   const cleanup = () => {
     events.abort()
     observer.disconnect()
