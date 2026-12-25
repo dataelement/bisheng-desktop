@@ -478,6 +478,11 @@ async function presentUpdateCheck(window: BrowserWindow, locale: HarnessLocale):
   if (!window.isDestroyed() && desktopDialog?.isOpen() === true) publishUpdateStatus(window.webContents)
 }
 
+function syncDesktopUpdatePresentation(window: BrowserWindow): void {
+  desktopDialog?.dismiss()
+  if (!window.isDestroyed()) publishUpdateStatus(window.webContents)
+}
+
 async function showSplash(window: BrowserWindow, pagePath: string): Promise<void> {
   if (window.isDestroyed()) return
   if (!isSplashPageUrl(window.webContents.getURL(), pagePath) && !await loadDesktopPage(window, desktopFileUrl(pagePath, { productName: app.getName() }))) return
@@ -732,13 +737,15 @@ async function main(): Promise<void> {
   desktopWindow = window
   trustUpdateContents(window.webContents)
   initializeUpdateManager()
+  let desktopOverlayState: 'unknown' | 'visible' | 'hidden' = 'unknown'
   desktopDialog = new DesktopDialogView(window, {
     pagePath: packagedPagePath('desktop-dialog.html'),
     preloadPath: fileURLToPath(new URL('../preload/desktop-dialog.cjs', import.meta.url)),
     productName: app.getName(),
-    noticeReady: () => !safeMode && aboutUsesPage(window.webContents.getURL(), SCHEME),
+    noticeReady: () => !safeMode && aboutUsesPage(window.webContents.getURL(), SCHEME) && desktopOverlayState === 'hidden',
     onVisibility: open => {
       if (!window.isDestroyed()) window.webContents.send('desktop:dialog-visibility', open)
+      app.emit('dsh-desktop-dialog-visibility', open)
     }
   })
   const stopOpenUpdateDialog = bindMainWindowOpenUpdateDialog(window, () => {
@@ -853,8 +860,9 @@ async function main(): Promise<void> {
       attachDesktopProductWindow(window, {
         checkForUpdates: async () => { await presentUpdateCheck(window, menuLocale) },
         showAbout: async () => { await presentAbout(window, menuLocale) },
-        dismissDesktopDialog: () => { desktopDialog?.dismiss() },
+        dismissDesktopDialog: () => { syncDesktopUpdatePresentation(window) },
         restackDesktopDialog: () => { desktopDialog?.restack() },
+        setDesktopOverlayVisible: visible => { desktopOverlayState = visible ? 'visible' : 'hidden' },
         showLogs: async () => { shell.showItemInFolder(join(app.getPath('logs'), 'harness.log')) },
         restartInSafeMode: () => { restartInSafeMode() }
       })

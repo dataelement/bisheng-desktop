@@ -14,7 +14,7 @@ class FakeWebContents extends EventEmitter {
     vm.runInNewContext(script, { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console })
     this.document = dom.window.document; this.window = dom.window
   }
-  setWindowOpenHandler() { return { action: 'deny' } }; focus() {} close() { this.closed = true }; isDestroyed() { return this.destroyed }
+  setWindowOpenHandler() { return { action: 'deny' } }; focus = vi.fn(); close() { this.closed = true }; isDestroyed() { return this.destroyed }
   executeJavaScript(source: string) { return Promise.resolve(vm.runInNewContext(source, { window: this.window })) }
 }
 const createdViews: FakeWebContentsView[] = []
@@ -22,6 +22,7 @@ class FakeWebContentsView { webContents = new FakeWebContents(); bounds: unknown
 class FakeWindow extends EventEmitter { contentView = { addChildView: vi.fn(), removeChildView: vi.fn() }; size = [800, 600]; destroyed = false; isDestroyed() { return this.destroyed }; getContentSize() { return this.size } }
 vi.mock('electron', () => ({ BrowserWindow: FakeWindow, WebContentsView: FakeWebContentsView }))
 const { EnterpriseLoginGateView } = await import('../packages/dsh-desktop-enterprise/desktop/login-gate-view')
+const { loginGatePage } = await import('../packages/dsh-desktop-enterprise/desktop/login-gate-page')
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 function setup(chinese = false) {
   const window = new FakeWindow()
@@ -317,7 +318,34 @@ describe('EnterpriseLoginGateView', () => {
   it('covers authorizing actions, retry error, and unknown action rejection', async () => {
     const f = setup(); gates.push(f.gate); await flush(); const d = f.document; f.gate.update({ gateState: 'locked', phase: 'authorizing', error: 'failed' }); await flush(); expect((d.getElementById('reopen') as HTMLButtonElement).hidden).toBe(false); expect((d.getElementById('manualGroup') as HTMLElement).hidden).toBe(false); expect(d.getElementById('error')!.textContent).toContain('action could not'); (d.getElementById('reopen') as HTMLButtonElement).click(); (d.getElementById('cancel') as HTMLButtonElement).click(); const code = d.getElementById('code') as HTMLInputElement; code.value = 'ticket-1'; (d.getElementById('manual') as HTMLButtonElement).click(); f.gate.update({ gateState: 'locked', phase: 'degraded', canRetry: true, error: 'failed' }); await flush(); (d.getElementById('retry') as HTMLButtonElement).click(); expect(f.actions).toEqual(expect.arrayContaining([expect.objectContaining({ action: 'reopen' }), expect.objectContaining({ action: 'cancel' }), { action: 'manual', payload: { identityTicket: 'ticket-1' } }, expect.objectContaining({ action: 'retry' })])); f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=wat'); expect(f.actions).toHaveLength(4)
   })
+  it('adds a Windows caption with About and Check for Updates only when requested', () => {
+    const caption = loginGatePage('nonce', true, true)
+    expect(caption).toContain('login-caption')
+    expect(caption).toContain('right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)))')
+    expect(caption).toContain('id="about"')
+    expect(caption).toContain('id="checkForUpdates"')
+    expect(caption).toContain('关于')
+    expect(caption).toContain('检查更新')
+    expect(caption).not.toContain('login-caption[hidden]')
+    expect(loginGatePage('nonce', true, false)).not.toContain('id="loginCaption"')
+  })
+
+  it('accepts About and update actions and does not restack on ordinary locked refreshes', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=about')
+    f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=checkForUpdates')
+    expect(f.actions).toEqual([{ action: 'about' }, { action: 'checkForUpdates' }])
+    const attaches = f.window.contentView.addChildView.mock.calls.length
+    const focuses = f.view.webContents.focus.mock.calls.length
+    f.gate.update({ gateState: 'locked', phase: 'refreshing' })
+    f.gate.update({ gateState: 'checking' })
+    expect(f.window.contentView.addChildView.mock.calls.length).toBe(attaches)
+    expect(f.view.webContents.focus.mock.calls.length).toBe(focuses)
+  })
+
   it('covers attachment, resize, dispose and renderer crash recovery', async () => {
-    const f = setup(); gates.push(f.gate); await flush(); expect(f.window.contentView.addChildView).toHaveBeenCalled(); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 }); f.gate.update({ gateState: 'open' }); expect(f.window.contentView.removeChildView).toHaveBeenCalled(); f.gate.update({ gateState: 'locked' }); f.window.size = [1024, 768]; f.window.emit('resize'); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 1024, height: 768 }); f.view.webContents.emit('render-process-gone'); await flush(); expect((f.document.getElementById('status') as HTMLElement).textContent).toContain('Sign in'); f.view.webContents.destroyed = true; expect(() => f.gate.dispose()).not.toThrow(); expect(f.view.webContents.closed).toBe(false)
+    const f = setup(); gates.push(f.gate); await flush(); expect(f.window.contentView.addChildView).toHaveBeenCalled(); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 }); f.gate.update({ gateState: 'open' }); expect(f.window.contentView.removeChildView).toHaveBeenCalled(); f.gate.update({ gateState: 'locked' }); f.window.size = [1024, 768]; f.window.emit('resize'); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 1024, height: 768 }); const focuses = f.view.webContents.focus.mock.calls.length; f.view.webContents.emit('render-process-gone'); await flush(); expect(f.view.webContents.focus.mock.calls.length).toBeGreaterThan(focuses); expect((f.document.getElementById('status') as HTMLElement).textContent).toContain('Sign in'); f.view.webContents.destroyed = true; expect(() => f.gate.dispose()).not.toThrow(); expect(f.view.webContents.closed).toBe(false)
   })
 })
