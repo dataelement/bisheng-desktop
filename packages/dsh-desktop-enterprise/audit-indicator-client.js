@@ -5,6 +5,9 @@ const COPY = {
   zh: {
     alertContent: '已检测到正文审计，已发消息和历史对话可能被记录。',
     alertMetadata: '已检测到元数据审计，可能记录消息时间、模型和用量。',
+    alertUncertain: '当前无法再次核实审计状态，请勿发送敏感内容。',
+    alertUnknown: '暂时无法获取审计状态，消息和历史对话可能被记录。请勿发送敏感内容。',
+    confirmUnknown: '审计状态未知，本次未发送。请先点击“我知道了”，再手动发送。',
     acknowledge: '我知道了',
     confirm: '审计范围已扩大。请先点击“我知道了”，再发送这条消息。',
     contentShort: '正文审计已开启', metadataShort: '仅记录元数据', unknownShort: '审计状态未知',
@@ -20,6 +23,9 @@ const COPY = {
   en: {
     alertContent: 'Content auditing detected. Sent messages and chat history may be recorded.',
     alertMetadata: 'Metadata auditing detected. Time, model and usage may be recorded.',
+    alertUncertain: 'The latest status is unavailable. Avoid sending sensitive information.',
+    alertUnknown: 'Audit status is unavailable. Messages and chat history may be recorded. Avoid sending sensitive information.',
+    confirmUnknown: 'Audit status unknown. Message held. Select “Got it”, then send again.',
     acknowledge: 'Got it',
     confirm: 'Auditing has expanded. Select “Got it” before sending this message.',
     contentShort: 'Content auditing on', metadataShort: 'Metadata only', unknownShort: 'Audit status unknown',
@@ -48,7 +54,9 @@ export function readAuditPolicy(state) {
 }
 
 export function createAuditStore(options) {
-  return typeof options.host.dshEnterpriseChat?.state === 'function'
+  // A partial preload cannot keep the cached account or policy up to date.
+  const bridge = options.host.dshEnterpriseChat
+  return ['state', 'subscribe', 'onAccountPoll'].every(name => typeof bridge?.[name] === 'function')
     ? createDesktopAuditStore(options)
     : createBrokerAuditStore(options)
 }
@@ -58,14 +66,15 @@ export function createAuditStore(options) {
 function createDesktopAuditStore({ readState, accountEvent, host }) {
   const bridge = host.dshEnterpriseChat
   const listeners = new Set()
-  let accountKey, baseline, lastKnown, request
+  let accountKey, baseline, lastKnown, request, outage
   let snapshot = null
   let epoch = 0
   let identityRead = 0
   let switching = false
   let disposed = false
   const notify = () => { for (const listener of [...listeners]) listener() }
-  const getNotice = () => baseline && lastKnown && SCOPE[lastKnown.mode] > SCOPE[baseline.mode] ? lastKnown : null
+  const increase = () => baseline && lastKnown && SCOPE[lastKnown.mode] > SCOPE[baseline.mode] ? lastKnown : null
+  const getNotice = () => outage?.notice ?? increase()
   const publish = next => {
     // A timeout cannot revoke an unacknowledged increase. Keep the same
     // confirmation token until the known mode or the account actually changes.
@@ -74,6 +83,11 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
       if (!baseline || SCOPE[next.mode] < SCOPE[baseline.mode]) baseline = next
     }
     if (snapshot === next || (snapshot && next && snapshot.mode === next.mode)) return
+    // Acknowledgement lasts for one continuous outage of this account. If
+    // collection already expanded, disclose both facts in one fresh notice.
+    outage = next === UNKNOWN
+      ? { acknowledged: false, notice: increase() ? { ...lastKnown, uncertain: true } : null }
+      : undefined
     snapshot = next
     notify()
   }
@@ -151,12 +165,12 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
       (detail.connectionKey && detail.connectionKey !== accountKey)) void syncAccount()
   }
   host.addEventListener(accountEvent, accountChanged)
-  const unsubscribe = bridge.subscribe?.(state => {
+  const unsubscribe = bridge.subscribe(state => {
     if (!disposed) setAccount(scope(state) || null)
   })
   // Only the shared account/model poll retries reads. A missing startup
   // identity can recover here, but a confirmed logout must wait for login.
-  const stopPoll = bridge.onAccountPoll?.(() => {
+  const stopPoll = bridge.onAccountPoll(() => {
     if (disposed || switching || accountKey === null) return
     if (accountKey === undefined) void syncAccount()
     else refresh()
@@ -168,7 +182,11 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
     getNotice,
     acknowledge(notice) {
       if (!notice || notice !== getNotice()) return
-      baseline = notice
+      if (outage) {
+        outage.acknowledged = true
+        outage.notice = null
+      }
+      if (notice.mode !== 'UNKNOWN') baseline = lastKnown
       notify()
     },
     async beforeSubmit(signal) {
@@ -177,10 +195,17 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
       const key = scope(await identity())
       if (disposed || switching || signal.aborted || epoch !== start || !key ||
           (accountKey !== undefined && key !== accountKey) || (baseline && baseline.account !== key)) return 'changed'
-      if (getNotice()) return 'confirm'
-      // A first send may precede the login policy reply. If that reply
-      // discloses collection, show the increase before subsequent sends.
+      // Between polls the platform enforces its current policy. Never delay
+      // a submit for a remote read, including a pending first login read.
       baseline ??= { account: key, mode: 'OFF' }
+      if (increase()) return 'confirm'
+      if (outage && !outage.acknowledged) {
+        if (!outage.notice) {
+          outage.notice = { account: key, mode: 'UNKNOWN' }
+          notify()
+        }
+        return 'confirmUnknown'
+      }
     },
     subscribe(listener) {
       listeners.add(listener)
@@ -404,7 +429,8 @@ function createBrokerAuditStore({ readState, accountEvent, host, page }) {
   const connect = () => {
     host.addEventListener('focus', refresh)
     page.addEventListener('visibilitychange', refresh)
-    unsubscribe ??= host.dshEnterpriseChat?.subscribe?.(state => {
+    const bridge = typeof host.dshEnterpriseChat?.subscribe === 'function' ? host.dshEnterpriseChat : null
+    unsubscribe ??= bridge?.subscribe(state => {
       const wasConnected = connected
       connected = state?.connected === true
       if (!connected) {
@@ -469,8 +495,9 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   function AuditNotice() {
     const notice = React.useSyncExternalStore(store.subscribe, store.getNotice)
     if (!notice) return null
+    const message = notice.mode === 'UNKNOWN' ? 'alertUnknown' : notice.mode === 'CONTENT' ? 'alertContent' : 'alertMetadata'
     return h('div', { 'data-enterprise-audit-notice': '', role: 'alert' },
-      h('span', null, t(notice.mode === 'CONTENT' ? 'alertContent' : 'alertMetadata')),
+      h('span', null, t(message), notice.uncertain && ' ' + t('alertUncertain')),
       h('button', { type: 'button', onClick: () => store.acknowledge(notice) }, t('acknowledge')))
   }
 
