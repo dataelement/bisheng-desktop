@@ -373,6 +373,8 @@ it('catches up once when restored login and startup timer both precede host read
   registerUpdateProvider({ current: () => session, subscribe: () => () => {} })
   manager = await import('../src/main/update/update-manager')
   manager.startUpdateManager({ prepareToInstall: async () => {}, canCheckAutomatically: () => mocks.ready })
+  // Fake timers do not advance the real rollback history read shared with startup.
+  await manager.getApplicationRollbackStatus()
   manager.startAutomaticUpdateChecks()
   await vi.advanceTimersByTimeAsync(31_000)
   expect(resolve).not.toHaveBeenCalled()

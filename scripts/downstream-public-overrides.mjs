@@ -13,7 +13,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'src/shared/contracts.ts', oid: '4c50d28d2f13e20862f1462767a4084ff786b1ff', reason: 'BISHENG per-session release selection identifier' },
   { file: 'src/shared/desktop-update-messages.ts', oid: 'fd0c94f1aefa67d325d86156c3b43c39901d4a47', reason: 'BISHENG managed update status and installation failure messages' },
   { file: 'test/desktop-update-ui.test.ts', oid: '599aa7ac725b743467c9e75ddd03a99ccf68f6ec', reason: 'BISHENG update prompt and stale selection regression coverage' },
-  { file: 'test/managed-update-manager.test.ts', oid: '868486521fc15d091ab74969df40c3010a9817c5', reason: 'BISHENG enterprise update lifecycle regression coverage' },
+  { file: 'test/managed-update-manager.test.ts', oid: '6ed964213587bba4c1162a9125eee7c4fca373ea', reason: 'BISHENG enterprise update lifecycle regression coverage' },
   { file: 'test/managed-update.test.ts', oid: '0c738ac589b6708ae4e4f68c81e5a5994571cfd2', reason: 'BISHENG update source and release validation regression coverage' },
   { file: 'test/release-publish-recovery.test.mjs', oid: '4e30cfd73814e80742292cd6dc9b9e26079ded34', reason: 'BISHENG optional enterprise edition and isolation from public release recovery' },
   { file: 'cordis.yml', oid: '85a037023111579a8c3f0ec80ef720ba52f5f776', reason: 'enterprise runtime composition' },
