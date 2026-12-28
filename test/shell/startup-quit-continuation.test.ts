@@ -30,8 +30,9 @@ function harness(startup: Promise<void>, load: Promise<boolean> = Promise.resolv
   const context = {
     quitting: false, startup, hostReady: false, backendReady: false,
     continueAfterHostStartup: async (pending: Promise<void>) => { await pending; return true },
+    updateHostReady: vi.fn(),
     hostFailures: {}, backend: { state: { phase: 'ready' } }, bootSession: { ready: {} },
-    app: { isPackaged: false }, safeMode: false, startAutomaticUpdateChecks: vi.fn(),
+    app: { isPackaged: true }, safeMode: false, startAutomaticUpdateChecks: vi.fn(),
     hostUrl: () => 'http://127.0.0.1:12345/',
     mobileBridge, loadDesktopPage, window, windowState: { restoreMaximized },
     SCHEME: 'dsh-app',
@@ -50,6 +51,8 @@ it('does not restart services or load the page when startup settles after quit',
   await f.running
   expect(f.context.hostReady).toBe(false)
   expect(f.context.backendReady).toBe(false)
+  expect(f.context.updateHostReady).not.toHaveBeenCalled()
+  expect(f.context.startAutomaticUpdateChecks).not.toHaveBeenCalled()
   expect(f.mobileBridge.start).not.toHaveBeenCalled()
   expect(f.loadDesktopPage).not.toHaveBeenCalled()
   expect(f.window.show).not.toHaveBeenCalled()
@@ -69,6 +72,8 @@ it('does not show the window when quit begins while the page is loading', async 
 it('continues normal startup and shows the loaded window', async () => {
   const f = harness(Promise.resolve())
   await f.running
+  expect(f.context.startAutomaticUpdateChecks).toHaveBeenCalledOnce()
+  expect(f.context.updateHostReady).toHaveBeenCalledOnce()
   expect(f.mobileBridge.start).toHaveBeenCalledOnce()
   expect(f.loadDesktopPage).toHaveBeenCalledOnce()
   expect(f.restoreMaximized).toHaveBeenCalledOnce()

@@ -34,6 +34,8 @@ let dismissedPresentationId: number | undefined
 let dismissedTransientPhase: UpdateStatus['phase'] | null = null
 let installing = false
 let accepting = false
+let pickerGeneration = 0
+let updateGeneration = 0
 let versionPickerOpen = false
 let versionPickerLoading = false
 let versionPickerError = false
@@ -122,7 +124,18 @@ function applyStatus(status: UpdateStatus, delivery: 'event' | 'snapshot' = 'eve
     else detailOpen = true
     closeAbout()
   }
-  if (status.phase === 'idle') detailOpen = false
+  if (status.phase === 'idle') {
+    updateGeneration++
+    detailOpen = false
+    installing = false
+    accepting = false
+    installingVersion = null
+    dismissedPresentationId = undefined
+    dismissedTransientPhase = null
+    dismissedVersion = null
+    clearVersionPicker()
+    renderAbout()
+  }
   if (surface === 'dialog' && dialogSessionActive && shouldShowUpdate(status, true) && !isUpdateDismissed(status, dismissedVersion, dismissedTransientPhase)) {
     detailOpen = true
   }
@@ -246,12 +259,14 @@ function render(): void {
     accept.disabled = accepting
     accept.addEventListener('click', () => {
       accepting = true
+      const generation = updateGeneration
       if (detailOpen) {
         const restore = previousFocus
         previousFocus = null
         restore?.focus()
         if (surface === 'dialog') {
           void ipcRenderer.invoke('desktop:notice-ready').then((ready: unknown) => {
+            if (generation !== updateGeneration || currentStatus?.presentationId !== status.presentationId || aboutOpen) return
             if (ready === true) {
               detailOpen = false
               dialogAttached = false
@@ -264,7 +279,8 @@ function render(): void {
         }
       }
       render()
-      void ipcRenderer.invoke('updates:download').catch((error: unknown) => {
+      void ipcRenderer.invoke('updates:download', status.presentationId, status.availableVersion).catch((error: unknown) => {
+        if (generation !== updateGeneration) return
         accepting = false
         showActionError(error)
         console.error('[updater] unable to download update', error)
@@ -287,7 +303,9 @@ function render(): void {
     install.addEventListener('click', () => {
       installing = true
       render()
-      void ipcRenderer.invoke('updates:install').catch((error: unknown) => {
+      const generation = updateGeneration
+      void ipcRenderer.invoke('updates:install', status.presentationId, status.availableVersion).catch((error: unknown) => {
+        if (generation !== updateGeneration) return
         installing = false
         showActionError(error)
         console.error('[updater] unable to install update', error)
@@ -348,21 +366,34 @@ function skipButton(status: UpdateStatus): HTMLButtonElement {
   return skip
 }
 
+function clearVersionPicker(): void {
+  pickerGeneration++
+  installingVersion = null
+  versionPickerOpen = false
+  versionPickerLoading = false
+  versionPickerError = false
+  versionPickerList = null
+}
+
 function loadVersionList(onDone?: () => void): void {
+  const generation = ++pickerGeneration
   versionPickerLoading = true
   versionPickerError = false
   if (onDone) onDone()
   void ipcRenderer
     .invoke('updates:list-versions')
     .then((releases: AvailableRelease[]) => {
+      if (generation !== pickerGeneration) return
       versionPickerList = Array.isArray(releases) ? releases : []
     })
     .catch((error: unknown) => {
+      if (generation !== pickerGeneration) return
       console.error('[updater] unable to list versions', error)
       versionPickerError = true
       versionPickerList = null
     })
     .finally(() => {
+      if (generation !== pickerGeneration) return
       versionPickerLoading = false
       if (onDone) onDone()
     })
@@ -529,13 +560,22 @@ function appendAboutVersionGroup(
 function selectVersionFromAbout(release: AvailableRelease, currentVersion: string, selectedLocale: UpdateLocale): void {
   if (comparePreloadVersions(release.version, currentVersion) >= 0) return
   const message = updateText(selectedLocale, 'downgradeConfirm', { version: release.version, current: currentVersion })
-  if (!window.confirm(message)) return
+  if (!versionPickerList?.includes(release) || !window.confirm(message) || !versionPickerList?.includes(release)) return
 
-  installingVersion = release.version
   aboutOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
+  installingVersion = release.version
   renderAbout()
-  void ipcRenderer.invoke('updates:install-version', release.version).catch((error: unknown) => {
+  const generation = updateGeneration
+  const picker = pickerGeneration
+  void ipcRenderer.invoke('updates:install-version', release.version, release.selectionId).then(() => {
+    // A busy updater returns the existing status without emitting a transition.
+    // Release the empty About surface, but never detach a newer presentation.
+    if (generation !== updateGeneration || picker !== pickerGeneration) return
+    installingVersion = null
+    notifyDialogIdle()
+  }).catch((error: unknown) => {
+    if (generation !== updateGeneration || picker !== pickerGeneration) return
     installingVersion = null
     showActionError(error)
     console.error('[updater] unable to install version', error)
@@ -702,7 +742,7 @@ function onShowAbout(_event: Electron.IpcRendererEvent, info: AboutInfo): void {
   aboutOpen = true
   dialogAttached = true
   dialogSessionActive = true
-  versionPickerOpen = false
+  clearVersionPicker()
   // Switching from an open update dialog must keep the shell view attached.
   // dismissCurrent() would mark the release dismissed and notifyDialogIdle().
   if (detailOpen) {
@@ -722,7 +762,7 @@ function onDialogPresent(_event: Electron.IpcRendererEvent, payload: unknown): v
   dialogAttached = true
   dialogSessionActive = true
   aboutOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
   renderAbout()
   if (currentStatus) applyStatus(currentStatus, 'event')
   else render()
@@ -745,7 +785,7 @@ ipcRenderer.on('desktop:dialog-detached', onDialogDetached)
 
 function closeAbout(): void {
   aboutOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
   renderAbout()
   previousFocus?.focus()
   notifyDialogIdle()
@@ -767,7 +807,7 @@ function onDialogDetached(): void {
   dialogSessionActive = false
   aboutOpen = false
   detailOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
   renderAbout()
   render()
 }

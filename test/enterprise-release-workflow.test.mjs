@@ -24,7 +24,7 @@ const uploads = job => jobs[job].steps.filter(step => step.uses === 'actions/upl
 function context(overrides = {}) {
   return {
     github: { event_name: 'workflow_dispatch', ref: 'refs/heads/codex/bisheng-unified' },
-    inputs: { mode: 'development', target: 'all', version: '', source_run_id: '', checks: 'extended' },
+    inputs: { mode: 'development', target: 'all', version: '', edition: '', source_run_id: '', checks: 'extended' },
     needs: Object.fromEntries(Object.keys(jobs).map(name => [name, { result: 'success' }])),
     matrix: { arch: 'arm64' }, ...overrides
   }
@@ -137,6 +137,22 @@ describe('private desktop release YAML contracts', () => {
     expect(enabledJobs(prerelease)).not.toContain('publish-prerelease')
   })
 
+  it('keeps customer builds out of the public test upload and publishes a private delivery ZIP', () => {
+    const customer = context()
+    Object.assign(customer.inputs, { mode: 'signed', edition: 'fixture', version: '1.7.1' })
+    expect(enabledJobs(customer)).not.toContain('publish-signed-test')
+    expect(enabledJobs(customer)).not.toContain('publish')
+    expect(enabledJobs(customer)).not.toContain('publish-prerelease')
+    for (const job of ['macos', 'sign-windows']) {
+      const pack = named(job, 'Assemble signed enterprise delivery ZIP')
+      const artifact = uploads(job).find(step => step.with.path === 'enterprise-delivery/*.zip')
+      expect(evaluate(pack.if, customer)).toBe(true)
+      expect(evaluate(artifact.if, customer)).toBe(true)
+      expect(evaluate(pack.if, context())).toBe(false)
+      expect(evaluate(artifact.if, context())).toBe(false)
+    }
+  })
+
   it('matches every uploaded platform file to real builder metadata', () => {
     for (const [channel, config] of [['release', manifest.build], ['development', development]]) {
       for (const [platform, job, arches] of [['mac', 'macos', ['arm64', 'x64']], ['win', 'windows-x64', ['x64']]]) {
@@ -181,11 +197,15 @@ describe('private desktop release YAML contracts', () => {
     const guard = named('validate-dispatch', 'Validate workflow_dispatch inputs').run
     function check(patch) {
       return spawnSync('bash', ['-c', guard], { encoding: 'utf8', env: {
-        PATH: process.env.PATH, MODE: 'development', TARGET: 'all', VERSION: '', SOURCE_RUN_ID: '', CHECKS: 'extended', ...patch
+        PATH: process.env.PATH, EDITION: '', MODE: 'development', TARGET: 'all', VERSION: '', SOURCE_RUN_ID: '', CHECKS: 'extended', ...patch
       } })
     }
     for (const target of ['all', 'windows', 'macos']) expect(check({ TARGET: target }).status).toBe(0)
+    expect(check({ MODE: 'signed', VERSION: '1.7.1', EDITION: 'fixture' }).status).toBe(0)
     for (const invalid of [
+      { MODE: 'signed', VERSION: '1.7.1', EDITION: 'bad/edition' },
+      { MODE: 'signed', VERSION: '1.7.1-rc.1', EDITION: 'fixture' },
+      { MODE: 'prerelease', VERSION: '1.7.1', EDITION: 'fixture' },
       { VERSION: '1.2.3' }, { SOURCE_RUN_ID: '12' }, { MODE: 'unknown' }, { TARGET: 'linux' }, { CHECKS: 'off' },
       { MODE: 'publish' }, { MODE: 'publish', VERSION: 'v1.2.3', SOURCE_RUN_ID: '12', TARGET: 'macos' },
       { MODE: 'signed', VERSION: 'v1.2.3' }, { MODE: 'resign', VERSION: '1.2.3', SOURCE_RUN_ID: '12' }

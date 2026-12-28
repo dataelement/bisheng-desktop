@@ -1,3 +1,6 @@
+import { updateText } from '../../shared/desktop-update-messages'
+import { updateProvider } from './managed-update'
+import { ManagedChannel, managedError } from './managed-channel'
 import type { DesktopLocale } from '../../shared/desktop-locale'
 import { encodePopupNotesMetadata } from '../../shared/update-release-notes'
 import { join } from 'node:path'
@@ -44,6 +47,7 @@ const { autoUpdater } = electronUpdater
 const requestVersionIndex: VersionIndexRequest = (url, init) => net.fetch(url, init)
 
 function fetchDesktopReleases(): Promise<AvailableRelease[]> {
+  if (updateProvider) return managed.refresh().then(feed => managed.releases(feed))
   return fetchAvailableReleases(app.getVersion(), requestVersionIndex, readPackageUpdateConfig(app.getAppPath()))
 }
 
@@ -55,6 +59,9 @@ let startupTimer: NodeJS.Timeout | undefined
 let intervalTimer: NodeJS.Timeout | undefined
 let checkPromise: Promise<unknown> | undefined
 let lastCheckedAt = 0
+let deferredStartup = false
+let startupFailure: ReturnType<ApplicationRollback['pendingUpgradeFailure']> | undefined
+let presentingFailure = false
 let installing = false
 let downloading = false
 let started = false
@@ -79,6 +86,14 @@ let rollbackTarget: string | undefined
 const ROLLBACK_OWNER = Symbol('application-rollback')
 let rollbackOwnsUpdater = false
 let rollbackCompatibility: ((targetVersion: string) => Promise<{ compatible: boolean; reason?: string }>) | undefined
+
+let unsubscribe: (() => void) | undefined
+let downloadTask: Promise<void> | undefined
+const managed = new ManagedChannel(() => {
+  selectedUpdateVersion = undefined
+  skipLoaded = false
+  transition({ type: 'reset' })
+})
 
 function applicationRollback(): ApplicationRollback {
   return rollbackLedger ??= new ApplicationRollback(join(app.getPath('userData'), 'application-rollback.json'), {
@@ -182,29 +197,32 @@ export function registerUpdateHandlers(options: { locale?: () => DesktopLocale }
     assertUpdateSender(event)
     return checkForUpdates(true)
   })
-  ipcMain.handle('updates:install', event => {
+  ipcMain.handle('updates:install', (event, id: unknown, version: unknown) => {
     assertUpdateSender(event)
+    if (updateProvider && (id !== status.presentationId || version !== status.availableVersion)) throw new Error('changed')
     return installDownloadedUpdate()
   })
   ipcMain.handle('updates:skip', (event, version: unknown) => {
     assertUpdateSender(event)
     return skipUpdate(version)
   })
-  ipcMain.handle('updates:download', event => {
+  ipcMain.handle('updates:download', (event, id: unknown, version: unknown) => {
     assertUpdateSender(event)
+    if (updateProvider && (id !== status.presentationId || version !== status.availableVersion)) throw new Error('changed')
     return downloadAvailableUpdate()
   })
   ipcMain.handle('updates:list-versions', event => {
     assertUpdateSender(event)
-    return fetchDesktopReleases()
+    return updateProvider ? managed.listForSelection() : fetchDesktopReleases()
   })
-  ipcMain.handle('updates:install-version', (event, version: unknown) => {
+  ipcMain.handle('updates:install-version', (event, version: unknown, id: unknown) => {
     assertUpdateSender(event)
-    return installSpecificVersion(version)
+    return updateProvider ? installSpecificVersionOwned(version, undefined, managed.consumeSelection(id, version)) : installSpecificVersion(version)
   })
 }
 
 function skipFile(): string {
+  if (updateProvider) return join(app.getPath('userData'), 'update-skip-' + managed.scope + '.json')
   return skippedVersionPath(app.getPath('userData'))
 }
 
@@ -223,7 +241,7 @@ function currentSkippedVersion(): string | undefined {
  * version they skipped.
  */
 export function skipUpdate(version: unknown): UpdateStatus {
-  if (rollbackOwnsUpdater || installing) return getUpdateStatus()
+  if (rollbackOwnsUpdater || installing || (updateProvider && (downloading || version !== status.availableVersion))) return getUpdateStatus()
   if (typeof version !== 'string' || !version) return getUpdateStatus()
   skippedVersion = version
   skipLoaded = true
@@ -255,6 +273,29 @@ export function initializeUpdateManager(): void {
     return
   }
   configureUpdater()
+  if (updateProvider) {
+    startupFailure = applicationRollback().pendingUpgradeFailure().catch(() => undefined)
+    const changed = () => {
+      deferredStartup = false
+      lastCheckedAt = 0
+      managed.invalidate()
+      if (automaticChecksStarted) checkManagedStartup()
+    }
+    unsubscribe = updateProvider.subscribe(changed)
+  }
+}
+
+// A manual check in the login window may still belong to a previous account.
+// Wait for its updater lock without treating it as the new account's check.
+function checkManagedStartup(): void {
+  const session = updateProvider?.current()
+  if (!session || lastCheckedAt) return
+  const signal = managed.signal
+  void Promise.allSettled([checkPromise, downloadTask]).then(() => {
+    if (!signal.aborted && session === updateProvider?.current() && !lastCheckedAt) {
+      return checkForUpdates(false, 'startup')
+    }
+  })
 }
 
 export function startAutomaticUpdateChecks(nextCanCheckAutomatically?: () => boolean): void {
@@ -263,12 +304,37 @@ export function startAutomaticUpdateChecks(nextCanCheckAutomatically?: () => boo
   automaticChecksStarted = true
   initializeUpdateManager()
   if (!supportsUpdates()) return
+  if (updateProvider) checkManagedStartup()
   startupTimer = setTimeout(
-    () => void checkForUpdates(false, 'startup'),
+    () => updateProvider ? checkManagedStartup() : void checkForUpdates(false, 'startup'),
     UPDATE_STARTUP_DELAY_MS + Math.random() * UPDATE_STARTUP_JITTER_MS
   )
   intervalTimer = setInterval(() => void checkForUpdates(), UPDATE_CHECK_INTERVAL_MS)
   powerMonitor.on('resume', checkAfterResume)
+}
+
+/** Only the main application document may present the startup failure.
+ * A splash, import or recovery document cannot acknowledge the notice. */
+export async function updateApplicationReady(show: () => Promise<boolean>): Promise<void> {
+  const startup = startupFailure
+  if (!startup || presentingFailure) return
+  presentingFailure = true
+  try {
+    const acknowledge = await startup
+    if (!acknowledge || startup !== startupFailure || !await show()) return
+    startupFailure = undefined
+    lastCheckedAt = Date.now()
+    await acknowledge()
+  } catch {
+    console.warn('[updater] could not present or persist startup installation failure')
+  } finally {
+    presentingFailure = false
+  }
+}
+
+/** Retry only a signed-in startup check that the host readiness gate deferred. */
+export function updateHostReady(): void {
+  if (deferredStartup && updateProvider?.current()) void checkForUpdates(false, 'startup')
 }
 
 export function startUpdateManager(options: {
@@ -285,7 +351,13 @@ export function startUpdateManager(options: {
 }
 
 export async function checkForUpdates(manual = false, source: UpdateStatus['source'] = manual ? 'manual' : 'runtime'): Promise<UpdateStatus> {
-  if (rollbackOwnsUpdater || installing || (!manual && canCheckAutomatically?.() === false)) return getUpdateStatus()
+  if (rollbackOwnsUpdater || installing) return getUpdateStatus()
+  if (!manual && source === 'startup' && await startupFailure) return getUpdateStatus()
+  if (!manual && canCheckAutomatically?.() === false) {
+    if (source === 'startup' && updateProvider?.current()) deferredStartup = true
+    return getUpdateStatus()
+  }
+  deferredStartup = false
   if (manual) status.presentationId = ++presentationId
   if (!supportsUpdates()) {
     transition(
@@ -303,6 +375,13 @@ export async function checkForUpdates(manual = false, source: UpdateStatus['sour
       manualCheckRequested = true
       transition({ type: 'present-manual' })
     }
+    await checkPromise
+    return getUpdateStatus()
+  }
+  if (updateProvider) {
+    manualCheckRequested = manual
+    lastCheckedAt = Date.now()
+    checkPromise = checkManaged(manual, source).finally(() => { checkPromise = undefined })
     await checkPromise
     return getUpdateStatus()
   }
@@ -376,6 +455,40 @@ export async function checkForUpdates(manual = false, source: UpdateStatus['sour
   return getUpdateStatus()
 }
 
+async function checkManaged(manual: boolean, source: UpdateStatus['source']): Promise<void> {
+  const session = updateProvider?.current()
+  if (!session && !manual) return
+  try {
+    const feed = await managed.refresh()
+    if (session !== updateProvider?.current()) return
+    if (downloadTask && !selectedUpdateVersion) await downloadTask.catch(() => undefined)
+    if (session !== updateProvider?.current()) return
+    if (downloadTask || status.phase === 'downloaded' || status.phase === 'downloading') {
+      if (manualCheckRequested) transition({ type: 'present-manual' })
+      return
+    }
+    if (!feed.auto && !manualCheckRequested) {
+      if (status.phase === 'available' && !status.manual) transition({ type: 'reset' })
+      return
+    }
+    status.presentationId = ++presentationId
+    transition({ type: 'check', manual: manualCheckRequested, source: manualCheckRequested ? 'manual' : source })
+    const info = await managed.inspect(feed)
+    if (!info) return transition({ type: 'not-available' })
+    if (!shouldOfferUpdate(info.version, currentSkippedVersion(), manualCheckRequested)) return transition({ type: 'reset' })
+    selectedUpdateVersion = info.version
+    transition({ type: 'available', version: info.version,
+      releaseNotes: (!feed.edition && encodePopupNotesMetadata(info)) || normalizeReleaseNotes(info.releaseNotes) })
+  } catch (error) {
+    if (session !== updateProvider?.current()) return
+    if (manualCheckRequested || status.phase === 'checking') {
+      if (downloadTask || status.phase === 'downloaded') return transition({ type: 'present-manual' })
+      status.presentationId = ++presentationId
+      transition({ type: 'error', message: managedError(error) }, manualCheckRequested)
+    }
+  }
+}
+
 /**
  * Start the download the user just accepted. Consent and download are one
  * action — an update sits at `available` until it is taken.
@@ -388,19 +501,31 @@ async function downloadAvailableUpdateOwned(owner?: symbol): Promise<UpdateStatu
   if ((rollbackOwnsUpdater && owner !== ROLLBACK_OWNER) || installing) return getUpdateStatus()
   if (status.phase !== 'available' || downloading) return getUpdateStatus()
   const expectedVersion = status.availableVersion
+  const expectedPresentation = status.presentationId
   // A queued manual check can replace an automatic offer. Consent to A must
   // not download B; history installs already own this lock and cannot await it.
   if (checkPromise && !pendingDowngrade) await checkPromise
-  if (status.phase !== 'available' || status.availableVersion !== expectedVersion || downloading) {
+  if (status.phase !== 'available' || status.availableVersion !== expectedVersion || (updateProvider && expectedPresentation !== status.presentationId) || downloading) {
     return getUpdateStatus()
   }
   downloading = true
 
+  const signal = managed.signal
   try {
+    if (updateProvider) {
+      // Reserve the offer through preflight and transfer, even if the native
+      // updater never emits progress (for example, a cached download).
+      transition({ type: 'progress', percent: 0 })
+      downloadTask = managed.download()
+      await downloadTask
+      if (!signal.aborted) transition({ type: 'downloaded', version: expectedVersion ?? '' })
+      return getUpdateStatus()
+    }
     await autoUpdater.downloadUpdate()
   } catch (error) {
-    transition({ type: 'error', message: errorMessage(error) })
+    if (!signal.aborted) transition({ type: 'error', message: updateProvider ? managedError(error) : errorMessage(error) })
   } finally {
+    downloadTask = undefined
     downloading = false
   }
 
@@ -417,11 +542,11 @@ export async function installSpecificVersion(version: unknown): Promise<UpdateSt
   return installSpecificVersionOwned(version)
 }
 
-async function installSpecificVersionOwned(version: unknown, owner?: symbol): Promise<UpdateStatus> {
+async function installSpecificVersionOwned(version: unknown, owner?: symbol, selection?: AbortSignal): Promise<UpdateStatus> {
   if ((rollbackOwnsUpdater && owner !== ROLLBACK_OWNER) || installing) return getUpdateStatus()
   if (!isVersion(version) || compareVersions(version, app.getVersion()) >= 0) return getUpdateStatus()
   if (!supportsUpdates()) return getUpdateStatus()
-  if (checkPromise || ['checking', 'downloading', 'downloaded'].includes(status.phase)) {
+  if (downloading || downloadTask || checkPromise || ['checking', 'downloading', 'downloaded'].includes(status.phase)) {
     return getUpdateStatus()
   }
 
@@ -430,8 +555,23 @@ async function installSpecificVersionOwned(version: unknown, owner?: symbol): Pr
   transition({ type: 'check', manual: true })
   lastCheckedAt = Date.now()
   checkPromise = (async () => {
+    const session = updateProvider?.current()
     let config: Readonly<DesktopUpdateConfig> | undefined
     try {
+      if (updateProvider) {
+        const feed = await managed.refresh()
+        if (selection?.aborted) throw new Error('changed')
+        const releases = await managed.releases(feed)
+        if (selection?.aborted) throw new Error('changed')
+        if (!releases.some(release => release.version === version)) throw new Error('unmatched')
+        pendingDowngrade = true
+        const info = await managed.inspect(feed, version)
+        if (!info) throw new Error('unmatched')
+        selectedUpdateVersion = version
+        transition({ type: 'available', version })
+        await downloadAvailableUpdateOwned(owner)
+        return
+      }
       config = readPackageUpdateConfig(app.getAppPath())
       const releases = await fetchDesktopReleases()
       if (!releases.some(release => release.version === version)) {
@@ -451,7 +591,7 @@ async function installSpecificVersionOwned(version: unknown, owner?: symbol): Pr
       }
     } catch (error) {
       await Promise.resolve()
-      transition({ type: 'error', message: errorMessage(error) })
+      if (session === updateProvider?.current()) transition({ type: 'error', message: updateProvider ? managedError(error) : errorMessage(error) }, true)
     } finally {
       checkPromise = undefined
       if (config) autoUpdater.setFeedURL({ provider: 'generic', url: stableFeedUrl(config) })
@@ -469,6 +609,8 @@ export async function installDownloadedUpdate(): Promise<void> {
   await installDownloadedUpdateOwned()
 }
 
+let nativeInstallFailure: ((error: unknown) => Promise<void>) | undefined
+
 async function installDownloadedUpdateOwned(owner?: symbol): Promise<boolean> {
   if (rollbackOwnsUpdater && owner !== ROLLBACK_OWNER) return false
   if (status.phase !== 'downloaded' || installing) return false
@@ -479,36 +621,74 @@ async function installDownloadedUpdateOwned(owner?: symbol): Promise<boolean> {
   }
   // Refuse before any install side effect: journal, runtime stop, or quit.
   if (!isUpdateInstallReady() || !prepareToInstall) return false
+  const session = updateProvider?.current()
   installing = true
   let prepareStarted = false
+  let journalWritten = false
+  let recovery: Promise<void> | undefined
+  const recover = (error: unknown) => {
+    nativeInstallFailure = undefined
+    return recovery ??= (async () => {
+      let message = updateProvider ? managedError(error) : errorMessage(error)
+      let presented = false
+      if (prepareStarted) {
+        if (journalWritten) {
+          try { await applicationRollback().fail('installation-failed') }
+          catch { console.warn('[updater] could not persist failed installation') }
+        }
+        // The recovering page takes a snapshot before the native dialog closes.
+        // Clear the stale install action first so it cannot reopen as a live error.
+        const nativeNotice = !!updateProvider && !!installFailed
+        if (nativeNotice && session === updateProvider?.current()) transition({ type: 'reset' })
+        try {
+          await installFailed?.()
+          presented = nativeNotice
+        } catch (recoveryError) {
+          if (nativeNotice && session === updateProvider?.current()) status.presentationId = ++presentationId
+          if (!updateProvider) message += `; installation failure recovery failed: ${errorMessage(recoveryError)}`
+          else console.error('[updater] recovery failed')
+        }
+        if (updateProvider) message = updateText(updateLocale?.() ?? 'en', 'installationFailed', { version: app.getVersion() })
+      }
+      installing = false
+      if (session === updateProvider?.current()) transition({ type: 'error', message }, !presented)
+    })()
+  }
 
   try {
+    if (updateProvider) await managed.verifyInstall()
     // Persist all fallible journal work before stopping the runtime. The
     // installer state is not proof that the replacement application launched.
-    if (rollbackTarget) await applicationRollback().markInstalling()
-    else await applicationRollback().recordUpgrade(version)
+    if (rollbackTarget) {
+      await applicationRollback().markInstalling()
+      journalWritten = true
+    } else {
+      journalWritten = await applicationRollback().recordUpgrade(version)
+    }
     prepareStarted = true
     await prepareToInstall()
-    if (status.phase !== 'downloaded' || status.availableVersion !== version) {
+    // The same feed URL can now serve a different release. Re-read the
+    // approved manifest and verify the staged bytes before native handoff.
+    if (updateProvider && session === updateProvider.current()) await managed.verifyInstall()
+    if (session !== updateProvider?.current() || status.phase !== 'downloaded' || status.availableVersion !== version) {
       throw new Error('downloaded-update-changed-during-install')
     }
+    // Squirrel can emit an error after quitAndInstall returned and the host stopped.
+    nativeInstallFailure = recover
     autoUpdater.quitAndInstall(false, true)
-    return true
+    if (recovery) await recovery
+    return !recovery
   } catch (error) {
-    let message = errorMessage(error)
-    if (prepareStarted && installFailed) {
-      try { await installFailed() }
-      catch (recoveryError) {
-        message += `; installation failure recovery failed: ${errorMessage(recoveryError)}`
-      }
-    }
-    installing = false
-    transition({ type: 'error', message }, true)
+    await recover(error)
     return false
   }
 }
 
 export function stopUpdateManager(): void {
+  startupFailure = undefined
+  unsubscribe?.()
+  deferredStartup = false
+  if (updateProvider) managed.invalidate()
   if (startupTimer) clearTimeout(startupTimer)
   if (intervalTimer) clearInterval(intervalTimer)
   startupTimer = undefined
@@ -537,6 +717,17 @@ function configureUpdater(): void {
     debug: (...args: unknown[]) => console.debug('[updater]', ...args)
   }
 
+  if (updateProvider) {
+    autoUpdater.logger = null
+    // Electron differential requests can resolve external blockmaps. Use the
+    // verified full file until each supported native path can be origin-pinned.
+    autoUpdater.disableDifferentialDownload = true
+    autoUpdater.on('error', error => { void nativeInstallFailure?.(error) })
+    autoUpdater.on('download-progress', progress => {
+      if (downloadTask && selectedUpdateVersion) transition({ type: 'progress', percent: progress.percent })
+    })
+    return
+  }
   autoUpdater.on('checking-for-update', () =>
     transition({ type: 'check', manual: status.manual, source: status.source })
   )
@@ -570,11 +761,18 @@ function configureUpdater(): void {
     transition({ type: 'downloaded', version: info.version })
   })
   autoUpdater.on('error', (error) => {
+    if (nativeInstallFailure) { void nativeInstallFailure(error); return }
     transition({ type: 'error', message: errorMessage(error) })
   })
 }
 
 function transition(event: UpdateStateEvent, manualOverride?: boolean): void {
+  if (updateProvider && event.type === 'error') {
+    const key = event.message
+    if (key === 'signedOut' || key === 'unmatched' || key === 'changed' || key === 'unconfigured') {
+      event = { type: 'error', message: updateText(updateLocale?.() ?? 'en', key) }
+    }
+  }
   status = reduceUpdateStatus(status, event)
   if (manualOverride !== undefined) {
     status.manual = manualOverride

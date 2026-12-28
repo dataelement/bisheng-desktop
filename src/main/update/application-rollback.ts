@@ -58,12 +58,24 @@ export class ApplicationRollback {
     }
   }
 
-  async recordUpgrade(targetVersion: string): Promise<void> {
+  // Capture only the record found at startup. A delayed acknowledgement must
+  // never mark a newer installation attempt as failed.
+  async pendingUpgradeFailure(): Promise<(() => Promise<void>) | undefined> {
     await this.initialize()
-    if (!isVersion(targetVersion) || compareVersions(targetVersion, this.environment.version) <= 0) return
+    const pending = this.record
+    if (pending?.phase !== 'upgrade-pending' || this.environment.version !== pending.previousVersion) return
+    return async () => {
+      if (this.record === pending) await this.fail('upgrade-not-verified')
+    }
+  }
+
+  async recordUpgrade(targetVersion: string): Promise<boolean> {
+    await this.initialize()
+    if (!isVersion(targetVersion) || compareVersions(targetVersion, this.environment.version) <= 0) return false
     await this.save({ schema: 1, previousVersion: this.environment.version,
       upgradedVersion: targetVersion, platform: this.environment.platform, arch: this.environment.arch,
       phase: 'upgrade-pending' })
+    return true
   }
 
   async status(): Promise<ApplicationRollbackStatus> {

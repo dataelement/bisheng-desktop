@@ -1,3 +1,4 @@
+import { bindUpdateSession } from './enterprise-updates'
 import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
 import type { EnterpriseWebSession } from './web-session'
 import type { PublishProgress } from './cloud-publish'
@@ -96,6 +97,7 @@ export function createEnterpriseDesktopAuthGate(refresh: () => Promise<AuthGateR
 }
 
 export async function startEnterpriseDesktop(options: {
+  updateAppPath?: string
   signal?: AbortSignal
   desktopVersion?: string
   productName?: string
@@ -171,6 +173,7 @@ export async function startEnterpriseDesktop(options: {
       options.note?.(parts.join(' '))
     }
   })
+  let unbindUpdates: (() => void) | undefined
   let broker: EnterpriseCredentialBroker | undefined
   options.signal?.addEventListener('abort', abort, { once: true })
   if (options.signal?.aborted) abort()
@@ -187,6 +190,9 @@ export async function startEnterpriseDesktop(options: {
       options.note?.('[enterprise] broker_start_failed')
     }
     lifetime.signal.throwIfAborted()
+    if (options.updateAppPath && options.desktopVersion) {
+      unbindUpdates = bindUpdateSession(service, options.fetchImpl, options.desktopVersion, options.updateAppPath, options.userDataPath)
+    }
   } catch (error) {
     lifetime.abort(error)
     options.signal?.removeEventListener('abort', abort)
@@ -263,6 +269,7 @@ export async function startEnterpriseDesktop(options: {
       broker?.rotateCapability()
     },
     async stop() {
+      unbindUpdates?.()
       lifetime.abort()
       options.signal?.removeEventListener('abort', abort)
       clearInterval(authExpiryTimer)

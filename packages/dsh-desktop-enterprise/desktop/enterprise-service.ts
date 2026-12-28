@@ -2765,6 +2765,14 @@ export class EnterpriseService {
     }
   }
 
+  async updateAccess(sessionVersion: string): Promise<string> {
+    const valid = () => this.authState().connected && this.authState().sessionVersion === sessionVersion
+    if (!valid()) throw new EnterpriseAuthError('session_changed', 409)
+    const token = await this.ensureAccess(this.epoch)
+    if (!valid()) throw new EnterpriseAuthError('session_changed', 409)
+    return token
+  }
+
   private async ensureAccess(epoch: number): Promise<string> {
     if (!this.session?.base || !this.session.access_token) {
       throw Object.assign(new Error('Enterprise models are unavailable.'), { status: 409 })

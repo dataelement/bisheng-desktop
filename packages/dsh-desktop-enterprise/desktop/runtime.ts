@@ -59,6 +59,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
   const diagnosticVersion = /^[A-Za-z0-9._-]{1,64}$/.test(context.version) ? context.version : 'unknown'
   note('[enterprise] diagnostics_ready schemaVersion=1 desktopVersion=' + diagnosticVersion)
   const enterpriseDesktop = await startEnterpriseDesktop({
+    updateAppPath: app.getAppPath(),
     userDataPath: context.userDataPath,
     signal: context.signal,
     desktopVersion: context.version,

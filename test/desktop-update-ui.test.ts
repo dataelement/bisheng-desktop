@@ -26,7 +26,7 @@ function required<T>(value: T | null | undefined): T {
 }
 
 let dom: TestDom | undefined
-async function mount(initial: Promise<UpdateStatus>) {
+async function mount(initial: Promise<UpdateStatus>, surface: 'legacy' | 'dialog' = 'legacy') {
   vi.resetModules()
   ipc.handlers.clear()
   ipc.invoke.mockReset()
@@ -44,7 +44,7 @@ async function mount(initial: Promise<UpdateStatus>) {
   vi.stubGlobal('HTMLElement', dom.window.HTMLElement)
   vi.stubGlobal('ShadowRoot', dom.window.ShadowRoot)
   const module = await import('../src/preload/desktop-update-ui')
-  module.mountDesktopUpdateUi()
+  module.mountDesktopUpdateUi({ surface })
   await Promise.resolve()
   const host = required(document.getElementById('dsh-desktop-update-root'))
   const about = required(document.getElementById('dsh-desktop-about-root'))
@@ -65,6 +65,76 @@ afterEach(() => {
 const status = (phase: UpdateStatus['phase'], extra: Partial<UpdateStatus> = {}): UpdateStatus => ({ phase, currentVersion: '1.0.0', manual: true, presentationId: 7, ...extra })
 
 describe('desktop update presentation at the IPC boundary', () => {
+  it('keeps the new account dialog open when the previous download handoff resolves late', async () => {
+    const ui = await mount(Promise.resolve(status('available', { availableVersion: '1.1.0' })), 'dialog')
+    const present = () => ipc.handlers.get('desktop:dialog-present')?.({}, { kind: 'update' })
+    present()
+    let ready!: (value: boolean) => void
+    ipc.invoke.mockReturnValueOnce(new Promise<boolean>(resolve => { ready = resolve }))
+    required(ui.shadow.querySelector<HTMLButtonElement>('.primary')).click()
+    expect(ipc.invoke).toHaveBeenCalledWith('updates:download', 7, '1.1.0')
+    ui.emit(status('idle', { manual: false }))
+    ipc.handlers.get('desktop:dialog-detached')?.({}, undefined)
+    ui.emit(status('available', { presentationId: 8, availableVersion: '1.2.0' }))
+    present()
+    ipc.send.mockClear()
+    ready(true)
+    await Promise.resolve()
+    expect(ipc.send).not.toHaveBeenCalledWith('desktop:dialog-dismissed')
+    expect(ui.shadow.textContent).toContain('1.2.0')
+  })
+
+  it.each(['downloading', 'downloaded'] as const)('releases the About overlay when a busy %s transfer declines a version switch', async phase => {
+    const active = status(phase, { manual: false, availableVersion: '1.1.0' })
+    const ui = await mount(Promise.resolve(active), 'dialog')
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    ipc.invoke.mockResolvedValueOnce([{ version: '0.2.0', selectionId: 'older' }]).mockResolvedValueOnce(active)
+    ui.showAbout()
+    required(ui.aboutShadow.querySelector<HTMLButtonElement>('.version-switch')).click()
+    await vi.waitFor(() => expect(ui.aboutShadow.querySelector('.version-tag-btn')).not.toBeNull())
+    ipc.send.mockClear()
+    required(ui.aboutShadow.querySelector<HTMLButtonElement>('.version-tag-btn')).click()
+    await Promise.resolve()
+    expect(ipc.invoke).toHaveBeenCalledWith('updates:install-version', '0.2.0', 'older')
+    expect(ipc.send).toHaveBeenCalledWith('desktop:dialog-dismissed')
+    expect(ui.aboutShadow.querySelector('.about-overlay')).toBeNull()
+    ipc.handlers.get('desktop:dialog-detached')?.({}, undefined)
+    ui.showAbout()
+    ipc.invoke.mockResolvedValueOnce([{ version: '0.2.0', selectionId: 'retry' }])
+    required(ui.aboutShadow.querySelector<HTMLButtonElement>('.version-switch')).click()
+    await vi.waitFor(() => expect(ui.aboutShadow.querySelector<HTMLButtonElement>('.version-tag-btn')?.disabled).toBe(false))
+  })
+
+  it('drops stale version lists on closing About and switching accounts', async () => {
+    const ui = await mount(Promise.resolve(status('idle', { manual: false })))
+    const open = () => {
+      ui.showAbout()
+      required(ui.aboutShadow.querySelector<HTMLButtonElement>('.version-switch')).click()
+    }
+    let finish = () => {}
+    const old = new Promise(resolve => { finish = () => resolve([{ version: '0.1.0' }]) })
+    ipc.invoke.mockReturnValueOnce(old).mockResolvedValueOnce([{ version: '0.2.0', selectionId: 'fresh' }])
+    open()
+    required(ui.aboutShadow.querySelector<HTMLButtonElement>('.dialog-close')).click()
+    open()
+    await vi.waitFor(() => expect(ui.aboutShadow.querySelector('.version-tag-btn')?.textContent).toBe('v0.2.0'))
+    finish()
+    await Promise.resolve()
+    expect(ui.aboutShadow.querySelector('.version-tag-btn')?.textContent).toBe('v0.2.0')
+    ui.emit(status('idle', { manual: false }))
+    expect(ui.aboutShadow.querySelector('.version-tag-btn')).toBeNull()
+  })
+
+  it('resets install controls on idle before showing the same version for another account', async () => {
+    const ui = await mount(Promise.resolve(status('idle', { manual: false })))
+    const ready = status('downloaded', { manual: false, availableVersion: '1.1.0' })
+    ui.emit(ready)
+    required(ui.shadow.querySelector<HTMLButtonElement>('.primary')).click()
+    ui.emit(status('idle', { manual: false }))
+    ui.emit(ready)
+    expect(required(ui.shadow.querySelector<HTMLButtonElement>('.primary')).disabled).toBe(false)
+  })
+
   it('renders the window identity in update and About dialogs', async () => {
     const arg = '--dsh-product-name=' + encodeURIComponent('Product $& <Dev>')
     process.argv.push(arg)
@@ -363,7 +433,7 @@ describe('desktop update presentation at the IPC boundary', () => {
     expect(ui.shadow.querySelector('[role=progressbar]')).toBeNull()
     expect(ignore()).toBeDefined()
     required(ui.shadow.querySelector<HTMLButtonElement>('.actions .primary')).click()
-    expect(ipc.invoke).toHaveBeenCalledWith('updates:install')
+    expect(ipc.invoke).toHaveBeenCalledWith('updates:install', 7, release.availableVersion)
     expect(ignore()).toBeUndefined()
   })
 
@@ -374,6 +444,15 @@ describe('desktop update presentation at the IPC boundary', () => {
     ui.emit(status('error', { message: 'Restored download failed' }))
     expect(ui.shadow.querySelector('[role="dialog"]')?.textContent).toContain('Restored download failed')
     expect(Array.from(ui.shadow.querySelectorAll('button')).some(button => button.textContent === 'Retry')).toBe(true)
+  })
+
+  it('does not repeat a native installation failure after the Host restores the page', async () => {
+    const ui = await mount(Promise.resolve(status('downloaded', { availableVersion: '1.1.0' })))
+    ui.emit(status('idle', { manual: false }))
+    ui.emit(status('error', { manual: false, message: 'Installation failed' }))
+    expect(ui.host.style.display).toBe('none')
+    ui.emit(status('error', { manual: true, presentationId: 12, message: 'Installation failed' }))
+    expect(ui.shadow.querySelector('[role="dialog"]')?.textContent).toContain('Installation failed')
   })
 
   it('keeps live manual errors and explicit retry centered', async () => {
