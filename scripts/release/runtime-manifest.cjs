@@ -89,6 +89,9 @@ function inventoryRuntime(resources, platform, stage = 'assembled', allowedLinks
       const physical = runtimePath(resources, name)
       if (entry.isDirectory()) visit(physical, name + '/')
       else if (entry.isFile()) {
+        // Windows signing runs on macOS. Finder can recreate .DS_Store after cleanup and
+        // between the create/verify inventory walks; these files are never runtime payload.
+        if (entry.name === '.DS_Store') continue
         if (name.startsWith('app.asar.unpacked/') && !unpacked.has(name) && !(stage === 'signed' && SIGNED_BUNDLE_SIGNATURE.test(name))) throw new Error(`Untracked unpacked runtime file: ${name}`)
         files.push(physicalFileRecord(name, physical, platform))
       } else if (entry.isSymbolicLink() && allowedLinks[name] === fs.readlinkSync(physical)) {
