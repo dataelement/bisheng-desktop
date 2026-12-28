@@ -15,7 +15,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'test/desktop-update-ui.test.ts', oid: '599aa7ac725b743467c9e75ddd03a99ccf68f6ec', reason: 'BISHENG update prompt and stale selection regression coverage' },
   { file: 'test/managed-update-manager.test.ts', oid: '5820f808d27aeee4f93bfa5991c5afa6cbebf215', reason: 'BISHENG enterprise update lifecycle regression coverage' },
   { file: 'test/managed-update.test.ts', oid: '0c738ac589b6708ae4e4f68c81e5a5994571cfd2', reason: 'BISHENG update source and release validation regression coverage' },
-  { file: 'test/release-publish-recovery.test.mjs', oid: '4e30cfd73814e80742292cd6dc9b9e26079ded34', reason: 'BISHENG optional enterprise edition and isolation from public release recovery' },
+  { file: 'test/release-publish-recovery.test.mjs', oid: '9f9958c942fb96a0e3934b8290eee80e68886fa3', reason: 'BISHENG optional delivery ZIP validation and isolation from standard signed test distribution' },
   { file: 'cordis.yml', oid: '85a037023111579a8c3f0ec80ef720ba52f5f776', reason: 'enterprise runtime composition' },
   { file: 'docs/desktop-deep-links.md', oid: '28d640560366021e4b2f1cca57eb42bc4e114392', reason: 'downstream deep-link contract' },
   { file: 'docs/desktop-product-identity.md', oid: 'd0764cc748db650fca5e3bab674a88f69230c7c9', reason: 'upstream candidate: configurable product deep-link protocol documentation' },

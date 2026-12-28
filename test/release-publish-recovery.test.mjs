@@ -11,7 +11,7 @@ function enabled(job, inputs = {}, results = {}, ref = 'refs/heads/main', event 
   const expression = jobs[job].if.replace(/needs[.]([a-z0-9]+(?:-[a-z0-9]+)+)/g, (_, name) => `needs['${name}']`)
   return runInNewContext(expression, {
     github: { event_name: event, ref },
-    inputs: { mode: 'development', target: 'all', version: '', edition: '', ...inputs },
+    inputs: { mode: 'development', target: 'all', version: '', delivery_zip: false, ...inputs },
     needs: Object.fromEntries(['validate-dispatch', 'macos', 'windows-x64', 'sign-windows'].map(name =>
       [name, { result: results[name] ?? 'success' }])),
     always: () => true,
@@ -74,12 +74,15 @@ describe('official release publication recovery', () => {
     const script = jobs['validate-dispatch'].steps.find(item => item.name === 'Validate workflow_dispatch inputs').run
     const validate = overrides => spawnSync('bash', ['-c', script], { env: {
       ...process.env, MODE: 'publish', TARGET: 'all', VERSION: 'v1.2.3', SOURCE_RUN_ID: '42',
-      CHECKS: 'standard', EDITION: '', ...overrides
+      CHECKS: 'standard', DELIVERY_ZIP: 'false', ...overrides
     }, encoding: 'utf8' }).status
     expect(validate({})).toBe(0)
-    expect(validate({ EDITION: 'fixture' })).toBe(1)
-    expect(validate({ MODE: 'signed', EDITION: 'fixture', VERSION: '1.2.3', SOURCE_RUN_ID: '' })).toBe(0)
-    expect(enabled('publish-signed-test', { mode: 'signed', edition: 'fixture' })).toBe(false)
+    expect(validate({ DELIVERY_ZIP: 'true' })).toBe(1)
+    const delivery = { MODE: 'signed', DELIVERY_ZIP: 'true', VERSION: '1.2.3', SOURCE_RUN_ID: '' }
+    expect(validate(delivery)).toBe(0)
+    expect(validate({ ...delivery, VERSION: '1.2.3-test.1' })).toBe(1)
+    expect(validate({ ...delivery, MODE: 'prerelease' })).toBe(1)
+    expect(enabled('publish-signed-test', { mode: 'signed', delivery_zip: true })).toBe(false)
     for (const input of [{ TARGET: 'windows' }, { VERSION: 'main' }, { SOURCE_RUN_ID: '' },
       { SOURCE_RUN_ID: '0' }, { VERSION: '1.2.3' }, { CHECKS: 'invalid' }, { MODE: 'unknown' }]) expect(validate(input)).toBe(1)
     expect(validate({ MODE: 'development', VERSION: '', SOURCE_RUN_ID: '' })).toBe(0)
