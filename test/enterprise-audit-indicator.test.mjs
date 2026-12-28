@@ -1365,6 +1365,56 @@ it('keeps identity checks ahead of unknown-status consent and clears consent on 
   expect(await send()).toBe('confirmUnknown')
 })
 
+// The broker normalizes both HTTP 404 and 405 to this same response.
+const missingEndpoint = { connected: true, connectionKey: 'one', unsupported: true }
+
+it('keeps an outage warning and its acknowledgement across temporary unsupported responses', async () => {
+  const { store, requests, tick, send, poll, read } = await desktopAudit('CONTENT')
+  poll()
+  requests.shift().reject(new Error('offline'))
+  await tick(0)
+  expect(await send()).toBe('confirmUnknown')
+  const warning = store.getNotice()
+  poll()
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(await send('other')).toBe('confirmUnknown')
+  expect(store.getSnapshot().mode).toBe('UNKNOWN')
+  expect(store.getNotice()).toBe(warning)
+  store.acknowledge(warning)
+  poll()
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(await send()).toBeUndefined()
+  expect(store.getNotice()).toBeNull()
+  expect(read).toHaveBeenCalledTimes(4)
+})
+
+it('still warns about expanded collection after acknowledging a missing endpoint', async () => {
+  const { store, requests, tick, send, poll, read } = await desktopAudit('OFF')
+  poll()
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(await send()).toBe('confirmUnknown')
+  store.acknowledge(store.getNotice())
+  poll()
+  requests.shift().resolve(account('CONTENT'))
+  await tick(0)
+  expect(await send()).toBe('confirm')
+  expect(store.getNotice().mode).toBe('CONTENT')
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+it('forgets prior endpoint support on logout even when the same account logs back in', async () => {
+  const { store, requests, tick, send, chat } = await desktopAudit('METADATA')
+  chat({ connected: false })
+  chat(localIdentity())
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(store.getSnapshot()).toBeNull()
+  expect(await send()).toBeUndefined()
+})
+
 it('distinguishes a legacy unsupported endpoint from a failed policy lookup', async () => {
   const { store, requests, tick, send, read } = await desktopAudit(null)
   requests.shift().resolve({ connected: true, connectionKey: 'one', unsupported: true })

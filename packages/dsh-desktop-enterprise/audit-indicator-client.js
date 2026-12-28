@@ -99,7 +99,9 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
       if (request !== controller) return
       request = undefined
       host.clearTimeout(timeout)
-      publish(policy)
+      // A 404/405 is only evidence of a legacy platform until this login has
+      // returned a valid policy. Later route failures belong to the same outage.
+      publish(policy === null && lastKnown ? UNKNOWN : policy)
     }
     const timeout = host.setTimeout(() => {
       finish(UNKNOWN)
