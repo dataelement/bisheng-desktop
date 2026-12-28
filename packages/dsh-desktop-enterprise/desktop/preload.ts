@@ -45,6 +45,8 @@ if (isEnterpriseAppUrl(location.href) && !process.argv.includes('--dsh-desktop-s
     retry: (): Promise<void> => ipcRenderer.invoke('enterprise-chat:retry'),
     usage: (): Promise<import('./shared/enterprise-usage').EnterpriseUsage> => ipcRenderer.invoke('enterprise-chat:usage'),
     history: (page: number) => ipcRenderer.invoke('enterprise-chat:history', page),
+    openCitationPreview: (ticket: string): Promise<void> => ipcRenderer.invoke('enterprise-chat:open-citation-preview', ticket),
+    closeCitationPreview: (): Promise<void> => ipcRenderer.invoke('enterprise-chat:close-citation-preview'),
     openPage: (id: string): Promise<void> => ipcRenderer.invoke('enterprise-chat:open-page', id),
     open: (id: string, projectId?: string): Promise<void> => ipcRenderer.invoke('enterprise-chat:open', id, projectId),
     remove: (id: string, epoch: number): Promise<{ epoch: number }> => ipcRenderer.invoke('enterprise-chat:remove', id, epoch),

@@ -6,7 +6,7 @@ import type { MobileAccessAccount } from './shared/mobile-access-account'
 import { parseWorkSkillRequest, readSkillBytes } from './work-skills'
 import { WorkFiles, workFileRequest } from './work-files'
 import { mobileAccessStorePath, readMobileAccessRecord } from './mobile/mobile-access-store'
-import { parseWorkResourceRequest, readResourceJson } from './work-resources'
+import { parseWorkResourceRequest, readResourceJson, workCitationHeaders } from './work-resources'
 import { parseWorkMcpRequest, sendWorkMcp } from './work-mcp'
 import { parseWebSession, type EnterpriseWebSession } from './web-session'
 import { parseMarketRequest } from './enterprise-market'
@@ -2614,13 +2614,19 @@ export class EnterpriseService {
       const response = await createEnterpriseFetch(this.options.fetchImpl)(endpoint.toString(), {
         method: body === undefined ? 'GET' : 'POST',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        headers: { cookie: `${credential.cookieName}=${credential.cookie}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { ...workCitationHeaders(request.scope), cookie: `${credential.cookieName}=${credential.cookie}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       })
       const data = await readResourceJson(response)
       assertCurrent()
       return data
     }
+    if (request.operation === 'resolve') return call('/api/v1/citations/resolve', {
+      citationIds: request.workItems.map(item => item.citationId), workItems: request.workItems
+    })
+    if (request.operation === 'preview') return call('/api/v1/citations/work-preview', {
+      citationId: request.citationId, itemId: request.itemId
+    })
     if (request.operation === 'retrieve') {
       const data = await call('/api/v1/knowledge/space/retrieve', { query: request.query, space_ids: request.spaceIds })
       this.options.note?.({ event: 'work_knowledge_retrieved', status: 200 })

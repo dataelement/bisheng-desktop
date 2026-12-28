@@ -1,6 +1,8 @@
 import { URL } from 'node:url'
 import { resolveEnterpriseUrl } from './deep-link.js'
 
+const citationHeaders = scope => scope ? { 'X-Bisheng-Work-Citations': '1', 'X-Bisheng-Work-Scope': scope } : {}
+
 export class EnterpriseHttpError extends Error {
   constructor(message, { status = 500, code = 'ENTERPRISE_HTTP_ERROR', cause = null } = {}) {
     super(message)
@@ -219,13 +221,21 @@ export class EnterpriseClient {
     }
 
     // Direct Web mode execution
-    if (body?.operation === 'retrieve') {
-      return this.requestJson('/api/v1/knowledge/space/retrieve', {
-        method: 'POST',
-        body: { query: body.query, space_ids: body.spaceIds },
-        signal
+    const post = async (path, payload) => {
+      const result = await this.requestJson(path, {
+        method: 'POST', headers: citationHeaders(body.scope), body: payload, signal, retryEnvelope401: true
       })
+      if (result?.status_code === 200) return result.data
+      if (result?.status_code === undefined && body.operation === 'retrieve' && Array.isArray(result?.chunks)) return result
+      throw new EnterpriseHttpError('Knowledge request failed.', { status: result?.status_code || 502 })
     }
+    if (body?.operation === 'retrieve') return post('/api/v1/knowledge/space/retrieve', { query: body.query, space_ids: body.spaceIds })
+    if (body?.operation === 'resolve') return post('/api/v1/citations/resolve', {
+      citationIds: body.workItems.map(item => item.citationId), workItems: body.workItems
+    })
+    if (body?.operation === 'preview') return post('/api/v1/citations/work-preview', {
+      citationId: body.citationId, itemId: body.itemId
+    })
 
     // Catalog query: aggregate department, mine, joined
     const spaces = []
@@ -299,6 +309,13 @@ export class EnterpriseClient {
     }
 
     // Direct Web mode execution
-    return this.requestJson('/api/v1/dsh/work/capabilities', { method: 'POST', body, signal })
+    const response = await this.request('/api/v1/dsh/work/mcp', {
+      method: 'POST', body: body.message, signal, timeoutMs: 65_000,
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+        ...(body.protocolVersion ? { 'mcp-protocol-version': body.protocolVersion } : {}),
+        ...citationHeaders(body.scope) }
+    })
+    if (response.status === 202 || response.status === 204) return null
+    return response.json()
   }
 }

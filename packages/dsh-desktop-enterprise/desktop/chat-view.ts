@@ -1,3 +1,4 @@
+import { assertCitationTicket, CitationPreviewWindow } from './citation-preview'
 import { resolveEnterpriseUrl } from 'dsh-desktop-enterprise/deep-link'
 import { enterpriseChatPathname } from './shared/enterprise-chat-path'
 import { existsSync } from 'node:fs'
@@ -177,6 +178,8 @@ export class EnterpriseChatView {
   // A response may commit to the right URL but contain only a server error.
   // This belongs to the document, independently of the signed-in session.
   private documentFailed = false
+  private readonly citationPreview = new CitationPreviewWindow()
+  private citationRequest = 0
   private isolated?: Session
   private readonly hostedApps = new HostedAppWindows(line => this.note(line))
   private owner?: BrowserWindow
@@ -191,6 +194,7 @@ export class EnterpriseChatView {
   private readonly ownerNavigation = (_event: Electron.Event, _url: string, inPlace: boolean, isMainFrame: boolean): void => {
     if (isMainFrame && !inPlace && this.presentation) {
       // The outgoing document can send one last layout before the next document commits.
+      this.closeCitationPreview()
       this.ownerNavigating = true
       this.preparingLanding = undefined
       this.presentation.visible = false
@@ -684,6 +688,23 @@ export class EnterpriseChatView {
     const route = id === 'new' ? `/workspace/c/new${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}` : this.routes.get(id)
     if (!route) throw new Error('Select a conversation from current Chat history.')
     await this.navigate(route, id === 'new')
+  }
+
+  closeCitationPreview(): void {
+    this.citationRequest += 1
+    this.citationPreview.close()
+  }
+
+  async openCitationPreview(ticket: unknown): Promise<void> {
+    assertCitationTicket(ticket)
+    this.closeCitationPreview()
+    const request = this.citationRequest
+    if (this.state.phase !== 'ready') await this.connect(true)
+    if (this.citationRequest !== request) return
+    const account = this.enterprise.snapshot()
+    if (!this.owner || this.owner.isDestroyed() || !this.base || !this.isolated ||
+        !account.connected || !this.key || account.connectionKey !== this.key) throw new Error('Enterprise login required.')
+    await this.citationPreview.open(ticket, this.owner, this.isolated, this.base)
   }
 
   /** Only current, account-published module identities can be opened by the host. */
@@ -1548,6 +1569,7 @@ export class EnterpriseChatView {
   }
 
   private clear(scope: 'chat' | 'account' = 'account'): void {
+    this.closeCitationPreview()
     // Hosted documents share the cookie jar. Keep its identity key while Chat is
     // down so an account change still invalidates the partition before reconnect.
     const account = this.enterprise.snapshot()
