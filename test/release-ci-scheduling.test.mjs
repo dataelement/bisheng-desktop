@@ -91,15 +91,14 @@ describe('release CI scheduling', () => {
     expect(enabled(expression, { event: 'push', ref: 'refs/tags/v1.0.0' })).toBe(false)
   })
 
-  it('keeps safe build defaults and the enterprise edition optional', () => {
+  it('keeps safe build defaults and makes the delivery ZIP opt-in', () => {
     const inputs = workflow.on.workflow_dispatch.inputs
-    expect(Object.keys(inputs)).toEqual(['mode', 'target', 'version', 'edition', 'source_run_id', 'checks'])
+    expect(Object.keys(inputs)).toEqual(['mode', 'target', 'version', 'delivery_zip', 'source_run_id', 'checks'])
     expect(inputs.mode.default).toBe('development')
     expect(inputs.target.default).toBe('all')
     expect(inputs.checks.default).toBe('standard')
     expect(inputs.version.required).toBe(false)
-    expect(inputs.edition).toMatchObject({ required: false, type: 'string' })
-    expect(inputs.edition.default ?? '').toBe('')
+    expect(inputs.delivery_zip).toMatchObject({ required: false, type: 'boolean', default: false })
     expect(inputs.source_run_id.required).toBe(false)
     const text = readFileSync('.github/workflows/release.yml', 'utf8')
     for (const [, field] of text.matchAll(/inputs\.([a-z_]+)/g)) {

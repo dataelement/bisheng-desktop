@@ -8,11 +8,10 @@ import { basename, join, resolve } from 'node:path'
 import { parse, stringify } from 'yaml'
 
 const [directory, platform, arch] = process.argv.slice(2)
-const edition = process.env.BISHENG_UPDATE_EDITION
+const edition = 'standard'
 const version = process.env.RELEASE_VERSION
 const mac = platform === 'macos'
-if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(edition ?? '') ||
-    !/^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2}$/.test(version ?? '') ||
+if (!/^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2}$/.test(version ?? '') ||
     !(mac ? ['x64', 'arm64'].includes(arch) : platform === 'windows' && arch === 'x64')) {
   throw new Error('Invalid release identity')
 }

@@ -69,7 +69,7 @@ async function login() {
   changed()
   await vi.waitFor(() => expect(resolve).toHaveBeenCalled())
 }
-it('does not read package defaults before login or check the feed when reminders are off', async () => {
+it('waits for the provider to bind and respects disabled reminders', async () => {
   await manager.checkForUpdates(true)
   expect(resolve).not.toHaveBeenCalled()
   await login()
@@ -407,6 +407,18 @@ function settings(source: string | null, edition = 'standard') {
   } })
 }
 
+it('uses the public feed for an explicit empty setting and rechecks before installing', async () => {
+  let configured = false
+  await connectUpdateService(async () => settings(configured ? 'local' : null))
+  expect(mocks.updater.checkForUpdates).not.toHaveBeenCalled()
+  expect(await manager.checkForUpdates(true)).toMatchObject({ phase: 'available' })
+  expect(mocks.updater.setFeedURL).toHaveBeenLastCalledWith({ provider: 'generic', url: 'https://dshdesktop.com/work/updates/latest/' })
+  expect(await manager.downloadAvailableUpdate()).toMatchObject({ phase: 'downloaded' })
+  configured = true
+  await manager.installDownloadedUpdate()
+  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled()
+})
+
 it.each([404, 405])('keeps the original standard feed for automatic and manual checks on a legacy %i', async status => {
   const match = release()
   match.updateInfo.edition = 'standard'
@@ -467,7 +479,7 @@ it('does not revert after a known managed service loses its route, even after re
 it.each([
   ['edition mismatch', () => Response.json({ error: { code: 'update_not_found' } }, { status: 404 })],
   ['ambiguous 404', () => new Response('<html>Gateway error</html>', { status: 404 })],
-  ['unconfigured', () => settings(null)],
+  ['missing source', () => Response.json({ status_code: 200, data: { edition: 'standard', revision: '1', auto_check: true } })],
   ['failed auth', () => new Response(null, { status: 401 })],
   ['forbidden', () => new Response(null, { status: 403 })],
   ['server error', () => new Response(null, { status: 502 })],
