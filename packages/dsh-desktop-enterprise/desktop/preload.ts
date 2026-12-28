@@ -23,6 +23,12 @@ if (isEnterpriseAppUrl(location.href) && !process.argv.includes('--dsh-desktop-s
   })
 
   contextBridge.exposeInMainWorld('dshEnterpriseChat', Object.freeze({
+    onAccountPoll: (listener: () => void): (() => void) => {
+      if (typeof listener !== 'function') throw new TypeError('Account poll listener must be a function.')
+      const receive = (): void => listener()
+      ipcRenderer.on('enterprise-chat:account-poll', receive)
+      return () => ipcRenderer.removeListener('enterprise-chat:account-poll', receive)
+    },
     onProfileChanged: (listener: () => void): (() => void) => {
       if (typeof listener !== 'function') throw new TypeError('Profile listener must be a function.')
       const receive = (): void => listener()

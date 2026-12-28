@@ -142,6 +142,17 @@ describe('enterprise desktop preload bridge', () => {
     expect(() => enterprise.onSettingsFocus(null)).toThrow('listener must be a function')
   })
 
+  it('forwards only the account poll signal and releases the listener', async () => {
+    const { chat } = await loadPreload()
+    const listener = vi.fn()
+    const stop = chat.onAccountPoll(listener)
+    ipc.emit('enterprise-chat:account-poll', { sender: 'private-event' }, 'ignored')
+    expect(listener).toHaveBeenCalledExactlyOnceWith()
+    stop()
+    expect(ipc.listenerCount('enterprise-chat:account-poll')).toBe(0)
+    expect(() => chat.onAccountPoll(null)).toThrow('listener must be a function')
+  })
+
   it('releases tools and state subscriptions without leaking Electron event objects', async () => {
     const { chat } = await loadPreload()
     const tools = vi.fn(), state = vi.fn()

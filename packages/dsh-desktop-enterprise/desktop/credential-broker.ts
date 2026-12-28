@@ -49,7 +49,7 @@ export interface EnterpriseCredentialBroker {
 
 export async function startEnterpriseCredentialBroker(
   service: EnterpriseService,
-  options: { allowInsecureLoopback: boolean } = { allowInsecureLoopback: false }
+  options: { allowInsecureLoopback: boolean; onAccountPoll?: () => void } = { allowInsecureLoopback: false }
 ): Promise<EnterpriseCredentialBroker> {
   let capability = createCapability()
   const authBroker = createEnterpriseAuthBroker(service, readJsonBody, sendJson)
@@ -113,7 +113,12 @@ export async function startEnterpriseCredentialBroker(
     }
     try {
       if (path === '/v1/state') {
-        sendJson(response, 200, await service.readState())
+        const state = await service.readState()
+        sendJson(response, 200, state)
+        if (state.connected && request.headers['x-dsh-account-poll'] === '1') {
+          // The snapshot is complete. Renderer lifecycle must not affect the poll.
+          try { options.onAccountPoll?.() } catch { /* Window closed during delivery. */ }
+        }
         return
       }
       if (path === '/v1/audit/policy') {

@@ -894,19 +894,24 @@ const localIdentity = (projectScope = 'one') => ({ connected: true, projectScope
 async function desktopAudit(initial = 'OFF', identity = localIdentity()) {
   vi.useFakeTimers()
   const state = vi.fn(async () => identity)
-  let notify
-  vi.stubGlobal('dshEnterpriseChat', { state, subscribe(fn) { notify = fn; return () => { notify = undefined } } })
+  let notify, onPoll
+  vi.stubGlobal('dshEnterpriseChat', {
+    state,
+    subscribe(fn) { notify = fn; return () => { notify = undefined } },
+    onAccountPoll(fn) { onPoll = fn; return () => { onPoll = undefined } }
+  })
   const requests = []
   const read = vi.fn(signal => new Promise((resolve, reject) => requests.push({ resolve, reject, signal })))
   const store = setup(read)
-  const tick = (ms = 30_000) => vi.advanceTimersByTimeAsync(ms)
+  const tick = ms => vi.advanceTimersByTimeAsync(ms)
+  const poll = () => onPoll?.()
   await tick(0)
   if (initial) {
     requests.shift().resolve(account(initial))
     await tick(0)
   }
   const send = (id = 's', signal = new AbortController().signal) => store.beforeSubmit(signal, id)
-  return { store, send, state, read, requests, tick, chat: value => notify(value) }
+  return { store, send, state, read, requests, tick, poll, chat: value => notify(value) }
 }
 
 it.each(['OFF', 'METADATA', 'CONTENT', null])('desktop login fetches once, independent of first and parallel sends (%s)', async initial => {
@@ -924,11 +929,12 @@ it.each(['OFF', 'METADATA', 'CONTENT', null])('desktop login fetches once, indep
   expect(store.getNotice()?.mode).toBe(initial ? undefined : 'CONTENT')
 })
 
-it('desktop runs one timer without composers, even hidden, ignoring focus, remounts and usage updates', async () => {
-  const { store, chat, send, read, requests, tick } = await desktopAudit('METADATA')
+it('desktop refreshes only on account polls, even hidden without a composer', async () => {
+  const { store, chat, send, read, requests, tick, poll } = await desktopAudit('METADATA')
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   cleanups.push(() => visibility.mockRestore())
-  await tick(29_999)
+  expect(vi.getTimerCount()).toBe(0)
+  await tick(120_000)
   for (let i = 0; i < 3; i++) {
     const stop = store.subscribe(vi.fn())
     expect(store.getSnapshot()).toEqual({ account: 'one', mode: 'METADATA' })
@@ -940,7 +946,8 @@ it('desktop runs one timer without composers, even hidden, ignoring focus, remou
     stop()
   }
   expect(read).toHaveBeenCalledOnce()
-  await tick(1)
+  poll()
+  poll() // a slow read cannot overlap another poll
   expect(read).toHaveBeenCalledTimes(2)
   expect(await send()).toBeUndefined()
   expect(read).toHaveBeenCalledTimes(2)
@@ -948,12 +955,14 @@ it('desktop runs one timer without composers, even hidden, ignoring focus, remou
   await tick(0)
   expect(store.getSnapshot().mode).toBe('CONTENT')
   store.dispose()
+  poll()
   await tick(60_000)
   expect(read).toHaveBeenCalledTimes(2)
 })
 
 it('desktop starts on login, rejects late replies across switches, and refetches after re-login', async () => {
-  const { store, chat, send, state, read, requests, tick } = await desktopAudit(null, { connected: false })
+  const { store, chat, send, state, read, requests, tick, poll } = await desktopAudit(null, { connected: false })
+  poll()
   await tick(90_000)
   expect(read).not.toHaveBeenCalled()
   expect(await send()).toBe('changed')
@@ -975,6 +984,7 @@ it('desktop starts on login, rejects late replies across switches, and refetches
   expect(store.getNotice()).toBeNull()
   chat({ connected: false })
   expect(store.getSnapshot()).toBeNull()
+  poll()
   await tick(90_000)
   expect(read).toHaveBeenCalledTimes(2)
   chat(localIdentity('two'))
@@ -985,10 +995,10 @@ it('desktop starts on login, rejects late replies across switches, and refetches
 })
 
 it.each([['OFF', 'METADATA'], ['OFF', 'CONTENT'], ['METADATA', 'CONTENT']])(
-  'desktop reports %s → %s on the timer, holding later drafts until acknowledged', async (from, to) => {
-    const { send, store, requests, tick, read } = await desktopAudit(from)
+  'desktop reports %s → %s on the shared poll, holding later drafts until acknowledged', async (from, to) => {
+    const { send, store, requests, tick, read, poll } = await desktopAudit(from)
     expect(await send()).toBeUndefined()
-    await tick()
+    poll()
     requests.shift().resolve(account(to))
     await tick(0)
     const notice = store.getNotice()
@@ -1001,16 +1011,16 @@ it.each([['OFF', 'METADATA'], ['OFF', 'CONTENT'], ['METADATA', 'CONTENT']])(
   })
 
 it('desktop retains confirmed increases on failure, rejects stale acknowledgement and mismatched broker data', async () => {
-  const { store, requests, send, tick } = await desktopAudit()
-  await tick()
+  const { store, requests, send, tick, poll } = await desktopAudit()
+  poll()
   requests.shift().resolve(account('METADATA'))
   await tick(0)
   const first = store.getNotice()
-  await tick()
+  poll()
   requests.shift().resolve(account('CONTENT'))
   await tick(0)
   store.acknowledge(first)
-  await tick()
+  poll()
   requests.shift().resolve(account('OFF', 'other'))
   await tick(0)
   expect(store.getSnapshot().mode).toBe('UNKNOWN')
@@ -1018,19 +1028,19 @@ it('desktop retains confirmed increases on failure, rejects stale acknowledgemen
   expect(await send()).toBe('confirm')
 })
 
-it('desktop failures and timeouts recover on the next timer without a send', async () => {
-  const { send, store, requests, tick, read } = await desktopAudit('CONTENT')
-  await tick()
+it('desktop failures and timeouts recover on the next account poll without a send', async () => {
+  const { send, store, requests, tick, read, poll } = await desktopAudit('CONTENT')
+  poll()
   requests.shift().reject(new Error('offline'))
   await tick(0)
   expect(store.getSnapshot().mode).toBe('UNKNOWN')
   expect(await send()).toBeUndefined()
-  await tick()
+  poll()
   await tick(8000)
   expect(requests.shift().signal.aborted).toBe(true)
   expect(store.getSnapshot().mode).toBe('UNKNOWN')
   expect(await send()).toBeUndefined()
-  await tick()
+  poll()
   requests.shift().resolve(account('METADATA'))
   await tick(0)
   expect(store.getSnapshot().mode).toBe('METADATA')
@@ -1055,16 +1065,16 @@ it.each(['logout', 'switch', 'cancel', 'dispose', 'failed IPC', 'different key',
   })
 
 it('desktop keeps a delayed increase across slot remounts and clears it on logout', async () => {
-  const { store, send, chat, requests, tick } = await desktopAudit()
+  const { store, send, chat, requests, tick, poll } = await desktopAudit()
   const stop = store.subscribe(vi.fn())
-  await tick()
+  poll()
   const first = requests.shift()
   stop()
   first.resolve(account('CONTENT'))
   await tick(0)
   store.subscribe(vi.fn())
   expect(await send()).toBe('confirm')
-  await tick()
+  poll()
   const late = requests.shift()
   chat({ connected: false })
   late.resolve(account('CONTENT'))
@@ -1086,7 +1096,8 @@ it('desktop bounds a missing main-process identity reply and allows recovery', a
 it('desktop displays a real confirmation control and does not send on acknowledgement', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('dshEnterpriseChat', { state: async () => ({ connected: true, projectScope: 'one' }) })
+  let poll
+  vi.stubGlobal('dshEnterpriseChat', { state: async () => localIdentity(), onAccountPoll(fn) { poll = fn } })
   const container = document.createElement('div')
   const root = createRoot(container)
   const model = { current: { provider, model: 'demo' }, routable: true }
@@ -1112,7 +1123,7 @@ it('desktop displays a real confirmation control and does not send on acknowledg
   await act(async () => { await send() })
   expect(dispatch).toHaveBeenCalledOnce()
   expect(readState).toHaveBeenCalledOnce()
-  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  await act(async () => { poll() })
   await act(async () => delayed.resolve(account('CONTENT')))
   const alert = () => container.querySelector('[role=alert]')
   const shield = container.querySelector('[data-enterprise-audit-dock]')
@@ -1192,12 +1203,15 @@ it('desktop rejects a delayed initial identity after a newer native login and dr
 it('desktop retries failed startup identity in the background and ignores same-account refresh actions', async () => {
   vi.useFakeTimers()
   const state = vi.fn().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(localIdentity())
-  vi.stubGlobal('dshEnterpriseChat', { state })
+  let poll
+  vi.stubGlobal('dshEnterpriseChat', { state, onAccountPoll(fn) { poll = fn } })
   const read = vi.fn(async () => account('METADATA'))
   const store = setup(read)
   await vi.advanceTimersByTimeAsync(0)
   expect(read).not.toHaveBeenCalled()
-  await vi.advanceTimersByTimeAsync(30_000)
+  expect(vi.getTimerCount()).toBe(0)
+  poll()
+  await vi.advanceTimersByTimeAsync(0)
   expect(store.getSnapshot()?.mode).toBe('METADATA')
   window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionStarted: true } }))
   window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionFinished: true, connectionKey: 'one' } }))

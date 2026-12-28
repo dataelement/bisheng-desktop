@@ -65,6 +65,10 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     desktopVersion: context.version,
     productName: app.getName(),
     activateDesktop: () => { mainWindow?.show(); mainWindow?.focus() },
+    onAccountPoll: () => {
+      if (disposed || !mainWindow || mainWindow.isDestroyed() || enterpriseDesktop.authGateState() !== 'open') return
+      if (isEnterpriseAppUrl(mainWindow.webContents.getURL())) mainWindow.webContents.send('enterprise-chat:account-poll')
+    },
     safeStorage,
     fetchImpl: createElectronEnterpriseFetch(net.fetch.bind(net), note),
     allowInsecureLoopback: allowInsecureEnterpriseLoopback(),

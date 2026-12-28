@@ -134,6 +134,23 @@ function attach(runtime, window = fakeWindow()) {
 }
 
 describe('enterprise desktop product runtime', () => {
+  it('notifies only the active authenticated desktop document on account polls', async () => {
+    const runtime = await startRuntime()
+    const { onAccountPoll } = mocks.start.mock.calls[0][0]
+    const { window } = attach(runtime)
+    const sent = () => window.webContents.send.mock.calls.filter(([name]) => name === 'enterprise-chat:account-poll')
+    onAccountPoll()
+    expect(sent()).toEqual([['enterprise-chat:account-poll']])
+    mocks.publishGate('locked')
+    onAccountPoll()
+    mocks.publishGate('open')
+    window.webContents.mainFrame.url = 'https://example.org/'
+    onAccountPoll()
+    await runtime.dispose()
+    onAccountPoll()
+    expect(sent()).toHaveLength(1)
+  })
+
   it('persists enterprise notes and drains pending diagnostics on disposal', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {})
     const runtime = await startRuntime()

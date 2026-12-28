@@ -35,7 +35,7 @@ const COPY = {
 }
 
 const SCOPE = { OFF: 0, METADATA: 1, CONTENT: 2 }
-const REFRESH_MS = 30_000
+const VISIBLE_REFRESH_MS = 30_000
 const UNKNOWN = Object.freeze({ mode: 'UNKNOWN' })
 
 /** The platform resolves inheritance. No department, version or protection inference. */
@@ -58,7 +58,7 @@ export function createAuditStore(options) {
 function createDesktopAuditStore({ readState, accountEvent, host }) {
   const bridge = host.dshEnterpriseChat
   const listeners = new Set()
-  let accountKey, baseline, lastKnown, request, refreshTimer, retryTimer
+  let accountKey, baseline, lastKnown, request
   let snapshot = null
   let epoch = 0
   let identityRead = 0
@@ -85,7 +85,6 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
       if (request !== controller) return
       request = undefined
       host.clearTimeout(timeout)
-      refreshTimer = host.setTimeout(refresh, REFRESH_MS)
       publish(policy)
     }
     const timeout = host.setTimeout(() => {
@@ -104,12 +103,10 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
   }
   const setAccount = key => {
     identityRead++
-    host.clearTimeout(retryTimer)
     if (key === accountKey) return
     // Restoring the first identity is not a switch. Its IPC reply can race a
     // first submit, which independently checks the same local account key.
     if (accountKey !== undefined || !key) epoch++
-    host.clearTimeout(refreshTimer)
     const previous = request
     request = undefined
     previous?.abort()
@@ -135,20 +132,17 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
   }
   const scope = state => state?.connected === true && typeof state.projectScope === 'string' && state.projectScope
   const syncAccount = async () => {
-    host.clearTimeout(retryTimer)
     const id = ++identityRead
     const state = await identity()
     if (disposed || id !== identityRead) return
     const key = scope(state)
     if (state?.connected === false || key) setAccount(key || null)
-    else retryTimer = host.setTimeout(syncAccount, REFRESH_MS)
   }
   const accountChanged = event => {
     const detail = event.detail ?? {}
     if (detail.actionStarted) {
       switching = true
       identityRead++
-      host.clearTimeout(retryTimer)
       epoch++
     }
     if (detail.actionFinished) switching = false
@@ -159,6 +153,13 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
   host.addEventListener(accountEvent, accountChanged)
   const unsubscribe = bridge.subscribe?.(state => {
     if (!disposed) setAccount(scope(state) || null)
+  })
+  // Only the shared account/model poll retries reads. A missing startup
+  // identity can recover here, but a confirmed logout must wait for login.
+  const stopPoll = bridge.onAccountPoll?.(() => {
+    if (disposed || switching || accountKey === null) return
+    if (accountKey === undefined) void syncAccount()
+    else refresh()
   })
   void syncAccount()
 
@@ -188,6 +189,7 @@ function createDesktopAuditStore({ readState, accountEvent, host }) {
     dispose() {
       disposed = true
       host.removeEventListener(accountEvent, accountChanged)
+      stopPoll?.()
       unsubscribe?.()
       listeners.clear()
       setAccount(null)
@@ -248,7 +250,7 @@ function createBrokerAuditStore({ readState, accountEvent, host, page }) {
   const scheduleRefresh = () => {
     host.clearTimeout(refreshTimer)
     if (listeners.size && !pending.size && !switching && connected !== false) {
-      refreshTimer = host.setTimeout(refresh, REFRESH_MS)
+      refreshTimer = host.setTimeout(refresh, VISIBLE_REFRESH_MS)
     }
   }
   const read = key => {

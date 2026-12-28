@@ -203,7 +203,7 @@ function unavailable() {
   throw Object.assign(new Error('Enterprise login is not available yet.'), { status: 503 })
 }
 
-async function requestBrokerJson(broker, path, body, signal) {
+async function requestBrokerJson(broker, path, body, signal, { accountPoll = false } = {}) {
   if (!broker) unavailable()
   let response
   try {
@@ -213,6 +213,7 @@ async function requestBrokerJson(broker, path, body, signal) {
       redirect: 'error',
       headers: {
         authorization: `Bearer ${broker.capability}`,
+        ...(accountPoll ? { 'x-dsh-account-poll': '1' } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' })
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
@@ -1836,12 +1837,15 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     observePolledState(state)
     ingest(state)
   }
-  const poll = async () => {
+  const connectedPollMs = 30_000
+  const poll = async (accountPoll = false) => {
     if (stopped || !broker) return
     let state
     let stateRead = false
     try {
-      state = await requestBrokerJson(broker, '/v1/state')
+      // Only the regular signed-in catalog poll signals the desktop. Startup,
+      // telemetry, submission-related rereads and fast auth retries do not.
+      state = await requestBrokerJson(broker, '/v1/state', undefined, undefined, { accountPoll })
       stateRead = true
     } catch (error) {
       // Keep the last published catalog until the next local snapshot.
@@ -1855,9 +1859,9 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     const delay = ['authorizing', 'refreshing'].includes(latest.phase)
       ? 1_000
       : latest.connected
-        ? 30_000
+        ? connectedPollMs
         : 60_000
-    timer = setTimeout(() => { void poll() }, delay)
+    timer = setTimeout(() => { void poll(delay === connectedPollMs) }, delay)
     timer.unref?.()
   }
   if (broker) void poll()
