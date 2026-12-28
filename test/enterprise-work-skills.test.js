@@ -12,7 +12,7 @@ async function setup() {
   let files = { 'SKILL.md': Buffer.from('---\nname: office\ndescription: office\n---\nEnterprise instructions'), 'scripts/run.py': Buffer.from('print(42)'), 'templates/file.bin': Buffer.from([0, 255, 42]) }
   const version = () => skillContentHash(new Map(Object.entries(files).map(([key, data]) => [key, { data }])))
   let enabled = true
-  const request = vi.fn(async body => body.operation === 'dependencies' ? [7] : body.operation === 'list' ? (enabled ? [{ id: 7, name: 'office', display_name: 'Office', description: 'Create documents', content_hash: version() }] : []) : Buffer.from(zipSync(files)))
+  const request = vi.fn(async body => body.operation === 'dependencies' ? [7] : body.operation === 'list' ? (enabled ? [{ id: 7, name: 'office', display_name: 'Office', description: 'Create documents', auto_enabled: false, content_hash: version() }] : []) : Buffer.from(zipSync(files)))
   const skills = createEnterpriseSkills({ state: () => state, request, home })
   return { skills, request, setState: value => { state = value }, state, disable: () => { enabled = false }, update: () => { files = { ...files, 'SKILL.md': Buffer.from('Updated instructions') } } }
 }
@@ -184,4 +184,108 @@ it('coexists with a same-named local skill in the actual Harness registry', asyn
     expect((await ctx.skills.list()).some(row => row.name === enterprise.name)).toBe(false)
     expect(await ctx.skills.get(enterprise.name)).toBeUndefined()
   } finally { disposeProvider(); await fork.dispose() }
+})
+
+it.each(['runtime', 'legacy'])('keeps automatic skills available to the model only (%s)', async mode => {
+  const f = await setup(), abort = new AbortController()
+  const { applyEnterpriseSkills } = await import('../packages/dsh-desktop-enterprise/work-skills.js')
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { default: SkillRegistry, isUserInvocable } = await import('@deepseek-ai/dsh-skill')
+  const { apply } = await import('@deepseek-ai/dsh-tool-skill')
+  const ctx = new Context(), fork = ctx.plugin(SkillRegistry, {})
+  await fork
+  let route, tool, automatic = false, failed = false
+  const original = f.request.getMockImplementation()
+  const request = vi.fn(async (body, signal) => {
+    if (body.operation === 'selectable') {
+      if (failed) throw new Error('Picker offline')
+      return [{ id: 8, enabled: true }, { id: 9 }, { id: 10, enabled: false }, ...automatic ? [] : [{ id: 7 }]]
+    }
+    const result = await original(body, signal)
+    if (body.operation !== 'list' || !result.length) return result
+    const row = { ...result[0] }
+    if (mode === 'legacy') delete row.auto_enabled
+    return [
+      { ...row, ...mode === 'runtime' && { auto_enabled: automatic } },
+      { ...row, id: 8, default_checked: true }, { ...row, id: 9, source: 'personal' }
+    ]
+  })
+  applyEnterpriseSkills({ skills: ctx.skills, connection: { fetch: { register: value => { route = value } } } },
+    { state: () => f.state, refreshState: async () => {}, home: homes.at(-1), request })
+  const send = body => route.fetch(new Request('http://localhost/api/enterprise.work-skills', { method: 'POST', body: JSON.stringify(body) }))
+  const picker = async () => (await (await send({ operation: 'catalog' })).json()).skills.map(row => row.name)
+  try {
+    const [name, checked, personal] = await picker()
+    expect([name, checked, personal]).toEqual([expect.stringMatching(/-7$/), expect.stringMatching(/-8$/), expect.stringMatching(/-9$/)])
+    automatic = true
+    expect(await picker()).toEqual([checked, personal])
+    const all = await ctx.skills.list()
+    expect(all.filter(isUserInvocable).map(row => row.name).sort()).toEqual([checked, personal].sort())
+    expect(all.find(row => row.name === name).invocation).toEqual({ modelInvocable: true, userInvocable: false })
+    expect((await send({ operation: 'validate', names: [name] })).status).toBe(400)
+    expect(request.mock.calls.some(([body]) => body.operation === 'bundle')).toBe(false)
+    const hooks = []
+    apply({ skills: ctx.skills, get: key => ctx.get(key), workingDirectory: { host: () => undefined, ensure: async () => homes.at(-1) },
+      tools: { register(def) { tool = def } }, on: (_, hook) => hooks.push(hook) })
+    const agent = { session: { surface: { nodes: [] }, seq: 0 } }, signal = abort.signal
+    const step = { agent, messages: [], signal }
+    const run = hooks.reduceRight((next, hook) => () => hook(step, next), async () => ({ kind: 'continue', messages: [] }))
+    const catalog = (await run()).messages.find(message => message.source.kind === 'skill-catalog')
+    expect(catalog.source.entries.map(entry => entry.name)).toContain(name)
+    expect(tool.name).toBe('skill')
+    const invoke = () => tool.execute({ name }, { agent, signal })
+    expect((await invoke()).content).toContain('Enterprise instructions')
+    if (mode === 'legacy') {
+      failed = true
+      expect((await send({ operation: 'catalog' })).status).toBe(400)
+      expect((await invoke()).content).toContain('Enterprise instructions')
+      failed = false
+    } else expect(request.mock.calls.some(([body]) => body.operation === 'selectable')).toBe(false)
+    automatic = false
+    expect(await picker()).toContain(name)
+    expect((await send({ operation: 'validate', names: [name] })).status).toBe(200)
+    f.disable()
+    await expect(invoke()).rejects.toThrow('no longer available')
+  } finally { abort.abort(); await fork.dispose() }
+})
+
+async function skillMenuFixture() {
+  const fixture = await setup()
+  const { applyEnterpriseSkills } = await import('../packages/dsh-desktop-enterprise/work-skills.js')
+  let provider, route, state = fixture.state
+  const api = applyEnterpriseSkills({
+    skills: { registerProvider: create => { provider = create({ invalidate: vi.fn(), signal: new AbortController().signal }) } },
+    connection: { fetch: { register: value => { route = value } } }
+  }, { state: () => state, refreshState: async () => {}, home: homes.at(-1), request: fixture.request })
+  return {
+    request: fixture.request, list: () => provider.list({}),
+    open: () => route.fetch(new Request('http://localhost/api/enterprise.work-skills', { method: 'POST', body: '{"operation":"catalog"}' })),
+    change(same) {
+      if (!same) state = { ...state, user: { id: 4 }, connectionKey: 'key-b' }
+      api.clear()
+    }
+  }
+}
+
+it.each([true, false])('rejects a picker opened before relogin or account switch (same login %s)', async same => {
+  const f = await skillMenuFixture(), pending = f.open()
+  f.change(same)
+  const stale = await pending
+  expect(stale.status).toBe(400)
+  expect(await stale.json()).not.toHaveProperty('skills')
+  expect((await f.open()).status).toBe(200)
+})
+
+it('does not let late discovery expose a skill after the picker refreshed its mode', async () => {
+  const f = await skillMenuFixture()
+  const rows = await f.request({ operation: 'list' })
+  const gate = Promise.withResolvers(), started = Promise.withResolvers()
+  f.request.mockImplementationOnce(() => { started.resolve(); return gate.promise })
+  const early = f.list()
+  await started.promise
+  f.request.mockResolvedValueOnce([{ ...rows[0], auto_enabled: true }])
+  try { expect(await (await f.open()).json()).toEqual({ skills: [] }) }
+  finally { gate.resolve(rows) }
+  expect((await early)[0].invocation.userInvocable).toBe(false)
+  expect((await f.list())[0].invocation.userInvocable).toBe(false)
 })

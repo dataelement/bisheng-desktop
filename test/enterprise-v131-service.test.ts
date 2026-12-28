@@ -1438,3 +1438,27 @@ describe('enterprise Work MCP single sign-on', () => {
     expect(calls).toBe(1)
   })
 })
+
+it('reads only the current login’s selectable skill metadata through the desktop broker', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(async () => platform.close())
+  const fetchImpl: EnterpriseFetch = async (input, init) => {
+    if (input.endsWith('/api/v1/dsh/web-session')) return Response.json({ cookie: 'skill-test-host-owned-cookie', expires_in: 300 })
+    if (input === origin + '/api/v1/linsight/skill/selectable') {
+      expect(new Headers(init?.headers).get('cookie')).toBe('access_token_cookie=skill-test-host-owned-cookie')
+      return Response.json({ status_code: 200, data: [{ id: 7, enabled: true }] })
+    }
+    return globalThis.fetch(input, init)
+  }
+  const { service } = await createService(createEnterpriseFetch(fetchImpl))
+  const login = await service.startLogin(origin)
+  await completeBrowserLogin(origin, login.authorizationUrl)
+  await waitFor(() => service.snapshot().connected)
+  const request = { operation: 'selectable', connectionKey: service.snapshot().connectionKey }
+  const result = await service.workSkills(request)
+  expect(JSON.parse(result.bytes.toString())).toEqual([{ id: 7, enabled: true }])
+  await expect(service.workSkills({ ...request, id: 7 })).rejects.toThrow('Invalid skill')
+  await service.logout()
+  await expect(service.workSkills(request)).rejects.toThrow('account changed')
+})
