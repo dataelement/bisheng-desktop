@@ -379,8 +379,8 @@ it('catches up once when restored login and startup timer both precede host read
   mocks.ready = true
   manager.updateHostReady()
   manager.updateHostReady()
-  await vi.advanceTimersByTimeAsync(1000)
-  expect(resolve).toHaveBeenCalledOnce()
+  vi.useRealTimers()
+  await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce())
 })
 
 const packagedRoot = 'https://packaged.invalid/work/updates/'

@@ -352,11 +352,15 @@ export function startUpdateManager(options: {
 
 export async function checkForUpdates(manual = false, source: UpdateStatus['source'] = manual ? 'manual' : 'runtime'): Promise<UpdateStatus> {
   if (rollbackOwnsUpdater || installing) return getUpdateStatus()
-  if (!manual && source === 'startup' && await startupFailure) return getUpdateStatus()
+  // Host readiness must be recorded before any await. Otherwise a restored
+  // login check can still be reading rollback state when the host becomes
+  // ready, miss the deferred flag, and leave updateHostReady with nothing to
+  // catch up.
   if (!manual && canCheckAutomatically?.() === false) {
     if (source === 'startup' && updateProvider?.current()) deferredStartup = true
     return getUpdateStatus()
   }
+  if (!manual && source === 'startup' && await startupFailure) return getUpdateStatus()
   deferredStartup = false
   if (manual) status.presentationId = ++presentationId
   if (!supportsUpdates()) {
