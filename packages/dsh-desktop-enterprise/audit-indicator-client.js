@@ -35,7 +35,7 @@ const COPY = {
 }
 
 const SCOPE = { OFF: 0, METADATA: 1, CONTENT: 2 }
-const VISIBLE_REFRESH_MS = 30_000
+const REFRESH_MS = 30_000
 const UNKNOWN = Object.freeze({ mode: 'UNKNOWN' })
 
 /** The platform resolves inheritance. No department, version or protection inference. */
@@ -47,13 +47,160 @@ export function readAuditPolicy(state) {
   return { account: state.connectionKey, mode }
 }
 
-/** Only refresh while at least one composer uses the enterprise model route. */
-export function createAuditStore({ readState, accountEvent, host, page }) {
+export function createAuditStore(options) {
+  return typeof options.host.dshEnterpriseChat?.state === 'function'
+    ? createDesktopAuditStore(options)
+    : createBrokerAuditStore(options)
+}
+
+// One policy per signed-in desktop account. Composer lifetime, session changes
+// and user input never start, cancel or reschedule a policy request.
+function createDesktopAuditStore({ readState, accountEvent, host }) {
+  const bridge = host.dshEnterpriseChat
+  const listeners = new Set()
+  let accountKey, baseline, lastKnown, request, refreshTimer, retryTimer
+  let snapshot = null
+  let epoch = 0
+  let identityRead = 0
+  let switching = false
+  let disposed = false
+  const notify = () => { for (const listener of [...listeners]) listener() }
+  const getNotice = () => baseline && lastKnown && SCOPE[lastKnown.mode] > SCOPE[baseline.mode] ? lastKnown : null
+  const publish = next => {
+    // A timeout cannot revoke an unacknowledged increase. Keep the same
+    // confirmation token until the known mode or the account actually changes.
+    if (next?.account && next.mode !== lastKnown?.mode) {
+      lastKnown = next
+      if (!baseline || SCOPE[next.mode] < SCOPE[baseline.mode]) baseline = next
+    }
+    if (snapshot === next || (snapshot && next && snapshot.mode === next.mode)) return
+    snapshot = next
+    notify()
+  }
+  const refresh = () => {
+    if (disposed || !accountKey || request) return
+    const controller = new AbortController()
+    request = controller
+    const finish = policy => {
+      if (request !== controller) return
+      request = undefined
+      host.clearTimeout(timeout)
+      refreshTimer = host.setTimeout(refresh, REFRESH_MS)
+      publish(policy)
+    }
+    const timeout = host.setTimeout(() => {
+      finish(UNKNOWN)
+      controller.abort()
+    }, 8000)
+    controller.signal.addEventListener('abort', () => host.clearTimeout(timeout), { once: true })
+    try {
+      Promise.resolve(readState(controller.signal)).then(state => {
+        // Never adopt a different account from a late or mismatched broker reply.
+        finish(state?.connected === true && state.connectionKey === accountKey ? readAuditPolicy(state) : UNKNOWN)
+      }, () => finish(UNKNOWN))
+    } catch {
+      finish(UNKNOWN)
+    }
+  }
+  const setAccount = key => {
+    identityRead++
+    host.clearTimeout(retryTimer)
+    if (key === accountKey) return
+    // Restoring the first identity is not a switch. Its IPC reply can race a
+    // first submit, which independently checks the same local account key.
+    if (accountKey !== undefined || !key) epoch++
+    host.clearTimeout(refreshTimer)
+    const previous = request
+    request = undefined
+    previous?.abort()
+    accountKey = key
+    if (baseline?.account !== key) baseline = undefined
+    lastKnown = undefined
+    publish(null)
+    if (key) refresh()
+  }
+  // The bridge returns a local main-process snapshot. It does not fetch policy.
+  const identity = async () => {
+    let timer
+    try {
+      return await Promise.race([
+        bridge.state(),
+        new Promise(resolve => { timer = host.setTimeout(resolve, 1500) })
+      ])
+    } catch {
+      return undefined
+    } finally {
+      host.clearTimeout(timer)
+    }
+  }
+  const scope = state => state?.connected === true && typeof state.projectScope === 'string' && state.projectScope
+  const syncAccount = async () => {
+    host.clearTimeout(retryTimer)
+    const id = ++identityRead
+    const state = await identity()
+    if (disposed || id !== identityRead) return
+    const key = scope(state)
+    if (state?.connected === false || key) setAccount(key || null)
+    else retryTimer = host.setTimeout(syncAccount, REFRESH_MS)
+  }
+  const accountChanged = event => {
+    const detail = event.detail ?? {}
+    if (detail.actionStarted) {
+      switching = true
+      identityRead++
+      host.clearTimeout(retryTimer)
+      epoch++
+    }
+    if (detail.actionFinished) switching = false
+    if (detail.signedOut) setAccount(null)
+    else if (detail.actionFinished || detail.identityChanged ||
+      (detail.connectionKey && detail.connectionKey !== accountKey)) void syncAccount()
+  }
+  host.addEventListener(accountEvent, accountChanged)
+  const unsubscribe = bridge.subscribe?.(state => {
+    if (!disposed) setAccount(scope(state) || null)
+  })
+  void syncAccount()
+
+  return {
+    getSnapshot: () => snapshot,
+    getNotice,
+    acknowledge(notice) {
+      if (!notice || notice !== getNotice()) return
+      baseline = notice
+      notify()
+    },
+    async beforeSubmit(signal) {
+      if (disposed || switching || signal.aborted || accountKey === null) return 'changed'
+      const start = epoch
+      const key = scope(await identity())
+      if (disposed || switching || signal.aborted || epoch !== start || !key ||
+          (accountKey !== undefined && key !== accountKey) || (baseline && baseline.account !== key)) return 'changed'
+      if (getNotice()) return 'confirm'
+      // A first send may precede the login policy reply. If that reply
+      // discloses collection, show the increase before subsequent sends.
+      baseline ??= { account: key, mode: 'OFF' }
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    dispose() {
+      disposed = true
+      host.removeEventListener(accountEvent, accountChanged)
+      unsubscribe?.()
+      listeners.clear()
+      setAccount(null)
+    }
+  }
+}
+
+// Hosts without a trusted local identity snapshot still require broker admission.
+function createBrokerAuditStore({ readState, accountEvent, host, page }) {
   const listeners = new Set()
   let snapshot = null
   const background = Symbol('background')
   const pending = new Map()
-  let identityChecks = 0
   let sequence = 0
   let applied = 0
   let refreshTimer
@@ -71,19 +218,10 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   let accountKey
   let accountEpoch = 0
   let unsubscribe
-  // Only the desktop bridge can verify the signed-in account without contacting
-  // the platform. Other hosts keep their broker-based admission path.
-  const desktop = typeof host.dshEnterpriseChat?.state === 'function'
-  const getNotice = () => desktop && baseline && lastKnown?.account === baseline.account &&
-    SCOPE[lastKnown.mode] > SCOPE[baseline.mode] ? lastKnown : null
-  const acknowledge = notice => {
-    if (!notice || notice !== getNotice()) return
-    baseline = notice
-    for (const notify of [...listeners]) notify()
-  }
   const publish = next => {
     // Clearing an icon for a profile refresh is not evidence of a sign-out.
-    if (next?.account && (next.account !== lastKnown?.account || next.mode !== lastKnown?.mode)) lastKnown = next
+    if (next?.account) lastKnown = next
+    if (next === snapshot) return
     if (next && snapshot && next.account === snapshot.account && next.mode === snapshot.mode) return
     // A composer can remount between turns. Never restore the old icon, but
     // retain the comparison only for the same signed-in enterprise account.
@@ -110,7 +248,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   const scheduleRefresh = () => {
     host.clearTimeout(refreshTimer)
     if (listeners.size && !pending.size && !switching && connected !== false) {
-      refreshTimer = host.setTimeout(refresh, VISIBLE_REFRESH_MS)
+      refreshTimer = host.setTimeout(refresh, REFRESH_MS)
     }
   }
   const read = key => {
@@ -167,10 +305,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
           }
           if (policy?.account) applied = order
           if (listeners.size) publish(policy)
-          else if (policy?.account) {
-            lastKnown = policy
-            if (desktop && baseline && SCOPE[policy.mode] < SCOPE[baseline.mode]) baseline = policy
-          }
+          else if (policy?.account) lastKnown = policy
           if (policy || baseline) scheduleRefresh()
         }
         resolve(brokerDisconnected ? undefined : policy)
@@ -201,49 +336,11 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
       attempt()
     })
   }
-  // The IPC handler reads a local main-process snapshot. Remote policy latency
-  // must never be on the desktop send path, even for the first message.
-  const admitDesktop = async (signal, epoch) => {
-    let identity, timer
-    try {
-      identity = await Promise.race([
-        host.dshEnterpriseChat.state(),
-        new Promise(resolve => { timer = host.setTimeout(resolve, 1500) })
-      ])
-    } catch {
-      return 'changed'
-    } finally {
-      host.clearTimeout(timer)
-    }
-    const key = identity?.projectScope
-    if (signal.aborted || epoch !== accountEpoch || switching || connected === false ||
-        identity?.connected !== true || typeof key !== 'string' || !key || (accountKey && key !== accountKey)) return 'changed'
-    accountKey = key
-    brokerDisconnected = false
-    if (getNotice()) return 'confirm'
-    // When sending before the initial snapshot, no collection has been disclosed.
-    baseline ??= { account: key, mode: 'OFF' }
-    pending.get(background)?.abort()
-    // A submitted message owns its refresh across composer remounts. Never
-    // cancel an earlier send's observation just because another send started.
-    void read(Symbol('sent')).finally(() => { if (!listeners.size) disconnect() })
-  }
   // A hover or focus read may have started before the administrator's change.
   // Recheck on submission and never replay the draft automatically.
   const beforeSubmit = async (signal, sessionId = Symbol('submit')) => {
     if (signal.aborted || switching || connected === false) return 'changed'
     const epoch = accountEpoch
-    if (desktop) {
-      // The last slot can unmount before IPC returns. Keep native identity
-      // notifications live until every in-flight admission has settled.
-      identityChecks++
-      try {
-        return await admitDesktop(signal, epoch)
-      } finally {
-        identityChecks--
-        if (!listeners.size) disconnect()
-      }
-    }
     const previous = baseline
     pending.get(background)?.abort()
     pending.get(sessionId)?.abort()
@@ -331,7 +428,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     snapshot = null
     // The input controller owns submissions. A slot remount only releases
     // presentation work. Keep listening for real sign-outs until sends settle.
-    if (pending.size || identityChecks) return
+    if (pending.size) return
     unsubscribe?.()
     unsubscribe = undefined
     connected = undefined
@@ -339,8 +436,6 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   }
   return {
     getSnapshot: () => snapshot,
-    getNotice,
-    acknowledge,
     refresh,
     beforeSubmit,
     subscribe(notify) {
@@ -407,7 +502,7 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   function isEnterprise(directory) {
     const { current, routable, status } = directory.getSnapshot()
     // The selection persists during a catalog reload. A send during that gap
-    // must still run the policy check, even when the indicator is remounting.
+    // must still run the account guard, even when the indicator is remounting.
     return current?.provider === provider && Boolean(current.model) &&
       (routable === true || (routable === null && status === 'loading'))
   }
@@ -428,7 +523,7 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
       else if (ready) confirmed.current = { directory, sessionId, model }
     }, [active, ready, directory, sessionId, model])
     return active ? h(React.Fragment, { key: sessionId },
-      dock && h(AuditNotice), h(Shield, { dock })) : null
+      dock && store.getNotice && h(AuditNotice), h(Shield, { dock })) : null
   }
 
   const directoryFor = sessionId => {
