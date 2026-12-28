@@ -3,6 +3,10 @@
 const NS = 'enterprise.auditIndicator'
 const COPY = {
   zh: {
+    alertContent: '已检测到正文审计，已发消息和历史对话可能被记录。',
+    alertMetadata: '已检测到元数据审计，可能记录消息时间、模型和用量。',
+    acknowledge: '我知道了',
+    confirm: '审计范围已扩大。请先点击“我知道了”，再发送这条消息。',
     contentShort: '正文审计已开启', metadataShort: '仅记录元数据', unknownShort: '审计状态未知',
     content: '正文审计：后台记录本轮输入和回复。',
     metadata: '仅元数据：模型审计记录时间、模型和用量等，不保存输入和回复正文。',
@@ -14,6 +18,10 @@ const COPY = {
     unknown: '暂时无法获取审计状态，请勿输入敏感内容。'
   },
   en: {
+    alertContent: 'Content auditing detected. Sent messages and chat history may be recorded.',
+    alertMetadata: 'Metadata auditing detected. Time, model and usage may be recorded.',
+    acknowledge: 'Got it',
+    confirm: 'Auditing has expanded. Select “Got it” before sending this message.',
     contentShort: 'Content auditing on', metadataShort: 'Metadata only', unknownShort: 'Audit status unknown',
     content: 'Content auditing: your organization records this input and reply.',
     metadata: 'Metadata only: model auditing records time, model and usage, without saving the input or reply.',
@@ -45,6 +53,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   let snapshot = null
   const background = Symbol('background')
   const pending = new Map()
+  let identityChecks = 0
   let sequence = 0
   let applied = 0
   let refreshTimer
@@ -62,10 +71,19 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   let accountKey
   let accountEpoch = 0
   let unsubscribe
+  // Only the desktop bridge can verify the signed-in account without contacting
+  // the platform. Other hosts keep their broker-based admission path.
+  const desktop = typeof host.dshEnterpriseChat?.state === 'function'
+  const getNotice = () => desktop && baseline && lastKnown?.account === baseline.account &&
+    SCOPE[lastKnown.mode] > SCOPE[baseline.mode] ? lastKnown : null
+  const acknowledge = notice => {
+    if (!notice || notice !== getNotice()) return
+    baseline = notice
+    for (const notify of [...listeners]) notify()
+  }
   const publish = next => {
     // Clearing an icon for a profile refresh is not evidence of a sign-out.
-    if (next?.account) lastKnown = next
-    if (next === snapshot) return
+    if (next?.account && (next.account !== lastKnown?.account || next.mode !== lastKnown?.mode)) lastKnown = next
     if (next && snapshot && next.account === snapshot.account && next.mode === snapshot.mode) return
     // A composer can remount between turns. Never restore the old icon, but
     // retain the comparison only for the same signed-in enterprise account.
@@ -149,7 +167,10 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
           }
           if (policy?.account) applied = order
           if (listeners.size) publish(policy)
-          else if (policy?.account) lastKnown = policy
+          else if (policy?.account) {
+            lastKnown = policy
+            if (desktop && baseline && SCOPE[policy.mode] < SCOPE[baseline.mode]) baseline = policy
+          }
           if (policy || baseline) scheduleRefresh()
         }
         resolve(brokerDisconnected ? undefined : policy)
@@ -180,11 +201,49 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
       attempt()
     })
   }
+  // The IPC handler reads a local main-process snapshot. Remote policy latency
+  // must never be on the desktop send path, even for the first message.
+  const admitDesktop = async (signal, epoch) => {
+    let identity, timer
+    try {
+      identity = await Promise.race([
+        host.dshEnterpriseChat.state(),
+        new Promise(resolve => { timer = host.setTimeout(resolve, 1500) })
+      ])
+    } catch {
+      return 'changed'
+    } finally {
+      host.clearTimeout(timer)
+    }
+    const key = identity?.projectScope
+    if (signal.aborted || epoch !== accountEpoch || switching || connected === false ||
+        identity?.connected !== true || typeof key !== 'string' || !key || (accountKey && key !== accountKey)) return 'changed'
+    accountKey = key
+    brokerDisconnected = false
+    if (getNotice()) return 'confirm'
+    // When sending before the initial snapshot, no collection has been disclosed.
+    baseline ??= { account: key, mode: 'OFF' }
+    pending.get(background)?.abort()
+    // A submitted message owns its refresh across composer remounts. Never
+    // cancel an earlier send's observation just because another send started.
+    void read(Symbol('sent')).finally(() => { if (!listeners.size) disconnect() })
+  }
   // A hover or focus read may have started before the administrator's change.
   // Recheck on submission and never replay the draft automatically.
   const beforeSubmit = async (signal, sessionId = Symbol('submit')) => {
     if (signal.aborted || switching || connected === false) return 'changed'
     const epoch = accountEpoch
+    if (desktop) {
+      // The last slot can unmount before IPC returns. Keep native identity
+      // notifications live until every in-flight admission has settled.
+      identityChecks++
+      try {
+        return await admitDesktop(signal, epoch)
+      } finally {
+        identityChecks--
+        if (!listeners.size) disconnect()
+      }
+    }
     const previous = baseline
     pending.get(background)?.abort()
     pending.get(sessionId)?.abort()
@@ -272,7 +331,7 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
     snapshot = null
     // The input controller owns submissions. A slot remount only releases
     // presentation work. Keep listening for real sign-outs until sends settle.
-    if (pending.size) return
+    if (pending.size || identityChecks) return
     unsubscribe?.()
     unsubscribe = undefined
     connected = undefined
@@ -280,6 +339,8 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   }
   return {
     getSnapshot: () => snapshot,
+    getNotice,
+    acknowledge,
     refresh,
     beforeSubmit,
     subscribe(notify) {
@@ -307,6 +368,14 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   const store = createAuditStore({ readState, accountEvent, host: window, page: document })
   const unregisterLocale = ctx.locale.register(NS, COPY)
   const t = ctx.locale.bind(NS)
+
+  function AuditNotice() {
+    const notice = React.useSyncExternalStore(store.subscribe, store.getNotice)
+    if (!notice) return null
+    return h('div', { 'data-enterprise-audit-notice': '', role: 'alert' },
+      h('span', null, t(notice.mode === 'CONTENT' ? 'alertContent' : 'alertMetadata')),
+      h('button', { type: 'button', onClick: () => store.acknowledge(notice) }, t('acknowledge')))
+  }
 
   function Shield({ dock }) {
     const policy = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
@@ -358,7 +427,8 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
       if (!active) confirmed.current = null
       else if (ready) confirmed.current = { directory, sessionId, model }
     }, [active, ready, directory, sessionId, model])
-    return active ? h(Shield, { key: sessionId, dock }) : null
+    return active ? h(React.Fragment, { key: sessionId },
+      dock && h(AuditNotice), h(Shield, { dock })) : null
   }
 
   const directoryFor = sessionId => {
@@ -386,6 +456,25 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
     [data-enterprise-audit-inline] {
       display:inline-grid; place-items:center; flex:none; width:24px; height:28px; padding:0;
       color:var(--dsw-alias-label-secondary);
+    }
+    [data-content-phase=hero] [data-slot="conversation.composer.dock"]:has([data-enterprise-audit-notice]) {
+      display:flex!important; flex-direction:column; width:100%;
+    }
+    [data-content-phase=hero] [data-slot="conversation.composer.dock"]:has([data-enterprise-audit-notice]) .bsw-dock-root {
+      position:static; margin:0; width:100%;
+    }
+    [data-content-phase=hero] [data-enterprise-audit-notice] { order:-1; flex:auto; width:100% }
+    [data-enterprise-audit-notice] { max-width:var(--dsh-composer-card-max-width,100%); margin-inline:auto }
+    [data-content-phase]:not([data-content-phase=hero]) [data-enterprise-audit-notice] { order:2; margin-top:4px }
+    [data-enterprise-audit-notice] {
+      display:flex; align-items:center; gap:10px; flex:1 0 100%; min-width:0;
+      box-sizing:border-box; padding:6px 8px; border-radius:8px; font-size:13px;
+      color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-module-platform);
+    }
+    [data-enterprise-audit-notice] span { flex:1; overflow-wrap:anywhere }
+    [data-enterprise-audit-notice] button {
+      flex:none; font:inherit; font-weight:500; padding:4px 10px; border-radius:6px;
+      border:1px solid currentColor; color:inherit; background:transparent; cursor:pointer;
     }
     [data-enterprise-audit-dock] {
       display:inline-flex; align-items:center; gap:6px; order:1; min-width:0; max-width:100%;
