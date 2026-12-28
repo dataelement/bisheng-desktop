@@ -1,10 +1,10 @@
 /** Allowlisted host-side skill transport. Enterprise cookies stay in the host. */
-export function parseWorkSkillRequest(input: unknown): { connectionKey: string; operation: 'list' | 'bundle' | 'dependencies'; id?: number; version?: string } {
+export function parseWorkSkillRequest(input: unknown): { connectionKey: string; operation: 'list' | 'selectable' | 'bundle' | 'dependencies'; id?: number; version?: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid skill request.')
   const v = input as Record<string, unknown>
   if (Object.keys(v).some(key => !['connectionKey', 'operation', 'id', 'version'].includes(key)) ||
       typeof v.connectionKey !== 'string' || !v.connectionKey || v.connectionKey.length > 256) throw new Error('Invalid enterprise identity.')
-  if (v.operation === 'list' && v.id === undefined && v.version === undefined) return { connectionKey: v.connectionKey, operation: 'list' }
+  if ((v.operation === 'list' || v.operation === 'selectable') && v.id === undefined && v.version === undefined) return { connectionKey: v.connectionKey, operation: v.operation }
   if (!['bundle', 'dependencies'].includes(String(v.operation)) || !Number.isSafeInteger(v.id) || (v.id as number) <= 0 ||
       typeof v.version !== 'string' || !/^[a-f0-9]{64}$/.test(v.version)) throw new Error('Invalid skill identity or version.')
   return { connectionKey: v.connectionKey, operation: v.operation as 'bundle' | 'dependencies', id: v.id as number, version: v.version }

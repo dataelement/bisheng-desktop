@@ -269,3 +269,12 @@ describe('Enterprise client 401 refresh', () => {
     expect(count).toBe(1)
   })
 })
+
+it('uses the authenticated selectable endpoint for legacy Work skill menus in Web mode', async () => {
+  const client = new EnterpriseClient({})
+  const request = vi.spyOn(client, 'requestJson').mockResolvedValueOnce({ status_code: 200, data: [{ id: 23 }] })
+  expect(await client.handleWorkSkills({ operation: 'selectable' })).toEqual([{ id: 23 }])
+  expect(request).toHaveBeenCalledWith('/api/v1/linsight/skill/selectable', { signal: undefined })
+  request.mockResolvedValueOnce({ status_code: 403, data: [] })
+  await expect(client.handleWorkSkills({ operation: 'selectable' })).rejects.toThrow('unavailable')
+})

@@ -2485,6 +2485,7 @@ export class EnterpriseService {
     const binary = request.operation === 'bundle'
     const path = binary ? `/api/v1/linsight/skill/runtime/${request.id}/bundle?version=${request.version}`
       : request.operation === 'dependencies' ? `/api/v1/dsh/work/skills/${request.id}/dependencies?version=${request.version}`
+      : request.operation === 'selectable' ? '/api/v1/linsight/skill/selectable'
       : '/api/v1/linsight/skill/runtime/catalog'
     const { endpoint } = await resolveEnterpriseEndpoint(credential.base, path,
       this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
