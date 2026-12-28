@@ -104,6 +104,50 @@ async function fixture() {
   }
 }
 
+it('refreshes Work picker additions and removals without restarting or polling model steps', async () => {
+  const f = await fixture(), handle = await f.create()
+  const before = f.reads()
+  const search = { ...tool, name: 'web_search', title: '联网搜索' }
+  f.setExtraTools([search])
+  const opened = await f.catalog()
+  expect(opened.status).toBe(200)
+  expect((await opened.json()).tools.map(item => item.name)).toEqual([name, 'mcp__bisheng__web_search'])
+  await f.send(handle)
+  expect(f.requests[0].tools.map(item => item.name)).toContain('mcp__bisheng__web_search')
+  expect(f.reads()).toBe(before + 1)
+  f.setExtraTools([])
+  const reopened = await f.catalog()
+  expect((await reopened.json()).tools.map(item => item.name)).toEqual([name])
+  await f.send(handle)
+  expect(f.requests[1].tools.map(item => item.name)).toEqual([name])
+  expect(f.reads()).toBe(before + 2)
+})
+
+it('reports a failed picker read without exposing stale choices and retries on reopen', async () => {
+  const f = await fixture()
+  f.setEnabled(false)
+  f.setError('catalog unavailable')
+  const failed = await f.catalog()
+  expect(failed.status).toBe(400)
+  expect(await failed.json()).toEqual({ error: 'catalog unavailable' })
+  expect(f.ctx.tools.getAll().map(item => item.name)).toEqual([name])
+  f.setError(undefined)
+  expect((await (await f.catalog()).json()).tools).toEqual([])
+})
+
+it('reads again after a warmup that captured the pre-change catalog', async () => {
+  const f = await fixture(), gate = f.holdNext(), before = f.reads()
+  const warmup = f.api.sync({ force: true })
+  await gate.started.promise
+  f.setEnabled(false)
+  const picker = f.catalog()
+  try { await new Promise(resolve => setImmediate(resolve)) }
+  finally { gate.finish.resolve() }
+  await warmup
+  expect((await (await picker).json()).tools).toEqual([])
+  expect(f.reads()).toBe(before + 2)
+})
+
 it('reuses a ready catalog on model steps without polling', async () => {
   const f = await fixture(), handle = await f.create()
   const before = f.reads()

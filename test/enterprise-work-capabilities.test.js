@@ -37,7 +37,7 @@ function fixture() {
   return { request, messages, skill, catalog, fail: () => { failure = true } }
 }
 
-it('does not poll an idle catalog and reuses it in the picker until an explicit refresh', async () => {
+it('does not poll an idle catalog and refreshes once when the picker opens', async () => {
   vi.useFakeTimers()
   try {
     const f = fixture(), routes = [], tools = new Map()
@@ -54,9 +54,7 @@ it('does not poll an idle catalog and reuses it in the picker until an explicit 
     expect(tools.get(original.name)).toBe(original)
     const response = await routes[0].fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'catalog' }) }))
     expect(response.status).toBe(200)
-    expect((await response.json()).tools.map(tool => tool.name)).toEqual([original.name])
-    expect(count()).toBe(1)
-    await api.refresh()
+    expect((await response.json()).tools).toEqual([])
     expect(count()).toBe(2)
     expect(tools.has(original.name)).toBe(false)
   } finally { vi.useRealTimers() }
@@ -226,13 +224,60 @@ async function expectAccountBCatalog(f) {
     tools: [{ name: 'mcp__bisheng__account_b_tool', label: 'Account B', description: 'B tools' }],
     connectionKey: 'account-b'
   })
-  expect(f.lists).toEqual(['account-a', 'account-b'])
 }
 
 async function expectOnlyAccountB(f) {
   expect([...f.tools.keys()]).toEqual(['mcp__bisheng__account_b_tool'])
   expect(await f.api.resolveToolName(9)).toBe('mcp__bisheng__account_b_tool')
 }
+
+it('bounds picker latency without returning stale choices or cancelling a shared read', async () => {
+  vi.useFakeTimers()
+  const gate = requestGate()
+  const f = accountSwitchFixture()
+  try {
+    await f.api.sync()
+    f.beforeList.mockImplementationOnce(gate.wait)
+    const opening = f.catalog()
+    await gate.started
+    await vi.advanceTimersByTimeAsync(15_000)
+    const response = await opening
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ code: 'TOOL_CATALOG_REFRESHING', error: expect.any(String) })
+    const shared = f.api.sync({ force: true })
+    gate.release()
+    await shared
+    expect(f.lists).toEqual(['account-a', 'account-a'])
+  } finally { gate.release(); vi.useRealTimers() }
+})
+
+it.each(['switchToB', 'relogin'])('rejects a picker opened before %s while reading its body', async change => {
+  const f = accountSwitchFixture()
+  await f.api.sync()
+  const opening = f.catalog()
+  f[change]()
+  const stale = await opening
+  expect(stale.status).toBe(400)
+  expect(await stale.json()).toEqual({ error: expect.stringMatching(/account changed/i) })
+  expect(f.lists).toEqual(['account-a'])
+  if (change === 'switchToB') await expectAccountBCatalog(f)
+  else expect((await f.catalog()).status).toBe(200)
+})
+
+it('never answers an old picker with a different account’s tool list', async () => {
+  const f = accountSwitchFixture(), gate = requestGate()
+  await f.api.sync()
+  f.beforeList.mockImplementationOnce(() => gate.wait())
+  const opening = f.catalog()
+  await gate.started
+  f.switchToB()
+  try { await expectAccountBCatalog(f) }
+  finally { gate.release() }
+  const stale = await opening
+  expect(stale.status).toBe(400)
+  expect(await stale.json()).not.toHaveProperty('tools')
+  await expectOnlyAccountB(f)
+})
 
 it('loads the new account catalog after switching away from an in-flight warmup', async () => {
   const gate = requestGate()
@@ -242,6 +287,7 @@ it('loads the new account catalog after switching away from an in-flight warmup'
   const warmup = f.api.sync()
   await expectAccountBCatalog(f)
   await warmup
+  expect(f.lists).toEqual(['account-a', 'account-b', 'account-b'])
   await expectOnlyAccountB(f)
 })
 
@@ -270,6 +316,7 @@ it('loads the new account catalog without waiting for the previous refreshState'
   f.switchToB()
   try {
     await expectAccountBCatalog(f)
+    expect(f.lists).toEqual(['account-a', 'account-b'])
     expect(f.tools.has('mcp__bisheng__account_b_tool')).toBe(true)
   } finally {
     gate.release()
@@ -296,7 +343,7 @@ it('ignores an in-flight refresh after signing back into the same account', asyn
     gate.release()
     await expect(old).rejects.toThrow()
   }
-  expect(f.lists).toEqual(['account-a', 'account-a', 'account-a'])
+  expect(f.lists).toEqual(['account-a', 'account-a', 'account-a', 'account-a'])
   expect(await f.api.resolveToolName(7)).toBe('mcp__bisheng__account_a_tool')
 })
 
@@ -309,6 +356,7 @@ it('keeps the new account catalog when the previous account request finishes lat
   f.switchToB()
   try {
     await expectAccountBCatalog(f)
+    expect(f.lists).toEqual(['account-a', 'account-b'])
     expect(f.tools.has('mcp__bisheng__account_b_tool')).toBe(true)
   } finally {
     gate.release()
@@ -373,7 +421,9 @@ it.each([false, true])('restores the old catalog after partial registration fail
     expect(await api.resolveToolName(8)).toBe('mcp__bisheng__account_detail')
     expect(await api.resolveToolName(10)).toBeUndefined()
     const response = await route.fetch(workToolsRequest({ operation: 'catalog' }))
-    expect((await response.json()).tools.map(tool => tool.name)).toEqual(['mcp__bisheng__customer_query', 'mcp__bisheng__account_detail'])
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toContain('new_second')
+    expect([...tools.keys()].sort()).toEqual(['mcp__bisheng__account_detail', 'mcp__bisheng__customer_query'])
     expect((await captured.execute({ query: 'x' }, { agent: { session }, signal: new AbortController().signal })).content[0].text).toBe('customer result')
   }
 })
@@ -512,20 +562,21 @@ it('bounds failed background catalog attempts while allowing explicit refresh an
     const count = request.mock.calls.length
     const outcomes = await Promise.allSettled(Array.from({ length: 20 }, () => api.sync()))
     expect(outcomes.every(result => result.status === 'rejected' && result.reason === failure)).toBe(true)
+    expect(request).toHaveBeenCalledTimes(count)
     const response = await routes[0].fetch(new Request('http://localhost/api/enterprise.work-tools', { method: 'POST', body: JSON.stringify({ operation: 'catalog' }) }))
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'Missing endpoint' })
-    expect(request).toHaveBeenCalledTimes(count)
+    expect(request).toHaveBeenCalledTimes(count + 1)
     events.get('agent/created')({ agent: { session }, source: 'startup' })
     await vi.advanceTimersByTimeAsync(0)
-    expect(request).toHaveBeenCalledTimes(count)
+    expect(request).toHaveBeenCalledTimes(count + 1)
     expect(ctx.logger.warn).toHaveBeenCalledWith('Enterprise Work capabilities: %s', 'Missing endpoint')
     await vi.advanceTimersByTimeAsync(299_999)
     await expect(api.sync()).rejects.toThrow('Missing endpoint')
-    expect(request).toHaveBeenCalledTimes(count)
+    expect(request).toHaveBeenCalledTimes(count + 1)
     await vi.advanceTimersByTimeAsync(1)
     await expect(api.sync()).rejects.toThrow('Missing endpoint')
-    expect(request.mock.calls.length).toBeGreaterThan(count)
+    expect(request.mock.calls.length).toBe(count + 2)
     failing = false
     await api.refresh()
     expect(f.messages.some(message => message.method === 'tools/list')).toBe(true)

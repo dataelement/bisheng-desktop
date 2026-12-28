@@ -3,8 +3,8 @@ import { withWorkMcp, readMcpPages } from './work-mcp.js'
 
 const PREFIX = 'mcp__bisheng__'
 const CATALOG_REFRESH_INTERVAL_MS = 5 * 60_000
-// Explicit selection validation is bounded even if the shared read continues.
-const VALIDATE_CATALOG_WAIT_MS = 15_000
+// Opening the picker and validating a selection share the same foreground budget.
+const FOREGROUND_CATALOG_WAIT_MS = 15_000
 
 // One deadline per read, not per waiter or model step. Never cancel the shared
 // read when the foreground budget expires: its result can serve later turns.
@@ -199,19 +199,27 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     path: '/api/enterprise.work-tools', methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
       try {
+        // Even a buffered Request yields while decoding. Bind the whole request
+        // to this login, including sign-out and sign-in with the same account.
+        const key = state().connectionKey, epoch = generation
+        const assertCurrent = () => {
+          assertAccount(key)
+          if (generation !== epoch) throw new Error('Enterprise account changed. Select tools again.')
+        }
         const text = await request.text()
+        assertCurrent()
         if (text.length > 16384) throw new Error('Tool selection is too large.')
         const body = JSON.parse(text)
         if (!body || typeof body !== 'object' || Object.keys(body).some(key => !['operation', 'names', 'connectionKey'].includes(key))) throw new Error('Invalid tool request.')
         if (!['catalog', 'validate', 'refresh'].includes(body.operation)) throw new Error('Unknown tool operation.')
-        // The picker reuses the account snapshot. Explicit validation refreshes it
-        // without invalidating the snapshot used by already running model steps.
-        if (body.operation === 'catalog') await ensureCatalog()
-        else if (body.operation === 'validate') {
-          const result = await foregroundWait(refresh(), Date.now() + VALIDATE_CATALOG_WAIT_MS)
+        // Opening the picker must see settings saved since warmup. A failed read
+        // keeps running steps intact but must not offer stale choices to the user.
+        if (body.operation === 'catalog' || body.operation === 'validate') {
+          const result = await foregroundWait(refresh(), Date.now() + FOREGROUND_CATALOG_WAIT_MS)
           if (result.pending) return Response.json({ code: 'TOOL_CATALOG_REFRESHING', error: 'Tool catalog refresh in progress. Please retry.' }, { status: 400 })
           if (result.error) throw result.error
         } else await refresh()
+        assertCurrent()
         if (body.operation === 'refresh') return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } })
         assertAccount(connectionKey)
         if (!connectionKey) throw new Error('Connect your enterprise account in Settings.')

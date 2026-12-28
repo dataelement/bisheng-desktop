@@ -3394,7 +3394,7 @@ function installWorkResources(ctx) {
       ctx.commandUi.register({ name: 'tools', label: () => t('tools'), description: () => t('toolsHint'), icon: props => React.createElement(ResourceIcon, { ...props, id: 'tools' }), available,
         ui: { kind: 'popupSelect', searchMode: 'fuzzy-label',
           options: async (_session, signal) => {
-            const catalog = await workToolRequest({ operation: 'catalog' }, signal)
+            const catalog = await workToolRequest({ operation: 'catalog' }, signal, t)
             return catalog.tools.map(tool => ({ id: JSON.stringify({ name: tool.name, label: tool.label, connectionKey: catalog.connectionKey }), label: tool.label, detail: tool.description }))
           },
           onSelect: (option, { sessionId }) => {
