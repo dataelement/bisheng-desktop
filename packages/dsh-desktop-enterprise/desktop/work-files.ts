@@ -139,19 +139,12 @@ export class WorkFiles {
   private readonly tickets = new Map<string, Ticket>()
 
   // Advisory comparison only. Confirmation and transfer always take a fresh,
-  // validated snapshot, regardless of the cached list result.
-  private readonly comparisons = new Map<string, { stamp: string, sha256: string }>()
-
+  // validated snapshot. Timestamps cannot stand in for content: Windows ctime
+  // is creation time, and a same-size overwrite can keep mtime unchanged.
   async compare(input: Local & { sha256: string }, check: () => void) {
     check()
-    const info = await lstat(input.path, { bigint: true })
-    const stamp = [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join(':')
-    const previous = this.comparisons.get(input.sourceId)
-    if (previous?.stamp === stamp) return { changed: previous.sha256 !== input.sha256 }
     const { sha256 } = await snapshot(input, check)
     check()
-    if (this.comparisons.size >= 1024) this.comparisons.clear()
-    this.comparisons.set(input.sourceId, { stamp, sha256 })
     return { changed: sha256 !== input.sha256 }
   }
 

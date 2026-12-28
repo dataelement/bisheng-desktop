@@ -2,9 +2,9 @@ import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { createHash } from 'node:crypto'
 import { readResourceJson } from '../packages/dsh-desktop-enterprise/desktop/work-resources.ts'
 import { writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { applyWorkFiles, observeWorkTurns } from '../packages/dsh-desktop-enterprise/work-files.js'
 import { WorkFiles, workFileRequest } from '../packages/dsh-desktop-enterprise/desktop/work-files.ts'
 
@@ -179,7 +179,7 @@ describe('Work library registration', () => {
     })
     const request = vi.fn(async ({ sourceId, sessionId, path }) => {
       if (path === paths[0] && brokerError) throw brokerError
-      return { sourceId, sessionId, filename: path.split('/').pop() }
+      return { sourceId, sessionId, filename: basename(path) }
     })
     let emit, route
     applyWorkFiles({
@@ -415,7 +415,11 @@ it('compares content locally without issuing a ticket or sending bytes, even for
   const compare = text => run({ operation: 'compare', ...source, sha256: createHash('sha256').update(text).digest('hex') })
   expect(await compare('workbook')).toEqual({ changed: false })
   expect(await compare('old')).toEqual({ changed: true })
+  const before = await lstat(source.path)
   await writeFile(source.path, 'replaced')
+  // Windows ctime stays at creation, and restoring mtime keeps a timestamp
+  // stamp identical after a same-size overwrite.
+  await utimes(source.path, before.atime, before.mtime)
   expect(await compare('workbook')).toEqual({ changed: true })
   expect(await compare('replaced')).toEqual({ changed: false })
   expect(call).not.toHaveBeenCalled()
