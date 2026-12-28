@@ -408,16 +408,24 @@ function electronFixture() {
           trigger.click()
           const menu = await waitFor('.dshAccountMenu[role="menu"]')
           const buttons = Array.from(menu.querySelectorAll('button'))
-          const accountRepairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim())).length
-          const accountPhoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(button.innerText.trim())).length
+          // MenuItemButton renders shortcut keycaps inside the button, outside its label.
+          const menuLabel = button => {
+            const copy = button.cloneNode(true)
+            copy.querySelectorAll('[aria-hidden="true"]').forEach(node => node.remove())
+            return copy.textContent.trim()
+          }
+          const accountRepairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(menuLabel(button))).length
+          const accountPhoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(menuLabel(button))).length
           const launcherRepair = Array.from(document.querySelectorAll('button[data-dsh-repair-entry]'))
           const launcherPhone = Array.from(document.querySelectorAll('button[data-dsh-mobile-entry]'))
           if ([...launcherRepair, ...launcherPhone].some(button => menu.contains(button) || !button.closest(utilitySelector))) {
             throw new Error('Repair and phone must be mounted in the launcher contribution outside the account menu')
           }
-          const accountSettings = buttons.find(button => /^(账号设置|Account settings)$/.test(button.innerText.trim()))
-          if (!accountSettings) throw new Error('Authenticated account settings menu item missing')
-          accountSettings.click()
+          const accountSettings = buttons.find(button => /^(账号设置|Account settings)$/.test(menuLabel(button)))
+          if (accountSettings) throw new Error('Duplicate account settings menu item should be removed')
+          const settings = buttons.find(button => /^(设置|Settings)$/.test(menuLabel(button)))
+          if (!settings) throw new Error('General settings menu item missing')
+          settings.click()
           await waitFor('[data-shortcut-modal="settings"]')
           await waitFor('.dshEnterprise .dshEnterpriseIdentity')
           const loginForm = Boolean(document.querySelector('.dshEnterprise input[placeholder="https://bisheng.example.com"]'))

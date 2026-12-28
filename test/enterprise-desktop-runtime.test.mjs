@@ -50,6 +50,7 @@ beforeEach(async () => {
     constructor(window, action, options) { Object.assign(this, { window, action, options }); gateViews.push(this) }
     update = vi.fn()
     dispose = vi.fn()
+    setDialogOpen = vi.fn()
     clearPasswordSubmissions = vi.fn()
     takePasswordSubmission = vi.fn(async () => undefined)
   }
@@ -127,7 +128,7 @@ function handler(channel) {
   return callback
 }
 function attach(runtime, window = fakeWindow()) {
-  const actions = { checkForUpdates: vi.fn(async () => {}), showLogs: vi.fn(async () => {}), restartInSafeMode: vi.fn() }
+  const actions = { checkForUpdates: vi.fn(async () => {}), showAbout: vi.fn(async () => {}), dismissDesktopDialog: vi.fn(), restackDesktopDialog: vi.fn(), setDesktopOverlayVisible: vi.fn(), showLogs: vi.fn(async () => {}), restartInSafeMode: vi.fn() }
   runtime.attachWindow(window, actions)
   return { window, actions, event: eventFor(window) }
 }
@@ -277,6 +278,57 @@ describe('enterprise desktop product runtime', () => {
     expect(mocks.protocol).toHaveBeenCalledOnce()
     await runtime.dispose()
     expect(mocks.desktop.stop).toHaveBeenCalledOnce()
+  })
+
+  it('reports the login overlay as hidden only after the gate publishes open', async () => {
+    const runtime = await startRuntime()
+    const { actions } = attach(runtime)
+    expect(actions.setDesktopOverlayVisible).toHaveBeenCalledWith(false)
+  })
+
+  it('dismisses the desktop dialog only when the login overlay locks or unlocks', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    const { actions } = attach(runtime)
+    expect(actions.dismissDesktopDialog).toHaveBeenCalled()
+    expect(actions.setDesktopOverlayVisible).toHaveBeenCalledWith(true)
+    actions.dismissDesktopDialog.mockClear()
+    actions.setDesktopOverlayVisible.mockClear()
+    mocks.publishGate('checking')
+    expect(actions.dismissDesktopDialog).not.toHaveBeenCalled()
+    expect(actions.setDesktopOverlayVisible).toHaveBeenCalledWith(true)
+    actions.dismissDesktopDialog.mockClear()
+    actions.setDesktopOverlayVisible.mockClear()
+    mocks.publishGate('open')
+    expect(actions.dismissDesktopDialog).toHaveBeenCalledOnce()
+    expect(actions.setDesktopOverlayVisible).toHaveBeenCalledWith(false)
+    actions.dismissDesktopDialog.mockClear()
+    actions.setDesktopOverlayVisible.mockClear()
+    mocks.publishGate('locked')
+    expect(actions.dismissDesktopDialog).toHaveBeenCalledOnce()
+    expect(actions.setDesktopOverlayVisible).toHaveBeenCalledWith(true)
+    mocks.app.emit('dsh-desktop-dialog-visibility', true)
+    expect(mocks.gateViews[0].setDialogOpen).toHaveBeenCalledWith(true)
+  })
+
+  it('forwards login-page About and update actions to the shell instead of the login controller', async () => {
+    mocks.publishGate('locked')
+    const runtime = await startRuntime()
+    const { actions } = attach(runtime)
+    mocks.gateViews[0].update.mockClear()
+    mocks.gateViews[0].action('about')
+    mocks.gateViews[0].action('checkForUpdates')
+    expect(actions.showAbout).toHaveBeenCalledOnce()
+    expect(actions.checkForUpdates).toHaveBeenCalledOnce()
+    expect(mocks.desktop.startLogin).not.toHaveBeenCalled()
+    expect(mocks.gateViews[0].update).not.toHaveBeenCalled()
+  })
+
+  it('keeps the corner update notice behind a hidden login overlay', async () => {
+    const source = await readFile('src/main/shell/app.ts', 'utf8')
+    expect(source).toContain("let desktopOverlayState: 'unknown' | 'visible' | 'hidden' = 'unknown'")
+    expect(source).toContain("noticeReady: () => !safeMode && aboutUsesPage(window.webContents.getURL(), SCHEME) && desktopOverlayState === 'hidden'")
+    expect(source).toContain("setDesktopOverlayVisible: visible => { desktopOverlayState = visible ? 'visible' : 'hidden' }")
   })
 
   it('requires an explicitly attached main window before serving any IPC', async () => {

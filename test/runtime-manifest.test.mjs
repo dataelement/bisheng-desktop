@@ -149,6 +149,15 @@ it('requires native payloads on disk and refuses missing or additional unpacked 
   await pack(); await put(join(resources, 'app.asar.unpacked/extra.node'), 'extra')
   expect(() => createRuntimeManifest(resources, policy, target)).toThrow('Untracked unpacked')
 })
+it('ignores Finder .DS_Store files that a macOS signing host can recreate', async () => {
+  const expected = createRuntimeManifest(resources, policy, target)
+  await put(join(resources, '.DS_Store'), 'finder')
+  await put(join(resources, 'app.asar.unpacked/.DS_Store'), 'finder')
+  await put(join(resources, 'app.asar.unpacked/node_modules/.DS_Store'), 'finder')
+  expect(createRuntimeManifest(resources, policy, target)).toEqual(expected)
+  await put(join(resources, 'app.asar.unpacked/extra.node'), 'extra')
+  expect(() => createRuntimeManifest(resources, policy, target)).toThrow('Untracked unpacked')
+})
 it('refuses a required native payload packed inline', async () => {
   await rm(join(resources, 'app.asar.unpacked'), { recursive: true }); asar.uncache(archive)
   await closedArchive(source, archive, {})
@@ -189,8 +198,11 @@ it.each([...(process.platform === 'darwin' ? [['darwin', 'arm64'], ['darwin', 'x
       expect(requirements.files).toContainEqual({ path: 'office-wasm/' + asset + '.zst' })
     }
     expect(Object.keys(requirements.requiredPackages).some(name => name.includes('node-addon-system-win32'))).toBe(false)
-    const { officialWindowsPayloadFiles } = require('../scripts/cua-windows/official-payload.cjs')
-    for (const name of officialWindowsPayloadFiles) {
+    const { officialWindowsPayloadFiles, runtimeWindowsPayloadFiles } = require('../scripts/cua-windows/official-payload.cjs')
+    expect(officialWindowsPayloadFiles).toContain('CuaProtocol.pdb')
+    expect(runtimeWindowsPayloadFiles).toEqual(officialWindowsPayloadFiles.filter(name => name !== 'CuaProtocol.pdb'))
+    expect(requirements.files.some(file => file.path.endsWith('/CuaProtocol.pdb'))).toBe(false)
+    for (const name of runtimeWindowsPayloadFiles) {
       expect(requirements.files).toContainEqual({
         path: 'app.asar/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/' + name,
         unpacked: true, executable: name.endsWith('.exe')

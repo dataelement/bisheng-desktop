@@ -62,7 +62,7 @@ export async function stageWindowsWebRuntime({ modules, node, office, ppt, profi
   const sidebarManifest = await manifest(sidebar, '@deepseek-ai/dsh-client-ui-sidebar')
   if (sidebarManifest.version !== WEB_HARNESS_VERSION) throw new Error('Unsupported Web sidebar version: ' + sidebarManifest.version)
   const sidebarSource = await fs.readFile(path.join(sidebar, 'lib/client.js'), 'utf8')
-  for (const slot of ['sidebar.quickSwitcher', 'sidebar.settings.action']) if (!sidebarSource.includes(slot)) throw new Error('Missing replayed sidebar contract: ' + slot)
+  for (const slot of ['sidebar.quickSwitcher', 'sidebar.primaryNavigation']) if (!sidebarSource.includes(slot)) throw new Error('Missing replayed sidebar contract: ' + slot)
   await fs.cp(office, path.join(target, 'node_modules/dsh-desktop-office'), { recursive: true })
   await fs.cp(ppt, path.join(target, 'node_modules/dsh-ppt-composer'), { recursive: true })
   await fs.mkdir(path.join(target, 'node'))

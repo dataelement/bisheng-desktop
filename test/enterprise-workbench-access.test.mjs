@@ -254,3 +254,36 @@ describe('enterprise access service lifecycle', () => {
     expect(plugins.setBundleEnabled).not.toHaveBeenCalled()
   })
 })
+
+it('matches cloud receipts to the active account and installed archive without adopting local lookalikes', async () => {
+  const { root, installs } = await store()
+  const record = { id: A, pluginName: 'notes', version: '1.0.0' }
+  await installs.record(record)
+  const bundle = { name: 'notes', installed: true, enabled: false, version: '1.0.0', source: 'file:C:\\Temp\\dsh-enterprise-workbench-verify\\1234-abcd.tgz' }
+  const plugins = manager()
+  plugins.listBundles.mockResolvedValue([bundle])
+  const item = { id: A, source: 'cloud', packageName: 'notes', currentVersion: { version: '2.0.0' } }
+  const market = {
+    catalog: async () => ({ accountKey: 'account-a', data: [item] }),
+    checkAccess: async () => ({ [A]: true })
+  }
+  let dispose, check
+  applyEnterpriseWorkbenchAccess({
+    inject: (_, activate) => { dispose = activate({ pluginManager: plugins }) },
+    connection: { fetch: { register: route => { if (route.path.endsWith('/enterprise-access-check')) check = async () => (await route.fetch()).json() } } }
+  }, { root, market, account: { state: () => ({ connected: true, connectionKey: 'account-a' }) } })
+  try {
+    expect(await check()).toMatchObject({ accountKey: 'account-a', cloudInstalls: [record] })
+    bundle.source = 'link:/project/notes'
+    expect((await check()).cloudInstalls).toBeUndefined()
+    bundle.source = 'file:/tmp/dsh-wb-123/package.tgz'
+    bundle.version = '2.0.0'
+    expect((await check()).cloudInstalls).toBeUndefined()
+    bundle.version = '1.0.0'
+    item.source = 'enterprise'
+    expect((await check()).cloudInstalls).toBeUndefined()
+    item.source = 'cloud'
+    await installs.forget([A])
+    expect((await check()).cloudInstalls).toBeUndefined()
+  } finally { dispose() }
+})

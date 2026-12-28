@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { expect, it, vi } from 'vitest'
+import { readWebBootFailure } from '../../src/main/shell/plugin-failure-identify'
+import { presentWebBootFailure } from '../../src/main/shell/startup-recovery-gate'
 
 const source = readFileSync(new URL('../../src/main/shell/app.ts', import.meta.url), 'utf8')
 const tree = ts.createSourceFile('app.ts', source, ts.ScriptTarget.Latest, true)
@@ -18,47 +20,49 @@ const javascript = ts.transpileModule(registrations[0].getText(tree), {
 }).outputText
 
 function harness() {
-  let handle: ((event: unknown, message: unknown) => void) | undefined
+  let handle: ((event: unknown, message: unknown) => Promise<void> | void) | undefined
   const reportFatal = vi.fn(async () => {})
   const discardPendingPluginFailure = vi.fn()
   const assertMain = vi.fn()
+  const presentStartupRecoveryOnce = vi.fn(async () => false)
   const context = {
-    quitting: false, reportFatal, assertMain,
+    quitting: false, reportFatal, assertMain, safeMode: false, window: {},
+    readWebBootFailure, presentWebBootFailure, presentStartupRecoveryOnce,
     crashUpload: { discardPendingPluginFailure },
     DESKTOP_IPC: { bootFailed: 'boot-failed' },
     ipcMain: { handle: (_channel: string, handler: typeof handle) => { handle = handler } }
   }
   runInNewContext(javascript, context)
   return { context, reportFatal, discardPendingPluginFailure, assertMain,
-    invoke(message: unknown) {
+    async invoke(message: unknown) {
       if (!handle) throw new Error('Renderer boot handler was not registered')
-      handle({}, message)
+      await handle({}, message)
     }
   }
 }
 
-it('reports genuine renderer startup failure while the application is running', () => {
+it('reports genuine renderer startup failure while the application is running', async () => {
   const f = harness()
-  f.invoke('required client modules failed to activate')
+  await f.invoke('required client modules failed to activate')
   expect(f.assertMain).toHaveBeenCalledOnce()
   expect(f.discardPendingPluginFailure).toHaveBeenCalledOnce()
   expect(f.reportFatal).toHaveBeenCalledWith(expect.objectContaining({ message: 'required client modules failed to activate' }), 'web-boot')
 })
 
-it('ignores late renderer failure after Host shutdown begins', () => {
+it('ignores late renderer failure after Host shutdown begins', async () => {
   const f = harness()
   f.context.quitting = true
-  f.invoke('required client modules failed to activate')
+  await f.invoke('required client modules failed to activate')
   expect(f.assertMain).toHaveBeenCalledOnce()
   expect(f.discardPendingPluginFailure).not.toHaveBeenCalled()
   expect(f.reportFatal).not.toHaveBeenCalled()
 })
 
-it('retains sender and message validation during shutdown', () => {
+it('retains sender and message validation during shutdown', async () => {
   const f = harness()
   f.context.quitting = true
-  expect(() => f.invoke(null)).toThrow('startup failure must be text')
+  await expect(f.invoke(null)).rejects.toThrow('startup failure must be text')
   f.assertMain.mockImplementation(() => { throw new Error('untrusted sender') })
-  expect(() => f.invoke('late failure')).toThrow('untrusted sender')
+  await expect(f.invoke('late failure')).rejects.toThrow('untrusted sender')
   expect(f.reportFatal).not.toHaveBeenCalled()
 })

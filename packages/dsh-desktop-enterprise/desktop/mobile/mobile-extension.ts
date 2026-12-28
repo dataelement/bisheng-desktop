@@ -1,3 +1,4 @@
+import { hashEnterpriseOrigin } from '../enterprise-request'
 import { hostname } from 'node:os'
 import type { MobileProductExtension } from '../../../../src/main/mobile/product-extension'
 import type { EnterpriseDesktopRuntime } from '../enterprise-desktop'
@@ -18,7 +19,11 @@ export function createEnterpriseMobileExtension(account: Pick<EnterpriseDesktopR
       })
     },
     attach(transport) {
-      const current = new EnterpriseMobileRpc(transport)
+      const current = new EnterpriseMobileRpc(transport, () => {
+        const { base, tenantId, userId, accessToken } = account.readMobileAccessAccount()
+        return base && tenantId && userId && accessToken
+          ? hashEnterpriseOrigin(JSON.stringify([base, tenantId, userId])) : undefined
+      })
       rpc = current
       const client = startMobileAccessClient({
         account: () => account.readMobileAccessAccount(),

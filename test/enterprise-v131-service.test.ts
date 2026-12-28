@@ -1,4 +1,5 @@
-import { mkdtemp } from 'node:fs/promises'
+import { mobileAccessStorePath, writeMobileAccessRecord } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-access-store'
+import { mkdtemp, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerResponse } from 'node:http'
@@ -31,7 +32,7 @@ function memorySafeStorage(): SafeStorageCryptoAdapter {
 
 async function createService(
   fetchImpl: EnterpriseFetch = createEnterpriseFetch(globalThis.fetch),
-  options: Pick<EnterpriseServiceOptions, 'desktopVersion' | 'productName' | 'activateDesktop' | 'now' | 'startCallback'> = {}
+  options: Pick<EnterpriseServiceOptions, 'userDataPath' | 'desktopVersion' | 'productName' | 'activateDesktop' | 'now' | 'startCallback'> = {}
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-service-'))
   const vault = new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage())
@@ -941,6 +942,8 @@ describe('enterprise mobile access authorization', () => {
     expect(session?.session_expires_at).toBeTruthy()
     const validNow = now
     now = Date.parse(session?.session_expires_at ?? '') + 1
+    expect(service.snapshot().connected).toBe(false)
+    expect(service.snapshot().connectionKey).toBeUndefined()
     expect(service.authState().connected).toBe(false)
     expect(service.readMobileAccessAccount()).toEqual({})
     const expiredEvents: Array<ReturnType<EnterpriseService['readMobileAccessAccount']>> = []
@@ -952,9 +955,14 @@ describe('enterprise mobile access authorization', () => {
     const logout = service.logout()
     // Local revocation is synchronous; it must not depend on the logout server.
     expect(service.readMobileAccessAccount()).toEqual({})
-    await waitFor(() => finishLogout !== undefined)
-    finishLogout?.()
-    await logout
+    try {
+      await waitFor(() => finishLogout !== undefined)
+      expect(service.snapshot()).toMatchObject({ connected: false, modelsAvailable: false })
+      expect((await service.readState()).connectionKey).toBeUndefined()
+    } finally {
+      finishLogout?.()
+      await logout
+    }
     expect(service.readMobileAccessAccount()).toEqual({})
   })
 })
@@ -1262,6 +1270,43 @@ describe('enterprise market credential boundary', () => {
 })
 
 describe('enterprise browser session handoff', () => {
+  it.each([true, false])('requires the current session’s HTTP confirmation for work files (confirmed=%s)', async confirmed => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const base = 'http://10.0.0.8'
+    const calls: string[] = []
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/dsh/work-files') {
+        calls.push(url.origin)
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        return Response.json({ status_code: 200, data: { items: [] } })
+      }
+      const response = await fetch(new URL(url.pathname + url.search, origin), init)
+      if (!confirmed || !url.pathname.endsWith('/authorizations')) return response
+      const body = await response.json()
+      const authorize = new URL(body.authorize_url)
+      return Response.json({ ...body, authorize_url: base + authorize.pathname + authorize.search })
+    }))
+    const login = await service.startLogin(confirmed ? base : origin, { confirmInsecurePrivateHttp: confirmed })
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const request = { operation: 'list', connectionKey: service.snapshot().connectionKey }
+    if (!confirmed) {
+      // A credential alone must not grant permission to use a different HTTP origin.
+      const session = await service.webSession(request.connectionKey!)
+      vi.spyOn(service, 'webSession').mockResolvedValue({ ...session, base })
+    }
+    const result = service.workFiles(request, new AbortController().signal)
+    if (confirmed) await expect(result).resolves.toEqual({ items: [] })
+    else await expect(result).rejects.toThrow('HTTP addresses require explicit confirmation.')
+    expect(calls).toEqual(confirmed ? [base] : [])
+  })
+
   it('checks effective space visibility across picker groups and rejects incomplete permission results', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()
@@ -1294,6 +1339,33 @@ describe('enterprise browser session handoff', () => {
     expect(checks).toEqual([7, 9, 11].map(id => ({ resource_type: 'knowledge_space', resource_id: String(id), action: 'visible' })))
     malformed = true
     await expect(service.workResources(request)).rejects.toThrow('permission response is invalid')
+  })
+  it('describes eight local files without waiting on web credentials and still checks device and login', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'mobile-describe-')))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const { service } = await createService(undefined, { userDataPath: root })
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const credentials = vi.spyOn(service, 'webSession').mockImplementation(() => new Promise(() => {}))
+    const connectionKey = service.snapshot().connectionKey
+    const describe = (index: number) => service.workFiles({ operation: 'describe', root, connectionKey,
+      path: join(root, index + '.xlsx'), sessionId: 'session', sourceId: 'source' + index }, new AbortController().signal)
+    await expect(describe(0)).rejects.toMatchObject({ status: 503 })
+    expect(writeMobileAccessRecord(mobileAccessStorePath(root), { desktopId: 'd'.repeat(36) })).toBe(true)
+    const size = 1024 * 1024
+    for (let i = 0; i < 8; i++) {
+      const path = join(root, i + '.xlsx')
+      await writeFile(path, '')
+      await truncate(path, size)
+      expect(await describe(i)).toMatchObject({ size, sourceVersion: expect.any(String), filename: i + '.xlsx' })
+    }
+    expect(credentials).not.toHaveBeenCalled()
+    await service.logout()
+    await expect(describe(0)).rejects.toMatchObject({ status: 401 })
   })
   it('exchanges only host credentials, refreshes rejected access once, and rejects requests after logout', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
