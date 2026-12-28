@@ -765,6 +765,9 @@ jobs:
           JSIGN_JAR="$JSIGN_JAR" JSIGN_PIN_FILE="$pin_file" \
             node scripts/release/sign-windows-unpacked.mjs "$WINDOWS_SIGNING_WORK_DIR/release/win-unpacked"
           rm -f "$WINDOWS_SIGNING_WORK_DIR/release"/*.exe "$WINDOWS_SIGNING_WORK_DIR/release"/*.blockmap
+          # Signing unpacked binaries on macOS takes minutes. Finder can write .DS_Store
+          # into the tree during that window, and the rebuilt installer would ship those files.
+          node scripts/release/clean-windows-metadata.mjs "$WINDOWS_SIGNING_WORK_DIR/release/win-unpacked"
           JSIGN_JAR="$JSIGN_JAR" JSIGN_PIN_FILE="$pin_file" \
             node scripts/release/electron-builder-windows.mjs --win --x64 --publish never \
             --prepackaged "$WINDOWS_SIGNING_WORK_DIR/release/win-unpacked" \
