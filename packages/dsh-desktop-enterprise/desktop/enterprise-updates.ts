@@ -7,6 +7,16 @@ import type { EnterpriseFetch } from './platform-fetch'
 import type { EnterpriseService } from './enterprise-service'
 
 const official = 'https://dshdesktop.com/work/updates/'
+// The platform and signed archive still use this wire identifier.
+const edition = 'standard'
+
+async function readStandardConfig(appPath: string, signal: AbortSignal) {
+  const metadata = JSON.parse(await readFile(join(appPath, 'package.json'), { encoding: 'utf8', signal }))
+  const config = metadata.dshDesktopUpdates
+  // Never reinterpret a previously branded package as the standard client.
+  if (config?.edition !== undefined && config.edition !== edition) throw new Error('unmatched')
+  return parseDesktopUpdateConfig(config)
+}
 
 // The platform also uses 404 for update_not_found (wrong edition or no matching
 // release). Only a missing route on a legacy platform permits the packaged feed.
@@ -32,15 +42,12 @@ export function createUpdateResolver(base: string, appPath: string, userDataPath
   let supported = false
 
   return async (fetchImpl: EnterpriseFetch, token: string, signal: AbortSignal, version: string): Promise<ManagedPolicy> => {
-    const metadata = JSON.parse(await readFile(join(appPath, 'package.json'), 'utf8'))
-    const config = metadata.dshDesktopUpdates
-    const edition = config?.edition === undefined ? 'standard' : config.edition
-    if (typeof edition !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(edition)) throw new Error('Invalid update edition')
+    const packaged = await readStandardConfig(appPath, signal)
     signal.throwIfAborted()
-    const policy = await enterprisePolicy(fetchImpl, base, token, signal, edition, version)
+    const policy = await enterprisePolicy(fetchImpl, base, token, signal, version)
     signal.throwIfAborted()
     if (policy === 'legacy') {
-      if (edition !== 'standard' || supported) return 'unmatched'
+      if (supported) return 'unmatched'
       try {
         await stat(marker)
         supported = true
@@ -48,11 +55,10 @@ export function createUpdateResolver(base: string, appPath: string, userDataPath
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
-      const packaged = parseDesktopUpdateConfig(config)
       if (packaged.strategy !== 'feed') throw new Error('Invalid packaged update source')
       return { root: packaged.updatesBaseUrl, auto: true }
     }
-    if (!supported && edition === 'standard') {
+    if (!supported) {
       await writeFile(marker, '', { flag: 'a', mode: 0o600 })
       supported = true
     }
@@ -61,7 +67,7 @@ export function createUpdateResolver(base: string, appPath: string, userDataPath
 }
 
 export async function enterprisePolicy(fetchImpl: EnterpriseFetch, base: string, token: string, signal: AbortSignal,
-  edition: string, version: string, platform = process.platform, arch = process.arch): Promise<ManagedPolicy | 'legacy'> {
+  version: string, platform = process.platform, arch = process.arch): Promise<ManagedPolicy | 'legacy'> {
   const target = platform === 'darwin' && ['arm64', 'x64'].includes(arch) ? 'macos'
     : platform === 'win32' && arch === 'x64' ? 'windows' : undefined
   if (!target) return 'unmatched'
@@ -85,11 +91,9 @@ export async function enterprisePolicy(fetchImpl: EnterpriseFetch, base: string,
   const data = envelope?.data
   if (envelope?.status_code !== 200 || !data || typeof data.auto_check !== 'boolean' ||
     typeof data.revision !== 'string') throw new Error('Invalid update settings')
-  if (data.source === null) return 'unconfigured'
   if (data.edition !== edition) return 'unmatched'
-  if (data.source === 'official') {
-    return edition === 'standard' ? { root: official, auto: data.auto_check } : 'unmatched'
-  }
+  // Only an explicit null is the platform's unconfigured state. An absent field is invalid.
+  if (data.source === null || data.source === 'official') return { root: official, auto: data.auto_check }
   const path = 'api/v1/dsh/updates/feed/' + target + '/' + arch + '/'
   if (data.source !== 'local' || data.feed_path !== path) throw new Error('Invalid update feed')
   return { root: new URL(path, service).href, authorization, auto: data.auto_check, edition }
@@ -103,14 +107,28 @@ export const enterpriseUpdates: UpdateProvider = {
 }
 
 export function bindUpdateSession(service: EnterpriseService, fetchImpl: EnterpriseFetch, version: string, appPath: string, userDataPath: string) {
-  let sessionVersion: string | undefined
+  let sessionVersion: string | null | undefined
   function publish(session?: UpdateSession) {
     active = session
     for (const listener of listeners) listener()
   }
+  function signedOut() {
+    if (sessionVersion === null) return
+    sessionVersion = null
+    // Allow manual checks on the login screen without polling during account switches.
+    publish({
+      scope: 'signed-out',
+      async resolve(signal) {
+        const config = await readStandardConfig(appPath, signal)
+        if (config.strategy !== 'feed') throw new Error('Invalid packaged update source')
+        return { root: config.updatesBaseUrl, auto: false }
+      }
+    })
+  }
   const unsubscribe = service.subscribeMobileAccessAccount(({ base, accessToken }) => {
     const auth = service.authState()
-    const next = auth.connected && base && accessToken ? auth.sessionVersion : undefined
+    if (!auth.connected) return signedOut()
+    const next = base && accessToken ? auth.sessionVersion : undefined
     if (next === sessionVersion) return
     sessionVersion = next
     if (!next || !base) return publish()
@@ -124,5 +142,5 @@ export function bindUpdateSession(service: EnterpriseService, fetchImpl: Enterpr
       }
     })
   })
-  return () => { unsubscribe(); publish() }
+  return { signedOut, dispose() { unsubscribe(); publish() } }
 }

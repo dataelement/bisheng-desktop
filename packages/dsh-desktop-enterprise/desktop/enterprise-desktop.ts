@@ -173,7 +173,7 @@ export async function startEnterpriseDesktop(options: {
       options.note?.(parts.join(' '))
     }
   })
-  let unbindUpdates: (() => void) | undefined
+  let updates: ReturnType<typeof bindUpdateSession> | undefined
   let broker: EnterpriseCredentialBroker | undefined
   options.signal?.addEventListener('abort', abort, { once: true })
   if (options.signal?.aborted) abort()
@@ -191,7 +191,7 @@ export async function startEnterpriseDesktop(options: {
     }
     lifetime.signal.throwIfAborted()
     if (options.updateAppPath && options.desktopVersion) {
-      unbindUpdates = bindUpdateSession(service, options.fetchImpl, options.desktopVersion, options.updateAppPath, options.userDataPath)
+      updates = bindUpdateSession(service, options.fetchImpl, options.desktopVersion, options.updateAppPath, options.userDataPath)
     }
   } catch (error) {
     lifetime.abort(error)
@@ -206,6 +206,7 @@ export async function startEnterpriseDesktop(options: {
   // Session expiry does not necessarily publish a service state change.
   const authExpiryTimer = setInterval(() => {
     if (authGate.snapshot() === 'open' && !service.authState().connected) {
+      updates?.signedOut()
       authGate.onStateChange({ connected: false, phase: 'idle' })
     }
   }, 1000)
@@ -269,7 +270,7 @@ export async function startEnterpriseDesktop(options: {
       broker?.rotateCapability()
     },
     async stop() {
-      unbindUpdates?.()
+      updates?.dispose()
       lifetime.abort()
       options.signal?.removeEventListener('abort', abort)
       clearInterval(authExpiryTimer)

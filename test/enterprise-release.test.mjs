@@ -9,7 +9,7 @@ import { parse } from 'yaml'
 // Both native release signing jobs finish on macOS runners with zip and unzip.
 it.skipIf(process.platform === 'win32').each([
   ['windows', 'x64'], ['macos', 'arm64'], ['macos', 'x64']
-])('binds final %s/%s bytes to the enterprise edition', async (platform, arch) => {
+])('binds final %s/%s bytes to the standard delivery ZIP', async (platform, arch) => {
   const dir = await mkdtemp(join(tmpdir(), 'enterprise-ci-'))
   try {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -28,17 +28,17 @@ it.skipIf(process.platform === 'win32').each([
       resolve('ops/ci/enterprise-release.mjs'), dir, platform, arch
     ], {
       cwd: dir, stdio: 'pipe', env: {
-        ...process.env, RELEASE_VERSION: version, BISHENG_UPDATE_EDITION: 'fixture',
+        ...process.env, RELEASE_VERSION: version, BISHENG_UPDATE_EDITION: 'ignored-legacy-setting',
         BISHENG_UPDATE_SIGNING_KEY: privateKey.export({ format: 'pem', type: 'pkcs8' })
       }
     })
     build()
-    const bundle = join(dir, 'enterprise-delivery', ['fixture', version, platform, arch].join('-') + '.zip')
+    const bundle = join(dir, 'enterprise-delivery', ['standard', version, platform, arch].join('-') + '.zip')
     const read = path => execFileSync('unzip', ['-p', bundle, path])
     const signed = read('release.json')
     expect(verify(null, signed, publicKey, read('release.sig'))).toBe(true)
     const identity = JSON.parse(signed)
-    expect(identity).toMatchObject({ edition: 'fixture', version, platform, arch })
+    expect(identity).toMatchObject({ edition: 'standard', version, platform, arch })
     const manifest = mac ? 'latest-mac.yml' : 'latest.yml'
     expect(parse(read(manifest).toString())).toEqual(feed)
     for (const path of [installer, name, name + '.blockmap', manifest]) {
