@@ -62,7 +62,12 @@ describe('release CI scheduling', () => {
     const sign = step('sign-windows', 'Sign Windows installer with SafeNet UKey').run
     const create = sign.indexOf('final-runtime-manifest.cjs create')
     const verify = sign.indexOf('final-runtime-manifest.cjs verify')
-    expect(create).toBeGreaterThan(sign.indexOf('--prepackaged'))
+    const cleanAfterUnpack = sign.indexOf('clean-windows-metadata.mjs')
+    const cleanAfterRepack = sign.lastIndexOf('clean-windows-metadata.mjs')
+    expect(cleanAfterUnpack).toBeGreaterThan(sign.indexOf('tar -xzf'))
+    expect(cleanAfterUnpack).toBeLessThan(sign.indexOf('sign-windows-unpacked.mjs'))
+    expect(cleanAfterRepack).toBeGreaterThan(sign.indexOf('--prepackaged'))
+    expect(create).toBeGreaterThan(cleanAfterRepack)
     expect(verify).toBeGreaterThan(create)
     expect(verify).toBeLessThan(sign.indexOf('rm -rf'))
     expect(sign).toContain('release/win-unpacked/resources')
