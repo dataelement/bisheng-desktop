@@ -85,6 +85,19 @@ function fixture(hasMainWindow = false) {
 }
 
 describe('enterprise Chat host boundary', () => {
+  it('binds the desktop project scope to the account key used by the audit broker across switches', () => {
+    const f = fixture(true)
+    try {
+      for (const connectionKey of ['tenant-a', 'tenant-b', 'tenant-a']) {
+        f.change({ connected: true, connectionKey })
+        expect(f.host.snapshot().projectScope).toBe(f.enterprise.snapshot().connectionKey)
+        expect(f.owner.webContents.send).toHaveBeenCalledWith('enterprise-chat:changed', expect.objectContaining({ projectScope: connectionKey }))
+      }
+      f.change({ connected: false, connectionKey: 'tenant-a' })
+      expect(f.host.snapshot().projectScope).toBeUndefined()
+    } finally { f.host.dispose() }
+  })
+
   it('opens hosted apps in isolated desktop windows and closes them on logout', async () => {
     const f = fixture()
     const base = 'https://enterprise.example/team'

@@ -1374,3 +1374,33 @@ it('recovers the committed account if a new authorization fails after replacing 
     await host.unload()
   }
 })
+
+it('marks only the scheduled signed-in model poll, never usage or ad hoc state reads', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  const snapshot = {
+    base: BASE, connected: true, phase: 'connected', connectionKey: 'a', revision: 1,
+    user: { id: 'alice' }, tenant: { id: 't' }, models: [model(7)], modelsAvailable: true
+  }
+  const host = mountHost({
+    capability: true, isModelInCatalog: async () => true,
+    brokerReply: async path => path === '/v1/state' ? Response.json(snapshot) : new Response('{}', { status: 404 })
+  })
+  const marked = () => vi.mocked(globalThis.fetch).mock.calls.filter(([, init]) =>
+    new Headers(init?.headers).get('x-dsh-account-poll') === '1')
+  try {
+    await host.call('/api/enterprise.state')
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(marked()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(marked()).toHaveLength(1)
+    expect(new URL(String(marked()[0]?.[0])).pathname).toBe('/v1/state')
+    await host.call('/api/enterprise.state')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(marked()).toHaveLength(2)
+    await host.unload()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(marked()).toHaveLength(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})

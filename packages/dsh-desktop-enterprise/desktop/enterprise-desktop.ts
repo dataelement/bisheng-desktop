@@ -102,6 +102,7 @@ export async function startEnterpriseDesktop(options: {
   desktopVersion?: string
   productName?: string
   activateDesktop?: () => Promise<void> | void
+  onAccountPoll?: () => void
   userDataPath: string
   safeStorage: SafeStorageCryptoAdapter
   fetchImpl: EnterpriseFetch
@@ -183,6 +184,7 @@ export async function startEnterpriseDesktop(options: {
     lifetime.signal.throwIfAborted()
     try {
       broker = await startEnterpriseCredentialBroker(service, {
+        onAccountPoll: options.onAccountPoll,
         allowInsecureLoopback: options.allowInsecureLoopback
       })
     } catch {

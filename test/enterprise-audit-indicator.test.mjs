@@ -887,3 +887,540 @@ it.each(['offline', 'switch'])('holds a stale retry without clearing another ses
   expect(await a).toBe('changed')
   expect(store.getSnapshot()).toEqual({ account: 'one', mode: 'METADATA' })
 })
+
+// Desktop has a trusted local identity snapshot. A Web host without it retains
+// the existing broker-based admission tests above.
+const localIdentity = (projectScope = 'one') => ({ connected: true, projectScope })
+function installDesktop(overrides) {
+  vi.stubGlobal('dshEnterpriseChat', {
+    state: async () => localIdentity(),
+    subscribe: () => () => {},
+    onAccountPoll: () => () => {},
+    ...overrides
+  })
+}
+
+async function desktopAudit(initial = 'OFF', identity = localIdentity()) {
+  vi.useFakeTimers()
+  const state = vi.fn(async () => identity)
+  let notify, onPoll
+  installDesktop({
+    state,
+    subscribe(fn) { notify = fn; return () => { notify = undefined } },
+    onAccountPoll(fn) { onPoll = fn; return () => { onPoll = undefined } }
+  })
+  const requests = []
+  const read = vi.fn(signal => new Promise((resolve, reject) => requests.push({ resolve, reject, signal })))
+  const store = setup(read)
+  const tick = ms => vi.advanceTimersByTimeAsync(ms)
+  const poll = () => onPoll?.()
+  await tick(0)
+  if (initial) {
+    requests.shift().resolve(account(initial))
+    await tick(0)
+  }
+  const send = (id = 's', signal = new AbortController().signal) => store.beforeSubmit(signal, id)
+  return { store, send, state, read, requests, tick, poll, chat: value => notify(value) }
+}
+
+it.each(['OFF', 'METADATA', 'CONTENT', null])('desktop login fetches once, independent of first and parallel sends (%s)', async initial => {
+  const { send, requests, store, read } = await desktopAudit(initial)
+  expect(read).toHaveBeenCalledOnce()
+  expect(await Promise.all([send('a'), send('b')])).toEqual([undefined, undefined])
+  expect(await send()).toBeUndefined()
+  expect(read).toHaveBeenCalledOnce()
+  if (!initial) {
+    expect(requests[0].signal.aborted).toBe(false)
+    requests.shift().resolve(account('CONTENT'))
+    await Promise.resolve()
+  }
+  expect(store.getSnapshot().mode).toBe(initial ?? 'CONTENT')
+  expect(store.getNotice()?.mode).toBe(initial ? undefined : 'CONTENT')
+})
+
+it('desktop refreshes only on account polls, even hidden without a composer', async () => {
+  const { store, chat, send, read, requests, tick, poll } = await desktopAudit('METADATA')
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  cleanups.push(() => visibility.mockRestore())
+  expect(vi.getTimerCount()).toBe(0)
+  await tick(120_000)
+  for (let i = 0; i < 3; i++) {
+    const stop = store.subscribe(vi.fn())
+    expect(store.getSnapshot()).toEqual({ account: 'one', mode: 'METADATA' })
+    chat({ ...localIdentity(), conversationId: String(i), accountRevision: i })
+    window.dispatchEvent(new CustomEvent(accountEvent, { detail: { connectionKey: 'one' } }))
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(await send(String(i))).toBeUndefined()
+    stop()
+  }
+  expect(read).toHaveBeenCalledOnce()
+  poll()
+  poll() // a slow read cannot overlap another poll
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(await send()).toBeUndefined()
+  expect(read).toHaveBeenCalledTimes(2)
+  requests.shift().resolve(account('CONTENT'))
+  await tick(0)
+  expect(store.getSnapshot().mode).toBe('CONTENT')
+  store.dispose()
+  poll()
+  await tick(60_000)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('desktop starts on login, rejects late replies across switches, and refetches after re-login', async () => {
+  const { store, chat, send, state, read, requests, tick, poll } = await desktopAudit(null, { connected: false })
+  poll()
+  await tick(90_000)
+  expect(read).not.toHaveBeenCalled()
+  expect(await send()).toBe('changed')
+  state.mockResolvedValue(localIdentity())
+  chat(localIdentity())
+  const stale = requests.shift()
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionStarted: true } }))
+  expect(await send()).toBe('changed')
+  state.mockResolvedValue(localIdentity('two'))
+  chat(localIdentity('two'))
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionFinished: true, connectionKey: 'two' } }))
+  await tick(0)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(stale.signal.aborted).toBe(true)
+  requests.shift().resolve(account('METADATA', 'two'))
+  stale.resolve(account('CONTENT'))
+  await tick(0)
+  expect(store.getSnapshot()).toEqual({ account: 'two', mode: 'METADATA' })
+  expect(store.getNotice()).toBeNull()
+  chat({ connected: false })
+  expect(store.getSnapshot()).toBeNull()
+  poll()
+  await tick(90_000)
+  expect(read).toHaveBeenCalledTimes(2)
+  chat(localIdentity('two'))
+  expect(read).toHaveBeenCalledTimes(3)
+  store.dispose()
+  expect(requests.shift().signal.aborted).toBe(true)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it.each([['OFF', 'METADATA'], ['OFF', 'CONTENT'], ['METADATA', 'CONTENT']])(
+  'desktop reports %s → %s on the shared poll, holding later drafts until acknowledged', async (from, to) => {
+    const { send, store, requests, tick, read, poll } = await desktopAudit(from)
+    expect(await send()).toBeUndefined()
+    poll()
+    requests.shift().resolve(account(to))
+    await tick(0)
+    const notice = store.getNotice()
+    expect(notice.mode).toBe(to)
+    expect(await send('other')).toBe('confirm')
+    store.acknowledge(notice)
+    expect(store.getNotice()).toBeNull()
+    expect(await send()).toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+it('desktop retains confirmed increases on failure, rejects stale acknowledgement and mismatched broker data', async () => {
+  const { store, requests, send, tick, poll } = await desktopAudit()
+  poll()
+  requests.shift().resolve(account('METADATA'))
+  await tick(0)
+  const first = store.getNotice()
+  poll()
+  requests.shift().resolve(account('CONTENT'))
+  await tick(0)
+  store.acknowledge(first)
+  const expanded = store.getNotice()
+  poll()
+  requests.shift().resolve(account('OFF', 'other'))
+  await tick(0)
+  expect(store.getSnapshot().mode).toBe('UNKNOWN')
+  expect(store.getNotice()).toMatchObject({ account: 'one', mode: 'CONTENT', uncertain: true })
+  store.acknowledge(expanded)
+  expect(await send()).toBe('confirm')
+  store.acknowledge(store.getNotice())
+  expect(await send()).toBeUndefined()
+})
+
+it('desktop acknowledges an outage once across repeated failures, then resets on recovery', async () => {
+  const { send, store, requests, tick, read, poll } = await desktopAudit('CONTENT')
+  poll()
+  requests.shift().reject(new Error('offline'))
+  await tick(0)
+  expect(store.getSnapshot().mode).toBe('UNKNOWN')
+  expect(await send()).toBe('confirmUnknown')
+  const warning = store.getNotice()
+  expect(warning.mode).toBe('UNKNOWN')
+  expect(await send('other')).toBe('confirmUnknown')
+  store.acknowledge(warning)
+  expect(await send('other')).toBeUndefined()
+  poll()
+  await tick(8000)
+  expect(requests.shift().signal.aborted).toBe(true)
+  expect(store.getSnapshot().mode).toBe('UNKNOWN')
+  expect(await send()).toBeUndefined()
+  poll()
+  requests.shift().resolve(account('METADATA'))
+  await tick(0)
+  expect(store.getSnapshot().mode).toBe('METADATA')
+  expect(read).toHaveBeenCalledTimes(4)
+  expect(await send()).toBeUndefined()
+  poll()
+  requests.shift().reject(new Error('offline again'))
+  await tick(0)
+  expect(await send()).toBe('confirmUnknown')
+  store.acknowledge(warning)
+  expect(await send()).toBe('confirmUnknown')
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+it.each(['logout', 'switch', 'cancel', 'dispose', 'failed IPC', 'different key', 'no key'])(
+  'desktop verifies identity locally and holds the draft on %s', async reason => {
+    const { state, requests, store, chat, send } = await desktopAudit()
+    const abort = new AbortController()
+    const identity = Promise.withResolvers()
+    state.mockReturnValueOnce(identity.promise)
+    const checking = send('s', abort.signal)
+    if (reason === 'logout') chat({ connected: false })
+    if (reason === 'switch') chat(localIdentity('two'))
+    if (reason === 'cancel') abort.abort()
+    if (reason === 'dispose') store.dispose()
+    if (reason === 'failed IPC') identity.reject(new Error('offline'))
+    else identity.resolve({ connected: true, projectScope: reason === 'different key' ? 'two' : reason === 'no key' ? undefined : 'one' })
+    expect(await checking).toBe('changed')
+    expect(requests).toHaveLength(reason === 'switch' ? 1 : 0)
+  })
+
+it('desktop keeps a delayed increase across slot remounts and clears it on logout', async () => {
+  const { store, send, chat, requests, tick, poll } = await desktopAudit()
+  const stop = store.subscribe(vi.fn())
+  poll()
+  const first = requests.shift()
+  stop()
+  first.resolve(account('CONTENT'))
+  await tick(0)
+  store.subscribe(vi.fn())
+  expect(await send()).toBe('confirm')
+  poll()
+  const late = requests.shift()
+  chat({ connected: false })
+  late.resolve(account('CONTENT'))
+  await tick(0)
+  expect(store.getNotice()).toBeNull()
+  expect(store.getSnapshot()).toBeNull()
+})
+
+it('desktop bounds a missing main-process identity reply and allows recovery', async () => {
+  const { state, send, read, tick } = await desktopAudit()
+  state.mockReturnValueOnce(new Promise(() => {}))
+  const check = send()
+  await tick(1501)
+  expect(await check).toBe('changed')
+  expect(await send()).toBeUndefined()
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it.each(['CONTENT', 'UNKNOWN'])('desktop displays %s confirmation without sending on acknowledgement', async mode => {
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let poll
+  installDesktop({ state: async () => localIdentity(), onAccountPoll(fn) { poll = fn } })
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const model = { current: { provider, model: 'demo' }, routable: true }
+  const directory = { getSnapshot: () => model, subscribe: () => () => {} }
+  let submit, dock, copy
+  const ctx = {
+    on(_, handler) { submit = handler },
+    locale: { register(_, translations) { copy = translations.zh }, bind: () => key => copy[key] },
+    sessions: { subagentAddress() {} },
+    modelDirectories: { directoryFor: () => ({ store: directory }) },
+    slots: { inject: (_, install) => install(), register(options, render) {
+      if (options.name === 'conversation.composer.dock') dock = render
+    } }
+  }
+  const delayed = Promise.withResolvers()
+  const readState = vi.fn().mockResolvedValueOnce(account('OFF')).mockReturnValueOnce(delayed.promise)
+    .mockResolvedValue(account('CONTENT'))
+  const dispose = mountAuditIndicator(ctx, { React, Tooltip: ({ children }) => children, provider, readState, accountEvent })
+  cleanups.push(dispose, () => act(() => root.unmount()))
+  await act(async () => root.render(h(dock, { directory, sessionId: 'one', dock: true })))
+  const dispatch = vi.fn()
+  const send = () => submit({ sessionId: 'one', signal: new AbortController().signal }).then(dispatch)
+  await act(async () => { await send() })
+  expect(dispatch).toHaveBeenCalledOnce()
+  expect(readState).toHaveBeenCalledOnce()
+  await act(async () => { poll() })
+  await act(async () => {
+    if (mode === 'UNKNOWN') delayed.reject(new Error('offline'))
+    else delayed.resolve(account('CONTENT'))
+  })
+  if (mode === 'UNKNOWN') {
+    await act(async () => { await expect(send()).rejects.toThrow(copy.confirmUnknown) })
+  }
+  const alert = () => container.querySelector('[role=alert]')
+  const shield = container.querySelector('[data-enterprise-audit-dock]')
+  await act(async () => {
+    shield.dispatchEvent(new Event('pointerover', { bubbles: true }))
+    shield.dispatchEvent(new Event('focusin', { bubbles: true }))
+    root.render(h(dock, { directory, sessionId: 'two', dock: true }))
+  })
+  expect(alert().textContent).toContain(mode === 'UNKNOWN' ? copy.alertUnknown : copy.alertContent)
+  await expect(send()).rejects.toThrow(mode === 'UNKNOWN' ? copy.confirmUnknown : copy.confirm)
+  await act(async () => alert().querySelector('button').click())
+  expect(alert()).toBeNull()
+  expect(dispatch).toHaveBeenCalledOnce()
+  await act(async () => { await send() })
+  expect(dispatch).toHaveBeenCalledTimes(2)
+  expect(readState).toHaveBeenCalledTimes(2)
+})
+
+it.each(['logout', 'switch'])('desktop still detects %s if the composer unmounts while checking identity', async kind => {
+  let listener
+  const reply = Promise.withResolvers()
+  installDesktop({
+    state: vi.fn().mockResolvedValueOnce(localIdentity()).mockReturnValue(reply.promise),
+    subscribe(fn) { listener = fn; return () => { listener = undefined } }
+  })
+  const read = vi.fn(async () => account('OFF'))
+  const store = setup(read)
+  const stop = store.subscribe(vi.fn())
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+  const check = store.beforeSubmit(new AbortController().signal, 'one')
+  stop()
+  listener?.(kind === 'logout' ? { connected: false } : { connected: true, projectScope: 'two' })
+  reply.resolve({ connected: true, projectScope: 'one' })
+  expect(await check).toBe('changed')
+  expect(read).toHaveBeenCalledTimes(kind === 'switch' ? 2 : 1)
+  store.dispose()
+  expect(listener).toBeUndefined()
+})
+
+it('desktop accepts an immediate send while the initial local account is being restored', async () => {
+  installDesktop({ state: async () => localIdentity() })
+  const read = vi.fn(() => new Promise(() => {}))
+  const store = setup(read)
+  expect(await store.beforeSubmit(new AbortController().signal, 'new')).toBeUndefined()
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it('desktop preserves disclosure when the send identity arrives before startup identity', async () => {
+  const boot = Promise.withResolvers()
+  installDesktop({ state: vi.fn().mockReturnValueOnce(boot.promise).mockResolvedValue(localIdentity()) })
+  const read = vi.fn(async () => account('CONTENT'))
+  const store = setup(read)
+  expect(await store.beforeSubmit(new AbortController().signal, 'new')).toBeUndefined()
+  expect(read).not.toHaveBeenCalled()
+  boot.resolve(localIdentity())
+  await vi.waitFor(() => expect(store.getSnapshot()?.mode).toBe('CONTENT'))
+  expect(store.getNotice()?.mode).toBe('CONTENT')
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it('desktop rejects a delayed initial identity after a newer native login and drops all timers on logout', async () => {
+  vi.useFakeTimers()
+  const boot = Promise.withResolvers()
+  let notify
+  installDesktop({ state: () => boot.promise, subscribe(fn) { notify = fn } })
+  const read = vi.fn(async () => account('METADATA', 'two'))
+  const store = setup(read)
+  notify(localIdentity('two'))
+  boot.resolve(localIdentity())
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read).toHaveBeenCalledOnce()
+  expect(store.getSnapshot()).toEqual({ account: 'two', mode: 'METADATA' })
+  notify({ connected: false })
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('desktop retries failed startup identity in the background and ignores same-account refresh actions', async () => {
+  vi.useFakeTimers()
+  const state = vi.fn().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(localIdentity())
+  let poll
+  installDesktop({ state, onAccountPoll(fn) { poll = fn } })
+  const read = vi.fn(async () => account('METADATA'))
+  const store = setup(read)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+  poll()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(store.getSnapshot()?.mode).toBe('METADATA')
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionStarted: true } }))
+  window.dispatchEvent(new CustomEvent(accountEvent, { detail: { actionFinished: true, connectionKey: 'one' } }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(store.getSnapshot()?.mode).toBe('METADATA')
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it('uses the last poll between a server-side increase and the next account poll', async () => {
+  vi.useFakeTimers()
+  let poll, serverMode = 'OFF'
+  installDesktop({ onAccountPoll(fn) { poll = fn } })
+  const read = vi.fn(async () => account(serverMode))
+  const store = setup(read)
+  const send = id => store.beforeSubmit(new AbortController().signal, id)
+  await vi.advanceTimersByTimeAsync(0)
+  poll()
+  await vi.advanceTimersByTimeAsync(0)
+  serverMode = 'CONTENT'
+  await vi.advanceTimersByTimeAsync(29_999)
+  expect(await Promise.all([send('a'), send('b')])).toEqual([undefined, undefined])
+  expect(store.getSnapshot().mode).toBe('OFF')
+  expect(read).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  poll()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(await send('a')).toBe('confirm')
+  expect(store.getNotice().mode).toBe('CONTENT')
+  store.acknowledge(store.getNotice())
+  expect(await send('b')).toBeUndefined()
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+it.each(['error', 'timeout', 'invalid mode', 'wrong account'])(
+  'holds the first draft on %s and keeps later scope increases independent of outage consent', async failure => {
+    const { store, requests, tick, poll, send, read } = await desktopAudit(null)
+    const pending = requests.shift()
+    if (failure === 'error') pending.reject(new Error('offline'))
+    if (failure === 'timeout') {
+      await tick(8000)
+      expect(pending.signal.aborted).toBe(true)
+      pending.resolve(account('OFF'))
+    }
+    if (failure === 'invalid mode') pending.resolve(account('OTHER'))
+    if (failure === 'wrong account') pending.resolve(account('OFF', 'two'))
+    await tick(0)
+    expect(store.getSnapshot().mode).toBe('UNKNOWN')
+    expect(store.getNotice()).toBeNull()
+    expect(await Promise.all([send('a'), send('b')])).toEqual(['confirmUnknown', 'confirmUnknown'])
+    const notice = store.getNotice()
+    expect(notice).toMatchObject({ account: 'one', mode: 'UNKNOWN' })
+    store.acknowledge(notice)
+    expect(await send('a')).toBeUndefined()
+    expect(read).toHaveBeenCalledOnce()
+    poll()
+    requests.shift().resolve(account('CONTENT'))
+    await tick(0)
+    store.acknowledge(notice)
+    expect(await send('b')).toBe('confirm')
+    expect(store.getNotice().mode).toBe('CONTENT')
+  })
+
+it('drops a pending unknown warning when a valid policy returns and never reuses consent on account changes', async () => {
+  const { store, state, requests, send, poll, tick, chat } = await desktopAudit()
+  const fail = async () => { requests.shift().reject(new Error('offline')); await tick(0) }
+  poll()
+  await fail()
+  expect(await send()).toBe('confirmUnknown')
+  const first = store.getNotice()
+  poll()
+  requests.shift().resolve(account('OFF'))
+  await tick(0)
+  expect(store.getNotice()).toBeNull()
+  expect(await send()).toBeUndefined()
+  poll()
+  await fail()
+  expect(await send()).toBe('confirmUnknown')
+  const second = store.getNotice()
+  store.acknowledge(second)
+  expect(await send()).toBeUndefined()
+  state.mockResolvedValue(localIdentity('two'))
+  chat(localIdentity('two'))
+  await fail()
+  expect(await send()).toBe('confirmUnknown')
+  for (const old of [first, second]) store.acknowledge(old)
+  expect(await send()).toBe('confirmUnknown')
+  expect(store.getNotice().account).toBe('two')
+})
+
+it.each(['state', 'subscribe', 'onAccountPoll'])('uses broker admission without a callable desktop %s', async missing => {
+  installDesktop({ [missing]: true })
+  const read = vi.fn().mockResolvedValueOnce(account('OFF')).mockResolvedValueOnce(account('CONTENT'))
+  const store = setup(read)
+  expect(store.getNotice).toBeUndefined()
+  const stop = store.subscribe(vi.fn())
+  await Promise.resolve()
+  expect(await store.beforeSubmit(new AbortController().signal, 'a')).toBe('moreContent')
+  expect(read).toHaveBeenCalledTimes(2)
+  stop()
+})
+
+it('keeps identity checks ahead of unknown-status consent and clears consent on same-account re-login', async () => {
+  const { store, requests, tick, state, send, chat } = await desktopAudit(null)
+  requests.shift().reject(new Error('offline'))
+  await tick(0)
+  state.mockResolvedValueOnce(localIdentity('other'))
+  expect(await send()).toBe('changed')
+  expect(store.getNotice()).toBeNull()
+  expect(await send()).toBe('confirmUnknown')
+  const old = store.getNotice()
+  store.acknowledge(old)
+  expect(await send()).toBeUndefined()
+  chat({ connected: false })
+  chat(localIdentity())
+  requests.shift().reject(new Error('offline'))
+  await tick(0)
+  expect(await send()).toBe('confirmUnknown')
+  store.acknowledge(old)
+  expect(await send()).toBe('confirmUnknown')
+})
+
+// The broker normalizes both HTTP 404 and 405 to this same response.
+const missingEndpoint = { connected: true, connectionKey: 'one', unsupported: true }
+
+it('keeps an outage warning and its acknowledgement across temporary unsupported responses', async () => {
+  const { store, requests, tick, send, poll, read } = await desktopAudit('CONTENT')
+  poll()
+  requests.shift().reject(new Error('offline'))
+  await tick(0)
+  expect(await send()).toBe('confirmUnknown')
+  const warning = store.getNotice()
+  poll()
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(await send('other')).toBe('confirmUnknown')
+  expect(store.getSnapshot().mode).toBe('UNKNOWN')
+  expect(store.getNotice()).toBe(warning)
+  store.acknowledge(warning)
+  poll()
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(await send()).toBeUndefined()
+  expect(store.getNotice()).toBeNull()
+  expect(read).toHaveBeenCalledTimes(4)
+})
+
+it('still warns about expanded collection after acknowledging a missing endpoint', async () => {
+  const { store, requests, tick, send, poll, read } = await desktopAudit('OFF')
+  poll()
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(await send()).toBe('confirmUnknown')
+  store.acknowledge(store.getNotice())
+  poll()
+  requests.shift().resolve(account('CONTENT'))
+  await tick(0)
+  expect(await send()).toBe('confirm')
+  expect(store.getNotice().mode).toBe('CONTENT')
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+it('forgets prior endpoint support on logout even when the same account logs back in', async () => {
+  const { store, requests, tick, send, chat } = await desktopAudit('METADATA')
+  chat({ connected: false })
+  chat(localIdentity())
+  requests.shift().resolve(missingEndpoint)
+  await tick(0)
+  expect(store.getSnapshot()).toBeNull()
+  expect(await send()).toBeUndefined()
+})
+
+it('distinguishes a legacy unsupported endpoint from a failed policy lookup', async () => {
+  const { store, requests, tick, send, read } = await desktopAudit(null)
+  requests.shift().resolve({ connected: true, connectionKey: 'one', unsupported: true })
+  await tick(0)
+  expect(store.getSnapshot()).toBeNull()
+  expect(store.getNotice()).toBeNull()
+  expect(await send()).toBeUndefined()
+  expect(read).toHaveBeenCalledOnce()
+})

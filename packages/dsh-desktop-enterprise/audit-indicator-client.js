@@ -3,6 +3,13 @@
 const NS = 'enterprise.auditIndicator'
 const COPY = {
   zh: {
+    alertContent: '已检测到正文审计，已发消息和历史对话可能被记录。',
+    alertMetadata: '已检测到元数据审计，可能记录消息时间、模型和用量。',
+    alertUncertain: '当前无法再次核实审计状态，请勿发送敏感内容。',
+    alertUnknown: '暂时无法获取审计状态，消息和历史对话可能被记录。请勿发送敏感内容。',
+    confirmUnknown: '审计状态未知，本次未发送。请先点击“我知道了”，再手动发送。',
+    acknowledge: '我知道了',
+    confirm: '审计范围已扩大。请先点击“我知道了”，再发送这条消息。',
     contentShort: '正文审计已开启', metadataShort: '仅记录元数据', unknownShort: '审计状态未知',
     content: '正文审计：后台记录本轮输入和回复。',
     metadata: '仅元数据：模型审计记录时间、模型和用量等，不保存输入和回复正文。',
@@ -14,6 +21,13 @@ const COPY = {
     unknown: '暂时无法获取审计状态，请勿输入敏感内容。'
   },
   en: {
+    alertContent: 'Content auditing detected. Sent messages and chat history may be recorded.',
+    alertMetadata: 'Metadata auditing detected. Time, model and usage may be recorded.',
+    alertUncertain: 'The latest status is unavailable. Avoid sending sensitive information.',
+    alertUnknown: 'Audit status is unavailable. Messages and chat history may be recorded. Avoid sending sensitive information.',
+    confirmUnknown: 'Audit status unknown. Message held. Select “Got it”, then send again.',
+    acknowledge: 'Got it',
+    confirm: 'Auditing has expanded. Select “Got it” before sending this message.',
     contentShort: 'Content auditing on', metadataShort: 'Metadata only', unknownShort: 'Audit status unknown',
     content: 'Content auditing: your organization records this input and reply.',
     metadata: 'Metadata only: model auditing records time, model and usage, without saving the input or reply.',
@@ -39,8 +53,179 @@ export function readAuditPolicy(state) {
   return { account: state.connectionKey, mode }
 }
 
-/** Only refresh while at least one composer uses the enterprise model route. */
-export function createAuditStore({ readState, accountEvent, host, page }) {
+export function createAuditStore(options) {
+  // A partial preload cannot keep the cached account or policy up to date.
+  const bridge = options.host.dshEnterpriseChat
+  return ['state', 'subscribe', 'onAccountPoll'].every(name => typeof bridge?.[name] === 'function')
+    ? createDesktopAuditStore(options)
+    : createBrokerAuditStore(options)
+}
+
+// One policy per signed-in desktop account. Composer lifetime, session changes
+// and user input never start, cancel or reschedule a policy request.
+function createDesktopAuditStore({ readState, accountEvent, host }) {
+  const bridge = host.dshEnterpriseChat
+  const listeners = new Set()
+  let accountKey, baseline, lastKnown, request, outage
+  let snapshot = null
+  let epoch = 0
+  let identityRead = 0
+  let switching = false
+  let disposed = false
+  const notify = () => { for (const listener of [...listeners]) listener() }
+  const increase = () => baseline && lastKnown && SCOPE[lastKnown.mode] > SCOPE[baseline.mode] ? lastKnown : null
+  const getNotice = () => outage?.notice ?? increase()
+  const publish = next => {
+    // A timeout cannot revoke an unacknowledged increase. Keep the same
+    // confirmation token until the known mode or the account actually changes.
+    if (next?.account && next.mode !== lastKnown?.mode) {
+      lastKnown = next
+      if (!baseline || SCOPE[next.mode] < SCOPE[baseline.mode]) baseline = next
+    }
+    if (snapshot === next || (snapshot && next && snapshot.mode === next.mode)) return
+    // Acknowledgement lasts for one continuous outage of this account. If
+    // collection already expanded, disclose both facts in one fresh notice.
+    outage = next === UNKNOWN
+      ? { acknowledged: false, notice: increase() ? { ...lastKnown, uncertain: true } : null }
+      : undefined
+    snapshot = next
+    notify()
+  }
+  const refresh = () => {
+    if (disposed || !accountKey || request) return
+    const controller = new AbortController()
+    request = controller
+    const finish = policy => {
+      if (request !== controller) return
+      request = undefined
+      host.clearTimeout(timeout)
+      // A 404/405 is only evidence of a legacy platform until this login has
+      // returned a valid policy. Later route failures belong to the same outage.
+      publish(policy === null && lastKnown ? UNKNOWN : policy)
+    }
+    const timeout = host.setTimeout(() => {
+      finish(UNKNOWN)
+      controller.abort()
+    }, 8000)
+    controller.signal.addEventListener('abort', () => host.clearTimeout(timeout), { once: true })
+    try {
+      Promise.resolve(readState(controller.signal)).then(state => {
+        // Never adopt a different account from a late or mismatched broker reply.
+        finish(state?.connected === true && state.connectionKey === accountKey ? readAuditPolicy(state) : UNKNOWN)
+      }, () => finish(UNKNOWN))
+    } catch {
+      finish(UNKNOWN)
+    }
+  }
+  const setAccount = key => {
+    identityRead++
+    if (key === accountKey) return
+    // Restoring the first identity is not a switch. Its IPC reply can race a
+    // first submit, which independently checks the same local account key.
+    if (accountKey !== undefined || !key) epoch++
+    const previous = request
+    request = undefined
+    previous?.abort()
+    accountKey = key
+    if (baseline?.account !== key) baseline = undefined
+    lastKnown = undefined
+    publish(null)
+    if (key) refresh()
+  }
+  // The bridge returns a local main-process snapshot. It does not fetch policy.
+  const identity = async () => {
+    let timer
+    try {
+      return await Promise.race([
+        bridge.state(),
+        new Promise(resolve => { timer = host.setTimeout(resolve, 1500) })
+      ])
+    } catch {
+      return undefined
+    } finally {
+      host.clearTimeout(timer)
+    }
+  }
+  const scope = state => state?.connected === true && typeof state.projectScope === 'string' && state.projectScope
+  const syncAccount = async () => {
+    const id = ++identityRead
+    const state = await identity()
+    if (disposed || id !== identityRead) return
+    const key = scope(state)
+    if (state?.connected === false || key) setAccount(key || null)
+  }
+  const accountChanged = event => {
+    const detail = event.detail ?? {}
+    if (detail.actionStarted) {
+      switching = true
+      identityRead++
+      epoch++
+    }
+    if (detail.actionFinished) switching = false
+    if (detail.signedOut) setAccount(null)
+    else if (detail.actionFinished || detail.identityChanged ||
+      (detail.connectionKey && detail.connectionKey !== accountKey)) void syncAccount()
+  }
+  host.addEventListener(accountEvent, accountChanged)
+  const unsubscribe = bridge.subscribe(state => {
+    if (!disposed) setAccount(scope(state) || null)
+  })
+  // Only the shared account/model poll retries reads. A missing startup
+  // identity can recover here, but a confirmed logout must wait for login.
+  const stopPoll = bridge.onAccountPoll(() => {
+    if (disposed || switching || accountKey === null) return
+    if (accountKey === undefined) void syncAccount()
+    else refresh()
+  })
+  void syncAccount()
+
+  return {
+    getSnapshot: () => snapshot,
+    getNotice,
+    acknowledge(notice) {
+      if (!notice || notice !== getNotice()) return
+      if (outage) {
+        outage.acknowledged = true
+        outage.notice = null
+      }
+      if (notice.mode !== 'UNKNOWN') baseline = lastKnown
+      notify()
+    },
+    async beforeSubmit(signal) {
+      if (disposed || switching || signal.aborted || accountKey === null) return 'changed'
+      const start = epoch
+      const key = scope(await identity())
+      if (disposed || switching || signal.aborted || epoch !== start || !key ||
+          (accountKey !== undefined && key !== accountKey) || (baseline && baseline.account !== key)) return 'changed'
+      // Between polls the platform enforces its current policy. Never delay
+      // a submit for a remote read, including a pending first login read.
+      baseline ??= { account: key, mode: 'OFF' }
+      if (increase()) return 'confirm'
+      if (outage && !outage.acknowledged) {
+        if (!outage.notice) {
+          outage.notice = { account: key, mode: 'UNKNOWN' }
+          notify()
+        }
+        return 'confirmUnknown'
+      }
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    dispose() {
+      disposed = true
+      host.removeEventListener(accountEvent, accountChanged)
+      stopPoll?.()
+      unsubscribe?.()
+      listeners.clear()
+      setAccount(null)
+    }
+  }
+}
+
+// Hosts without a trusted local identity snapshot still require broker admission.
+function createBrokerAuditStore({ readState, accountEvent, host, page }) {
   const listeners = new Set()
   let snapshot = null
   const background = Symbol('background')
@@ -246,7 +431,8 @@ export function createAuditStore({ readState, accountEvent, host, page }) {
   const connect = () => {
     host.addEventListener('focus', refresh)
     page.addEventListener('visibilitychange', refresh)
-    unsubscribe ??= host.dshEnterpriseChat?.subscribe?.(state => {
+    const bridge = typeof host.dshEnterpriseChat?.subscribe === 'function' ? host.dshEnterpriseChat : null
+    unsubscribe ??= bridge?.subscribe(state => {
       const wasConnected = connected
       connected = state?.connected === true
       if (!connected) {
@@ -308,6 +494,15 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   const unregisterLocale = ctx.locale.register(NS, COPY)
   const t = ctx.locale.bind(NS)
 
+  function AuditNotice() {
+    const notice = React.useSyncExternalStore(store.subscribe, store.getNotice)
+    if (!notice) return null
+    const message = notice.mode === 'UNKNOWN' ? 'alertUnknown' : notice.mode === 'CONTENT' ? 'alertContent' : 'alertMetadata'
+    return h('div', { 'data-enterprise-audit-notice': '', role: 'alert' },
+      h('span', null, t(message), notice.uncertain && ' ' + t('alertUncertain')),
+      h('button', { type: 'button', onClick: () => store.acknowledge(notice) }, t('acknowledge')))
+  }
+
   function Shield({ dock }) {
     const policy = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
     if (!policy || policy.mode === 'OFF') return null
@@ -338,7 +533,7 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
   function isEnterprise(directory) {
     const { current, routable, status } = directory.getSnapshot()
     // The selection persists during a catalog reload. A send during that gap
-    // must still run the policy check, even when the indicator is remounting.
+    // must still run the account guard, even when the indicator is remounting.
     return current?.provider === provider && Boolean(current.model) &&
       (routable === true || (routable === null && status === 'loading'))
   }
@@ -358,7 +553,8 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
       if (!active) confirmed.current = null
       else if (ready) confirmed.current = { directory, sessionId, model }
     }, [active, ready, directory, sessionId, model])
-    return active ? h(Shield, { key: sessionId, dock }) : null
+    return active ? h(React.Fragment, { key: sessionId },
+      dock && store.getNotice && h(AuditNotice), h(Shield, { dock })) : null
   }
 
   const directoryFor = sessionId => {
@@ -386,6 +582,25 @@ export function mountAuditIndicator(ctx, { React, Tooltip, provider, readState, 
     [data-enterprise-audit-inline] {
       display:inline-grid; place-items:center; flex:none; width:24px; height:28px; padding:0;
       color:var(--dsw-alias-label-secondary);
+    }
+    [data-content-phase=hero] [data-slot="conversation.composer.dock"]:has([data-enterprise-audit-notice]) {
+      display:flex!important; flex-direction:column; width:100%;
+    }
+    [data-content-phase=hero] [data-slot="conversation.composer.dock"]:has([data-enterprise-audit-notice]) .bsw-dock-root {
+      position:static; margin:0; width:100%;
+    }
+    [data-content-phase=hero] [data-enterprise-audit-notice] { order:-1; flex:auto; width:100% }
+    [data-enterprise-audit-notice] { max-width:var(--dsh-composer-card-max-width,100%); margin-inline:auto }
+    [data-content-phase]:not([data-content-phase=hero]) [data-enterprise-audit-notice] { order:2; margin-top:4px }
+    [data-enterprise-audit-notice] {
+      display:flex; align-items:center; gap:10px; flex:1 0 100%; min-width:0;
+      box-sizing:border-box; padding:6px 8px; border-radius:8px; font-size:13px;
+      color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-module-platform);
+    }
+    [data-enterprise-audit-notice] span { flex:1; overflow-wrap:anywhere }
+    [data-enterprise-audit-notice] button {
+      flex:none; font:inherit; font-weight:500; padding:4px 10px; border-radius:6px;
+      border:1px solid currentColor; color:inherit; background:transparent; cursor:pointer;
     }
     [data-enterprise-audit-dock] {
       display:inline-flex; align-items:center; gap:6px; order:1; min-width:0; max-width:100%;

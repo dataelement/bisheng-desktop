@@ -95,8 +95,14 @@ it('reads only the signed-in user audit mode through the broker without leaking 
     }
     return fetch(input, init)
   }))
-  const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
+  const onAccountPoll = vi.fn()
+  const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true, onAccountPoll })
   cleanups.push(() => broker.stop())
+  const poll = (scheduled: boolean) => fetch(broker.url + '/v1/state', {
+    headers: { authorization: 'Bearer ' + broker.capability, ...(scheduled ? { 'x-dsh-account-poll': '1' } : {}) }
+  }).then(response => response.json())
+  expect(await poll(true)).toMatchObject({ connected: false })
+  expect(onAccountPoll).not.toHaveBeenCalled()
   const url = broker.url + '/v1/audit/policy'
   const read = () => fetch(url, { headers: { authorization: 'Bearer ' + broker.capability } })
   expect((await fetch(url)).status).toBe(401)
@@ -105,6 +111,12 @@ it('reads only the signed-in user audit mode through the broker without leaking 
   await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
   await waitFor(() => service.snapshot().modelsAvailable)
   const connectionKey = service.snapshot().connectionKey
+  expect(await poll(false)).toMatchObject({ connected: true, connectionKey })
+  expect(onAccountPoll).not.toHaveBeenCalled()
+  onAccountPoll.mockImplementationOnce(() => { throw new Error('window closed') })
+  expect(await poll(true)).toMatchObject({ connected: true, connectionKey })
+  expect(onAccountPoll).toHaveBeenCalledExactlyOnceWith()
+  expect(requests).toHaveLength(0)
   for (mode of ['CONTENT', 'METADATA', 'OFF']) {
     expect(await (await read()).json()).toEqual({ connected: true, connectionKey, effective_mode: mode })
   }
