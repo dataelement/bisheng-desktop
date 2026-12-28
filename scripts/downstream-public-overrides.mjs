@@ -21,11 +21,8 @@ export const PUBLIC_OVERRIDES = [
   { file: 'docs/desktop-product-identity.md', oid: 'd0764cc748db650fca5e3bab674a88f69230c7c9', reason: 'upstream candidate: configurable product deep-link protocol documentation' },
   { file: 'docs/enterprise-workbench-offline-install.md', oid: '6398c7ad1b65465b4817a26985b52da765b2b7ad', reason: 'enterprise workbench install guide' },
   { file: 'packages/dsh-desktop-workbenches/client.js', oid: 'c3c247e4e3e5c6612cb21138d07e7c29a13bb300', reason: 'downstream workbench UI integration; F009 "make my workbench" opens a conversation with the cloud workbench guide' },
-  // Keep the V1.7.0 pairing window. Take only the isolation hang timeout from #1043 and Windows metadata cleanup from #1050.
+  // Keep the V1.7.0 pairing window. Take only the isolation hang timeout from #1043.
   { file: 'test/host/plugin-isolation-product.test.ts', oid: 'cf33ca451409e08dae5a76d388958b9b72d9a133', reason: 'BISHENG keeps the current pairing page and only takes the hang-only 1500ms isolation startup budget' },
-  { file: 'scripts/release/clean-windows-metadata.mjs', oid: '8fe179eaf7098256684793c8533ba9847322e589', reason: 'BISHENG takes Windows signing metadata cleanup without advancing past skipped #1043/#1047' },
-  { file: 'scripts/release/clean-windows-metadata.d.mts', oid: '4a81472f6e51d5cc8a77539057650e0bd213ff94', reason: 'BISHENG takes Windows signing metadata cleanup without advancing past skipped #1043/#1047' },
-  { file: 'test/release-clean-windows-metadata.test.ts', oid: '7617987b35eb3972217c60f6b201f52bcf4e8c7c', reason: 'BISHENG takes Windows signing metadata cleanup without advancing past skipped #1043/#1047' },
   { file: 'src/main/shell/app.ts', oid: 'ed39ba8aa5d31cc8c0eccf2e7fc5b1c11ce43af3', reason: 'BiSheng login before import, update failure acknowledgement on app load and Host recovery' },
   { file: 'src/main/shell/backend/backend-controller.ts', oid: '57aafdca4f7dc7c911945386a480a751f8ec0517', reason: 'BiSheng startup can cancel Host preparation' },
   { file: 'src/main/shell/deep-links.ts', oid: '773bac89cc2bb952c2c7098fb2d5ec77eca3d12b', reason: 'enterprise deep-link routing' },
@@ -35,9 +32,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'test/linux-packaging.test.ts', oid: 'e1dd535053182f68c9fb16b3e689b5ec5ac104cc', reason: 'BISHENG Linux packaging coverage' },
   { file: 'test/packaged-layout.test.mjs', oid: 'a600a0d3a071fcc42cd2c7d0398c248c0e19cc34', reason: 'BISHENG package layout coverage' },
   { file: 'test/profile/legacy-model-list.test.ts', oid: '1dd7ad03ad1c413b676f6bebde38adb01d808c70', reason: 'BiSheng startup still restores models after profile copy' },
-  { file: 'test/release-ci-scheduling.test.mjs', oid: '1d125f2d6829a644624891deee45314d84f97213', reason: 'BISHENG release names, enterprise delivery order and no pull-request release trigger' },
-  { file: 'scripts/release/runtime-manifest.cjs', oid: '33fc78497344c909dbb9f30c239919d5ac51be5f', reason: 'BISHENG Windows signing on macOS ignores Finder .DS_Store rewritten after cleanup' },
-  { file: 'test/runtime-manifest.test.mjs', oid: '07b9afd6370654908060866723c88132fd8f3965', reason: 'BISHENG runtime inventory ignores Finder .DS_Store without accepting other untracked files' },
+  { file: 'test/release-ci-scheduling.test.mjs', oid: '6b7bdc48dc9a54c60359d43091dc087aa9e5dfdc', reason: 'BISHENG release names, enterprise delivery order and no pull-request release trigger' },
   { file: 'test/shell/deep-links.test.ts', oid: '804387cceb609ee3d3f5cbdf6afcf5a87e5275ec', reason: 'enterprise deep-link regression coverage' },
   { file: 'test/shell/product-access-startup.test.ts', oid: 'b5e5cc320ca93281639574ff0ced24ebb6ae65fa', reason: 'BiSheng login waits before import and Host launch' },
   { file: 'test/shell/product-entry.test.ts', oid: '5f3fcfc053f7ef4c1fe086c726cb83ef40f6559c', reason: 'BiSheng product still starts in Safe Mode' },
