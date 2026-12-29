@@ -309,6 +309,18 @@ it.each(['settingsOpen', 'approvalsOpen'])('preserves Work landing and non-landi
   await f.change({ [flag]: true })
   expect(document.querySelector('.dshModesTabs')).toBeNull()
 })
+it('marks local Work panels such as Library with the desktop drag strip', async () => {
+  document.documentElement.dataset.platform = 'darwin'
+  const f = fixture({ initialState: { mode: 'work', workLanding: false, activePanelId: 'enterprise-work-files', panelOpen: true } })
+  const modes = document.querySelector('.dshModes')
+  expect(modes?.hasAttribute('data-dsh-work-drag-strip')).toBe(true)
+  expect(source).toContain('.dshModes[data-dsh-work-drag-strip]::before')
+  expect(source).toContain('-webkit-app-region:drag')
+  await f.change({ activePanelId: 'another-work-panel' })
+  expect(document.querySelector('.dshModes')?.hasAttribute('data-dsh-work-drag-strip')).toBe(true)
+  await f.change({ workLanding: true, nativeWork: true, panelOpen: false })
+  expect(document.querySelector('.dshModes')?.hasAttribute('data-dsh-work-drag-strip')).toBe(false)
+})
 it('yields to host settings and work pages', async () => {
   const f = fixture()
   await f.change({ settingsOpen: true })
