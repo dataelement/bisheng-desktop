@@ -109,7 +109,7 @@ describe('enterprise deployment prefixes', () => {
       for (let i = 0; i < 30; i++) await Promise.resolve()
       expect(browser.current).toContain(base + '/workspace/')
       expect(host.snapshot().phase).toBe('ready')
-      expect(runtime.webSession).toHaveBeenCalledWith('tenant')
+      expect(runtime.webSession).toHaveBeenCalledWith('tenant', { minRemainingMs: 30_000 })
       expect(browser.session.cookies.set).toHaveBeenCalledWith(expect.objectContaining({ url: base, name: 'access_token_cookie', value: 'prefixed-cookie-value-for-chat', httpOnly: true }))
       await host.history(1)
       expect(browser.session.fetch).toHaveBeenCalledWith(base + '/api/v1/chat/list?page=1&limit=40', expect.anything())

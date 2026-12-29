@@ -1,5 +1,5 @@
 import { mobileAccessStorePath, writeMobileAccessRecord } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-access-store'
-import { mkdtemp, realpath, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerResponse } from 'node:http'
@@ -32,7 +32,7 @@ function memorySafeStorage(): SafeStorageCryptoAdapter {
 
 async function createService(
   fetchImpl: EnterpriseFetch = createEnterpriseFetch(globalThis.fetch),
-  options: Pick<EnterpriseServiceOptions, 'userDataPath' | 'desktopVersion' | 'productName' | 'activateDesktop' | 'now' | 'startCallback'> = {}
+  options: Pick<EnterpriseServiceOptions, 'userDataPath' | 'desktopVersion' | 'productName' | 'activateDesktop' | 'pickLibraryDestination' | 'now' | 'startCallback'> = {}
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-service-'))
   const vault = new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage())
@@ -1282,6 +1282,139 @@ describe('enterprise market credential boundary', () => {
 })
 
 describe('enterprise browser session handoff', () => {
+  it('scopes conversation file navigation to the authenticated web session and clears it at logout', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items') {
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        expect(url.searchParams.get('source')).toBe('chat')
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: 'c_' + 'a'.repeat(32), revision: 'f'.repeat(32), name: 'A.png', source: 'chat',
+          modified_at: '2026-12-20T10:00:00Z', actions: ['open_conversation'], conversation_id: 'old-chat',
+          conversation_kind: 'chat'
+        }] } })
+      }
+      return fetch(input, init)
+    }))
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const query = { operation: 'chatList', connectionKey: service.snapshot().connectionKey }
+    await service.workFiles(query, new AbortController().signal)
+    expect(service.libraryRoute('old-chat')).toBe('/workspace/c/old-chat')
+    await service.logout()
+    expect(service.libraryRoute('old-chat')).toBeUndefined()
+    await expect(service.workFiles(query, new AbortController().signal)).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('rejects queued library mutations after same-account login, even after listing the same revision again', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const entryId = 'c_' + 'a'.repeat(32), revision = 'f'.repeat(32)
+    const mutations: string[] = []
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const path = new URL(input).pathname
+      if (path === '/api/v1/dsh/web-session') return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      if (path === '/api/v1/workstation/library/items') {
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: entryId, revision, name: 'A.png', source: 'chat', actions: ['hide', 'copy'],
+          modified_at: '2026-12-20T10:00:00Z', conversation_id: 'old-chat', conversation_kind: 'chat'
+        }] } })
+      }
+      if (path.startsWith('/api/v1/workstation/library/items/')) {
+        mutations.push(path)
+        expect(new Headers(init?.headers).get('cookie')).toContain('host-only')
+        return Response.json({ status_code: 200, data: path.endsWith('/copies') ? { status: 'approving' } : { removed_at: '1' } })
+      }
+      return fetch(input, init)
+    }))
+    const login = async () => {
+      const attempt = await service.startLogin(origin)
+      await completeBrowserLogin(origin, attempt.authorizationUrl)
+      await waitFor(() => service.snapshot().connected)
+      return service.authState().sessionVersion
+    }
+    const previous = await login()
+    const connectionKey = service.snapshot().connectionKey
+    const signal = new AbortController().signal
+    const list = () => service.workFiles({ operation: 'chatList', connectionKey }, signal)
+    const base = { entryId, revision, connectionKey, confirmed: true, requestId: 'req' }
+    const copy = { ...base, operation: 'chatCopy', spaceId: 7, parentId: null }
+    const hide = { ...base, operation: 'chatHide' }
+    await list()
+    await service.logout()
+    const current = await login()
+    expect(current).not.toBe(previous)
+    expect(service.snapshot().connectionKey).toBe(connectionKey)
+    await expect(service.workFiles({ ...copy, sessionVersion: current }, signal)).rejects.toMatchObject({ status: 409 })
+    await list()
+    for (const body of [copy, hide]) {
+      await expect(service.workFiles({ ...body, sessionVersion: previous }, signal)).rejects.toMatchObject({ status: 409 })
+    }
+    expect(mutations).toEqual([])
+    await expect(service.workFiles({ ...copy, sessionVersion: current }, signal)).resolves.toEqual({ status: 'approving' })
+    await expect(service.workFiles({ ...hide, sessionVersion: current }, signal)).resolves.toEqual({ removed_at: '1' })
+    expect(mutations).toEqual(['/api/v1/workstation/library/items/' + entryId + '/copies', '/api/v1/workstation/library/items/' + entryId])
+  })
+
+  it('authorizes the selected chat revision in the web session, dropping credentials before the signed download', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const dir = await mkdtemp(join(tmpdir(), 'library-download-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'save.png')
+    const pick = vi.fn(async () => path)
+    const entryId = 'c_' + 'a'.repeat(32)
+    const revision = 'f'.repeat(32)
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items') {
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: entryId, revision, name: '图.png', source: 'chat', size_bytes: 4,
+          modified_at: '2026-12-20T10:00:00Z', actions: ['download'], conversation_id: 'old-chat', conversation_kind: 'chat'
+        }] } })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items/' + entryId + '/download-url') {
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        expect(init?.method).toBe('POST')
+        expect(JSON.parse(String(init?.body))).toEqual({ revision })
+        return Response.json({ status_code: 200, data: { url: '/object/store/item?X-Amz-Signature=test' } })
+      }
+      if (url.pathname === '/object/store/item') {
+        expect(url.origin).toBe(origin)
+        expect(new Headers(init?.headers).has('cookie')).toBe(false)
+        expect(new Headers(init?.headers).has('authorization')).toBe(false)
+        expect(init?.credentials).toBe('omit')
+        return new Response('file')
+      }
+      return fetch(input, init)
+    }), { pickLibraryDestination: pick })
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const connectionKey = service.snapshot().connectionKey
+    const signal = new AbortController().signal
+    await service.workFiles({ operation: 'chatList', connectionKey }, signal)
+    const command = { operation: 'chatDownload', entryId, revision, connectionKey }
+    await expect(service.workFiles(command, signal)).resolves.toEqual({ ok: true })
+    expect(pick).toHaveBeenCalledWith('图.png')
+    expect(await readFile(path, 'utf8')).toBe('file')
+    await service.logout()
+    await expect(service.workFiles(command, signal)).rejects.toMatchObject({ status: 401 })
+    expect(pick).toHaveBeenCalledTimes(1)
+  })
+
   it.each([true, false])('requires the current session’s HTTP confirmation for work files (confirmed=%s)', async confirmed => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()
@@ -1473,4 +1606,220 @@ it('reads only the current login’s selectable skill metadata through the deskt
   await expect(service.workSkills({ ...request, id: 7 })).rejects.toThrow('Invalid skill')
   await service.logout()
   await expect(service.workSkills(request)).rejects.toThrow('account changed')
+})
+
+describe('shared enterprise web session', () => {
+  async function connected(fetchImpl: EnterpriseFetch, now?: () => number) {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(async () => platform.close())
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/v1/dsh/web-session' || path.startsWith('/api/v1/knowledge/') || path === '/api/v1/permissions/check' || path === '/api/v1/dsh/work/mcp') {
+        return fetchImpl(input, init)
+      }
+      return globalThis.fetch(input, init)
+    }), now ? { now } : {})
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    return { service, origin, key: service.snapshot().connectionKey! }
+  }
+
+  it('exchanges once for concurrent callers and reuses the cookie', async () => {
+    let exchanges = 0
+    const cookie = 'shared-browser-cookie-value'
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        return Response.json({ cookie, expires_in: 86_400 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const [first, second] = await Promise.all([service.webSession(key), service.webSession(key)])
+    expect(first.cookie).toBe(cookie)
+    expect(second.cookie).toBe(cookie)
+    expect(await service.webSession(key)).toMatchObject({ cookie })
+    expect(exchanges).toBe(1)
+    expect(JSON.stringify(service.snapshot())).not.toContain(cookie)
+  })
+
+  it('replays a refused knowledge request once and exchanges the refused cookie only once', async () => {
+    let exchanges = 0
+    let lists = 0
+    const cookies = ['first-browser-cookie-value', 'second-browser-cookie-value']
+    const { service, key } = await connected(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/v1/dsh/web-session') {
+        const cookie = cookies[Math.min(exchanges, cookies.length - 1)]!
+        exchanges += 1
+        return Response.json({ cookie, expires_in: 300 })
+      }
+      if (path.startsWith('/api/v1/knowledge/space/')) {
+        lists += 1
+        const sent = new Headers(init?.headers).get('cookie')
+        if (sent?.includes(cookies[0]!)) return new Response(null, { status: 401 })
+        return Response.json({ status_code: 200, data: path.endsWith('/mine') ? [{ id: 3, name: 'Mine' }] : [] })
+      }
+      if (path === '/api/v1/permissions/check') return Response.json({ status_code: 200, data: { allowed: true } })
+      return Response.json({ status_code: 200, data: [] })
+    })
+    expect(await service.workResources({ operation: 'list', connectionKey: key })).toMatchObject({ spaces: [{ id: 3 }] })
+    expect(exchanges).toBe(2)
+    expect(lists).toBeGreaterThan(3)
+  })
+
+  it('replays ten concurrent refused permission checks after one exchange', async () => {
+    let exchanges = 0
+    let checks = 0
+    const cookies = ['first-browser-cookie-value', 'second-browser-cookie-value']
+    const spaces = Array.from({ length: 10 }, (_, index) => ({ id: index + 1, name: `Space ${index + 1}` }))
+    const { service, key } = await connected(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/v1/dsh/web-session') {
+        const cookie = cookies[Math.min(exchanges, cookies.length - 1)]!
+        exchanges += 1
+        return Response.json({ cookie, expires_in: 300 })
+      }
+      if (path.endsWith('/mine')) return Response.json({ status_code: 200, data: spaces })
+      if (path.startsWith('/api/v1/knowledge/space/')) return Response.json({ status_code: 200, data: [] })
+      if (path === '/api/v1/permissions/check') {
+        checks += 1
+        const sent = new Headers(init?.headers).get('cookie')
+        if (sent?.includes(cookies[0]!)) return new Response(null, { status: 401 })
+        return Response.json({ status_code: 200, data: { allowed: true } })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    expect(await service.workResources({ operation: 'list', connectionKey: key })).toMatchObject({ spaces: spaces.map(space => ({ id: space.id, name: space.name })) })
+    expect(exchanges).toBe(2)
+    expect(checks).toBe(20)
+  })
+
+  it('lets a business caller reuse the current cookie while renewal is in flight', async () => {
+    let now = Date.now()
+    let exchanges = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const cookies = ['first-browser-cookie-value', 'second-browser-cookie-value']
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        const cookie = cookies[Math.min(exchanges, cookies.length - 1)]!
+        exchanges += 1
+        if (exchanges === 2) await gate
+        return Response.json({ cookie, expires_in: 40 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    }, () => now)
+    expect((await service.webSession(key)).cookie).toBe(cookies[0])
+    now += 20_000
+    const renewal = service.webSession(key, { minRemainingMs: 30_000 })
+    await waitFor(() => exchanges === 2)
+    expect((await service.webSession(key)).cookie).toBe(cookies[0])
+    release()
+    expect((await renewal).cookie).toBe(cookies[1])
+    expect(exchanges).toBe(2)
+  })
+
+  it('keeps the still-valid cookie when an early renewal fails', async () => {
+    let now = Date.now()
+    let exchanges = 0
+    const cookie = 'first-browser-cookie-value'
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        if (exchanges === 2) return new Response(null, { status: 500 })
+        return Response.json({ cookie, expires_in: 40 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    }, () => now)
+    expect((await service.webSession(key)).cookie).toBe(cookie)
+    now += 20_000
+    await expect(service.webSession(key, { minRemainingMs: 30_000 })).rejects.toThrow()
+    expect((await service.webSession(key)).cookie).toBe(cookie)
+    expect(exchanges).toBe(2)
+  })
+
+  it('stops after one replay when the replacement cookie is also refused', async () => {
+    let exchanges = 0
+    let calls = 0
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        return Response.json({ cookie: `refused-browser-cookie-${exchanges}`, expires_in: 300 })
+      }
+      if (String(input).includes('/api/v1/dsh/work/mcp')) {
+        calls += 1
+        return new Response(null, { status: 401 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    await expect(service.workMcp({ connectionKey: key, message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).rejects.toMatchObject({ status: 401 })
+    expect(calls).toBe(2)
+    expect(exchanges).toBe(2)
+  })
+
+  it('drops a late exchange after logout and lets the next login exchange again', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let exchanges = 0
+    const { service, key, origin } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        if (exchanges === 1) await gate
+        return Response.json({ cookie: `late-browser-cookie-${exchanges}-value`, expires_in: 300 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const pending = service.webSession(key)
+    await waitFor(() => exchanges === 1)
+    await service.logout()
+    release()
+    await expect(pending).rejects.toThrow('Enterprise account changed')
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const next = service.snapshot().connectionKey!
+    expect((await service.webSession(next)).cookie).toBe('late-browser-cookie-2-value')
+  })
+
+  it('ends a hung exchange and lets the next call exchange again', async () => {
+    let exchanges = 0
+    const { service, key } = await connected(async (input, init) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        if (exchanges === 1) {
+          await new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true }))
+        }
+        return Response.json({ cookie: 'recovered-browser-cookie', expires_in: 300 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    await expect(service.webSession(key)).rejects.toThrow()
+    expect((await service.webSession(key)).cookie).toBe('recovered-browser-cookie')
+    expect(exchanges).toBe(2)
+  }, 20_000)
+
+  it('lets one cancelled waiter leave while another caller still receives the cookie', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let exchanges = 0
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        await gate
+        return Response.json({ cookie: 'shared-browser-cookie-value', expires_in: 300 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const cancelled = new AbortController()
+    const first = service.webSession(key, { signal: cancelled.signal })
+    const second = service.webSession(key)
+    await waitFor(() => exchanges === 1)
+    cancelled.abort()
+    await expect(first).rejects.toThrow()
+    release()
+    expect((await second).cookie).toBe('shared-browser-cookie-value')
+    expect(exchanges).toBe(1)
+  })
 })

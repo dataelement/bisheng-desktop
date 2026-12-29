@@ -171,6 +171,44 @@ describe('Enterprise Proxy Middleware', () => {
     }
   })
 
+  it('replays a refused request with the cookie exchanged for that refusal', async () => {
+    let exchanges = 0
+    const upstream = await startMockUpstream((req, res) => {
+      if (req.url.startsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ cookie: 'web-cookie-' + exchanges, expires_in: 300 }))
+        return
+      }
+      const cookie = req.headers.cookie || ''
+      if (!cookie.includes('web-cookie-2')) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ detail: 'expired' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    try {
+      const handler = createEnterpriseProxyHandler({
+        getSessionAuth: async () => ({ base: upstream.base, tokens: { access_token: 'token' } }),
+        refreshSessionTokens: async () => {}
+      })
+      const localServer = http.createServer(handler)
+      await new Promise(res => localServer.listen(0, '127.0.0.1', res))
+      try {
+        const clientRes = await fetch(`http://127.0.0.1:${localServer.address().port}/api/v1/user/info`)
+        expect(clientRes.status).toBe(200)
+        expect(await clientRes.json()).toEqual({ ok: true })
+        expect(exchanges).toBe(2)
+      } finally {
+        await new Promise(res => localServer.close(res))
+      }
+    } finally {
+      await upstream.close()
+    }
+  })
+
   it('redirects /workspace to login when no session is active', async () => {
     const handler = createEnterpriseProxyHandler({
       getSessionAuth: async () => null,

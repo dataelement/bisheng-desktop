@@ -41,10 +41,12 @@ export class EnterpriseClient {
 
     const promise = (async () => {
       try {
+        // max_age asks for a day; servers that do not know it ignore the field and answer with their default lifetime.
         const res = await fetch(`${auth.base.replace(/\/+$/, '')}/api/v1/dsh/web-session`, {
           method: 'POST',
           headers: { authorization: `Bearer ${auth.tokens.access_token}`, 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ redirect_to: '/workspace/c/new' })
+          body: JSON.stringify({ redirect_to: '/workspace/c/new', max_age: 86_400 }),
+          signal: AbortSignal.timeout(15_000)
         })
         if (!res.ok) {
           await res.body?.cancel().catch(() => {})

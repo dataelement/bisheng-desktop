@@ -16,7 +16,7 @@ it.each([
   const fetchImpl = async () => response()
   const broker = await startEnterpriseCredentialBroker({ workMcp: (request, signal) => sendWorkMcp({
     request, signal, fetchImpl, assertCurrent: vi.fn(), allowInsecureLoopback: true,
-    credential: { base: 'http://127.0.0.1:8080', cookieName: 'fixture', cookie: 'fixture' }
+    credential: async () => ({ base: 'http://127.0.0.1:8080', cookieName: 'fixture', cookie: 'fixture' })
   }) })
   try {
     const client = new EnterpriseClient({ getBroker: () => ({ origin: broker.url, capability: broker.capability }) })

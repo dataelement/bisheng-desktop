@@ -22,8 +22,13 @@ describe('Enterprise Unified Client', () => {
     const upstream = await startMockUpstream((req, res) => {
       if (req.url === '/api/v1/dsh/web-session') {
         webSessionCalls++
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ cookie: 'mock-web-cookie-1', expires_in: 300 }))
+        let raw = ''
+        req.on('data', chunk => { raw += chunk })
+        req.on('end', () => {
+          expect(JSON.parse(raw)).toMatchObject({ max_age: 86_400 })
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ cookie: 'mock-web-cookie-1', expires_in: 86_400 }))
+        })
         return
       }
       res.writeHead(404)
