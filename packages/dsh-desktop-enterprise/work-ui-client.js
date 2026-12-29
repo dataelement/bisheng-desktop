@@ -2088,6 +2088,8 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const cloudRenameOpen = renameRequest !== null
       const { mode, settingsOpen, settingsSurface } = state
       const workLanding = hasWorkLanding(state)
+      const libraryActive = mode === 'work' && state.panelOpen && state.activePanelId === 'enterprise-work-files' &&
+        !waitingForContent && !state.signInPromptOpen
       const candidate = state.landingMorph
       const morph = candidate?.to === mode && candidate.epoch === state.epoch && hasSharedLanding(state) &&
         !projectDialogOpen && !cloudDeleteOpen ? candidate : undefined
@@ -2236,6 +2238,9 @@ const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mo
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
 const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
+// Only the Library's own header gap can drag. Yield to host overlays before they receive input.
+workPanel.current?.toggleAttribute('data-dsh-library-active', Boolean(libraryActive && !surfaceOpen &&
+  !hostModalOpen && !safeModePageOpen && !overlays.intersects(rect, workPanel.current)))
 const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
@@ -2323,7 +2328,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (presentSurface.current === present) presentSurface.current = null
           stopWarmup(); seatVisibility.disconnect(); overlays.dispose(); interaction.disconnect(); resize.disconnect(); composerMount?.disconnect(); chromeLayout.disconnect(); theme.disconnect(); unsubscribeLocale(); window.removeEventListener('resize', present)
         }
-      }, [mode, waitingForContent, state.documentFailed, morph, workLanding, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
+      }, [mode, waitingForContent, state.documentFailed, morph, workLanding, libraryActive, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
       React.useEffect(() => { surfacePresenter.current?.invalidate() }, [state.path, state.pageId, state.phase])
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})

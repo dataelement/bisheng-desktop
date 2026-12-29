@@ -589,7 +589,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     const ascending = order === 'asc'
     return h('section', { className: 'bsFiles', 'aria-label': t('title'), 'aria-busy': !!busy },
       h('div', { className: 'bsLibrary' },
-        h('header', null, h('h1', null, t('title')), h('span', null, icon('lock', 14), t('private'))),
+        h('header', null, h('h1', null, t('title')),
+          h('i', { className: 'bsFilesDrag', 'aria-hidden': true }),
+          h('span', null, icon('lock', 14), t('private'))),
         h('div', { className: 'bsSearch' }, icon('search', 16),
           h('input', { type: 'text', role: 'searchbox', maxLength: 1024, 'aria-label': t('search'), placeholder: t('search'),
             value: search, onChange: event => publish({ search: event.target.value }) }),
@@ -692,7 +694,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     style.textContent = `
       body :is(.bsFiles,.bsUpload){box-sizing:border-box;--ink:var(--dsw-alias-label-primary);--dim:var(--dsw-alias-label-tertiary);--paper:var(--dsw-alias-bg-base);--hair:var(--dsw-alias-border-l3);--hover:var(--dsw-alias-interactive-bg-hover);--accent:var(--dsw-alias-state-business-primary);--warn:var(--dsw-alias-state-error-primary);font:14px/22px var(--dsw-font-family,-apple-system),sans-serif;color:var(--ink)}
       /* Same desktop frame and title as the embedded Knowledge module (ModuleHome). */
-      .bsFiles{width:100%;height:100%;min-height:0;overflow:auto;background:var(--paper);container-type:inline-size;padding:56px clamp(24px,4vw,48px) 48px;scrollbar-gutter:stable;-webkit-font-smoothing:antialiased}
+      .bsFiles{width:100%;height:100%;min-height:0;overflow:auto;background:var(--paper);container-type:inline-size;--library-gutter:clamp(24px,4vw,48px);padding:56px var(--library-gutter) 48px;scrollbar-gutter:stable;-webkit-font-smoothing:antialiased}
       .bsFiles::-webkit-scrollbar{width:5px}
       .bsFiles *,.bsFileModal *{box-sizing:border-box}
       .bsLibrary{display:flex;flex-direction:column;margin-inline:auto;max-width:960px;height:100%}
@@ -701,6 +703,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       .bsLibrary button:focus-visible,button.bsUpload:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
       .bsLibrary header,.bsLibrary footer,.bsLibrary header span,.bsLibrary .bsUsage,.bsLibrary .bsSearch{display:flex;align-items:center;gap:8px;flex:none;font-size:12px;line-height:20px;color:var(--dim)}
       .bsLibrary header{min-height:32px;align-items:flex-start;justify-content:space-between}
+      html[data-platform=darwin] .bsLibrary header{padding-left:max(0px,calc(var(--dsh-frame-leading-clearance,0px) - var(--library-gutter)))}
+      .bsFilesDrag{display:none}
+      html[data-platform=darwin]:not([data-fullscreen]) [data-dsh-library-active] .bsFilesDrag:not([inert] *){display:block;flex:1;align-self:stretch;-webkit-app-region:drag}
       .bsLibrary header span{min-height:28px}
       .bsLibrary h1{font:var(--dsw-font-l-20,500 20px/28px var(--dsw-font-family,-apple-system),sans-serif);letter-spacing:normal;margin:0;color:var(--ink)}
       .bsLibrary .bsSearch{height:32px;margin:16px 0 12px;padding:0 12px;border:1px solid var(--hair);border-radius:6px}
