@@ -1,3 +1,4 @@
+import { NativeSessionProbe, isPlatformCookie } from './native-session.js'
 import { URL } from 'node:url'
 import { resolveEnterpriseUrl } from './deep-link.js'
 
@@ -11,25 +12,26 @@ export class EnterpriseHttpError extends Error {
   }
 }
 
+export function sameEnterpriseSession(a, b) {
+  if (!a?.base || !b?.base || a.base.replace(/\/+$/, '') !== b.base.replace(/\/+$/, '')) return false
+  for (const [left, right] of [[a.user?.id, b.user?.id], [a.tenant?.id, b.tenant?.id], [a.tokens?.session_id, b.tokens?.session_id]]) {
+    if ((left != null || right != null) && left !== right) return false
+  }
+  return true
+}
+
 export class EnterpriseClient {
   constructor({ getSessionAuth, refreshSessionTokens, refreshAfter401, getBroker = () => undefined }) {
     this._getSessionAuth = getSessionAuth
     this._refreshSessionTokens = refreshSessionTokens
     this._refreshAfter401 = refreshAfter401
     this._getBroker = getBroker
+    this._probe = new NativeSessionProbe()
     this._cachedWebCookie = null
     this._cachedExpiresAt = 0
     this._webCookiePromise = null
     this._webCookieKey = null
     this._refreshPromise = null
-  }
-
-  _sameSession(a, b) {
-    if (!a?.base || !b?.base || a.base.replace(/\/+$/, '') !== b.base.replace(/\/+$/, '')) return false
-    for (const [left, right] of [[a.user?.id, b.user?.id], [a.tenant?.id, b.tenant?.id], [a.tokens?.session_id, b.tokens?.session_id]]) {
-      if ((left != null || right != null) && left !== right) return false
-    }
-    return true
   }
 
   async getWebSessionCookie(forceFresh = false, sessionAuth) {
@@ -42,7 +44,7 @@ export class EnterpriseClient {
     const promise = (async () => {
       try {
         const res = await fetch(`${auth.base.replace(/\/+$/, '')}/api/v1/dsh/web-session`, {
-          method: 'POST',
+          method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15_000),
           headers: { authorization: `Bearer ${auth.tokens.access_token}`, 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ redirect_to: '/workspace/c/new' })
         })
@@ -53,7 +55,7 @@ export class EnterpriseClient {
         }
         const data = await res.json().catch(() => null)
         const current = await this._getSessionAuth()
-        if (!this._sameSession(auth, current) || current.tokens?.access_token !== auth.tokens.access_token) return null
+        if (!sameEnterpriseSession(auth, current) || current.tokens?.access_token !== auth.tokens.access_token) return null
         if (data?.cookie) {
           this._webCookieKey = key
           this._cachedWebCookie = data.cookie
@@ -62,7 +64,7 @@ export class EnterpriseClient {
         }
         return null
       } catch (err) {
-        console.warn('[enterprise-client] error during web session exchange', err)
+        console.warn('[enterprise-client] error during web session exchange')
         return null
       }
     })()
@@ -75,10 +77,10 @@ export class EnterpriseClient {
   async refreshAfter401(auth) {
     const token = auth?.tokens?.access_token
     const current = await this._getSessionAuth()
-    if (!token || !this._sameSession(auth, current) || !current.tokens?.access_token) return null
+    if (!token || !sameEnterpriseSession(auth, current) || !current.tokens?.access_token) return null
     if (current.tokens.access_token !== token) return current
     if (typeof this._refreshAfter401 !== 'function' && typeof this._refreshSessionTokens !== 'function') return null
-    if (!this._refreshPromise || !this._sameSession(this._refreshPromise.auth, auth) || this._refreshPromise.token !== token) {
+    if (!this._refreshPromise || !sameEnterpriseSession(this._refreshPromise.auth, auth) || this._refreshPromise.token !== token) {
       const promise = (async () => {
         if (typeof this._refreshAfter401 === 'function') await this._refreshAfter401(token)
         else await this._refreshSessionTokens()
@@ -90,7 +92,7 @@ export class EnterpriseClient {
       }).catch(() => {})
     }
     const fresh = await this._refreshPromise.promise
-    return this._sameSession(auth, fresh) && fresh?.tokens?.access_token && fresh.tokens.access_token !== token ? fresh : null
+    return sameEnterpriseSession(auth, fresh) && fresh?.tokens?.access_token && fresh.tokens.access_token !== token ? fresh : null
   }
 
   async request(path, options = {}) {
@@ -114,10 +116,12 @@ export class EnterpriseClient {
         throw new EnterpriseHttpError('Enterprise request origin is invalid.', { status: 400, cause })
       }
 
-      // Get web session cookie (double guarantee)
-      const webCookie = await this.getWebSessionCookie(isRetry, sessionAuth)
+      const platform = resolveEnterpriseUrl('/api/v1/', sessionAuth.base)
+      const native = targetUrl.pathname.startsWith(platform.pathname) &&
+        await this._probe.check({ ...sessionAuth.tokens, base: sessionAuth.base, user: sessionAuth.user, tenant: sessionAuth.tenant }, fetch)
+      const webCookie = native ? null : await this.getWebSessionCookie(isRetry, sessionAuth)
       const current = await this._getSessionAuth()
-      if (!this._sameSession(sessionAuth, current) || current?.tokens?.access_token !== sessionAuth.tokens.access_token) {
+      if (!sameEnterpriseSession(sessionAuth, current) || current?.tokens?.access_token !== sessionAuth.tokens.access_token) {
         throw new EnterpriseHttpError('Enterprise session changed.', { status: 409, code: 'SESSION_CHANGED' })
       }
       const activeToken = (isRetry && webCookie === failedCredential ? null : webCookie) || sessionAuth.tokens.access_token
@@ -125,24 +129,13 @@ export class EnterpriseClient {
         throw new EnterpriseHttpError('Enterprise session refresh failed.', { status: 401, code: 'UNAUTHORIZED' })
       }
 
-      const reqHeaders = { ...headers }
-      // Merge cookies
-      const existingCookie = reqHeaders.cookie || reqHeaders.Cookie || ''
-      const parts = existingCookie
-        .split(';')
-        .map(p => p.trim())
-        .filter(p => p && !p.startsWith('access_token_cookie='))
-      parts.push(`access_token_cookie=${activeToken}`)
-      reqHeaders.cookie = parts.join('; ')
-
-      // Replace caller credentials on replay so the failed token is never reused.
-      if (isRetry) {
-        delete reqHeaders.authorization
-        delete reqHeaders.Authorization
+      const reqHeaders = Object.fromEntries(Object.entries(headers).filter(([key]) => !/^(cookie|authorization)$/i.test(key)))
+      if (webCookie && activeToken === webCookie && activeToken !== sessionAuth.tokens.access_token) {
+        const parts = (headers.cookie || headers.Cookie || '').split(';').map(part => part.trim()).filter(part => part && !isPlatformCookie(part))
+        parts.push(`access_token_cookie=${webCookie}`)
+        reqHeaders.cookie = parts.join('; ')
       }
-      if (!reqHeaders.authorization && !reqHeaders.Authorization) {
-        reqHeaders.authorization = `Bearer ${activeToken}`
-      }
+      reqHeaders.authorization = `Bearer ${activeToken}`
 
       const timeoutSignal = AbortSignal.timeout(timeoutMs)
       const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
@@ -151,7 +144,7 @@ export class EnterpriseClient {
       try {
         response = await fetch(targetUrl.href, {
           method,
-          headers: reqHeaders,
+          credentials: 'omit', redirect: 'error', headers: reqHeaders,
           ...(body === undefined ? {} : { body: typeof body === 'object' && !(body instanceof Buffer) ? JSON.stringify(body) : body }),
           signal: combinedSignal
         })
@@ -162,7 +155,7 @@ export class EnterpriseClient {
 
       // Some JSON endpoints report 401 in a successful HTTP response. Use the same single
       // retry and the credential actually sent, even if another request has since renewed it.
-      const canRetry = !isRetry && options.retryUnauthorized !== false
+      const canRetry = !isRetry && options.retryUnauthorized !== false && (!native || method === 'GET' || method === 'HEAD')
       const envelope401 = canRetry && options.retryEnvelope401 === true && response.ok &&
         (await response.clone().json().catch(() => null))?.status_code === 401
       if (canRetry && (response.status === 401 || envelope401) && !signal?.aborted) {

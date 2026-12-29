@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 import { EventEmitter } from 'node:events'
-import { app, shell } from 'electron'
+import { app, dialog, shell } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EnterpriseChatView } from '../packages/dsh-desktop-enterprise/desktop/chat-view'
 import { chatLandingTextMotionScript } from '../packages/dsh-desktop-enterprise/desktop/chat-landing-text-motion'
@@ -24,10 +24,14 @@ vi.mock('electron', async () => {
     // chat-view re-reads projects on browser-window-focus.
     app: Object.assign(new EventEmitter(), { getAppPath: () => process.cwd() }),
     session: { fromPartition: () => {
-      const isolated = { webRequest: { onCompleted: vi.fn() }, fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })), cookies: { set: vi.fn(async () => {}) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
+      const records = new Map<string, Electron.Cookie>()
+      const isolated = { webRequest: { onCompleted: vi.fn(), onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn() }, fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })), cookies: { set: vi.fn(async (value: Electron.CookiesSetDetails) => {
+        records.set(value.name!, { ...value, name: value.name!, value: value.value!, sameSite: value.sameSite ?? 'unspecified', domain: new URL(value.url).hostname, hostOnly: true, session: false, httpOnly: !!value.httpOnly, secure: !!value.secure })
+      }), get: vi.fn(async () => [...records.values()]) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
       fake.sessions.push(isolated)
       return isolated
     } },
+    dialog: { showMessageBox: vi.fn() },
     shell: { openExternal: vi.fn(async () => {}) },
     BrowserWindow: class extends EventEmitter {
       constructor(public options: Electron.BrowserWindowConstructorOptions) {
@@ -3065,6 +3069,174 @@ describe('workspace document HTTP errors', () => {
       expect(f.wc.loadURL.mock.lastCall[0]).toContain('/workspace/' + id)
       expect(f.wc.executeJavaScript.mock.calls.some(([s]: [string]) => s.includes('dsh:navigate'))).toBe(false)
       expect(f.host.snapshot()).toMatchObject({ documentFailed: false, path: '/' + id })
+    } finally { f.host.dispose() }
+  })
+})
+
+describe('native desktop workspace', () => {
+  const sid = 'a'.repeat(32)
+  const base = 'https://enterprise.example/team'
+  const ready = { type: 'ready', v: 1, build: '3.2.0-alpha4-native-v1' }
+  const identity = { type: 'identityReady', session_id: sid, user_id: '7', tenant_id: '8', refresh_mode: 'native' }
+  async function setup() {
+    const f = fixture()
+    const logout = vi.fn()
+    const credential = { base, connectionKey: 'tenant-a', cookieName: 'platform_access_' + sid, cookie: 'desktop-AT',
+      expiresAt: Date.now() + 300_000, native: { sid, userId: '7', tenantId: '8', current: () => true, logout } }
+    f.enterprise.webSession.mockResolvedValue(credential)
+    f.host.present(f.owner, presentation)
+    await flush()
+    const wc = fake.views[0].webContents
+    const message = (data: object, frame = wc.mainFrame) => wc.emit('ipc-message', { senderFrame: frame }, 'enterprise-chat:native-auth', JSON.stringify(data))
+    const sent = () => wc.send.mock.calls.filter(([channel]: string[]) => channel === 'enterprise-chat:native-auth').map((c: unknown[]) => c[1])
+    return { ...f, wc, cookies: wc.session.cookies, credential, message, sent, logout }
+  }
+
+  it('loads empty, verifies the active main frame and cookie bytes, then accepts the identity and renews in place', async () => {
+    const f = await setup()
+    try {
+      expect(f.wc.getURL()).toContain('bsNativeCookie=1')
+      expect(f.wc.getURL()).toContain('/team/workspace/')
+      expect(f.cookies.set).not.toHaveBeenCalled()
+      f.message(ready, {})
+      await flush()
+      expect(f.cookies.set).not.toHaveBeenCalled()
+      f.message(ready)
+      await flush()
+      expect(f.cookies.set.mock.calls.map(([cookie]: [Electron.CookiesSetDetails]) => cookie.name)).toEqual(['platform_access_' + sid, 'platform_session_hint'])
+      expect(f.cookies.set.mock.calls[0][0]).toMatchObject({ value: 'desktop-AT', secure: true, httpOnly: true, sameSite: 'lax', path: '/' })
+      expect(f.cookies.get).toHaveBeenCalled()
+      expect(f.sent()).toEqual([{ type: 'sessionUpdated', seq: 1 }])
+      f.message({ ...identity, seq: 1 })
+      await flush()
+      expect(f.host.snapshot().phase).toBe('ready')
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'rotated-AT' })
+      f.message({ type: 'refreshRequired', seq: 1 })
+      await flush(); await flush()
+      expect(f.cookies.set.mock.calls[2][0].value).toBe('rotated-AT')
+      f.message({ ...identity, seq: 2 })
+      await flush()
+      expect(f.sent().at(-1)).toEqual({ type: 'sessionAccepted', seq: 2 })
+      expect(JSON.stringify(f.wc.send.mock.calls)).not.toContain('-AT')
+      expect(f.wc.loadURL).toHaveBeenCalledTimes(1)
+      f.change({ connected: false, connectionKey: '' })
+      expect(f.sent().at(-1)).toEqual({ type: 'sessionInvalidated', seq: 2 })
+    } finally { f.host.dispose() }
+  })
+
+  it('coalesces 401 during the initial identity check and fails closed on a repeated rejection', async () => {
+    const f = await setup()
+    try {
+      f.message(ready); await flush()
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'rotated-AT' })
+      f.message({ type: 'refreshRequired', seq: 1 })
+      f.message({ type: 'refreshRequired', seq: 1 })
+      await flush(); await flush()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.sent().at(-1)).toEqual({ type: 'sessionUpdated', seq: 2 })
+      f.message({ ...identity, seq: 1 })
+      expect(f.host.snapshot().phase).not.toBe('ready')
+      f.message({ type: 'refreshRequired', seq: 2 })
+      await flush()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.host.snapshot().phase).toBe('error')
+    } finally { f.host.dispose() }
+  })
+
+  it('rechecks every new main document, ignores old sequences, and asks the user before local logout', async () => {
+    const f = await setup()
+    try {
+      f.message(ready); await flush()
+      f.message({ ...identity, seq: 1 }); await flush()
+      f.wc.emit('did-start-navigation', {}, base + '/workspace/c/new?bsNativeCookie=1', false, true)
+      f.message({ type: 'logoutRequired', seq: 1 })
+      expect(dialog.showMessageBox).not.toHaveBeenCalled()
+      f.wc.emit('did-navigate', {}, f.wc.getURL(), 200)
+      f.message(ready); await flush()
+      f.message({ ...identity, seq: 2 }); await flush()
+      vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+      f.message({ type: 'logoutRequired', seq: 2 }); await flush()
+      expect(dialog.showMessageBox).toHaveBeenCalledOnce()
+      expect(f.logout).not.toHaveBeenCalled()
+      expect(f.sent().at(-1)).toEqual({ type: 'sessionAccepted', seq: 2 })
+      vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+      f.message({ type: 'logoutRequired', seq: 2 }); await flush()
+      expect(f.logout).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it('corrects only same-origin build asset paths under a reverse proxy prefix', async () => {
+    const f = await setup()
+    try {
+      const before = f.wc.session.webRequest.onBeforeRequest.mock.calls[0][0]
+      const capture = vi.fn()
+      before({ url: base + '/workspace/c/123?lang=en', webContentsId: f.wc.id, resourceType: 'mainFrame', method: 'GET' }, capture)
+      expect(capture).toHaveBeenLastCalledWith({ redirectURL: base + '/workspace/c/123?lang=en&bsNativeCookie=1' })
+      before({ url: 'https://enterprise.example/workspace/assets/app.js?v=1', method: 'GET' }, capture)
+      expect(capture).toHaveBeenLastCalledWith({ redirectURL: base + '/workspace/assets/app.js?v=1' })
+      for (const url of ['https://enterprise.example:8888/workspace/assets/app.js', base + '/workspace/assets/app.js',
+        'https://enterprise.example/workspace/assets/a%2fb.js', 'https://enterprise.example/api/v1/auth/session']) {
+        before({ url, method: 'GET' }, capture)
+        expect(capture).toHaveBeenLastCalledWith({})
+      }
+    } finally { f.host.dispose() }
+  })
+
+  it('expires the empty document without installing a credential', async () => {
+    vi.useFakeTimers()
+    const f = await setup()
+    try {
+      await elapse(31_000)
+      expect(f.host.snapshot().phase).toBe('error')
+      expect(f.cookies.set).not.toHaveBeenCalled()
+    } finally { f.host.dispose(); vi.useRealTimers() }
+  })
+
+  it.each(['build', 'readback', 'tenant'])('blocks a failed %s check without retrying another protocol', async fault => {
+    const f = await setup()
+    try {
+      if (fault === 'readback') f.cookies.get.mockResolvedValue([])
+      f.message(fault === 'build' ? { ...ready, build: 'old' } : ready)
+      await flush()
+      if (fault === 'tenant') f.message({ ...identity, seq: 1, tenant_id: '99' })
+      await flush()
+      expect(f.host.snapshot().phase).toBe('error')
+      if (fault === 'build') expect(f.cookies.set).not.toHaveBeenCalled()
+      expect(f.sent().some((item: { type: string }) => item.type === 'sessionAccepted')).toBe(false)
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(1)
+    } finally { f.host.dispose() }
+  })
+
+  it('denies alternate ports, raw /apps requests and pre-identity business, scopes hosted preview credentials to one session', async () => {
+    const f = await setup()
+    const outgoing = (session: Electron.Session, url: string) => {
+      const send = vi.mocked(session.webRequest.onBeforeSendHeaders).mock.calls[0]!.at(-1)
+      const capture = vi.fn()
+      if (typeof send !== 'function') throw new Error('Missing network guard')
+      Reflect.apply(send, undefined, [{ url, webContentsId: f.wc.id, method: 'GET', resourceType: 'xhr', requestHeaders: { Cookie: 'app=ok', Authorization: 'App own' } }, capture])
+      return capture.mock.calls[0]![0]
+    }
+    try {
+      expect(outgoing(f.wc.session, base + '/api/v1/chat/list').cancel).toBe(true)
+      const url = base + '/apps/preview/abc12345/'
+      f.wc.setURL(base + '/workspace/apps?embed=dsh&bsNativeCookie=1')
+      f.wc.setWindowOpenHandler.mock.calls[0][0]({ url })
+      expect(fake.windows).toHaveLength(0)
+      f.message(ready); await flush()
+      f.message({ ...identity, seq: 1 }); await flush()
+      expect(outgoing(f.wc.session, base.replace('.example/', '.example:4433/') + '/api/v1/chat/list').cancel).toBe(true)
+      expect(outgoing(f.wc.session, base + '/apps/foo/').cancel).toBe(true)
+      expect(outgoing(f.wc.session, base + '/workspace/bisheng/signed').requestHeaders).toEqual({})
+      f.wc.setURL(base + '/workspace/apps?embed=dsh')
+      f.wc.setWindowOpenHandler.mock.calls[0][0]({ url })
+      const hosted = fake.windows[0]!.options.webPreferences!.session!
+      expect(hosted).not.toBe(f.wc.session)
+      expect(hosted.cookies.set).not.toHaveBeenCalled()
+      const headers = outgoing(hosted, url).requestHeaders
+      expect(headers.Cookie).toContain('platform_access_' + sid + '=desktop-AT')
+      expect(headers.Cookie).toContain('app=ok')
+      expect(headers.Authorization).toBe('App own')
+      expect(outgoing(hosted, base + '/apps/preview/other123/').cancel).toBe(true)
     } finally { f.host.dispose() }
   })
 })

@@ -8,7 +8,8 @@ import { WorkFiles, workFileRequest } from './work-files'
 import { mobileAccessStorePath, readMobileAccessRecord } from './mobile/mobile-access-store'
 import { parseWorkResourceRequest, readResourceJson } from './work-resources'
 import { parseWorkMcpRequest, sendWorkMcp } from './work-mcp'
-import { parseWebSession, type EnterpriseWebSession } from './web-session'
+import { NativeSessionProbe } from '../native-session.js'
+import { businessHeaders, hostedCookie, parseWebSession, type EnterpriseWebSession } from './web-session'
 import { parseMarketRequest } from './enterprise-market'
 import { parseEnterpriseResponsesPayload } from './enterprise-responses'
 import { discardWorkbenchArtifact, rememberWorkbenchArtifact, releaseWorkbenchArtifact as releaseRetainedWorkbenchArtifact, verifyWorkbenchArtifactResponse, WORKBENCH_ARTIFACT_LIMIT } from './workbench-artifact'
@@ -282,6 +283,9 @@ export class EnterpriseService {
   private readonly workbenchSlugs = new WorkbenchSlugCache(() => this.now())
   // F009 E1: cloud services started for a local trial, keyed by the development package they serve.
   private readonly cloudDev = new LocalCloudServices()
+  private readonly nativeProbe = new NativeSessionProbe()
+  private nativeSession = false
+  private pendingNativeSave?: EnterpriseCredentialSession
   private workbenchWebSession: { connectionKey: string; epoch: number; session?: EnterpriseWebSession; inFlight?: Promise<EnterpriseWebSession> } | undefined
   // F009 F1: every progress record this service writes is announced so the tracker and notifications can follow.
   private readonly cloudPublishListeners = new Set<(event: { path: string; progress: PublishProgress }) => void>()
@@ -932,11 +936,12 @@ export class EnterpriseService {
   }
 
   async logout(): Promise<EnterprisePublicState> {
+    const pending = this.pendingNativeSave
     this.invalidateAuthSession()
     // Keep the credential for the remote logout, but revoke local views synchronously.
     this.publishPublicState()
     return this.enqueueMutation(async () => {
-      const current = this.session
+      const current = pending ?? this.session
       await this.cancelPendingLogin()
       if (current?.base && (current.access_token || current.refresh_token)) {
         try {
@@ -1134,7 +1139,7 @@ export class EnterpriseService {
     this.publish()
     try {
       const contract = await loadEnterpriseContract()
-      const token = contract.parseToken(
+      const token = this.pendingNativeSave ?? contract.parseToken(
         (
           await requestEnterpriseJson(this.options.fetchImpl, this.session.base, contract.API_PATHS.token, {
             method: 'POST',
@@ -1150,7 +1155,13 @@ export class EnterpriseService {
       )
       if (this.epoch !== epoch) return this.snapshot()
       this.options.signal?.throwIfAborted()
-      const committed = await this.commitSession(token as EnterpriseCredentialSession, epoch, generation, 'refresh')
+      const rotated = token as EnterpriseCredentialSession
+      if (this.session.session_id && this.session.session_id !== rotated.session_id ||
+          this.session.user?.id && this.session.user.id !== rotated.user?.id ||
+          this.session.tenant?.id && this.session.tenant.id !== rotated.tenant?.id) {
+        throw new EnterprisePlatformError('Desktop refresh changed identity.', { code: 'invalid_refresh_token', status: 401 })
+      }
+      const committed = await this.commitSession(rotated, epoch, generation, 'refresh')
       if (committed !== 'committed') return this.snapshot()
       this.keepaliveRefreshedAt = this.now()
       await this.syncCatalog(epoch, { includeUsage: true })
@@ -1191,11 +1202,22 @@ export class EnterpriseService {
       // A write that already finished stays on disk. Memory follows it.
       this.vaultGeneration = stored.generation
       this.session = stored.session
+      this.pendingNativeSave = undefined
       this.publishMobileAccessAccount()
       this.clearError()
       if (this.epoch !== expectedEpoch) return 'cancelled'
       return 'committed'
-    } catch {
+    } catch (error) {
+      // The server has already rotated this pair. Retry only the atomic write and keep the old page blocked.
+      if (kind === 'refresh' && this.nativeSession && this.epoch === expectedEpoch &&
+          (!(error instanceof EnterpriseVaultError) || error.code === 'unavailable')) {
+        this.pendingNativeSave = session
+        this.phase = 'degraded'
+        this.error = this.errorCode = 'storage_failed'
+        this.publish()
+        this.note('vault_write_failed')
+        return 'storageFailed'
+      }
       if (kind === 'login' && this.session?.access_token && this.session.refresh_token) {
         this.resumeAfterLogin = false
         this.candidateBase = undefined
@@ -1504,6 +1526,9 @@ export class EnterpriseService {
     this.authTransport.invalidate()
     this.workbenchCloudTransport.invalidate()
     this.workbenchSlugs.clear()
+    this.nativeProbe.clear()
+    this.nativeSession = false
+    this.pendingNativeSave = undefined
     this.workbenchWebSession = undefined
     this.publishMobileAccessAccount()
   }
@@ -1532,6 +1557,7 @@ export class EnterpriseService {
     }
     const plugin = { pluginId: `workbench:${envelope.packageName}`, instanceId: envelope.packageName }
     let freshSession = false
+    let native: EnterpriseWebSession | undefined
     return this.workbenchCloudTransport.request(plugin, { ...envelope.request, sessionVersion }, signal, {
       assertSession,
       access: async request => {
@@ -1554,16 +1580,21 @@ export class EnterpriseService {
         })
         assertAccount()
         const path = workbenchServicePath(slug, request.path)
-        const session = await this.workbenchSession(epoch, envelope.connectionKey, freshSession)
+        const session = native ?? await this.workbenchSession(epoch, envelope.connectionKey, freshSession)
+        if (session.native) native = session
         assertAccount()
         const { endpoint } = await resolveEnterpriseEndpoint(session.base, path,
           this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
         if (endpoint.origin !== new URL(session.base).origin) throw new EnterpriseAuthError('invalid_request', 400)
-        // The entrance proxy reads the session cookie; the bearer form carries the same credential for gateways that prefer it.
-        return { endpoint: endpoint.toString(), accessToken: session.cookie, headers: { cookie: `${session.cookieName}=${session.cookie}` } }
+        // Only the entrance sees the platform cookies. Never inject a native Bearer into a hosted application.
+        return { endpoint: endpoint.toString(), accessToken: session.native ? '' : session.cookie, headers: { cookie: hostedCookie(session) } }
       },
       // "Sign in again" from the entrance: the web session expired early or was revoked. The transport retries once; exchange afresh for it.
-      refresh: async () => { freshSession = true },
+      refresh: async request => {
+        if (!native) { freshSession = true; return }
+        if (request.method !== 'GET' && request.method !== 'HEAD') throw new EnterpriseAuthError('authorization_denied', 401)
+        native = await this.webSession(envelope.connectionKey, native)
+      },
       fetch: this.options.fetchImpl,
       audit: entry => this.note('workbench_cloud_request', entry),
       limits: {
@@ -1647,9 +1678,9 @@ export class EnterpriseService {
     const webJson = async (path: string, body?: unknown) => {
       const session = await this.workbenchSession(epoch, connectionKey, false)
       assertCurrent()
-      const response = await fetchEnterprise(await endpointOf(path), {
+      const response = await this.businessRequest(session, await endpointOf(path), {
         method: body === undefined ? 'GET' : 'POST', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
-        headers: { accept: 'application/json', cookie: `${session.cookieName}=${session.cookie}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       })
       assertCurrent()
@@ -2020,7 +2051,9 @@ export class EnterpriseService {
     }
     const entry: NonNullable<typeof this.workbenchWebSession> = { connectionKey, epoch }
     entry.inFlight = this.webSession(connectionKey).then(session => {
-      entry.session = session
+      if (session.native) {
+        if (this.workbenchWebSession === entry) this.workbenchWebSession = undefined
+      } else entry.session = session
       entry.inFlight = undefined
       return session
     }, (error: unknown) => {
@@ -2470,6 +2503,28 @@ export class EnterpriseService {
     throw Object.assign(new Error('Enterprise login required.'), { status: 401 })
   }
 
+  /** Retry only reads, before returning a response stream, and only under the original login. */
+  private async businessRequest(session: EnterpriseWebSession, url: string, init: RequestInit): Promise<Response> {
+    const owner = this.catalogOwner()
+    const fetch = createEnterpriseFetch(this.options.fetchImpl)
+    const send = (credential: EnterpriseWebSession) => {
+      init.signal?.throwIfAborted()
+      const headers = new Headers(init.headers)
+      headers.delete('cookie')
+      headers.delete('authorization')
+      for (const [name, value] of Object.entries(businessHeaders(credential))) headers.set(name, value)
+      return fetch(url, { ...init, credentials: 'omit', headers })
+    }
+    const response = await send(session)
+    if (!session.native || response.status !== 401 || init.method !== 'GET') return response
+    await response.body?.cancel()
+    if (this.catalogOwner() !== owner) throw enterpriseSessionChangedAbortReason()
+    init.signal?.throwIfAborted()
+    const fresh = await this.webSession(session.connectionKey, session)
+    if (!fresh.native || this.catalogOwner() !== owner) throw enterpriseSessionChangedAbortReason()
+    return send(fresh)
+  }
+
   async workSkills(input: unknown, signal?: AbortSignal): Promise<{ bytes: Buffer; binary: boolean }> {
     const request = parseWorkSkillRequest(input)
     const epoch = this.epoch
@@ -2491,9 +2546,8 @@ export class EnterpriseService {
       this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
     assertCurrent()
     const timeout = AbortSignal.timeout(120_000)
-    const response = await createEnterpriseFetch(this.options.fetchImpl)(endpoint.toString(), {
-      method: 'GET', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: { cookie: `${credential.cookieName}=${credential.cookie}` }
+    const response = await this.businessRequest(credential, endpoint.toString(), {
+      method: 'GET', signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     })
     const bytes = await readSkillBytes(response, binary ? 256 * 1024 * 1024 : 4 * 1024 * 1024)
     assertCurrent()
@@ -2523,7 +2577,7 @@ export class EnterpriseService {
     assertCurrent()
     this.authenticatedControllers.add(controller)
     try {
-      // webSession performs the verified Desktop exchange and access refresh.
+      // A tool call cannot be replayed after a rejected response.
       const credential = await this.webSession(request.connectionKey)
       assertCurrent()
       const result = await sendWorkMcp({ request, credential, assertCurrent,
@@ -2563,7 +2617,7 @@ export class EnterpriseService {
         ? readMobileAccessRecord(mobileAccessStorePath(this.options.userDataPath)).desktopId : undefined
       // Listing a paired device's local files needs the active login, not a web cookie per snapshot.
       if (request.operation === 'describe') return await this.files.describe(request, desktopId, check)
-      const credential = await this.webSession(this.connectionKey())
+      let credential = await this.webSession(this.connectionKey())
       const result = await this.files.run(request, {
         account: this.connectionKey() + ':' + epoch, desktopId: desktopId ?? '', check,
         track: task => {
@@ -2574,13 +2628,15 @@ export class EnterpriseService {
         },
         enterprise: this.snapshot().tenant?.name || new URL(credential.base).host,
         call: async (path, method = 'GET', payload, headers) => {
+          if (credential.native && !credential.native.current()) credential = await this.webSession(credential.connectionKey)
+          check()
           const { endpoint } = await resolveEnterpriseEndpoint(credential.base, path,
             this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
           check()
           const binary = payload instanceof Blob
-          const response = await createEnterpriseFetch(this.options.fetchImpl)(endpoint.toString(), {
+          const response = await this.businessRequest(credential, endpoint.toString(), {
             method, signal: lifetime, headers: {
-              cookie: credential.cookieName + '=' + credential.cookie, ...headers,
+              ...headers,
               ...(payload ? { 'content-type': binary ? 'application/octet-stream' : 'application/json' } : {})
             },
             body: binary ? payload : payload ? JSON.stringify(payload) : undefined
@@ -2605,17 +2661,19 @@ export class EnterpriseService {
       }
     }
     assertCurrent()
-    const credential = await this.webSession(request.connectionKey)
+    let credential = await this.webSession(request.connectionKey)
     assertCurrent()
     const call = async (path: string, body?: unknown) => {
+      if (credential.native && !credential.native.current()) credential = await this.webSession(request.connectionKey)
+      assertCurrent()
       const { endpoint } = await resolveEnterpriseEndpoint(credential.base, path,
         this.options.allowInsecureLoopback, this.platformRequestOptions().allowInsecurePrivateHttp)
       assertCurrent()
       const timeout = AbortSignal.timeout(60_000)
-      const response = await createEnterpriseFetch(this.options.fetchImpl)(endpoint.toString(), {
+      const response = await this.businessRequest(credential, endpoint.toString(), {
         method: body === undefined ? 'GET' : 'POST',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        headers: { cookie: `${credential.cookieName}=${credential.cookie}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       })
       const data = await readResourceJson(response)
@@ -2656,19 +2714,44 @@ export class EnterpriseService {
     return { spaces: available }
   }
 
-  /** Host-only exchange. Credentials never cross the renderer or Harness Broker. */
-  async webSession(connectionKey: string): Promise<EnterpriseWebSession> {
+  /** Select the native credential or the installed bridge only after an explicit compatibility decision. */
+  async webSession(connectionKey: string, rejected?: EnterpriseWebSession, recheck = false): Promise<EnterpriseWebSession> {
     const epoch = this.epoch
+    const owner = this.catalogOwner()
     const assertCurrent = () => {
-      if (!this.snapshot().connected || this.connectionKey() !== connectionKey || this.epoch !== epoch) {
+      if (!this.snapshot().connected || this.connectionKey() !== connectionKey || this.catalogOwner() !== owner) {
         throw new Error('Enterprise account changed.')
       }
     }
     assertCurrent()
+    if (rejected?.native) {
+      if (rejected.native.sid !== this.session?.session_id || rejected.connectionKey !== connectionKey) throw new Error('Enterprise account changed.')
+      await this.refreshFor(owner, rejected.cookie)
+      assertCurrent()
+      if (this.session?.access_token === rejected.cookie) throw new EnterprisePlatformError('Desktop refresh was not confirmed.', { status: 503 })
+    }
     let accessToken = await this.ensureAccess(epoch)
     assertCurrent()
-    const base = this.session?.base
-    if (!base) throw new Error('Enterprise login required.')
+    const session = this.session
+    if (!session?.base) throw new Error('Enterprise login required.')
+    const base = session.base
+    const enabled = await this.nativeProbe.check({ ...session, base, access_token: accessToken }, createEnterpriseFetch(this.options.fetchImpl), recheck)
+    assertCurrent()
+    if (this.session?.access_token !== accessToken) return this.webSession(connectionKey)
+    if (enabled !== this.nativeSession) this.workbenchWebSession = undefined
+    this.nativeSession = enabled
+    if (enabled) {
+      const sid = session.session_id!
+      const expiresAt = Date.parse(session.access_expires_at!)
+      if (!(expiresAt > this.now())) throw new EnterprisePlatformError('Desktop access expired.', { status: 401 })
+      const current = () => !this.pendingNativeSave && this.nativeSession && this.authState().connected && this.catalogOwner() === owner &&
+        this.session?.access_token === accessToken && expiresAt > this.now()
+      return { base, connectionKey, cookie: accessToken, cookieName: 'platform_access_' + sid, expiresAt,
+        native: {
+          sid, userId: session.user!.id!, tenantId: session.tenant!.id!, current,
+          logout: async () => { assertCurrent(); await this.logout() }
+        } }
+    }
     const exchange = () => requestEnterpriseJson(this.options.fetchImpl, base, '/api/v1/dsh/web-session', {
       ...this.platformRequestOptions(), method: 'POST', body: {}, accessToken
     })
@@ -2676,12 +2759,13 @@ export class EnterpriseService {
     try { result = await exchange() }
     catch (error) {
       if (!(error instanceof EnterprisePlatformError) || error.status !== 401) throw error
-      await this.refresh()
+      await this.refreshFor(owner, accessToken)
       assertCurrent()
       accessToken = await this.ensureAccess(epoch)
       result = await exchange()
     }
     assertCurrent()
+    if (this.nativeSession) return this.webSession(connectionKey)
     this.options.note?.({ event: 'web_session_created', status: result.status })
     return parseWebSession(result.body, base, connectionKey, this.now())
   }
@@ -2779,12 +2863,11 @@ export class EnterpriseService {
       throw Object.assign(new Error('Enterprise models are unavailable.'), { status: 409 })
     }
     const contract = await loadEnterpriseContract()
-    if (
-      this.session.access_expires_at &&
-      contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now())
-    ) {
+    if (this.pendingNativeSave || (this.session.access_expires_at &&
+      contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now()))) {
       await this.refresh()
     }
+    if (this.pendingNativeSave) throw new EnterprisePlatformError('Desktop credential storage unavailable.', { status: 503 })
     if (this.epoch !== epoch || !this.session?.access_token) {
       throw Object.assign(new Error('Enterprise models are unavailable.'), { status: 409 })
     }

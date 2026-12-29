@@ -83,7 +83,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     const gate = enterpriseDesktop.authGateState()
     if (loginGate?.blocksRecovery() && gate === 'locked') return
     if (gate === 'open') {
-      void enterpriseDesktop.refreshIfExpiring()
+      void enterpriseDesktop.refreshIfExpiring().then(() => enterpriseChat?.resumeNativeSession())
       return
     }
     const state = enterpriseDesktop.snapshot()

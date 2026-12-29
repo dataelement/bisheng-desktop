@@ -47,9 +47,13 @@ describe('Enterprise Proxy Middleware', () => {
     expect(PROXY_ROUTE_PREFIXES).toContain('/api/user')
   })
 
-  it('proxies requests and injects access_token_cookie and Authorization', async () => {
+  it('forwards an isolated short ticket and never the native credential to an independent browser', async () => {
     let capturedHeaders = null
     const upstream = await startMockUpstream((req, res) => {
+      if (req.url === '/api/v1/dsh/web-session') {
+        res.end(JSON.stringify({ cookie: 'short-ticket', expires_in: 300 }))
+        return
+      }
       capturedHeaders = req.headers
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
@@ -91,8 +95,8 @@ describe('Enterprise Proxy Middleware', () => {
 
         // Verify injected headers on upstream
         expect(capturedHeaders['x-custom-client']).toBe('test-1')
-        expect(capturedHeaders.authorization).toBe('Bearer mock-access-token-123')
-        expect(capturedHeaders.cookie).toContain('access_token_cookie=mock-access-token-123')
+        expect(capturedHeaders.authorization).toBe('Bearer short-ticket')
+        expect(capturedHeaders.cookie).not.toContain('mock-access-token-123')
         expect(capturedHeaders.cookie).toContain('umi_locale=zh-CN')
         expect(capturedHeaders['accept-language']).toContain('zh-CN')
 
@@ -103,6 +107,8 @@ describe('Enterprise Proxy Middleware', () => {
         // Verify cleaned set-cookie and seeded locale cookie
         const setCookie = clientRes.headers.get('set-cookie')
         expect(setCookie).toContain('some_session=abc')
+        expect(setCookie).toContain('access_token_cookie=short-ticket')
+        expect(setCookie).not.toContain('mock-access-token-123')
         expect(setCookie).toContain('umi_locale=zh-CN')
         expect(setCookie?.toLowerCase()).not.toContain('domain=')
       } finally {
@@ -194,4 +200,45 @@ describe('Enterprise Proxy Middleware', () => {
       await new Promise(res => localServer.close(res))
     }
   })
+})
+
+it('keeps upstream native credentials and auth cookies out of the local browser', async () => {
+  let headers
+  const upstream = await startMockUpstream((req, res) => {
+    headers = req.headers
+    res.writeHead(200, { 'set-cookie': ['platform_access_sid=remote; Path=/', 'platform_session_hint=sid', 'platform_refresh_sid=refresh', 'access_token_cookie=remote', 'app=allowed'] })
+    res.end('ok')
+  })
+  const proxy = createEnterpriseProxyHandler({ enterpriseClient: {
+    _getSessionAuth: async () => ({ base: upstream.base, tokens: { access_token: 'native-at' } }),
+    getWebSessionCookie: async () => 'short-cookie'
+  } })
+  const local = http.createServer(proxy)
+  await new Promise(resolve => local.listen(0, '127.0.0.1', resolve))
+  try {
+    const response = await fetch('http://127.0.0.1:' + local.address().port + '/workspace/', {
+      headers: { authorization: 'Bearer browser', cookie: 'platform_session_hint=x; platform_access_x=browser; ordinary=ok' }
+    })
+    expect(headers.authorization).toBe('Bearer short-cookie')
+    expect(headers.cookie).toContain('ordinary=ok')
+    expect(headers.cookie).not.toMatch(/browser|platform_/)
+    const cookies = response.headers.get('set-cookie')
+    expect(cookies).toContain('app=allowed')
+    expect(cookies).not.toMatch(/remote|platform_|native-at/)
+  } finally { await new Promise(resolve => local.close(resolve)); await upstream.close() }
+})
+
+it.each([null, 'native-at'])('does not proxy a native credential if a separate short ticket is unavailable (%s)', async ticket => {
+  let calls = 0
+  const upstream = await startMockUpstream((_req, res) => { calls++; res.end('unexpected') })
+  const local = http.createServer(createEnterpriseProxyHandler({ enterpriseClient: {
+    _getSessionAuth: async () => ({ base: upstream.base, tokens: { access_token: 'native-at' } }),
+    getWebSessionCookie: async () => ticket
+  } }))
+  await new Promise(resolve => local.listen(0, '127.0.0.1', resolve))
+  try {
+    const response = await fetch('http://127.0.0.1:' + local.address().port + '/api/v1/user/info')
+    expect(response.status).toBe(401)
+    expect(calls).toBe(0)
+  } finally { await new Promise(resolve => local.close(resolve)); await upstream.close() }
 })

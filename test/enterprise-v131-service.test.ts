@@ -1474,3 +1474,127 @@ it('reads only the current login’s selectable skill metadata through the deskt
   await service.logout()
   await expect(service.workSkills(request)).rejects.toThrow('account changed')
 })
+
+describe('Desktop native session reuse', () => {
+  const sid = 'a'.repeat(32)
+  const base = 'https://enterprise.example/tenant'
+  const identity = { session_id: sid, user: { id: '7' }, tenant: { id: '8' }, refresh_mode: 'native', client_id: 'bisheng-desktop', native_cookie_v1: true }
+  const accepted = () => Response.json({ status_code: 200, data: identity })
+  async function login(probe = accepted, access = 'host-token', rejectReads = false) {
+    const calls: { path: string, headers: Headers, credentials?: string }[] = []
+    const { service, vault } = await createService(async (url, init) => {
+      const path = new URL(url).pathname.replace('/tenant/api/v1/', '')
+      calls.push({ path, headers: new Headers(init?.headers), credentials: init?.credentials })
+      if (path === 'auth/session') return probe()
+      if (path === 'dsh/market/workbenches') {
+        const board = { id: '1'.repeat(32), package_name: '@acme/board', display_name: 'Board', source: 'cloud', disabled: false,
+          current_version: { id: '2'.repeat(32), version: '1.0.0' }, cloud: { app_id: '3'.repeat(32), slug: 'board', state: 'online' } }
+        return Response.json({ status_code: 200, data: { data: [board], total: 1 } })
+      }
+      if (path === '/tenant/apps/board/api/write') return Response.json({}, { status: 401 })
+      if (rejectReads && path === 'linsight/skill/selectable' && new Headers(init?.headers).get('authorization') === 'Bearer host-token') {
+        return Response.json({}, { status: 401 })
+      }
+      if (path === 'dsh/web-session') return Response.json({ cookie: 'legacy-cookie-in-host-only', expires_in: 300 })
+      if (path === 'dsh/work/mcp') return Response.json({}, { status: 401 })
+      if (path === 'dsh/token') return Response.json({
+        token_type: 'Bearer', access_token: 'host-new', refresh_token: 'next', session_id: sid,
+        expires_in: 3600, refresh_expires_in: 7200, session_expires_at: new Date(Date.now() + 7200_000).toISOString(),
+        user: { id: '7', username: 'test', display_name: 'Tester' }, tenant: { id: '8', name: 'Example' }
+      })
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const expiry = new Date(Date.now() + 3600_000).toISOString()
+    await vault.replace((await vault.read()).generation, { base, user: identity.user, tenant: identity.tenant,
+      access_token: access, refresh_token: 'host-refresh', session_id: sid, access_expires_at: expiry, refresh_expires_at: expiry })
+    await service.restore()
+    const key = service.snapshot().connectionKey!
+    return { service, calls, key, vault }
+  }
+
+  it('uses one verified access for Work, skills, MCP and Chat, without replaying a tool', async () => {
+    const { service, calls, key } = await login()
+    const [credential] = await Promise.all([service.webSession(key), service.workSkills({ connectionKey: key, operation: 'selectable' }),
+      service.workResources({ connectionKey: key, operation: 'list' }), service.workFiles({ connectionKey: key, operation: 'destinations' }, new AbortController().signal)])
+    await expect(service.workMcp({ connectionKey: key, message: { jsonrpc: '2.0', id: 1, method: 'tools/call' } })).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === 'dsh/work/mcp')).toHaveLength(1)
+    expect(calls.filter(c => c.path === 'auth/session')).toHaveLength(1)
+    expect(calls.find(c => c.path === 'auth/session')!.headers.get('x-bisheng-native-cookie')).toBe('1')
+    expect(calls.filter(c => c.path.endsWith('/web-session'))).toHaveLength(0)
+    for (const call of calls.filter(c => /^(auth\/session|knowledge|linsight|dsh\/work)/.test(c.path))) {
+      expect(call.headers.get('authorization')).toBe('Bearer host-token')
+      expect(call.headers.has('cookie')).toBe(false)
+      expect(call.credentials).toBe('omit')
+    }
+    expect(credential).toMatchObject({ cookieName: 'platform_access_' + sid, cookie: 'host-token' })
+    expect(JSON.stringify(service.snapshot())).not.toContain('host-token')
+    await Promise.all(Array.from({ length: 20 }, () => service.webSession(key, credential)))
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect((await service.webSession(key, credential)).cookie).toBe('host-new')
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    await service.logout()
+    await expect(service.webSession(key)).rejects.toThrow()
+  })
+
+  it('discards the cached legacy workbench ticket when a rebuilt workspace negotiates native mode', async () => {
+    let enabled = false
+    const { service, calls, key } = await login(() => enabled ? accepted()
+      : Response.json({ status_code: 200, data: { ...identity, native_cookie_v1: undefined } }))
+    const input = { packageName: '@acme/board', connectionKey: key, method: 'GET', path: '/api/read' }
+    const signal = new AbortController().signal
+    await (await service.workbenchCloud(input, signal)).body?.cancel()
+    enabled = true
+    await service.webSession(key, undefined, true)
+    await (await service.workbenchCloud(input, signal)).body?.cancel()
+    const req = calls.filter(c => c.path === '/tenant/apps/board/api/read').at(-1)!
+    expect(req.headers.get('cookie')).toBe('platform_access_' + sid + '=host-token; platform_session_hint=' + sid)
+    expect(req.headers.has('authorization')).toBe(false)
+    await expect(service.workbenchCloud({ ...input, method: 'POST', path: '/api/write' }, signal)).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === '/tenant/apps/board/api/write')).toHaveLength(1)
+    expect(calls.filter(c => c.path === 'dsh/web-session')).toHaveLength(1)
+  })
+
+  it('rotates once on concurrent expired Work reads and ignores the previous page credential', async () => {
+    const { service, calls, key } = await login(accepted, 'host-token', true)
+    const page = await service.webSession(key)
+    await Promise.all(Array.from({ length: 10 }, () => service.workSkills({ connectionKey: key, operation: 'selectable' })))
+    expect((await service.webSession(key, page)).cookie).toBe('host-new')
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect(calls.filter(c => c.path === 'linsight/skill/selectable' && c.headers.get('authorization') === 'Bearer host-new')).toHaveLength(10)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('pauses a native workspace after a transient vault error and saves the rotated pair without consuming a second refresh', async () => {
+    const { service, calls, key, vault } = await login()
+    const credential = await service.webSession(key)
+    vi.spyOn(vault, 'replace').mockRejectedValueOnce(new Error('storage unavailable'))
+    await expect(service.webSession(key, credential)).rejects.toThrow()
+    expect(service.snapshot()).toMatchObject({ connected: true, phase: 'degraded' })
+    expect(credential.native?.current()).toBe(false)
+    expect((await vault.read()).session?.access_token).toBe('host-token')
+    expect((await service.webSession(key)).cookie).toBe('host-new')
+    expect((await vault.read()).session).toMatchObject({ access_token: 'host-new', refresh_token: 'next' })
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it.each([401, 403, 503, 'account', 'client', 'mode', 'missing', 'transport'])('fails closed on %s', async condition => {
+    const { service, calls, key } = await login(() => {
+      if (condition === 'transport') throw new Error('offline')
+      if (typeof condition === 'number') return Response.json({}, { status: condition })
+      const conflict = condition === 'account' ? { user: { id: '9' } } : condition === 'client' ? { client_id: 'bisheng-mobile' }
+        : condition === 'mode' ? { refresh_mode: 'host' } : { session_id: undefined }
+      return Response.json({ status_code: 200, data: { ...identity, ...conflict } })
+    })
+    await expect(service.webSession(key)).rejects.toThrow()
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it.each(['no flag', 'legacy', 'old server'])('retains the installed protocol for %s', async condition => {
+    const legacy = Buffer.from(JSON.stringify({ typ: 'bisheng-dsh-access+jwt' })).toString('base64url') + '.payload.sig'
+    const { service, calls, key } = await login(() => condition === 'old server' ? new Response('', { status: 404 })
+      : Response.json({ status_code: 200, data: { ...identity, native_cookie_v1: undefined } }), condition === 'legacy' ? legacy : undefined)
+    expect((await service.webSession(key)).cookieName).toBe('access_token_cookie')
+    expect(calls.some(c => c.path === 'auth/session')).toBe(condition !== 'legacy')
+  })
+})

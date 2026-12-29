@@ -2,7 +2,8 @@ import http from 'node:http'
 import https from 'node:https'
 import { resolveEnterpriseUrl } from './deep-link.js'
 import { URL } from 'node:url'
-import { EnterpriseClient } from './enterprise-client.js'
+import { isPlatformCookie } from './native-session.js'
+import { EnterpriseClient, sameEnterpriseSession } from './enterprise-client.js'
 
 export const PROXY_ROUTE_PREFIXES = Object.freeze([
   '/workspace',
@@ -33,11 +34,22 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
   const client = enterpriseClient || new EnterpriseClient({ getSessionAuth, refreshSessionTokens })
 
   return async function handleEnterpriseProxy(req, res) {
+    // The independent Web runtime has no trusted Electron host. Keep its short-lived bridge separate.
+    let localPath
+    try { localPath = new URL(req.url, 'http://localhost').pathname } catch { localPath = '' }
+    const origin = req.headers.origin
+    if (!req.url.startsWith('/') || req.url.startsWith('//') || !PROXY_ROUTE_PREFIXES.some(prefix => localPath === prefix || localPath.startsWith(prefix + '/')) ||
+        !['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method) ||
+        req.headers['sec-fetch-site'] === 'cross-site' ||
+        (origin && origin !== 'http://' + req.headers.host && origin !== 'https://' + req.headers.host)) {
+      res.writeHead(403).end()
+      return
+    }
     let auth = null
     try {
       auth = await client._getSessionAuth()
     } catch (err) {
-      console.warn('[enterprise-proxy] failed to obtain session auth', err)
+      console.warn('[enterprise-proxy] failed to obtain session auth')
     }
 
     if (!auth?.base || !auth?.tokens?.access_token) {
@@ -57,7 +69,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
       return
     }
 
-    // Buffer the request body for possible 401 retry
+    // Do not replay writes if the entrance rejects the short ticket.
     let bodyBuffer = null
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       try {
@@ -91,16 +103,22 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
       delete outgoingHeaders.connection
       delete outgoingHeaders['content-length']
 
-      // Obtain web session cookie from unified client
-      const webCookie = await client.getWebSessionCookie(isRetry)
-      const activeToken = webCookie || sessionAuth.tokens.access_token
+      delete outgoingHeaders.authorization
+      delete outgoingHeaders['x-platform-session']
+      const webCookie = signedObject ? null : await client.getWebSessionCookie(false, sessionAuth)
+      const current = await client._getSessionAuth().catch(() => null)
+      if (!sameEnterpriseSession(auth, current) || current.tokens?.access_token !== sessionAuth.tokens.access_token ||
+          (!signedObject && (!webCookie || webCookie === sessionAuth.tokens.access_token || !/^[a-zA-Z0-9._-]+$/.test(webCookie)))) {
+        res.writeHead(401, { 'cache-control': 'no-store' }).end()
+        return
+      }
 
       const existingCookie = outgoingHeaders.cookie || ''
       const cookieParts = existingCookie
         .split(';')
         .map(p => p.trim())
-        .filter(p => p && !p.startsWith('access_token_cookie='))
-      cookieParts.push(`access_token_cookie=${activeToken}`)
+        .filter(p => p && !isPlatformCookie(p))
+      if (webCookie) cookieParts.push(`access_token_cookie=${webCookie}`)
       const dshLocale = targetUrl.searchParams.get('dshLocale')
       if (dshLocale === 'zh') {
         outgoingHeaders['accept-language'] = 'zh-CN,zh;q=0.9,en;q=0.8'
@@ -115,11 +133,10 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
       }
       outgoingHeaders.cookie = cookieParts.join('; ')
 
-      // Inject Bearer Authorization header if not already present
       if (signedObject) {
-        delete outgoingHeaders.authorization
-      } else if (!outgoingHeaders.authorization) {
-        outgoingHeaders.authorization = `Bearer ${activeToken}`
+        delete outgoingHeaders.cookie
+      } else {
+        outgoingHeaders.authorization = `Bearer ${webCookie}`
       }
 
       outgoingHeaders.host = targetUrl.host
@@ -134,15 +151,14 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
 
       const proxyReq = httpClient.request(targetUrl, {
         method: req.method,
-        headers: outgoingHeaders,
-        rejectUnauthorized: false
+        headers: outgoingHeaders
       })
 
       proxyReq.on('error', (err) => {
-        console.warn('[enterprise-proxy] request error to target', targetUrl.href, err)
+        console.warn('[enterprise-proxy] upstream request failed')
         if (!res.headersSent) {
           res.writeHead(502, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ error: `Proxy upstream connect failure: ${err.message}` }))
+          res.end(JSON.stringify({ error: 'Proxy upstream connection failed.' }))
         }
       })
 
@@ -153,26 +169,18 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
 
       proxyReq.on('response', async (proxyRes) => {
         // If 401 and we haven't retried yet, refresh web session or OAuth tokens
-        if (proxyRes.statusCode === 401 && !isRetry) {
-          console.info('[enterprise-proxy] received 401, refreshing web session / token...')
+        if (proxyRes.statusCode === 401 && !isRetry && !signedObject && ['GET', 'HEAD'].includes(req.method)) {
           proxyRes.resume()
           try {
-            // First attempt: force new web session cookie
-            const newWebCookie = await client.getWebSessionCookie(true)
-            if (newWebCookie && newWebCookie !== webCookie) {
-              return forward(sessionAuth, true)
-            }
-            // Second attempt: refresh OAuth session tokens
-            if (typeof client._refreshSessionTokens === 'function') {
-              await client._refreshSessionTokens()
-              const freshAuth = await client._getSessionAuth()
-              if (freshAuth?.tokens?.access_token) {
-                return forward(freshAuth, true)
-              }
-            }
-          } catch (refreshErr) {
-            console.warn('[enterprise-proxy] refresh on 401 failed', refreshErr)
+            const fresh = await client.getWebSessionCookie(true, sessionAuth)
+            if (fresh && fresh !== webCookie) return forward(sessionAuth, true)
+            const freshAuth = await client.refreshAfter401?.(sessionAuth)
+            if (freshAuth) return forward(freshAuth, true)
+          } catch {
+            console.warn('[enterprise-proxy] refresh on 401 failed')
           }
+          res.writeHead(401, { 'cache-control': 'no-store' }).end()
+          return
         }
 
         const resHeaders = {}
@@ -182,11 +190,8 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
             continue
           }
           if (lowerKey === 'set-cookie') {
-            if (Array.isArray(value)) {
-              resHeaders[key] = value.map(cleanCookieHeader)
-            } else if (typeof value === 'string') {
-              resHeaders[key] = cleanCookieHeader(value)
-            }
+            const allowed = (Array.isArray(value) ? value : [value]).filter(item => item && !isPlatformCookie(item)).map(cleanCookieHeader)
+            if (allowed.length) resHeaders[key] = allowed
             continue
           }
           resHeaders[key] = value
@@ -197,7 +202,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
           const cookieLang = (targetUrl.searchParams.get('dshLocale') === 'en') ? 'en-US' : 'zh-CN'
           const langCookie = `umi_locale=${cookieLang}; Path=/; SameSite=Lax`
           const cookiesToAdd = [langCookie]
-          if (webCookie) cookiesToAdd.push(`access_token_cookie=${webCookie}; Path=/; SameSite=Lax`)
+          if (webCookie) cookiesToAdd.push(`access_token_cookie=${webCookie}; Path=/; SameSite=Lax; HttpOnly`)
           const existingSetCookie = resHeaders['set-cookie']
           const currentCookies = Array.isArray(existingSetCookie) ? existingSetCookie : (existingSetCookie ? [existingSetCookie] : [])
           resHeaders['set-cookie'] = [...currentCookies, ...cookiesToAdd]

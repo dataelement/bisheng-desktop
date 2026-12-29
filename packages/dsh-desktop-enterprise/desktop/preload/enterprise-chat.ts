@@ -78,3 +78,25 @@ contextBridge.exposeInMainWorld('dshChatPresentation', Object.freeze({
     if (direction === 'previous' || direction === 'next') ipcRenderer.send('enterprise-chat:settings-focus', { direction, path: pathname() })
   }
 }))
+
+// Only marked first-party top-level documents speak the native protocol.
+// The main process independently verifies the frame, deployment and login.
+if (process.isMainFrame && window.location.protocol === 'https:' && /^\/workspace(?:\/|$)/.test(pathname()) &&
+    new URLSearchParams(window.location.search).get('bsNativeCookie') === '1') {
+  const channel = 'enterprise-chat:native-auth'
+  contextBridge.exposeInMainWorld('BishengNativeAuth', Object.freeze({
+    workspacePath: basePath.replace(/\/+$/, '') + '/workspace',
+    postMessage(message: unknown) {
+      if (typeof message === 'string' && message.length <= 1024) ipcRenderer.send(channel, message)
+    }
+  }))
+  const receive = (_event: Electron.IpcRendererEvent, message: { type: string, seq: number }) => {
+    if (!['sessionUpdated', 'sessionAccepted', 'sessionInvalidated'].includes(message.type) || !Number.isSafeInteger(message.seq)) return
+    contextBridge.executeInMainWorld({
+      func: (detail: unknown) => { window.dispatchEvent(new CustomEvent('bisheng:native-auth', { detail })) },
+      args: [{ type: message.type, seq: message.seq }]
+    })
+  }
+  ipcRenderer.on(channel, receive)
+  window.addEventListener('pagehide', () => ipcRenderer.removeListener(channel, receive), { once: true })
+}

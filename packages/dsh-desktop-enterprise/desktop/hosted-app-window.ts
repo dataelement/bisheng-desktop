@@ -1,4 +1,7 @@
-import { BrowserWindow, shell, type Session } from 'electron'
+import { BrowserWindow, shell, session as electronSession, type Session } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { restrictHostedSession } from './native-workspace'
+import type { EnterpriseWebSession } from './web-session'
 import { resolveEnterpriseUrl } from 'dsh-desktop-enterprise/deep-link'
 import { hostedAppErrorPage, RETRY_LINK } from './hosted-app-error'
 import type { EnterpriseChatPresentation } from './shared/enterprise-chat-view'
@@ -12,7 +15,11 @@ function appRoot(source: string, target: string, base: string): URL | undefined 
     const apps = resolveEnterpriseUrl('/apps/', base)
     const path = resolveEnterpriseUrl(target, base).pathname
     if (!path.startsWith(apps.pathname)) return
-    const slug = path.slice(apps.pathname.length).split('/')[0]
+    const [slug, preview] = path.slice(apps.pathname.length).split('/')
+    if (slug === 'preview') {
+      if (!preview || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/u.test(preview)) return
+      return new URL('preview/' + preview, apps)
+    }
     if (!slug || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(slug)) return
     return new URL(slug, apps)
   } catch {
@@ -29,10 +36,14 @@ export class HostedAppWindows {
     if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
   }
 
-  open(source: string, url: string, base: string, session: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>): void {
+  open(source: string, url: string, base: string, session: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>, native?: () => EnterpriseWebSession | undefined): void {
     const root = appRoot(source, url, base)
     if (!root) return this.external(url)
 
+    if (native) {
+      session = electronSession.fromPartition('enterprise-hosted-' + randomUUID())
+      restrictHostedSession(session, root, native)
+    }
     // Do not inherit the workspace preload or an opener reference.
     const { width, height } = owner.getBounds()
     const child = new BrowserWindow({
@@ -40,7 +51,10 @@ export class HostedAppWindows {
       webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true }
     })
     this.windows.add(child)
-    child.once('closed', () => this.windows.delete(child))
+    child.once('closed', () => {
+      this.windows.delete(child)
+      if (native) void session.clearStorageData().then(() => session.closeAllConnections()).catch(() => this.note('[enterprise-chat] hosted_cleanup_failed'))
+    })
     // The application's Close Page menu command only targets the main workspace.
     const isMac = process.platform === 'darwin'
     child.webContents.on('before-input-event', (event, input) => {

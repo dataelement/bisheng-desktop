@@ -28,7 +28,13 @@
 
 登录页默认仍是浏览器授权。账号密码是取得同一份桌面会话的另一条路径：`GET /api/v1/dsh/config`（合同仍校验 `client_id = dsh-desktop`）、`GET /api/v1/user/get_captcha`、`GET /api/v1/user/public_key`、`POST /api/v1/auth/login`（`client_id = bisheng-desktop`）。这四次请求都不携带 Cookie。密码只留在登录页内存，主进程用固定脚本按一次性 `submissionId` 取走后立即删除；它不进入地址、快照、日志或凭据库。
 
-成功后的访问令牌、刷新、网页换票仍走现有 `POST /api/v1/dsh/token` 和 `POST /api/v1/dsh/web-session`。刷新令牌是平台会话令牌，由现有桌面刷新适配器识别。平台在签发新会话时会撤销该账号的其他会话；页面只提示登录已失效，不推断是否换了设备。`/api/v1/dsh/token` 仍是桌面长期登录的依赖，后端需要继续支持这条刷新。
+浏览器授权仍用一次性 identity_ticket 与 PKCE，主进程通过 `POST /api/v1/dsh/token` 兑换和刷新。新版平台关闭多点登录时，只替换同一用户、登录租户及客户端类型的旧主登录。页面只提示登录已失效。
+
+## 受控工作台复用桌面登录
+
+- 主进程在 HTTPS 上携带 Bearer 和 `X-Bisheng-Native-Cookie: 1` 查询 `GET /api/v1/auth/session`，不发送 Cookie。只有服务端确认 `native_cookie_v1=true`、`client_id=bisheng-desktop`、`refresh_mode=native` 且用户、租户、会话一致时才启用。历史 DSH 凭据、无 SID、HTTP、明确未提供该接口或未启用能力时保留 `POST /api/v1/dsh/web-session`。认证、网络、身份核对失败不切换协议。
+- Work 只向第一方业务接口发送 Bearer。Chat 和设置共用独立内存分区，主框架先核对受控网页版本，主进程再写入并回读 Secure 的 HttpOnly Access 和会话选择提示。每次轮换都重新核对页面读取的用户、租户及会话。页面无权读取令牌或刷新凭据。并发更新共享主进程刷新任务，写入失败暂停使用，重试保存已轮换的凭据。页面退出需用户在桌面确认。
+- 托管应用及预览使用不带工作台 preload 的单独分区。仅在指定应用入口附加选定 Cookie，不向应用发送平台 Bearer。独立 Web 代理仅使用独立短票，阻止上游平台认证 Cookie 进入本地浏览器。
 
 非回环的 HTTP 地址，无论内网还是公网，都必须在验证码、公钥和登录之前确认。确认只绑定当前规范化地址。RSA 只加密密码，不替代 HTTPS，会话凭据仍可能明文传输。这是兼容风险，不是传输安全方案。
 
