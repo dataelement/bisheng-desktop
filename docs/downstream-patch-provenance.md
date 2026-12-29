@@ -52,7 +52,7 @@
 | `sherpa-onnx-node+1.13.8.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `undici+8.12.4.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 
-共 47 个 patch。除未同步的 dsh #1037 LibreOffice 补丁外，其余相对 `upstream/V0.14.1` 的 patch 文件差异为 0。
+共 47 个 patch。除未同步的 dsh #1037 LibreOffice 补丁外，其余相对当前上游基准 `f7110ffb`（投影为 `upstream/V0.14.1`）的 patch 文件差异为 0。`@deepseek-ai+dsh-client-ui-workspace+0.3.0-rc.4.patch` 已同步 dsh #1059。
 
 本地开发功能不依赖修改这些 patch 文件。公共源码覆盖登记在 `scripts/downstream-public-overrides.mjs`，门禁按 blob hash 精确校验，未登记的底座改动仍会失败。
 

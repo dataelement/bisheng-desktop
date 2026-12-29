@@ -19,14 +19,21 @@ const javascript = ts.transpileModule(registrations[0].getText(tree), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText
 
+const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111'
+
 function harness() {
-  let handle: ((event: unknown, message: unknown) => Promise<void> | void) | undefined
+  let handle: ((event: unknown, message: unknown, documentId: unknown) => Promise<void> | void) | undefined
   const reportFatal = vi.fn(async () => {})
   const discardPendingPluginFailure = vi.fn()
   const assertMain = vi.fn()
+  const assertDocument = vi.fn((event: unknown, documentId: unknown) => {
+    assertMain(event)
+    if (documentId !== DOCUMENT_ID) throw new Error('dsh desktop: invalid document id')
+    return DOCUMENT_ID
+  })
   const presentStartupRecoveryOnce = vi.fn(async () => false)
   const context = {
-    quitting: false, reportFatal, assertMain, safeMode: false, window: {},
+    quitting: false, reportFatal, assertMain, assertDocument, safeMode: false, window: {},
     readWebBootFailure, presentWebBootFailure, presentStartupRecoveryOnce,
     crashUpload: { discardPendingPluginFailure },
     DESKTOP_IPC: { bootFailed: 'boot-failed' },
@@ -36,7 +43,7 @@ function harness() {
   return { context, reportFatal, discardPendingPluginFailure, assertMain,
     async invoke(message: unknown) {
       if (!handle) throw new Error('Renderer boot handler was not registered')
-      await handle({}, message)
+      await handle({}, message, DOCUMENT_ID)
     }
   }
 }

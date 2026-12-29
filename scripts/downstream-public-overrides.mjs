@@ -59,7 +59,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'test/shell/mobile-window-electron-fixture.ts', oid: '620caa327da7c8825d1546f66f0a433999f26ce4', reason: 'BISHENG keeps the current pairing-window Electron fixture' },
   { file: 'test/shell/mobile-window-electron.test.ts', oid: '1bd21dc67e4c0f88d53920f0a92719cb7d147972', reason: 'BISHENG keeps the current pairing-window Electron coverage' },
   { file: 'test/shell/mobile-window.test.ts', oid: 'a752fbfe986e5df1487c75cbf35595e3a680a989', reason: 'BISHENG keeps the current pairing-window coverage' },
-  { file: 'src/main/shell/app.ts', oid: 'ed39ba8aa5d31cc8c0eccf2e7fc5b1c11ce43af3', reason: 'BiSheng login before import, update failure acknowledgement on app load and Host recovery' },
+  { file: 'src/main/shell/app.ts', oid: '47de1b9be55bea2d03ae1a1c1188d2b790eb9f13', reason: 'BiSheng login before import, update failure acknowledgement on app load and Host recovery' },
   { file: 'src/main/shell/backend/backend-controller.ts', oid: '57aafdca4f7dc7c911945386a480a751f8ec0517', reason: 'BiSheng startup can cancel Host preparation' },
   { file: 'src/main/shell/deep-links.ts', oid: '773bac89cc2bb952c2c7098fb2d5ec77eca3d12b', reason: 'enterprise deep-link routing' },
   { file: 'src/main/shell/product-entry.ts', oid: '395f861c22f77995908498b53acff58945a00a90', reason: 'BiSheng product still starts in Safe Mode' },
@@ -77,7 +77,7 @@ export const PUBLIC_OVERRIDES = [
   { file: 'test/shell/product-runtime.test.ts', oid: 'f2fb2c431b606d9dee07625e7e152b93af9f3940', reason: 'BiSheng login gate waits before Host launch' },
   { file: 'test/shell/quit-integration.test.ts', oid: '45ed19df0eb70ca996bdb4c8d67be9fb137350b5', reason: 'BiSheng startup quit separation, Host recovery and failure dialog readiness' },
   { file: 'test/shell/rc4-product-boundaries.test.ts', oid: '41538ccd670c5bae7956e5b3b41e1ef7c50d55b1', reason: 'BISHENG application update feed regression coverage' },
-  { file: 'test/shell/renderer-boot-failure.test.ts', oid: '85d9f28ae6254ea51ca9fc504586f1ded85fc155', reason: 'BiSheng quit does not report a startup failure' },
+  { file: 'test/shell/renderer-boot-failure.test.ts', oid: '81628c658aaad07d51eb46ca09a9db50720a8fc7', reason: 'BiSheng quit does not report a startup failure' },
   { file: 'test/shell/startup-quit-continuation.test.ts', oid: 'c7f767b1479f2f96c00c83cad34c6ac040c1b5cc', reason: 'BiSheng startup quit waits for the active write and skips the pending enterprise update check' },
   { file: 'test/shell/web-import-offer.test.ts', oid: '94abef0bdf44bc3c3d109edda3473862f7cd5cfe', reason: 'BiSheng import still happens after login and before profile copy' },
   { file: 'test/workbench-client.test.mjs', oid: '9e75effed51a82d7746249bbfbdf676ebea58fd3', reason: 'downstream workbench regression coverage, incl. the F009 make-my-workbench entry' }
