@@ -7,10 +7,25 @@ export function citationMarkers(text) {
   if (!/\[\s*[sS]\d/.test(text)) return []
   const definitions = new Set()
   const prose = []
+  const indents = [0]
   let fence, begin = 0
   for (const line of text.matchAll(/[^\n]+|\n/g)) {
     if (line[0] === '\n') continue
-    const value = line[0].replace(/^(?: {0,3}>[ \t]?)+/, '')
+    // Indented code starts four columns beyond the current list item's content.
+    const raw = line[0].replace(/^(?: {0,3}>[ \t]?)+/, '').replace(/^[ \t]+/, ws => ws.replace(/\t/g, '    '))
+    if (!raw.trim()) continue
+    const indent = raw.length - raw.trimStart().length
+    if (!fence) {
+      while (indents.at(-1) > indent) indents.pop()
+    }
+    let value = raw.slice(Math.min(indents.at(-1), indent))
+    if (!fence) {
+      const item = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?! )|[ \t])/.exec(value)
+      if (item) {
+        indents.push(indents.at(-1) + item[0].length)
+        value = value.slice(item[0].length)
+      }
+    }
     const token = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(value)
     const definition = /^ {0,3}\[([^\]]+)\]:\s*/.exec(value)
     if (!fence && !token && !definition && !/^( {4}|\t)/.test(value)) continue
@@ -26,11 +41,15 @@ export function citationMarkers(text) {
   const result = []
   for (const [start, limit] of prose) {
     const brackets = []
-    const tokens = /\\[\s\S]|`+|\[|\]/g
+    const tokens = /<!--|\\[\s\S]|`+|\[|\]/g
     tokens.lastIndex = start
     let token
     while ((token = tokens.exec(text)) && token.index < limit) {
-      if (token[0][0] === '`') {
+      if (token[0] === '<!--') {
+        const end = text.indexOf('-->', tokens.lastIndex)
+        if (end < 0 || end >= limit) break
+        tokens.lastIndex = end + 3
+      } else if (token[0][0] === '`') {
         // Only a run of the same length closes an inline code span.
         const runs = /`+/g
         runs.lastIndex = tokens.lastIndex

@@ -15,6 +15,15 @@ describe('Work citation Markdown', () => {
       .toEqual(['[s12, S2、S3，S9]', '[S1]', '[S1]'])
     expect(citationRefs(text + ']')).toEqual(['S12', 'S2', 'S3', 'S9', 'S1', 'S8'])
   })
+  it('keeps list continuations and excludes nested code and comments', () => {
+    const text = ['1. Parent', '    - Nested [S1]', '      body [S2]', '', '          [S3]', '',
+      '    - ```js', '      [S4]', '      ```', '    - End [S5]', '',
+      'Text <!-- [S6]', ' [S7] --> [S8]', '', '    [S9]'].join('\r\n')
+    const markers = citationMarkers(text)
+    expect(markers.map(({ start, end }) => text.slice(start, end))).toEqual(['[S1]', '[S2]', '[S5]', '[S8]'])
+    expect(citationRefs('- item\n    body [S1]')).toEqual(['S1'])
+  })
+
   it('skips code, links and definitions including forward references and escaped brackets', () => {
     const text = ['`[S1]` ``a ``` [S1]`` [S2](https://a) [[S3]](x) [S4][id] \\[S5] [S6]',
       '```lang', '[S7]', '```', '~~~', '[S8]', '~~~', '    [S9]', '[id]: /x', '[S10]: /x', 'ok [S11]'].join('\n')
@@ -53,7 +62,7 @@ const site = url => ({ ref: 'S3', kind: 'web', itemId: 'web',
   sourcePayload: { url, datePublished: '2025-12-01', items: [{ itemId: 'web', snippet: '<b>Browser</b>' }] } })
 
 describe('Work citation slots', () => {
-  let root, disposers, requests, render, resolve, index, project
+  let root, disposers, requests, render, resolve, index, project, preview
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     const dialog = window.HTMLDialogElement.prototype
@@ -81,13 +90,14 @@ describe('Work citation slots', () => {
         slots.set(key, props => h(Component, { ...props, ...spec.inject('test') }))
       } }
     }, React, createPortal, { subscribe, snapshot: () => ({}) })
+    preview = () => ({ ticket: 'a'.repeat(43) })
     index = () => entries
     resolve = refs => ({ items: refs.map(ref => ref === 'S3' ? site('https://example.org/') : source(ref)) })
     vi.stubGlobal('fetch', async (path, options) => {
       const request = JSON.parse(options.body)
       requests.push({ path, ...request, signal: options.signal })
       return { ok: true, json: async () => request.operation === 'index' ? { entries: index() }
-        : request.operation === 'resolve' ? resolve(request.refs) : { ticket: 'a'.repeat(43) } }
+        : request.operation === 'resolve' ? resolve(request.refs) : preview() }
     })
     render = (text, streaming = false, sessionId = 'test') => act(async () => {
       const context = { sessionId, streaming, turn: 2, step: 3, messageId: streaming ? undefined : 'answer',
@@ -186,6 +196,57 @@ describe('Work citation slots', () => {
     expect(query('iframe')).toBeNull()
     expect(description()).toContain('当前无权查看该来源')
     expect(description()).not.toContain('Guide.pdf')
+  })
+
+  it('denies the whole file and ignores a stale focus refresh without losing the web result', async () => {
+    let finishPreview, finishRefresh
+    preview = () => new Promise(done => { finishPreview = done })
+    await render('[S1][S2][S3]')
+    await click(query('.bsCitationSources'))
+    await click(query('article > button'))
+    resolve = () => new Promise(done => { finishRefresh = done })
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    await act(async () => finishPreview({ reason: 'forbidden' }))
+    expect(description()).toContain('当前无权查看该来源')
+    await act(async () => finishRefresh({ items: [source('S1'), source('S2'), site('https://example.org/')] }))
+    expect(description()).not.toContain('Guide.pdf')
+    await click(document.querySelectorAll('.bsCitationNumbers button')[1])
+    expect(description()).toContain('当前无权查看该来源')
+    expect(description()).not.toMatch(/Guide|Manuals|Passage|打开原文/)
+    expect(description()).toContain('example.org')
+  })
+
+  it('clears sibling passages on a single forbidden detail and aborts file-only jobs', async () => {
+    await render('[S1][S2]')
+    resolve = () => ({ items: [source('S1')], unresolved: [{ ref: 'S2', reason: 'forbidden' }] })
+    await click(query('.bsCitationSources'))
+    expect(description()).not.toContain('Guide.pdf')
+    expect(description()).toContain('当前无权查看该来源')
+    resolve = () => ({ items: [source('S1'), source('S2')] })
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    let done
+    preview = () => new Promise(finish => { done = finish })
+    await click(query('article > button'))
+    resolve = () => new Promise(() => {})
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    const { signal } = requests.at(-1)
+    await act(async () => done({ reason: 'forbidden' }))
+    expect(signal.aborted).toBe(true)
+    expect(description()).not.toContain('Guide.pdf')
+  })
+
+  it('retries a temporary preview failure, then hides a confirmed missing file', async () => {
+    await render('[S1]')
+    await click(query('.bsCitationSources'))
+    preview = () => ({ reason: 'retryable' })
+    await click(query('article > button'))
+    expect(description()).toContain('重试')
+    preview = () => ({ reason: 'unavailable' })
+    await click(query('article > button'))
+    expect(description()).toContain('原文暂不可用')
+    expect(description()).toContain('Passage S1')
+    expect(query('article > button')).toBeNull()
+    expect(requests.map(req => req.operation)).toEqual(['index', 'resolve', 'preview', 'preview'])
   })
 
   it('rejects late details from a previous account', async () => {

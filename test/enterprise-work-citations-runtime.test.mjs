@@ -5,6 +5,8 @@ import ToolsService from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { expect, it, vi } from 'vitest'
 import { applyWorkCitations, citationProjection, citationPrompt } from '../packages/dsh-desktop-enterprise/work-citations.js'
+import { citationMarkers } from '../packages/dsh-desktop-enterprise/work-citation-markdown.js'
+import { numberCitations } from '../packages/dsh-desktop-enterprise/work-citations-client.js'
 import { applyWorkResources } from '../packages/dsh-desktop-enterprise/work-resources.js'
 import { applyWorkCapabilities } from '../packages/dsh-desktop-enterprise/work-capabilities.js'
 import { EnterpriseClient } from '../packages/dsh-desktop-enterprise/enterprise-client.js'
@@ -118,6 +120,30 @@ it('registers only validated search results, reserves aliases, binds actual refs
   }
   expect((await fixture(f.events).invoke(search)).meta.workCitations.scope).toBe(localScope)
   expect((await fixture(f.events, f.events.length).invoke(search)).meta.workCitations.scope).not.toBe(localScope)
+})
+
+it('groups an inherited passage with its fork alias without sharing the authorization scope', async () => {
+  const parent = fixture()
+  const original = await parent.invoke(search)
+  parent.log(search, original)
+  const fork = fixture(parent.events, parent.events.length)
+  const fresh = await fork.invoke(search)
+  expect(fresh.meta.workCitations.scope).not.toBe(original.meta.workCitations.scope)
+  const alias = fresh.meta.workCitations.entries[0].ref
+  expect(alias).not.toBe(first.ref)
+  fork.log(search, fresh, 2)
+  fork.start(3)
+  const text = '1. Parent [S4]\n    - Same passage [' + alias + ']'
+  fork.answer('combined', 3, text)
+  const { entries } = await (await fork.call('index', { messageId: 'combined' })).json()
+  expect(entries.map(row => row.ref)).toEqual([first.ref, alias])
+  const { groups, ranges } = numberCitations([{ markers: citationMarkers(text), blockIndex: 0 }], entries)
+  expect(groups).toHaveLength(1)
+  expect(ranges[0].map(row => row.copyText)).toEqual(['[1]', '[1]'])
+  await fork.call('resolve', { messageId: 'combined', refs: [first.ref, alias] })
+  expect(fork.platform.mock.calls.map(([body]) => body.scope)).toEqual([
+    original.meta.workCitations.scope, fresh.meta.workCitations.scope
+  ])
 })
 
 it('rejects invented refs and platform IDs, sends only referenced items, never substitutes the first passage, guards account changes', async () => {

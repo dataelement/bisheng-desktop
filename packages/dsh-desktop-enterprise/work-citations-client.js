@@ -36,7 +36,7 @@ export function numberCitations(blocks, entries) {
         const entry = byRef.get(raw.toUpperCase())
         if (!entry) return '[' + raw + ']'
         if (!sources.has(entry.sourceKey)) {
-          const source = { ref: entry.ref, number: sources.size + 1, kind: entry.kind }
+          const source = { ref: entry.ref, groupKey: entry.groupKey, number: sources.size + 1, kind: entry.kind }
           sources.set(entry.sourceKey, source)
           if (!groups.has(entry.groupKey)) groups.set(entry.groupKey, [])
           groups.get(entry.groupKey).push(source)
@@ -166,7 +166,32 @@ export function installWorkCitations(ctx, React, createPortal, navigation) {
   function useDetails(owner, sources) {
     const [rows, setRows] = useState({})
     const pending = useRef(new Map())
-    function update(ref, row) { setRows(old => ({ ...old, [ref]: row })) }
+    function update(ref, row) {
+      if (row.reason !== 'forbidden') {
+        setRows(old => ({ ...old, [ref]: row }))
+        return
+      }
+      // A file denial invalidates all its passages, including any older in-flight reads.
+      const group = sources.find(source => source.ref === ref)?.groupKey
+      const denied = {}, jobs = new Set()
+      for (const source of sources) {
+        if (source.groupKey !== group) continue
+        denied[source.ref] = row
+        const controller = pending.current.get(source.ref)
+        if (controller) jobs.add(controller)
+        pending.current.delete(source.ref)
+      }
+      for (const controller of pending.current.values()) jobs.delete(controller)
+      for (const controller of jobs) controller.abort()
+      setRows(old => ({ ...old, ...denied }))
+    }
+    function previewError(ref, reason) {
+      if (reason === 'forbidden' || reason === 'expired') return update(ref, { reason })
+      // Never restore a captured row over a newer permission check.
+      setRows(old => !old[ref]?.preview ? old : {
+        ...old, [ref]: { ...old[ref], preview: reason === 'retryable', error: reason }
+      })
+    }
     async function resolve(refs) {
       const controller = new AbortController()
       for (const ref of refs) pending.current.set(ref, controller)
@@ -193,7 +218,7 @@ export function installWorkCitations(ctx, React, createPortal, navigation) {
         pending.current.clear()
       }
     }, [sources])
-    return { rows, update, retry: ref => resolve([ref]) }
+    return { rows, previewError, retry: ref => resolve([ref]) }
   }
 
   function Content({ row, retry, open }) {
@@ -205,7 +230,7 @@ export function installWorkCitations(ctx, React, createPortal, navigation) {
       row.version && h('small', null, t(row.version)),
       row.content && h('p', null, row.content),
       open && row.url && h('a', { href: row.url, target: '_blank', rel: 'noopener noreferrer' }, t('web')),
-      open && row.preview && h('button', { onClick: open }, t(row.version ? 'current' : 'open')),
+      open && row.preview && h('button', { onClick: open }, t(row.error === 'retryable' ? 'retry' : row.version ? 'current' : 'open')),
       row.error && h('small', { role: 'alert' }, t(row.error)))
   }
 
@@ -274,14 +299,13 @@ export function installWorkCitations(ctx, React, createPortal, navigation) {
         const result = await request('preview', owner, controller.signal, [ref])
         if (controller.signal.aborted) return
         if (!/^[A-Za-z0-9_-]{43}$/.test(result.ticket ?? '')) {
-          if (['forbidden', 'expired'].includes(result.reason)) details.update(ref, { reason: result.reason })
-          else details.update(ref, { ...details.rows[ref], preview: result.reason === 'retryable', error: result.reason ?? 'unavailable' })
+          details.previewError(ref, result.reason ?? 'unavailable')
           return
         }
         if (window.dshEnterpriseChat) await window.dshEnterpriseChat.openCitationPreview(result.ticket)
         else show(result.ticket)
       } catch {
-        if (!controller.signal.aborted) details.update(ref, { ...details.rows[ref], error: 'unavailable' })
+        if (!controller.signal.aborted) details.previewError(ref, 'retryable')
       }
     }
     return h('dialog', { ref: dialog, className: 'bsCitationPanel', 'data-preview': ticket ? true : undefined,
