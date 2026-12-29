@@ -91,8 +91,8 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
       delete outgoingHeaders.connection
       delete outgoingHeaders['content-length']
 
-      // Obtain web session cookie from unified client
-      const webCookie = await client.getWebSessionCookie(isRetry)
+      // The 401 path below already forced a new cookie; the replay reads that cache instead of exchanging again.
+      const webCookie = await client.getWebSessionCookie(false)
       const activeToken = webCookie || sessionAuth.tokens.access_token
 
       const existingCookie = outgoingHeaders.cookie || ''

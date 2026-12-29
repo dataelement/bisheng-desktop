@@ -1474,3 +1474,219 @@ it('reads only the current login’s selectable skill metadata through the deskt
   await service.logout()
   await expect(service.workSkills(request)).rejects.toThrow('account changed')
 })
+
+describe('shared enterprise web session', () => {
+  async function connected(fetchImpl: EnterpriseFetch, now?: () => number) {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(async () => platform.close())
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/v1/dsh/web-session' || path.startsWith('/api/v1/knowledge/') || path === '/api/v1/permissions/check' || path === '/api/v1/dsh/work/mcp') {
+        return fetchImpl(input, init)
+      }
+      return globalThis.fetch(input, init)
+    }), now ? { now } : {})
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    return { service, origin, key: service.snapshot().connectionKey! }
+  }
+
+  it('exchanges once for concurrent callers and reuses the cookie', async () => {
+    let exchanges = 0
+    const cookie = 'shared-browser-cookie-value'
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        return Response.json({ cookie, expires_in: 86_400 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const [first, second] = await Promise.all([service.webSession(key), service.webSession(key)])
+    expect(first.cookie).toBe(cookie)
+    expect(second.cookie).toBe(cookie)
+    expect(await service.webSession(key)).toMatchObject({ cookie })
+    expect(exchanges).toBe(1)
+    expect(JSON.stringify(service.snapshot())).not.toContain(cookie)
+  })
+
+  it('replays a refused knowledge request once and exchanges the refused cookie only once', async () => {
+    let exchanges = 0
+    let lists = 0
+    const cookies = ['first-browser-cookie-value', 'second-browser-cookie-value']
+    const { service, key } = await connected(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/v1/dsh/web-session') {
+        const cookie = cookies[Math.min(exchanges, cookies.length - 1)]!
+        exchanges += 1
+        return Response.json({ cookie, expires_in: 300 })
+      }
+      if (path.startsWith('/api/v1/knowledge/space/')) {
+        lists += 1
+        const sent = new Headers(init?.headers).get('cookie')
+        if (sent?.includes(cookies[0]!)) return new Response(null, { status: 401 })
+        return Response.json({ status_code: 200, data: path.endsWith('/mine') ? [{ id: 3, name: 'Mine' }] : [] })
+      }
+      if (path === '/api/v1/permissions/check') return Response.json({ status_code: 200, data: { allowed: true } })
+      return Response.json({ status_code: 200, data: [] })
+    })
+    expect(await service.workResources({ operation: 'list', connectionKey: key })).toMatchObject({ spaces: [{ id: 3 }] })
+    expect(exchanges).toBe(2)
+    expect(lists).toBeGreaterThan(3)
+  })
+
+  it('replays ten concurrent refused permission checks after one exchange', async () => {
+    let exchanges = 0
+    let checks = 0
+    const cookies = ['first-browser-cookie-value', 'second-browser-cookie-value']
+    const spaces = Array.from({ length: 10 }, (_, index) => ({ id: index + 1, name: `Space ${index + 1}` }))
+    const { service, key } = await connected(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/v1/dsh/web-session') {
+        const cookie = cookies[Math.min(exchanges, cookies.length - 1)]!
+        exchanges += 1
+        return Response.json({ cookie, expires_in: 300 })
+      }
+      if (path.endsWith('/mine')) return Response.json({ status_code: 200, data: spaces })
+      if (path.startsWith('/api/v1/knowledge/space/')) return Response.json({ status_code: 200, data: [] })
+      if (path === '/api/v1/permissions/check') {
+        checks += 1
+        const sent = new Headers(init?.headers).get('cookie')
+        if (sent?.includes(cookies[0]!)) return new Response(null, { status: 401 })
+        return Response.json({ status_code: 200, data: { allowed: true } })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    expect(await service.workResources({ operation: 'list', connectionKey: key })).toMatchObject({ spaces: spaces.map(space => ({ id: space.id, name: space.name })) })
+    expect(exchanges).toBe(2)
+    expect(checks).toBe(20)
+  })
+
+  it('lets a business caller reuse the current cookie while renewal is in flight', async () => {
+    let now = Date.now()
+    let exchanges = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const cookies = ['first-browser-cookie-value', 'second-browser-cookie-value']
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        const cookie = cookies[Math.min(exchanges, cookies.length - 1)]!
+        exchanges += 1
+        if (exchanges === 2) await gate
+        return Response.json({ cookie, expires_in: 40 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    }, () => now)
+    expect((await service.webSession(key)).cookie).toBe(cookies[0])
+    now += 20_000
+    const renewal = service.webSession(key, { minRemainingMs: 30_000 })
+    await waitFor(() => exchanges === 2)
+    expect((await service.webSession(key)).cookie).toBe(cookies[0])
+    release()
+    expect((await renewal).cookie).toBe(cookies[1])
+    expect(exchanges).toBe(2)
+  })
+
+  it('keeps the still-valid cookie when an early renewal fails', async () => {
+    let now = Date.now()
+    let exchanges = 0
+    const cookie = 'first-browser-cookie-value'
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        if (exchanges === 2) return new Response(null, { status: 500 })
+        return Response.json({ cookie, expires_in: 40 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    }, () => now)
+    expect((await service.webSession(key)).cookie).toBe(cookie)
+    now += 20_000
+    await expect(service.webSession(key, { minRemainingMs: 30_000 })).rejects.toThrow()
+    expect((await service.webSession(key)).cookie).toBe(cookie)
+    expect(exchanges).toBe(2)
+  })
+
+  it('stops after one replay when the replacement cookie is also refused', async () => {
+    let exchanges = 0
+    let calls = 0
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        return Response.json({ cookie: `refused-browser-cookie-${exchanges}`, expires_in: 300 })
+      }
+      if (String(input).includes('/api/v1/dsh/work/mcp')) {
+        calls += 1
+        return new Response(null, { status: 401 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    await expect(service.workMcp({ connectionKey: key, message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).rejects.toMatchObject({ status: 401 })
+    expect(calls).toBe(2)
+    expect(exchanges).toBe(2)
+  })
+
+  it('drops a late exchange after logout and lets the next login exchange again', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let exchanges = 0
+    const { service, key, origin } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        if (exchanges === 1) await gate
+        return Response.json({ cookie: `late-browser-cookie-${exchanges}-value`, expires_in: 300 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const pending = service.webSession(key)
+    await waitFor(() => exchanges === 1)
+    await service.logout()
+    release()
+    await expect(pending).rejects.toThrow('Enterprise account changed')
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const next = service.snapshot().connectionKey!
+    expect((await service.webSession(next)).cookie).toBe('late-browser-cookie-2-value')
+  })
+
+  it('ends a hung exchange and lets the next call exchange again', async () => {
+    let exchanges = 0
+    const { service, key } = await connected(async (input, init) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        if (exchanges === 1) {
+          await new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true }))
+        }
+        return Response.json({ cookie: 'recovered-browser-cookie', expires_in: 300 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    await expect(service.webSession(key)).rejects.toThrow()
+    expect((await service.webSession(key)).cookie).toBe('recovered-browser-cookie')
+    expect(exchanges).toBe(2)
+  }, 20_000)
+
+  it('lets one cancelled waiter leave while another caller still receives the cookie', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let exchanges = 0
+    const { service, key } = await connected(async (input) => {
+      if (String(input).endsWith('/api/v1/dsh/web-session')) {
+        exchanges += 1
+        await gate
+        return Response.json({ cookie: 'shared-browser-cookie-value', expires_in: 300 })
+      }
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const cancelled = new AbortController()
+    const first = service.webSession(key, { signal: cancelled.signal })
+    const second = service.webSession(key)
+    await waitFor(() => exchanges === 1)
+    cancelled.abort()
+    await expect(first).rejects.toThrow()
+    release()
+    expect((await second).cookie).toBe('shared-browser-cookie-value')
+    expect(exchanges).toBe(1)
+  })
+})

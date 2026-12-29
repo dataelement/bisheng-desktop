@@ -1,6 +1,6 @@
 import { bindUpdateSession } from './enterprise-updates'
 import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
-import type { EnterpriseWebSession } from './web-session'
+import type { EnterpriseWebSession, EnterpriseWebSessionOptions } from './web-session'
 import type { PublishProgress } from './cloud-publish'
 import { join } from 'node:path'
 import { AuthGate, type AuthGateRefreshResult, type AuthGateState } from './auth-gate'
@@ -39,7 +39,7 @@ export interface EnterpriseDesktopRuntime {
   refreshIfExpiring(): Promise<EnterprisePublicState>
   submitManualTicket(ticket: string): Promise<EnterprisePublicState>
   cancelLogin(): Promise<EnterprisePublicState>
-  webSession(connectionKey: string): Promise<EnterpriseWebSession>
+  webSession(connectionKey: string, options?: EnterpriseWebSessionOptions): Promise<EnterpriseWebSession>
   subscribe(listener: (state: EnterprisePublicState) => void): () => void
   readThirdPartyPolicy(): Promise<{ allowThirdPartyPlugins: boolean, allowThirdPartyWorkbenches: boolean }>
   harnessEnvironment(): NodeJS.ProcessEnv
@@ -133,9 +133,15 @@ export async function startEnterpriseDesktop(options: {
     const state = await service.refresh()
     return { connected: service.authState().connected && state.connected, phase: state.phase }
   })
+  // Exchange the web cookie once the login is connected, so the first Chat or Work request does not wait for it.
+  let prefetchedKey: string | undefined
   const service = new EnterpriseService({
     userDataPath: options.userDataPath,
     onStateChange: (state) => {
+      if (state.connected && state.connectionKey && state.connectionKey !== prefetchedKey) {
+        prefetchedKey = state.connectionKey
+        void service.webSession(state.connectionKey).catch(() => undefined)
+      } else if (!state.connected) prefetchedKey = undefined
       authGate.onStateChange({ ...state, connected: state.connected && service.authState().connected })
       for (const listener of listeners) {
         try { listener(state) }
@@ -250,7 +256,7 @@ export async function startEnterpriseDesktop(options: {
       authGate.onStateChange({ connected: false, phase: 'idle' })
       return service.cancelLogin()
     },
-    webSession: (key) => service.webSession(key),
+    webSession: (key, options) => service.webSession(key, options),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async readThirdPartyPolicy() {
       const closed = { allowThirdPartyPlugins: false, allowThirdPartyWorkbenches: false }

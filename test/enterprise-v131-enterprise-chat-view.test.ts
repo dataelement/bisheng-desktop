@@ -83,6 +83,14 @@ function fixture(hasMainWindow = false) {
   const host = new EnterpriseChatView(enterprise as any, vi.fn(), hasMainWindow ? () => owner : undefined)
   return { host, owner, enterprise, change: (next: typeof state) => { state = next; change(next) } }
 }
+const chatCookieRequest = { minRemainingMs: 30_000 }
+const refusedChatCookie = { minRemainingMs: 30_000, rejectedCookie: 'test-cookie' }
+function issueRenewedCookie(enterprise: any) {
+  enterprise.webSession.mockImplementation(async (_key: string, options?: { rejectedCookie?: string }) => ({
+    base: 'https://enterprise.example', cookie: options?.rejectedCookie ? 'renewed-cookie' : 'test-cookie',
+    cookieName: 'bs_credits_3007', connectionKey: 'tenant-a', expiresAt: Date.now() + 300_000
+  }))
+}
 
 describe('enterprise Chat host boundary', () => {
   it('binds the desktop project scope to the account key used by the audit broker across switches', () => {
@@ -710,7 +718,9 @@ describe('enterprise Chat host boundary', () => {
 
   it('rejects malformed geometry and long-lived server credentials', () => {
     expect(() => parseChatPresentation({ ...presentation, bounds: { ...presentation.bounds, width: NaN } })).toThrow()
-    expect(() => parseWebSession({ cookie: 'a'.repeat(40), expires_in: 3600 }, 'https://enterprise.example', 'a')).toThrow()
+    expect(parseWebSession({ cookie: 'a'.repeat(40), expires_in: 3600 }, 'https://enterprise.example', 'a').expiresAt).toBeGreaterThan(Date.now())
+    expect(parseWebSession({ cookie: 'a'.repeat(40), expires_in: 86_400 }, 'https://enterprise.example', 'a').cookie).toHaveLength(40)
+    expect(() => parseWebSession({ cookie: 'a'.repeat(40), expires_in: 86_401 }, 'https://enterprise.example', 'a')).toThrow()
     for (const locale of ['ja', 'zh-Hans', '', 0, null, { value: 'zh' }]) {
       expect(() => parseChatPresentation({ ...presentation, locale })).toThrow('locale')
     }
@@ -1441,6 +1451,7 @@ it('renews a settings login redirect once without navigating the ready chat', as
     pane.emit('did-navigate-in-page', {}, pane.getURL(), true)
     await flush()
     expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    expect(f.enterprise.webSession).toHaveBeenLastCalledWith('tenant-a', refusedChatCookie)
     expect(chat.session.cookies.set).toHaveBeenCalledTimes(2)
     expect(pane.getURL()).toBe(target)
     pane.emit('ipc-message', { senderFrame: pane.mainFrame }, 'enterprise-chat:settings-ready', { section: 'desktop-usage', path: '/workspace/settings/desktop-usage' })
@@ -2124,9 +2135,12 @@ it('renews one cookie session for concurrent expired usage reads', async () => {
       const count = (attempts.get(url) ?? 0) + 1; attempts.set(url, count)
       return count === 1 ? new Response('expired', { status: 401 }) : usageResponse(url)
     })
+    issueRenewedCookie(f.enterprise)
     const result = await f.host.usage()
     expect(result.summary.status).toBe('ready'); expect(result.storage.status).toBe('ready')
     expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    expect(f.enterprise.webSession).toHaveBeenLastCalledWith('tenant-a', refusedChatCookie)
+    expect(fake.sessions[0].cookies.set).toHaveBeenLastCalledWith(expect.objectContaining({ value: 'renewed-cookie' }))
     expect([...attempts.values()]).toEqual([2, 2])
   } finally { f.host.dispose() }
 })
@@ -2243,8 +2257,47 @@ it('reloads the workspace when a renewal lands after the document left it', asyn
     await elapse(2_400)
     expect(f.host.snapshot().phase).toBe('ready')
     expect(view.webContents.loadURL).toHaveBeenLastCalledWith('https://enterprise.example/workspace/?embed=dsh&dshTheme=dark')
+    expect(f.enterprise.webSession).toHaveBeenLastCalledWith('tenant-a', refusedChatCookie)
     expect(view.webContents.close).not.toHaveBeenCalled()
   } finally { f.host.dispose(); vi.useRealTimers() }
+})
+
+it('renews a refused project snapshot with a different cookie', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    issueRenewedCookie(f.enterprise)
+    let snapshots = 0
+    fake.sessions[0].fetch.mockImplementation(async (url: string) => {
+      if (!url.includes('/api/v1/chat/projects/snapshot')) return new Response(JSON.stringify({ status_code: 200, data: [] }), { headers: { 'content-type': 'application/json' } })
+      snapshots += 1
+      if (snapshots === 1) return new Response('expired', { status: 401 })
+      return new Response(JSON.stringify({ status_code: 200, data: { identity: { user_id: 7, tenant_id: 2 }, projects: [], memberships: [] } }), { headers: { 'content-type': 'application/json' } })
+    })
+    await f.host.projectsState()
+    await vi.waitFor(async () => expect((await f.host.projectsState()).phase).toBe('ready'))
+    expect(snapshots).toBe(2)
+    expect(f.enterprise.webSession).toHaveBeenLastCalledWith('tenant-a', refusedChatCookie)
+    expect(fake.sessions[0].cookies.set).toHaveBeenLastCalledWith(expect.objectContaining({ value: 'renewed-cookie' }))
+  } finally { f.host.dispose() }
+})
+
+it('renews an expired Chat cookie when the computer wakes', async () => {
+  const f = fixture()
+  try {
+    f.enterprise.webSession.mockResolvedValue({ base: 'https://enterprise.example', cookie: 'test-cookie', cookieName: 'bs_credits_3007', connectionKey: 'tenant-a', expiresAt: Date.now() - 1 })
+    f.host.present(f.owner, presentation)
+    await flush()
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(1)
+    f.enterprise.webSession.mockResolvedValue({ base: 'https://enterprise.example', cookie: 'woke-cookie', cookieName: 'bs_credits_3007', connectionKey: 'tenant-a', expiresAt: Date.now() + 300_000 })
+    f.host.resumeFromSleep()
+    await flush()
+    expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    expect(f.enterprise.webSession).toHaveBeenLastCalledWith('tenant-a', chatCookieRequest)
+    expect(fake.sessions[0].cookies.set).toHaveBeenLastCalledWith(expect.objectContaining({ value: 'woke-cookie' }))
+    expect(f.host.snapshot().phase).toBe('ready')
+  } finally { f.host.dispose() }
 })
 
 it('drops an open workspace immediately when renewal reports an identity failure', async () => {
@@ -2301,7 +2354,7 @@ it('cancels renewal backoff on manual reconnect, logout, account switch and disp
     const calls = switched.enterprise.webSession.mock.calls.length
     await elapse(2_400)
     expect(switched.enterprise.webSession.mock.calls.length).toBe(calls)
-    expect(switched.enterprise.webSession).toHaveBeenLastCalledWith('tenant-b')
+    expect(switched.enterprise.webSession).toHaveBeenLastCalledWith('tenant-b', { minRemainingMs: 30_000 })
   } finally { switched.host.dispose(); vi.useRealTimers() }
 
   vi.useFakeTimers()

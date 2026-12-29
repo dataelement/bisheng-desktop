@@ -20,6 +20,7 @@ vi.mock('../packages/dsh-desktop-enterprise/desktop/enterprise-service', () => (
     submitManualTicket = mocks.submitManualTicket
     cancelLogin = mocks.cancelLogin
     stop = mocks.stop
+    webSession = vi.fn(async () => undefined)
   }
 }))
 vi.mock('../packages/dsh-desktop-enterprise/desktop/secure-credential-vault', () => ({

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { app, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
-import type { EnterpriseWebSession } from './web-session'
+import type { EnterpriseWebSession, EnterpriseWebSessionOptions } from './web-session'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
 import { HostedAppWindows } from './hosted-app-window'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
@@ -31,6 +31,8 @@ const LANDING_CASE_PREPARE_TIMEOUT_MS = 70
 const LANDING_TEXT_MOTION_TIMEOUT_MS = 155
 const INITIAL_BACKOFF_MS = [2_000, 5_000, 10_000]
 const RENEWAL_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000]
+/** Renewal starts this long before the cookie expires; the shared cache must not hand the same cookie back. */
+const CHAT_RENEWAL_LEAD_MS = 30_000
 const PROFILE_FOCUS_FLOOR_MS = 1_000
 const PROFILE_WRITE_METHODS = new Map([
   ['/api/v1/user/avatar', 'POST'],
@@ -200,6 +202,8 @@ export class EnterpriseChatView {
     }
   }
   private key?: string
+  /** Cookie currently installed in the isolated session, so a refusal can ask for a different one. */
+  private installed?: EnterpriseWebSession
   private generation = 0
   private timer?: NodeJS.Timeout
   private pending?: Promise<void>
@@ -505,18 +509,14 @@ export class EnterpriseChatView {
     }
     let renewal: Promise<void> | undefined
     const read = async (path: string): Promise<unknown> => {
-      const request = () => {
-        assertCurrent()
-        return isolated.fetch(resolveEnterpriseUrl(path, this.base ?? origin).href, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
-      }
-      let response = await request()
+      let response = await this.sessionFetch(path)
       if (response.status === 401) {
         await response.body?.cancel()
         assertCurrent()
-        renewal ??= this.connect()
+        renewal ??= this.renewRefusedCookie()
         await renewal
         assertCurrent()
-        response = await request()
+        response = await this.sessionFetch(path)
       }
       if (!response.ok) {
         await response.body?.cancel()
@@ -593,7 +593,7 @@ export class EnterpriseChatView {
     const epoch = this.generation
     if (this.state.phase !== 'ready') await this.connect()
     if (epoch !== this.generation || !this.isolated || !this.origin || !this.enterprise.snapshot().connected) throw new Error('Chat identity changed.')
-    const response = await this.isolated.fetch(resolveEnterpriseUrl(`/api/v1/chat/list?page=${page}&limit=40`, this.base ?? this.origin).href, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
+    const response = await this.fetchWithRenewal(`/api/v1/chat/list?page=${page}&limit=40`, {}, epoch)
     if (!response.ok) throw new Error('Chat history unavailable.')
     const result = await response.json() as { data?: unknown }
     if (epoch !== this.generation) throw new Error('Chat identity changed.')
@@ -617,9 +617,7 @@ export class EnterpriseChatView {
     }
     if (this.state.phase !== 'ready') await this.connect()
     if (epoch !== this.generation || !this.isolated || !this.origin) throw new Error('Chat identity changed.')
-    const response = await this.isolated.fetch(resolveEnterpriseUrl(`/api/v1/chat/${id}`, this.base ?? this.origin).href, {
-      method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(15_000)
-    })
+    const response = await this.fetchWithRenewal(`/api/v1/chat/${id}`, { method: 'DELETE' }, epoch)
     if (!response.ok) throw new Error(`Chat deletion failed (${response.status}).`)
     const result: unknown = await response.json()
     if (epoch !== this.generation) throw new Error('Chat identity changed.')
@@ -658,10 +656,10 @@ export class EnterpriseChatView {
     }
     if (this.state.phase !== 'ready') await this.connect()
     if (epoch !== this.generation || !this.isolated || !this.origin) throw new Error('Chat identity changed.')
-    const response = await this.isolated.fetch(resolveEnterpriseUrl('/api/v1/chat/conversation/rename', this.base ?? this.origin).href, {
-      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ conversationId: id, name }), signal: AbortSignal.timeout(15_000)
-    })
+    const response = await this.fetchWithRenewal('/api/v1/chat/conversation/rename', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conversationId: id, name })
+    }, epoch)
     if (!response.ok) throw new Error(`Chat rename failed (${response.status}).`)
     const result: unknown = await response.json()
     if (epoch !== this.generation) throw new Error('Chat identity changed.')
@@ -744,19 +742,63 @@ export class EnterpriseChatView {
     }, 30_000)
   }
 
-  private setSessionCookie(target: Session, credential: EnterpriseWebSession): Promise<void> {
-    return target.cookies.set({ url: credential.base, name: credential.cookieName, value: credential.cookie, path: '/', httpOnly: true, secure: new URL(credential.base).protocol === 'https:', sameSite: 'lax', expirationDate: credential.expiresAt / 1000 })
+  private async setSessionCookie(target: Session, credential: EnterpriseWebSession): Promise<void> {
+    await target.cookies.set({ url: credential.base, name: credential.cookieName, value: credential.cookie, path: '/', httpOnly: true, secure: new URL(credential.base).protocol === 'https:', sameSite: 'lax', expirationDate: credential.expiresAt / 1000 })
+    if (target === this.isolated) this.installed = credential
+  }
+
+  private chatSession(rejected = false): EnterpriseWebSessionOptions {
+    return { minRemainingMs: CHAT_RENEWAL_LEAD_MS, ...(rejected && this.installed ? { rejectedCookie: this.installed.cookie } : {}) }
+  }
+
+  private sessionFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    if (!this.isolated || !this.origin) throw new Error('Chat identity changed.')
+    return this.isolated.fetch(resolveEnterpriseUrl(path, this.base ?? this.origin).href, { ...init, redirect: 'error', signal: AbortSignal.timeout(15_000) })
+  }
+
+  /** Installs a cookie other than the refused one without reloading a healthy document. */
+  private async renewRefusedCookie(): Promise<void> {
+    const key = this.key, isolated = this.isolated, generation = this.generation
+    if (!key || !isolated) throw new Error('Enterprise login required.')
+    const credential = await this.enterprise.webSession(key, this.chatSession(true))
+    if (generation !== this.generation || this.isolated !== isolated || this.key !== key) throw new Error('Chat identity changed.')
+    await this.setSessionCookie(isolated, credential)
+    if (generation === this.generation && this.key === key && this.onWorkspace()) {
+      this.armTimer(Math.max(1000, credential.expiresAt - Date.now() - CHAT_RENEWAL_LEAD_MS), key, false)
+    }
+  }
+
+  /** History, deletion and rename replay once after the refused cookie is replaced. The refusal happens before the route runs. */
+  private async fetchWithRenewal(path: string, init: RequestInit, epoch: number): Promise<Response> {
+    let response = await this.sessionFetch(path, init)
+    if (response.status !== 401) return response
+    await response.body?.cancel()
+    if (epoch !== this.generation) throw new Error('Chat identity changed.')
+    await this.renewRefusedCookie()
+    if (epoch !== this.generation) throw new Error('Chat identity changed.')
+    response = await this.sessionFetch(path, init)
+    return response
+  }
+
+  /** Sleep suspends the renewal timer; on wake, renew at once if the cookie is gone or close to expiry. */
+  resumeFromSleep(): void {
+    const key = this.key
+    if (!key || !this.installed || !this.renewalMode || this.pending) return
+    if (this.installed.expiresAt - Date.now() > CHAT_RENEWAL_LEAD_MS) return
+    this.cancelTimer()
+    void this.connect(true)
   }
 
   // A settings-only exchange must never tear down a healthy chat on failure.
   private async renewSettingsSession(): Promise<void> {
     const key = this.key, isolated = this.isolated
     if (!key || !isolated) throw new Error('Enterprise login required.')
-    const credential = await this.enterprise.webSession(key)
+    // The pane was sent to the login page, so the installed cookie is refused even if it has not expired.
+    const credential = await this.enterprise.webSession(key, this.chatSession(true))
     if (this.isolated !== isolated || this.key !== key) return
     await this.setSessionCookie(isolated, credential)
     if (this.isolated === isolated && this.key === key && this.onWorkspace()) {
-      this.armTimer(Math.max(1000, credential.expiresAt - Date.now() - 30_000), key, false)
+      this.armTimer(Math.max(1000, credential.expiresAt - Date.now() - CHAT_RENEWAL_LEAD_MS), key, false)
     }
   }
 
@@ -1174,7 +1216,8 @@ export class EnterpriseChatView {
   private async exchange(key: string, generation: number): Promise<void> {
     let stage: ExchangeStage = 'session'
     try {
-      const credential = await this.enterprise.webSession(key)
+      // A document that left the workspace was refused with the installed cookie; ask for a different one.
+      const credential = await this.enterprise.webSession(key, this.chatSession(!!this.view && !this.onWorkspace()))
       if (generation !== this.generation || this.key !== key || !this.owner || this.owner.isDestroyed()) return
       if (!this.view) {
         const origin = new URL(credential.base).origin
@@ -1364,7 +1407,7 @@ export class EnterpriseChatView {
             if (generation !== this.generation || isolated !== this.isolated || !this.enterprise.snapshot().connected) throw new Error('Project identity changed.')
             return isolated.fetch(resolveEnterpriseUrl(path, this.base ?? origin).href, init)
           },
-          renew: () => this.connect(), note: this.note,
+          renew: () => this.renewRefusedCookie(), note: this.note,
           changed: state => {
             if (generation !== this.generation) return
             const owner = this.notificationWindow?.() ?? this.owner
@@ -1408,7 +1451,7 @@ export class EnterpriseChatView {
         return
       }
       if (!recovering) this.offWorkspaceAttempt = 0
-      this.armTimer(Math.max(1000, credential.expiresAt - Date.now() - 30_000), key, false)
+      this.armTimer(Math.max(1000, credential.expiresAt - Date.now() - CHAT_RENEWAL_LEAD_MS), key, false)
       this.note('[enterprise-chat] session_ready')
     } catch (error) {
       if (generation !== this.generation) return
@@ -1584,7 +1627,7 @@ export class EnterpriseChatView {
     clearTimeout(this.timer)
     this.timer = undefined
     this.pending = undefined
-    if (!retainSession) this.key = undefined
+    if (!retainSession) { this.key = undefined; this.installed = undefined }
     this.origin = undefined
     this.base = undefined
     this.routes.clear()

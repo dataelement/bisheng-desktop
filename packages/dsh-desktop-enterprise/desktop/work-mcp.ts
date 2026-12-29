@@ -30,17 +30,15 @@ export function parseWorkMcpRequest(value: unknown): WorkMcpRequest {
 
 export async function sendWorkMcp(options: {
   request: WorkMcpRequest
-  credential: EnterpriseWebSession
+  /** Returns the shared cookie, or exchanges one other than `rejectedCookie` after a refusal. */
+  credential(rejectedCookie?: string): Promise<EnterpriseWebSession>
   assertCurrent(): void
   fetchImpl: EnterpriseFetch
   allowInsecureLoopback: boolean
   allowInsecurePrivateHttp?: boolean
   signal?: AbortSignal
 }): Promise<unknown> {
-  const { request, credential, assertCurrent } = options
-  const { endpoint } = await resolveEnterpriseEndpoint(credential.base, '/api/v1/dsh/work/mcp',
-    options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
-  assertCurrent()
+  const { request, assertCurrent } = options
   const timeout = AbortSignal.timeout(65_000)
   const rethrowTransportError = (error: unknown): never => {
     // The broker otherwise flattens transport failures into a non-retryable 400.
@@ -50,12 +48,25 @@ export async function sendWorkMcp(options: {
       status: timeout.aborted ? 504 : 502
     })
   }
-  const response = await createEnterpriseFetch(options.fetchImpl)(endpoint.toString(), {
-    method: 'POST', signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
-    headers: { cookie: `${credential.cookieName}=${credential.cookie}`, 'content-type': 'application/json',
-      accept: 'application/json, text/event-stream', ...(request.protocolVersion ? { 'mcp-protocol-version': request.protocolVersion } : {}) },
-    body: JSON.stringify(request.message)
-  }).catch(rethrowTransportError)
+  const send = async (rejectedCookie?: string) => {
+    const credential = await options.credential(rejectedCookie)
+    const { endpoint } = await resolveEnterpriseEndpoint(credential.base, '/api/v1/dsh/work/mcp',
+      options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
+    assertCurrent()
+    return createEnterpriseFetch(options.fetchImpl)(endpoint.toString(), {
+      method: 'POST', signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
+      headers: { cookie: `${credential.cookieName}=${credential.cookie}`, 'content-type': 'application/json',
+        accept: 'application/json, text/event-stream', ...(request.protocolVersion ? { 'mcp-protocol-version': request.protocolVersion } : {}) },
+      body: JSON.stringify(request.message)
+    }).catch(rethrowTransportError).then(response => ({ response, cookie: credential.cookie }))
+  }
+  let { response, cookie } = await send()
+  // A 401 is refused at admission, before the MCP message runs, so replaying it once cannot execute a tool twice.
+  if (response.status === 401) {
+    await response.body?.cancel()
+    assertCurrent()
+    ;({ response } = await send(cookie))
+  }
   assertCurrent()
   if (!response.ok) {
     await response.body?.cancel()
