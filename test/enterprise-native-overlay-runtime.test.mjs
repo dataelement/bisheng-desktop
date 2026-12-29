@@ -287,7 +287,7 @@ function renderer() {
     installWorkFiles({
       slots: { inject: (_, fn) => fn(), register: ({ name }, view) => { slots[name] = view } },
       sessions: { list: { subscribe: empty.subscribe, getSnapshot: () => sessions } },
-      effect: fn => cleanup.push(fn()), locale: { register: () => {}, bind: () => key => key }
+      effect: fn => cleanup.push(fn()), locale: { register: () => {}, bind: () => key => ({ title: '资料库', private: '仅本人可见' })[key] ?? key }
     }, React, primitives, navigation)
     document.documentElement.dataset.platform = 'darwin'
     showWork(React.createElement(React.Fragment, null,
@@ -305,10 +305,17 @@ function renderer() {
       document.body.toggleAttribute('data-ds-dark-theme', Boolean(clearance))
       const rect = gap().getBoundingClientRect()
       const title = header.querySelector('h1').getBoundingClientRect()
-      if (!draggable() || title.left < library.getBoundingClientRect().left + clearance || rect.left < title.right ||
-          rect.right > header.querySelector('span').getBoundingClientRect().left ||
-          rect.bottom > header.getBoundingClientRect().bottom ||
-          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== gap()) {
+      const span = header.querySelector('span').getBoundingClientRect()
+      const libraryRect = library.getBoundingClientRect()
+      const headerRect = header.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      // Windows layout can land on fractional CSS pixels; keep a 1px slack so
+      // subpixel rounding does not look like the drag gap covering the title.
+      const slack = 1
+      if (!draggable() || title.left + slack < libraryRect.left + clearance || rect.left + slack < title.right ||
+          rect.right > span.left + slack ||
+          rect.bottom > headerRect.bottom + slack ||
+          hit !== gap()) {
         throw new Error(`Drag area exceeds the Library header gap with ${clearance}px leading clearance`)
       }
     }

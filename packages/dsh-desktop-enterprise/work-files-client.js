@@ -591,7 +591,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       h('div', { className: 'bsLibrary' },
         h('header', null, h('h1', null, t('title')),
           h('i', { className: 'bsFilesDrag', 'aria-hidden': true }),
-          h('span', null, icon('lock', 14), t('private'))),
+          h('span', null, icon('lock', 14), h('span', null, t('private')))),
         h('div', { className: 'bsSearch' }, icon('search', 16),
           h('input', { type: 'text', role: 'searchbox', maxLength: 1024, 'aria-label': t('search'), placeholder: t('search'),
             value: search, onChange: event => publish({ search: event.target.value }) }),
@@ -705,9 +705,13 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       .bsLibrary header{min-height:32px;align-items:flex-start;justify-content:space-between}
       html[data-platform=darwin] .bsLibrary header{padding-left:max(0px,calc(var(--dsh-frame-leading-clearance,0px) - var(--library-gutter)))}
       .bsFilesDrag{display:none}
-      html[data-platform=darwin]:not([data-fullscreen]) [data-dsh-library-active] .bsFilesDrag:not([inert] *){display:block;flex:1;align-self:stretch;-webkit-app-region:drag}
+      html[data-platform=darwin]:not([data-fullscreen]) [data-dsh-library-active] .bsFilesDrag:not([inert] *){display:block;flex:1 0 32px;min-width:32px;align-self:stretch;-webkit-app-region:drag}
       .bsLibrary header span{min-height:28px}
-      .bsLibrary h1{font:var(--dsw-font-l-20,500 20px/28px var(--dsw-font-family,-apple-system),sans-serif);letter-spacing:normal;margin:0;color:var(--ink)}
+      /* Collapsed macOS sidebars leave ~160px leading clearance. Keep a drag gap
+         between the title and privacy label; the label shrinks before the gap does. */
+      .bsLibrary header>span{flex:0 1 auto;min-width:0}
+      .bsLibrary header>span>span{display:block;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .bsLibrary h1{font:var(--dsw-font-l-20,500 20px/28px var(--dsw-font-family,-apple-system),sans-serif);letter-spacing:normal;margin:0;color:var(--ink);flex:none;white-space:nowrap}
       .bsLibrary .bsSearch{height:32px;margin:16px 0 12px;padding:0 12px;border:1px solid var(--hair);border-radius:6px}
       .bsLibrary .bsSearch:focus-within{border-color:var(--accent)}
       .bsSearch input{line-height:22px;background:none;border:none;outline:none;box-shadow:none;flex:1;min-width:0;padding:0;color:var(--ink);font-family:inherit;font-size:14px}
