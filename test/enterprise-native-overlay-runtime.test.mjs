@@ -6,13 +6,14 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 
-it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron native Chat visibility to host modals, menus, workspace previews and hidden pages', async () => {
+it.skipIf(!['darwin', 'win32'].includes(process.platform))('checks native Chat visibility, Work toolbar clicks and Library drag regions in Electron', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-overlay-'))
   try {
     const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
     const enterprise = await readFile('packages/dsh-desktop-enterprise/client.js', 'utf8')
     const modalCss = await readFile('node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Modal.module.css', 'utf8')
     const approvalsCss = enterprise.match(/\.dshApprovalsDialog[^{}]*\{[^}]+\}/)[0]
+    const modesCss = /style\.dataset\.plugin = 'bisheng-work-ui'\s+style\.textContent = `([^`]*)`/.exec(source)[1]
     const helpers = source.slice(source.indexOf('function observeHostOverlays('), source.indexOf('const NAV_ICON_PATHS ='))
     await writeFile(join(directory, 'client.cjs'), helpers + '\ntry { (' + renderer.toString() + ')() } catch (error) { require("electron").ipcRenderer.send("overlay:result", error.stack) }')
     await writeFile(join(directory, 'main.cjs'), '(' + main.toString() + ')()')
@@ -21,9 +22,7 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('hands real Electron 
       #root{margin-left:268px;height:100%}
       #workspace-sidebar{position:fixed;left:8px;top:100px;width:260px}
       #workspace-row{display:block;width:100%;height:32px}
-      .dshModes,.dshModeStage,.dshModeBody{width:100%;height:100%}
-      .dshModeBody{position:relative}
-      ${source.split('\n').filter(line => line.includes('#dsh-panel-chat::')).join('\n')}
+      ${modesCss}
       [hidden]{display:none!important}
     </style>`)
     const executable = createRequire(import.meta.url)('electron')
@@ -104,10 +103,16 @@ function main() {
     ipcMain.handle('overlay:capture', async () => ({ dataURL: (await native.webContents.capturePage()).toDataURL(), bounds: native.getBounds() }))
     ipcMain.handle('overlay:visible', () => native.getVisible())
     ipcMain.handle('overlay:bounds', () => native.getBounds())
-    ipcMain.handle('overlay:move-pointer', async (_event, { x, y }) => {
+    ipcMain.handle('overlay:pointer', async (_event, { x, y, click }) => {
       host.webContents.debugger.attach('1.3')
-      try { await host.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }) }
-      finally { host.webContents.debugger.detach() }
+      try {
+        const send = event => host.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { x, y, ...event })
+        await send({ type: 'mouseMoved' })
+        if (click) {
+          await send({ type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 })
+          await send({ type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1 })
+        }
+      } finally { host.webContents.debugger.detach() }
     })
     stage('host page loading')
     await host.loadFile(join(__dirname, 'page.html'))
@@ -199,7 +204,7 @@ function renderer() {
     menu.remove(); await waitFor('menu closes', visible(true))
     await waitFor('native Chat pixels before preview', () => ipcRenderer.invoke('overlay:ready'))
     await waitFor('workspace row mounts', () => document.getElementById('workspace-row'))
-    await ipcRenderer.invoke('overlay:move-pointer', { x: 100, y: 116 })
+    await ipcRenderer.invoke('overlay:pointer', { x: 100, y: 116 })
     await waitFor('trusted workspace hover', () => trustedPointer)
     const preview = () => document.getElementById('workspace-preview-content')?.parentElement
     await waitFor('workspace preview opens', preview)
@@ -213,7 +218,7 @@ function renderer() {
     await waitFor('workspace preview yields native Chat', visible(false))
     await waitFor('workspace preview paint gate releases', () => card.checkVisibility({ opacityProperty: true }))
     if (!document.querySelector('[data-dsh-native-frame]')) throw new Error('Native screenshot backing missing for workspace preview')
-    await ipcRenderer.invoke('overlay:move-pointer', { x: 80, y: 52 })
+    await ipcRenderer.invoke('overlay:pointer', { x: 80, y: 52 })
     await waitFor('workspace preview closes', () => !preview())
     await waitFor('workspace preview restores native Chat', visible(true))
     document.querySelector('.dshModes').hidden = true; await waitFor('host seat hides', visible(false))
@@ -232,7 +237,84 @@ function renderer() {
       await waitFor('module drag strip restored', () => parseFloat(strip().width) > 0)
     }
     workspace.unmount()
+    const showWork = (work, activePanelId) => {
+      state = { ...state, mode: 'work', path: undefined, workLanding: false, activePanelId, panelOpen: activePanelId !== null }
+      root.render(React.createElement(DesktopModes, { work, navigation, t: key => key, locale }))
+    }
+    const click = async button => {
+      const box = button.getBoundingClientRect()
+      const x = box.x + box.width / 2, y = box.y + box.height / 2
+      const hit = document.elementFromPoint(x, y)
+      if (!button.contains(hit)) throw new Error(`${button.textContent} blocked at ${x},${y} by ${hit?.className}`)
+      await ipcRenderer.invoke('overlay:pointer', { x, y, click: true })
+    }
+    const actions = ['Refresh', 'Filter', 'Back']
+    const clicked = []
+    const toolbar = React.createElement('div', { role: 'toolbar' }, ...actions.map(action =>
+      React.createElement('button', { key: action, style: { WebkitAppRegion: 'no-drag' },
+        onClick: event => { if (event.isTrusted) clicked.push(action) } }, action)))
+    showWork(toolbar, null)
+    await waitFor('non-landing Workbench', () => document.querySelector('[role=toolbar]'))
+    await waitFor('Work hides native Chat', visible(false))
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      document.documentElement.dataset.platform = platform
+      clicked.length = 0
+      for (const button of document.querySelectorAll('[role=toolbar] button')) await click(button)
+      if (clicked.join() !== actions.join()) throw new Error(`${platform} toolbar received ${clicked}`)
+    }
+    const { installWorkFiles } = workspaceRequire('./packages/dsh-desktop-enterprise/work-files-client.js')
+    const sessions = { projectionsBySession: {} }
+    const slots = {}, cleanup = []
+    let offline = true
+    window.fetch = async () => Response.json({ local: [], cloud: { items: [] } }, { status: offline ? 503 : 200 })
+    installWorkFiles({
+      slots: { inject: (_, fn) => fn(), register: ({ name }, view) => { slots[name] = view } },
+      sessions: { list: { subscribe: empty.subscribe, getSnapshot: () => sessions } },
+      effect: fn => cleanup.push(fn()), locale: { register: () => {}, bind: () => key => key }
+    }, React, primitives, navigation)
+    document.documentElement.dataset.platform = 'darwin'
+    showWork(React.createElement(slots.main), 'enterprise-work-files')
+    const gap = () => document.querySelector('.bsFilesDrag')
+    const draggable = () => gap()?.offsetWidth > 0 && getComputedStyle(gap()).webkitAppRegion === 'drag'
+    await waitFor('Library drag enabled', draggable)
+    const header = document.querySelector('.bsFiles > header')
+    const library = document.querySelector('.bsFiles')
+    for (const clearance of [0, 160]) {
+      library.style.width = clearance ? '360px' : '100%'
+      library.style.setProperty('--dsh-frame-leading-clearance', clearance + 'px')
+      document.body.toggleAttribute('data-ds-dark-theme', Boolean(clearance))
+      const rect = gap().getBoundingClientRect()
+      const title = header.querySelector('strong').getBoundingClientRect()
+      if (title.left < header.getBoundingClientRect().left + clearance || rect.left < title.right ||
+          rect.right > header.querySelector('small').getBoundingClientRect().left ||
+          rect.bottom > header.getBoundingClientRect().bottom ||
+          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== gap()) {
+        throw new Error(`Drag area exceeds the Library header gap with ${clearance}px leading clearance`)
+      }
+    }
+    await waitFor('Library retry', () => document.querySelector('.bsLibrary [role=alert] button'))
+    offline = false
+    await click(document.querySelector('.bsLibrary [role=alert] button'))
+    await waitFor('Library refresh succeeds', () => !document.querySelector('.bsLibrary [role=alert]') && library.getAttribute('aria-busy') === 'false')
+    for (const platform of ['win32', 'linux']) {
+      document.documentElement.dataset.platform = platform
+      if (draggable()) throw new Error(`Unexpected Library drag on ${platform}`)
+    }
+    document.documentElement.dataset.platform = 'darwin'
+    document.documentElement.dataset.fullscreen = 'true'
+    if (draggable()) throw new Error('Unexpected Library drag in fullscreen')
+    delete document.documentElement.dataset.fullscreen
+    await waitFor('Library exits fullscreen', draggable)
+    library.inert = true
+    if (draggable()) throw new Error('Inert Library must yield to the sidebar drawer')
+    library.inert = false
+    await waitFor('drawer restores Library drag', draggable)
+    document.body.append(modal)
+    await waitFor('modal disables Library drag', () => !draggable())
+    modal.remove()
+    await waitFor('modal restores Library drag', draggable)
     root.unmount(); await waitFor('unmount', visible(false))
+    cleanup.forEach(dispose => dispose?.())
     ipcRenderer.send('overlay:result')
   })().catch(error => ipcRenderer.send('overlay:result', error.stack))
 }

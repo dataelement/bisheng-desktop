@@ -2088,6 +2088,8 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const cloudRenameOpen = renameRequest !== null
       const { mode, settingsOpen, settingsSurface } = state
       const workLanding = hasWorkLanding(state)
+      const libraryActive = mode === 'work' && state.panelOpen && state.activePanelId === 'enterprise-work-files' &&
+        !waitingForContent && !state.signInPromptOpen
       const candidate = state.landingMorph
       const morph = candidate?.to === mode && candidate.epoch === state.epoch && hasSharedLanding(state) &&
         !projectDialogOpen && !cloudDeleteOpen ? candidate : undefined
@@ -2236,6 +2238,9 @@ const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mo
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
 const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
+// Only the Library's own header gap can drag. Yield to host overlays before they receive input.
+workPanel.current?.toggleAttribute('data-dsh-library-active', Boolean(libraryActive && !surfaceOpen &&
+  !hostModalOpen && !safeModePageOpen && !overlays.intersects(rect, workPanel.current)))
 const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
@@ -2323,7 +2328,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (presentSurface.current === present) presentSurface.current = null
           stopWarmup(); seatVisibility.disconnect(); overlays.dispose(); interaction.disconnect(); resize.disconnect(); composerMount?.disconnect(); chromeLayout.disconnect(); theme.disconnect(); unsubscribeLocale(); window.removeEventListener('resize', present)
         }
-      }, [mode, waitingForContent, state.documentFailed, morph, workLanding, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
+      }, [mode, waitingForContent, state.documentFailed, morph, workLanding, libraryActive, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
       React.useEffect(() => { surfacePresenter.current?.invalidate() }, [state.path, state.pageId, state.phase])
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})
@@ -2331,9 +2336,6 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
       const showModePicker = mode === 'chat'
         ? !state.pageId && state.conversationId === 'new' && state.landing !== false
         : hasWorkLanding(state)
-      // Work panels such as Library do not render the Chat/Work switcher. They still
-      // need the desktop titlebar strip to remain draggable above embedded content.
-      const showWorkDragStrip = mode === 'work' && !showModePicker && !settingsOpen
       const chooseMode = (next) => {
         const before = navigation.snapshot()
         const request = ++modeIntent.current
@@ -2377,7 +2379,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         const next = event.key === 'Home' ? 'chat' : event.key === 'End' ? 'work' : mode === 'chat' ? 'work' : 'chat'
         if (chooseMode(next)) tabs.current[next]?.focus()
       }
-      return React.createElement('div', { className: 'dshModes', 'data-dsh-work-drag-strip': showWorkDragStrip ? '' : undefined },
+      return React.createElement('div', { className: 'dshModes' },
         state.signInPromptOpen && React.createElement(Modal, {
           open: true, title: t('signInTitle'), closeLabel: t('close'), onClose: navigation.dismissSignIn,
           footer: React.createElement('div', { className: 'dshChatSignInActions' },
@@ -2740,10 +2742,6 @@ function installDesktopModes(ctx) {
             .dshNavigationMenuEntry .dshNavigationPinButton:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:transparent;border:0;box-shadow:none}
           }
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
-          /* Local Work panels have no mode-switch header. Keep their empty top strip
-             draggable above the embedded panel instead of adding panel-specific routes. */
-          .dshModes[data-dsh-work-drag-strip]{position:relative}
-          .dshModes[data-dsh-work-drag-strip]::before{content:'';position:absolute;inset:0 0 auto;height:48px;z-index:100;-webkit-app-region:drag}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
           .dshModesTabs{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(2,1fr);padding:3px;border-radius:24px;background:var(--dsw-alias-bg-layer-2);-webkit-app-region:no-drag}

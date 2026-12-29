@@ -44,7 +44,7 @@ function fixture({ capture, palette, initialState = {} } = {}) {
   const ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
   const context = vm.createContext({ React, window, document, Element, HTMLDialogElement, MutationObserver, ResizeObserver,
     getComputedStyle, setTimeout, clearTimeout, requestAnimationFrame, cancelAnimationFrame, console,
-    fetch: vi.fn(async () => ({})), hostPalette: () => palette })
+    fetch: vi.fn(async () => ({})), hostPalette: () => palette, Modal: () => null, Button: 'button' })
   vm.runInContext(source.slice(source.indexOf('function observeHostOverlays('), source.indexOf('const NAV_ICON_PATHS =')), context)
   const present = vi.fn(async () => ({}))
   window.dshEnterpriseChat = { present, capture }
@@ -57,7 +57,7 @@ function fixture({ capture, palette, initialState = {} } = {}) {
   const locale = { getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} }
   root = createRoot(document.getElementById('root'))
   act(() => root.render(React.createElement(context.DesktopModes, { work: null, navigation, t: key => key, locale })))
-  return { context, present, change: async patch => { await act(async () => { state = { ...state, ...patch }; for (const fn of listeners) fn() }) } }
+  return { context, present, project, change: async patch => { await act(async () => { state = { ...state, ...patch }; for (const fn of listeners) fn() }) } }
 }
 const flush = async () => { await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }) }
 it('leaves spinner color bound to the platform primary on every module and transition', () => {
@@ -309,17 +309,30 @@ it.each(['settingsOpen', 'approvalsOpen'])('preserves Work landing and non-landi
   await f.change({ [flag]: true })
   expect(document.querySelector('.dshModesTabs')).toBeNull()
 })
-it('marks local Work panels such as Library with the desktop drag strip', async () => {
+it('only enables the Library header while its panel is active and unobstructed', async () => {
   document.documentElement.dataset.platform = 'darwin'
-  const f = fixture({ initialState: { mode: 'work', workLanding: false, activePanelId: 'enterprise-work-files', panelOpen: true } })
-  const modes = document.querySelector('.dshModes')
-  expect(modes?.hasAttribute('data-dsh-work-drag-strip')).toBe(true)
-  expect(source).toContain('.dshModes[data-dsh-work-drag-strip]::before')
-  expect(source).toContain('-webkit-app-region:drag')
-  await f.change({ activePanelId: 'another-work-panel' })
-  expect(document.querySelector('.dshModes')?.hasAttribute('data-dsh-work-drag-strip')).toBe(true)
-  await f.change({ workLanding: true, nativeWork: true, panelOpen: false })
-  expect(document.querySelector('.dshModes')?.hasAttribute('data-dsh-work-drag-strip')).toBe(false)
+  const library = { mode: 'work', activePanelId: 'enterprise-work-files', panelOpen: true }
+  const f = fixture({ initialState: library })
+  const active = () => document.getElementById('dsh-panel-work').hasAttribute('data-dsh-library-active')
+  expect(active()).toBe(true)
+  for (const flag of ['restoring', 'awaitingRoute', 'settingsOpen', 'approvalsOpen', 'accountDialogOpen', 'signInPromptOpen']) {
+    await f.change({ [flag]: true })
+    expect(active(), flag).toBe(false)
+    await f.change({ [flag]: false })
+    expect(active(), flag).toBe(true)
+  }
+  f.project.editor = { id: 'new' }
+  await f.change({})
+  expect(active()).toBe(false)
+  f.project.editor = null
+  await f.change({})
+  expect(active()).toBe(true)
+  for (const patch of [{ activePanelId: 'tools' }, { panelOpen: false }, { mode: 'chat' }]) {
+    await f.change(patch)
+    expect(active()).toBe(false)
+    await f.change(library)
+    expect(active()).toBe(true)
+  }
 })
 it('yields to host settings and work pages', async () => {
   const f = fixture()
