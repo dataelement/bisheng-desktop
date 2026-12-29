@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { createHash, generateKeyPairSync, verify } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -12,7 +12,6 @@ it.skipIf(process.platform === 'win32').each([
 ])('binds final %s/%s bytes to the enterprise edition', async (platform, arch) => {
   const dir = await mkdtemp(join(tmpdir(), 'enterprise-ci-'))
   try {
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const mac = platform === 'macos'
     const name = mac ? 'bisheng-mac-' + arch + '.zip' : 'bisheng-windows-x64-setup.exe'
     const installer = mac ? name.replace('.zip', '.dmg') : name
@@ -27,21 +26,20 @@ it.skipIf(process.platform === 'win32').each([
     const build = () => execFileSync(process.execPath, [
       resolve('ops/ci/enterprise-release.mjs'), dir, platform, arch
     ], {
-      cwd: dir, stdio: 'pipe', env: {
-        ...process.env, RELEASE_VERSION: version, BISHENG_UPDATE_EDITION: 'fixture',
-        BISHENG_UPDATE_SIGNING_KEY: privateKey.export({ format: 'pem', type: 'pkcs8' })
-      }
+      cwd: dir, stdio: 'pipe', env: { PATH: process.env.PATH, RELEASE_VERSION: version, BISHENG_UPDATE_EDITION: 'fixture' }
     })
     build()
     const bundle = join(dir, 'enterprise-delivery', ['fixture', version, platform, arch].join('-') + '.zip')
     const read = path => execFileSync('unzip', ['-p', bundle, path])
-    const signed = read('release.json')
-    expect(verify(null, signed, publicKey, read('release.sig'))).toBe(true)
-    const identity = JSON.parse(signed)
+    const identity = JSON.parse(read('release.json'))
     expect(identity).toMatchObject({ edition: 'fixture', version, platform, arch })
     const manifest = mac ? 'latest-mac.yml' : 'latest.yml'
     expect(parse(read(manifest).toString())).toEqual(feed)
-    for (const path of [installer, name, name + '.blockmap', manifest]) {
+    const payload = [...new Set([installer, name, name + '.blockmap', manifest])]
+    const entries = execFileSync('unzip', ['-Z1', bundle], { encoding: 'utf8' }).trim().split('\n')
+    expect(entries.sort()).toEqual([...payload, 'release.json'].sort())
+    expect(Object.keys(identity.sha512).sort()).toEqual([...payload].sort())
+    for (const path of payload) {
       expect(sha512(read(path))).toBe(identity.sha512[path])
     }
     await writeFile(join(dir, name), 'edit')
