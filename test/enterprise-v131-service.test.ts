@@ -1,5 +1,5 @@
 import { mobileAccessStorePath, writeMobileAccessRecord } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-access-store'
-import { mkdtemp, realpath, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerResponse } from 'node:http'
@@ -32,7 +32,7 @@ function memorySafeStorage(): SafeStorageCryptoAdapter {
 
 async function createService(
   fetchImpl: EnterpriseFetch = createEnterpriseFetch(globalThis.fetch),
-  options: Pick<EnterpriseServiceOptions, 'userDataPath' | 'desktopVersion' | 'productName' | 'activateDesktop' | 'now' | 'startCallback'> = {}
+  options: Pick<EnterpriseServiceOptions, 'userDataPath' | 'desktopVersion' | 'productName' | 'activateDesktop' | 'pickLibraryDestination' | 'now' | 'startCallback'> = {}
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-service-'))
   const vault = new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage())
@@ -1282,6 +1282,139 @@ describe('enterprise market credential boundary', () => {
 })
 
 describe('enterprise browser session handoff', () => {
+  it('scopes conversation file navigation to the authenticated web session and clears it at logout', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items') {
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        expect(url.searchParams.get('source')).toBe('chat')
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: 'c_' + 'a'.repeat(32), revision: 'f'.repeat(32), name: 'A.png', source: 'chat',
+          modified_at: '2026-12-20T10:00:00Z', actions: ['open_conversation'], conversation_id: 'old-chat',
+          conversation_kind: 'chat'
+        }] } })
+      }
+      return fetch(input, init)
+    }))
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const query = { operation: 'chatList', connectionKey: service.snapshot().connectionKey }
+    await service.workFiles(query, new AbortController().signal)
+    expect(service.libraryRoute('old-chat')).toBe('/workspace/c/old-chat')
+    await service.logout()
+    expect(service.libraryRoute('old-chat')).toBeUndefined()
+    await expect(service.workFiles(query, new AbortController().signal)).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('rejects queued library mutations after same-account login, even after listing the same revision again', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const entryId = 'c_' + 'a'.repeat(32), revision = 'f'.repeat(32)
+    const mutations: string[] = []
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const path = new URL(input).pathname
+      if (path === '/api/v1/dsh/web-session') return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      if (path === '/api/v1/workstation/library/items') {
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: entryId, revision, name: 'A.png', source: 'chat', actions: ['hide', 'copy'],
+          modified_at: '2026-12-20T10:00:00Z', conversation_id: 'old-chat', conversation_kind: 'chat'
+        }] } })
+      }
+      if (path.startsWith('/api/v1/workstation/library/items/')) {
+        mutations.push(path)
+        expect(new Headers(init?.headers).get('cookie')).toContain('host-only')
+        return Response.json({ status_code: 200, data: path.endsWith('/copies') ? { status: 'approving' } : { removed_at: '1' } })
+      }
+      return fetch(input, init)
+    }))
+    const login = async () => {
+      const attempt = await service.startLogin(origin)
+      await completeBrowserLogin(origin, attempt.authorizationUrl)
+      await waitFor(() => service.snapshot().connected)
+      return service.authState().sessionVersion
+    }
+    const previous = await login()
+    const connectionKey = service.snapshot().connectionKey
+    const signal = new AbortController().signal
+    const list = () => service.workFiles({ operation: 'chatList', connectionKey }, signal)
+    const base = { entryId, revision, connectionKey, confirmed: true, requestId: 'req' }
+    const copy = { ...base, operation: 'chatCopy', spaceId: 7, parentId: null }
+    const hide = { ...base, operation: 'chatHide' }
+    await list()
+    await service.logout()
+    const current = await login()
+    expect(current).not.toBe(previous)
+    expect(service.snapshot().connectionKey).toBe(connectionKey)
+    await expect(service.workFiles({ ...copy, sessionVersion: current }, signal)).rejects.toMatchObject({ status: 409 })
+    await list()
+    for (const body of [copy, hide]) {
+      await expect(service.workFiles({ ...body, sessionVersion: previous }, signal)).rejects.toMatchObject({ status: 409 })
+    }
+    expect(mutations).toEqual([])
+    await expect(service.workFiles({ ...copy, sessionVersion: current }, signal)).resolves.toEqual({ status: 'approving' })
+    await expect(service.workFiles({ ...hide, sessionVersion: current }, signal)).resolves.toEqual({ removed_at: '1' })
+    expect(mutations).toEqual(['/api/v1/workstation/library/items/' + entryId + '/copies', '/api/v1/workstation/library/items/' + entryId])
+  })
+
+  it('authorizes the selected chat revision in the web session, dropping credentials before the signed download', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const dir = await mkdtemp(join(tmpdir(), 'library-download-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'save.png')
+    const pick = vi.fn(async () => path)
+    const entryId = 'c_' + 'a'.repeat(32)
+    const revision = 'f'.repeat(32)
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items') {
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: entryId, revision, name: '图.png', source: 'chat', size_bytes: 4,
+          modified_at: '2026-12-20T10:00:00Z', actions: ['download'], conversation_id: 'old-chat', conversation_kind: 'chat'
+        }] } })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items/' + entryId + '/download-url') {
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        expect(init?.method).toBe('POST')
+        expect(JSON.parse(String(init?.body))).toEqual({ revision })
+        return Response.json({ status_code: 200, data: { url: '/object/store/item?X-Amz-Signature=test' } })
+      }
+      if (url.pathname === '/object/store/item') {
+        expect(url.origin).toBe(origin)
+        expect(new Headers(init?.headers).has('cookie')).toBe(false)
+        expect(new Headers(init?.headers).has('authorization')).toBe(false)
+        expect(init?.credentials).toBe('omit')
+        return new Response('file')
+      }
+      return fetch(input, init)
+    }), { pickLibraryDestination: pick })
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const connectionKey = service.snapshot().connectionKey
+    const signal = new AbortController().signal
+    await service.workFiles({ operation: 'chatList', connectionKey }, signal)
+    const command = { operation: 'chatDownload', entryId, revision, connectionKey }
+    await expect(service.workFiles(command, signal)).resolves.toEqual({ ok: true })
+    expect(pick).toHaveBeenCalledWith('图.png')
+    expect(await readFile(path, 'utf8')).toBe('file')
+    await service.logout()
+    await expect(service.workFiles(command, signal)).rejects.toMatchObject({ status: 401 })
+    expect(pick).toHaveBeenCalledTimes(1)
+  })
+
   it.each([true, false])('requires the current session’s HTTP confirmation for work files (confirmed=%s)', async confirmed => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()

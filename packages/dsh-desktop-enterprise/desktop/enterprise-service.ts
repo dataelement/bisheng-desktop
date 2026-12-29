@@ -4,6 +4,7 @@ import { EnterpriseAuthError as AppAuthError } from 'dsh-desktop-enterprise/auth
 import { EnterpriseProfileState, type ProfileRefreshReason } from './profile-state'
 import type { MobileAccessAccount } from './shared/mobile-access-account'
 import { parseWorkSkillRequest, readSkillBytes } from './work-skills'
+import { saveLibraryFile } from './library-download'
 import { WorkFiles, workFileRequest } from './work-files'
 import { mobileAccessStorePath, readMobileAccessRecord } from './mobile/mobile-access-store'
 import { parseWorkResourceRequest, readResourceJson } from './work-resources'
@@ -209,6 +210,7 @@ export interface EnterpriseServiceOptions {
   userDataPath?: string
   productName?: string
   desktopVersion?: string
+  pickLibraryDestination?: (name: string) => Promise<string | undefined>
   activateDesktop?: () => Promise<void> | void
   vault: SecureEnterpriseCredentialVault
   fetchImpl: EnterpriseFetch
@@ -1500,6 +1502,7 @@ export class EnterpriseService {
     // The getter remains authoritative: expired or already-revoked sessions emit {}.
     this.publishMobileAccessAccount()
     this.authEpoch += 1
+    this.files.clearLibrary()
     this.profile.clear()
     this.profileInFlight = undefined
     for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
@@ -2533,10 +2536,19 @@ export class EnterpriseService {
 
   private readonly files = new WorkFiles()
 
+  libraryRoute(id: string) {
+    if (!this.authState().connected) return undefined
+    return this.files.libraryRoute(id, this.connectionKey() + ':' + this.authEpoch)
+  }
+
   async workFiles(input: unknown, signal: AbortSignal): Promise<unknown> {
     if (!input || typeof input !== 'object' || !('connectionKey' in input)) throw new Error('Missing account.')
     const { connectionKey, ...body } = input
     const request = workFileRequest.parse(body)
+    // A same-account login can happen between the bridge check and broker dispatch.
+    if ('sessionVersion' in request && request.sessionVersion !== this.authState().sessionVersion) {
+      throw new EnterpriseAuthError('session_changed', 409)
+    }
     const epoch = this.authEpoch
     const controller = new AbortController()
     const transfer = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)])
@@ -2571,6 +2583,12 @@ export class EnterpriseService {
             .finally(() => this.authenticatedControllers.delete(controller))
         },
         enterprise: this.snapshot().tenant?.name || new URL(this.session?.base ?? 'https://enterprise.invalid').host,
+        save: this.options.pickLibraryDestination && (item => saveLibraryFile(item, {
+          base: this.session?.base ?? 'https://enterprise.invalid', check, signal: lifetime, fetchImpl: this.options.fetchImpl,
+          pick: this.options.pickLibraryDestination!,
+          allowInsecureLoopback: this.options.allowInsecureLoopback,
+          allowInsecurePrivateHttp: this.platformRequestOptions().allowInsecurePrivateHttp
+        })),
         call: async (path, method = 'GET', payload, headers) => {
           const binary = payload instanceof Blob
           const body = binary ? payload : payload ? JSON.stringify(payload) : undefined
