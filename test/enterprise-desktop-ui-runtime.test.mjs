@@ -425,9 +425,43 @@ function electronFixture() {
           if (accountSettings) throw new Error('Duplicate account settings menu item should be removed')
           const settings = buttons.find(button => /^(设置|Settings)$/.test(menuLabel(button)))
           if (!settings) throw new Error('General settings menu item missing')
+          // The settings shell closes an already-open dialog when the launch
+          // onboarding step first appears. That step can land after this menu is
+          // used, including on installs that skip the notice itself.
+          const dismissOnboarding = async () => {
+            const dialog = document.querySelector('.dshDeskOnbDialog')
+            if (!dialog) return
+            const later = Array.from(dialog.querySelectorAll('button')).find(button => /^(稍后再说|Maybe later)$/.test(button.textContent.trim()))
+            if (!later) throw new Error('Onboarding notice is missing the later action')
+            later.click()
+            await waitFor('.dshDeskOnbDialog', true)
+          }
+          const openGeneralSettings = async () => {
+            if (document.querySelector('[data-shortcut-modal="settings"]')) return
+            let currentMenu = document.querySelector('.dshAccountMenu[role="menu"]')
+            if (!currentMenu) {
+              const currentLauncher = document.querySelector('[data-dsh-account-launcher]')
+              const currentTrigger = currentLauncher?.querySelector('button[aria-haspopup="menu"]')
+              if (!currentTrigger || currentTrigger.disabled) throw new Error('Account launcher is unavailable')
+              currentTrigger.click()
+              currentMenu = await waitFor('.dshAccountMenu[role="menu"]', false, 2_000)
+            }
+            const currentSettings = Array.from(currentMenu.querySelectorAll('button')).find(button => /^(设置|Settings)$/.test(menuLabel(button)))
+            if (!currentSettings) throw new Error('General settings menu item missing')
+            currentSettings.click()
+            await waitFor('[data-shortcut-modal="settings"]', false, 2_000)
+          }
+          await dismissOnboarding()
           settings.click()
-          await waitFor('[data-shortcut-modal="settings"]')
-          await waitFor('.dshEnterprise .dshEnterpriseIdentity')
+          const identityDeadline = Date.now() + 30_000
+          while (!document.querySelector('.dshEnterprise .dshEnterpriseIdentity')) {
+            if (Date.now() >= identityDeadline) throw new Error('Missing UI state: .dshEnterprise .dshEnterpriseIdentity')
+            await dismissOnboarding()
+            if (!document.querySelector('[data-shortcut-modal="settings"]')) {
+              try { await openGeneralSettings() } catch { /* The launch onboarding step can close Settings again before it paints. */ }
+            }
+            await new Promise(resolve => setTimeout(resolve, 50))
+          }
           const loginForm = Boolean(document.querySelector('.dshEnterprise input[placeholder="https://bisheng.example.com"]'))
           if (loginForm) throw new Error('Authenticated settings unexpectedly show a login form')
           return { signedIn: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,
