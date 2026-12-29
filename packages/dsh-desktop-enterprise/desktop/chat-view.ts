@@ -13,6 +13,7 @@ import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './cha
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
 import { ChatDialogBacking } from './chat-dialog-backing'
 import { chatLocaleScript } from './chat-locale'
+import { installChatPermissions } from './chat-permissions'
 import { chatLayoutCss } from './chat-layout'
 import { playChatLandingCasesScript, prepareChatLandingCasesScript } from './chat-landing-case-motion'
 import { chatLandingGeometryScript, parseChatLandingGeometry } from './chat-landing-geometry'
@@ -1183,10 +1184,7 @@ export class EnterpriseChatView {
         this.origin = origin
         this.base = credential.base
         const isolated = this.isolated ?? session.fromPartition(`enterprise-chat-${randomUUID()}`)
-        isolated.setPermissionRequestHandler((_contents, permission, callback, details) => {
-          callback(permission === 'clipboard-sanitized-write' && details.requestingUrl.startsWith(origin + '/'))
-        })
-        isolated.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin)
+        installChatPermissions(isolated, credential.base, () => this.view && liveWebContents(this.view))
         const view = createWorkspaceView(isolated, credential.base, this.note, (source, url) => {
           if (generation !== this.generation || this.view !== source || !this.owner || this.owner.isDestroyed()) return
           this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation)
