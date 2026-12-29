@@ -388,7 +388,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       if (!state.dialog) void refresh()
     }, [])
     return h('section', { className: 'bsFiles', 'aria-label': t('title'), 'aria-busy': loading },
-      h('header', null, h('strong', null, t('title')), h('small', null, t('account'))),
+      h('header', null, h('strong', null, t('title')),
+        h('span', { className: 'bsFilesDrag', 'aria-hidden': true }),
+        h('small', null, t('account'))),
       h('div', { className: 'bsScroll' }, h('div', { className: 'bsLibrary' },
         h('h2', null, t('mine')),
         error && h('p', { role: 'alert' }, t(error), h('button', { onClick: refresh }, t('retry'))),
@@ -451,6 +453,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       .bsFiles{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--paper)}
       .bsFiles *,.bsFileModal *{box-sizing:border-box}
       .bsFiles header{display:flex;flex:none;align-items:center;justify-content:space-between;gap:10px;height:54px;padding:0 20px;border-bottom:1px solid var(--hair)}
+      html[data-platform=darwin] .bsFiles > header{padding-left:max(20px,var(--dsh-frame-leading-clearance,0px))}
+      .bsFilesDrag{display:none}
+      html[data-platform=darwin]:not([data-fullscreen]) [data-dsh-library-active] .bsFilesDrag:not([inert] *){display:block;flex:1;align-self:stretch;-webkit-app-region:drag}
       .bsFiles header strong{font-size:13px;font-weight:550}
       .bsFiles header small{font-size:11px;color:var(--dim)}
       .bsScroll{padding:17px clamp(16px,3vw,40px) 10px;min-height:0;overflow:auto;flex:1}
