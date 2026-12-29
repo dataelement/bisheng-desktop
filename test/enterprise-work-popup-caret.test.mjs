@@ -6,6 +6,7 @@ import { createWorkUi } from '../packages/dsh-desktop-enterprise/work-ui-client.
 
 const disposers = []
 afterEach(() => {
+  vi.unstubAllGlobals()
   for (const dispose of disposers.splice(0).reverse()) dispose()
 })
 
@@ -14,7 +15,7 @@ const options = {
   tools: { id: JSON.stringify({ name: 'mcp__bisheng__search', label: 'Search', connectionKey: 'fixture' }), label: 'Search' }
 }
 
-function setup({ phase = 'plain', occurrences = [], resolved = true } = {}) {
+function setup({ phase = 'plain', occurrences = [], resolved = true, skills = [] } = {}) {
   let draftRev = 3
   const input = {
     state: { getSnapshot: () => ({ draftRev, phase, occurrences }) },
@@ -26,7 +27,8 @@ function setup({ phase = 'plain', occurrences = [], resolved = true } = {}) {
   const referenceSources = new Map()
   const ctx = {
     uiWorkspace: {},
-    sessions: { scope: () => resolved ? scope : undefined },
+    sessions: { scope: () => resolved ? scope : undefined, using: (_id, _opts, run) => run() },
+    remote: { skills: { list: async () => ({ ok: true, value: { skills } }) } },
     conversation: { input: { for: () => input } },
     locale: { register() {}, bind: () => key => key },
     inputTriggers: { registerSource: source => referenceSources.set(source.name, source) },
@@ -71,6 +73,48 @@ it('uses the same book artwork for the knowledge command and knowledge reference
   expect(paths(menuSvg)[0]).toMatch(/^M3\.5 18\.5C3\.5 14\.6484/)
   expect(paths(chipSvg)).toEqual(paths(menuSvg))
   expect(chipSvg.getAttribute('viewBox')).toBe(menuSvg.getAttribute('viewBox'))
+})
+
+describe('Work skill picker', () => {
+  const session = { sessionId: 'task' }
+  const name = 'company-00000000-0000-4000-8000-000000000001'
+  const displayName = '售前需求评估'
+
+  it('keeps a session-only display name through selection and copy without changing the invocation key', async () => {
+    const fetch = vi.fn(async () => Response.json({ skills: [] }))
+    vi.stubGlobal('fetch', fetch)
+    const { commands, referenceSources, input } = setup({ skills: [
+      { name, displayName, description: '逐条核对客户需求' },
+      { name: 'local-review', description: 'Review local files' }
+    ] })
+    const picker = commands.get('skills').ui
+    const [option, local] = await picker.options(session)
+    expect(option).toMatchObject({ label: displayName, detail: '逐条核对客户需求', group: { name: 'local' } })
+    expect(local.label).toBe('local-review')
+    picker.onSelect(option, session)
+    const [chip] = input.insertReference.mock.calls[0]
+    expect(chip).toMatchObject({ label: displayName, clipboardText: '/' + displayName })
+    const { codec } = referenceSources.get(chip.source)
+    expect(codec.clipboardText(chip.ref)).toBe('/' + displayName)
+    await expect(codec.serialize(chip.ref)).resolves.toBe(' /' + name + ' ')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps catalog membership and validation tied to the exact key even for identical labels', async () => {
+    const enterprise = 'review-bisheng-123456789012345678901234-7'
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ skills: [{ name: enterprise, displayName, uploaded: true }] }))
+      .mockResolvedValueOnce(Response.json({ error: 'Access revoked' }, { status: 400 }))
+    vi.stubGlobal('fetch', fetch)
+    const { commands, referenceSources } = setup({ skills: [{ name, displayName }, { name: enterprise }] })
+    const [uploaded, other] = await commands.get('skills').ui.options(session)
+    expect(uploaded).toMatchObject({ label: displayName, group: { name: 'uploaded' } })
+    expect(other).toMatchObject({ label: displayName, group: { name: 'local' } })
+    const { codec } = referenceSources.get('desktop-skill')
+    await expect(codec.serialize(uploaded.id)).rejects.toThrow('Access revoked')
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ operation: 'validate', names: [enterprise] })
+    await expect(codec.serialize(other.id)).resolves.toBe(' /' + name + ' ')
+  })
 })
 
 describe('Work popup caret', () => {
