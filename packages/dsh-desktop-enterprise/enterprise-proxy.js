@@ -81,7 +81,10 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
         res.end(JSON.stringify({ error: 'Enterprise request origin is invalid.' }))
         return
       }
-      const signedObject = req.method === 'GET' && targetUrl.pathname.startsWith(resolveEnterpriseUrl('/workspace/bisheng/', sessionAuth.base).pathname) &&
+      const workspace = resolveEnterpriseUrl('/workspace/', sessionAuth.base).pathname
+      const previewPage = targetUrl.pathname === workspace + 'knowledge/work-citation'
+      const signedObject = req.method === 'GET' &&
+        (targetUrl.pathname.startsWith(workspace + 'bisheng/') || targetUrl.pathname.startsWith(workspace + 'object/')) &&
         targetUrl.searchParams.has('X-Amz-Algorithm') && targetUrl.searchParams.has('X-Amz-Credential') && targetUrl.searchParams.has('X-Amz-Signature')
       const isHttps = targetUrl.protocol === 'https:'
       const httpClient = isHttps ? https : http
@@ -92,7 +95,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
       delete outgoingHeaders['content-length']
 
       // Obtain web session cookie from unified client
-      const webCookie = await client.getWebSessionCookie(isRetry)
+      const webCookie = signedObject ? null : await client.getWebSessionCookie(isRetry)
       const activeToken = webCookie || sessionAuth.tokens.access_token
 
       const existingCookie = outgoingHeaders.cookie || ''
@@ -118,6 +121,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
       // Inject Bearer Authorization header if not already present
       if (signedObject) {
         delete outgoingHeaders.authorization
+        delete outgoingHeaders.cookie
       } else if (!outgoingHeaders.authorization) {
         outgoingHeaders.authorization = `Bearer ${activeToken}`
       }
@@ -138,11 +142,11 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
         rejectUnauthorized: false
       })
 
-      proxyReq.on('error', (err) => {
-        console.warn('[enterprise-proxy] request error to target', targetUrl.href, err)
+      proxyReq.on('error', () => {
+        console.warn('[enterprise-proxy] upstream connection failed')
         if (!res.headersSent) {
           res.writeHead(502, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ error: `Proxy upstream connect failure: ${err.message}` }))
+          res.end(JSON.stringify({ error: 'Proxy upstream connect failure.' }))
         }
       })
 
@@ -153,7 +157,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
 
       proxyReq.on('response', async (proxyRes) => {
         // If 401 and we haven't retried yet, refresh web session or OAuth tokens
-        if (proxyRes.statusCode === 401 && !isRetry) {
+        if (!signedObject && proxyRes.statusCode === 401 && !isRetry) {
           console.info('[enterprise-proxy] received 401, refreshing web session / token...')
           proxyRes.resume()
           try {
@@ -193,7 +197,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
         }
 
         // Also seed access_token_cookie and umi_locale to the local browser on page loads
-        if (req.method === 'GET' && req.url.startsWith('/workspace')) {
+        if (!signedObject && req.method === 'GET' && req.url.startsWith('/workspace')) {
           const cookieLang = (targetUrl.searchParams.get('dshLocale') === 'en') ? 'en-US' : 'zh-CN'
           const langCookie = `umi_locale=${cookieLang}; Path=/; SameSite=Lax`
           const cookiesToAdd = [langCookie]
@@ -204,7 +208,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
         }
 
         const isHtml = (proxyRes.headers['content-type'] || '').toLowerCase().includes('text/html')
-        if (isHtml && (proxyRes.statusCode === 200 || !proxyRes.statusCode)) {
+        if (!previewPage && !signedObject && isHtml && (proxyRes.statusCode === 200 || !proxyRes.statusCode)) {
           const chunks = []
           proxyRes.on('data', chunk => chunks.push(chunk))
           proxyRes.on('end', () => {

@@ -936,6 +936,9 @@ window.__ModuleLoader__.load({
           release()
           if (disposed) return
           const navigation = module.createWorkUi(React, primitives).apply(scoped)
+          if (navigation) import('/api/enterprise.workbenches/work-citations-client.js').then(citations => {
+            if (!disposed) citations.installWorkCitations(scoped, React, require('react-dom').createPortal, navigation)
+          }).catch(() => { if (!disposed) console.error('[enterprise-work-ui] Citations unavailable') })
           if (window.dshEnterpriseChat && navigation) return import('/api/enterprise.workbenches/work-files-client.js').then(files => {
             if (disposed) return
             files.installWorkFiles(scoped, React, primitives, navigation)

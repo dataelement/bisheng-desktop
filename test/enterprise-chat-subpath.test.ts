@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { runInNewContext } from 'node:vm'
 import type { BrowserWindow } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
+import { CitationPreviewWindow } from '../packages/dsh-desktop-enterprise/desktop/citation-preview'
 import { EnterpriseChatView } from '../packages/dsh-desktop-enterprise/desktop/chat-view'
 import type { EnterpriseDesktopRuntime } from '../packages/dsh-desktop-enterprise/desktop/enterprise-desktop'
 import { enterpriseChatPathname } from '../packages/dsh-desktop-enterprise/desktop/shared/enterprise-chat-path'
@@ -72,9 +73,10 @@ describe('enterprise deployment prefixes', () => {
     browser.current = ''
     browser.contents.removeAllListeners()
     const base = 'https://enterprise.example/tenant/bisheng'
+    let update!: Parameters<EnterpriseDesktopRuntime['subscribe']>[0]
     const runtime = {
       snapshot: () => ({ connected: true, connectionKey: 'tenant', secureStorageAvailable: true, phase: 'connected' as const, revision: 1, models: [], modelsAvailable: true }),
-      subscribe: () => () => {},
+      subscribe: listener => { update = listener; return () => {} },
       authGateState: () => 'open' as const,
       subscribeAuthGateState: () => () => {},
       retryAuthGate: async () => 'open' as const,
@@ -102,6 +104,8 @@ describe('enterprise deployment prefixes', () => {
     // Native APIs are stubbed at the Electron boundary; only these host methods run here.
     const owner: Pick<BrowserWindow, 'isDestroyed' | 'getContentSize'> & { contentView: unknown; webContents: unknown } = Object.assign(new EventEmitter(), { isDestroyed: () => false, getContentSize: (): [number, number] => [1100, 800],
       contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }, webContents: Object.assign(new EventEmitter(), { getZoomFactor: () => 1, send: vi.fn(), focus: vi.fn(), isDestroyed: () => false }) })
+    const openPreview = vi.spyOn(CitationPreviewWindow.prototype, 'open').mockResolvedValue(undefined)
+    const closePreview = vi.spyOn(CitationPreviewWindow.prototype, 'close')
     const host = new EnterpriseChatView(runtime, vi.fn())
     const presentation = { visible: true, theme: 'dark' as const, bounds: { x: 0, y: 56, width: 1100, height: 700 } }
     try {
@@ -122,6 +126,17 @@ describe('enterprise deployment prefixes', () => {
       expect(browser.settings.url).toContain(base + '/workspace/settings/desktop-usage?dshSettings=1')
       browser.settings.emit('ipc-message', { senderFrame: browser.settings.mainFrame }, 'enterprise-chat:settings-ready', { path: '/workspace/settings/desktop-usage', section: 'desktop-usage' })
       expect(host.snapshot()).toMatchObject({ settingsReady: true, path: '/c/new', landing: true })
-    } finally { host.dispose() }
+      const ticket = 'x'.repeat(43)
+      await host.openCitationPreview(ticket)
+      expect(openPreview).toHaveBeenCalledWith(ticket, owner, browser.session, base)
+      expect(browser.current).toContain(base + '/workspace/c/new')
+      closePreview.mockClear()
+      update({ ...runtime.snapshot(), connected: false })
+      expect(closePreview).toHaveBeenCalledOnce()
+    } finally {
+      host.dispose()
+      openPreview.mockRestore()
+      closePreview.mockRestore()
+    }
   })
 })

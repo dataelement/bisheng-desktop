@@ -204,6 +204,8 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       'enterprise-chat:open',
       'enterprise-chat:remove',
       'enterprise-chat:rename',
+      'enterprise-chat:open-citation-preview',
+      'enterprise-chat:close-citation-preview',
       'enterprise-chat:open-page',
       'enterprise-chat:prepare-settings',
       'enterprise-chat:focus-settings',
@@ -268,6 +270,14 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     ipcMain.handle('enterprise-chat:history', (event, page: unknown) => {
       assertTrustedMainWindowEvent(event)
       return requireChat().history(page)
+    })
+    ipcMain.handle('enterprise-chat:open-citation-preview', (event, ticket: unknown) => {
+      assertTrustedMainWindowEvent(event)
+      return requireChat().openCitationPreview(ticket)
+    })
+    ipcMain.handle('enterprise-chat:close-citation-preview', event => {
+      assertTrustedMainWindowEvent(event)
+      requireChat().closeCitationPreview()
     })
     ipcMain.handle('enterprise-chat:open-page', (event, id: unknown) => {
       assertTrustedMainWindowEvent(event)

@@ -1,3 +1,4 @@
+import { attachCitations, citationMeta, citationPrompt } from './work-citations.js'
 import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client'
 import { withWorkMcp, readMcpPages } from './work-mcp.js'
 
@@ -18,7 +19,7 @@ function foregroundWait(promise, deadline) {
 }
 
 /** Account-bound enterprise tools; no credential reaches Agent context. */
-export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
+export function applyWorkCapabilities(ctx, { request, state, refreshState, citations }) {
   let generation = 0, connectionKey, stopped = false, syncing, ready = false
   let signature = '', publishedTools = new Map(), pickerTools = []
   const toolNames = new Map()
@@ -45,9 +46,10 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
     unpublish()
   }
   const clear = () => { clearCatalog() }
-  const rpc = async (key, signal, use) => {
+  const rpc = async (key, signal, use, context) => {
     assertAccount(key)
-    const result = await withWorkMcp(request, key, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, use)
+    const transport = context ? (body, signal) => request(body.message.method === 'tools/call' ? { ...body, scope: context.scope } : body, signal) : request
+    const result = await withWorkMcp(transport, key, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, use)
     assertAccount(key)
     return result
   }
@@ -81,8 +83,9 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
         nextTools.set(tool.name, previous)
         continue
       }
+      const search = tool.name === 'web_search' || tool.name === 'bisheng_knowledge_search'
       const definition = createMcpToolDefinition(ctx, {
-        name: PREFIX + tool.name, rawName: tool.name, description,
+        name: PREFIX + tool.name, rawName: tool.name, description: search ? description + ' ' + citationPrompt : description,
         inputSchema: tool.inputSchema,
         call: async (args, exec) => {
           if (!mainSession(exec)) throw new Error('An active main Work task is required.')
@@ -91,9 +94,12 @@ export function applyWorkCapabilities(ctx, { request, state, refreshState }) {
           if (generation !== epoch) {
             throw new Error('Enterprise capability authorization expired.')
           }
-          return rpc(key, exec.signal, client => client.callTool({ name: tool.name, arguments: args }, { signal: exec.signal, timeout: 65_000 }))
+          const context = search ? await citations?.begin(exec.agent.session) : undefined
+          const result = await rpc(key, exec.signal, client => client.callTool({ name: tool.name, arguments: args }, { signal: exec.signal, timeout: 65_000 }), context)
+          return search ? attachCitations(result, context, PREFIX + tool.name, exec) : result
         }
       })
+      if (search) definition.output.presentationMeta = citationMeta
       nextTools.set(tool.name, { signature: definitionSignature, definition, dispose: undefined })
     }
     const removed = []

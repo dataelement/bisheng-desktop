@@ -1319,6 +1319,54 @@ describe('enterprise browser session handoff', () => {
     expect(calls).toEqual(confirmed ? [base] : [])
   })
 
+  it('carries Work citation headers across the authenticated Desktop broker without exposing the cookie or scope in platform payloads', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(async () => platform.close())
+    const scope = 'f8881f82-8b22-4dc9-83b2-cd24f74bef08'
+    const citationId = 'work_' + 'b'.repeat(32)
+    const workItems = [{ citationId, itemIds: ['0'] }]
+    const message = { jsonrpc: '2.0', method: 'tools/call', id: 1, params: { name: 'web_search', arguments: { query: 'weather' } } }
+    const calls: unknown[] = []
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const path = new URL(input).pathname
+      if (path === '/api/v1/dsh/web-session') return Response.json({ cookie: 'host-only-signed-cookie', expires_in: 300 })
+      if (path === '/api/v1/dsh/work/mcp' || path.startsWith('/api/v1/citations/') || path.endsWith('/space/retrieve')) {
+        const headers = new Headers(init?.headers)
+        expect(headers.get('cookie')).toContain('host-only-signed-cookie')
+        expect(headers.get('X-Bisheng-Work-Citations')).toBe('1')
+        expect(headers.get('X-Bisheng-Work-Scope')).toBe(scope)
+        calls.push([path, JSON.parse(String(init?.body))])
+        return Response.json({ status_code: 200, data: { ok: true } })
+      }
+      return globalThis.fetch(input, init)
+    }))
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const broker = await startEnterpriseCredentialBroker(service)
+    cleanups.push(() => broker.stop())
+    for (const body of [
+      { operation: 'retrieve', query: 'question', spaceIds: [7] },
+      { operation: 'resolve', workItems },
+      { operation: 'preview', citationId, itemId: '0' },
+      { message }
+    ]) {
+      const response = await fetch(new URL('message' in body ? '/v1/work-mcp' : '/v1/work-resources', broker.url), {
+        method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, connectionKey: service.snapshot().connectionKey, scope })
+      })
+      expect(response.status).toBe(200)
+      expect(await response.text()).not.toContain('host-only-signed-cookie')
+    }
+    expect(calls).toEqual([
+      ['/api/v1/knowledge/space/retrieve', { query: 'question', space_ids: [7] }],
+      ['/api/v1/citations/resolve', { citationIds: [citationId], workItems }],
+      ['/api/v1/citations/work-preview', { citationId, itemId: '0' }],
+      ['/api/v1/dsh/work/mcp', message]
+    ])
+  })
+
   it('checks effective space visibility across picker groups and rejects incomplete permission results', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()

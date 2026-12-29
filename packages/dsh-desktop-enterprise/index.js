@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { CONTENT_SAFETY_ERROR_COPY } from './error-copy.js'
 import { createContentSafetyLocaleScope } from './content-safety-locale.js'
+import { applyWorkCitations } from './work-citations.js'
 import { completionProjection } from './completion-projection.js'
 import { applyEnterpriseSkills } from './work-skills.js'
 import { applyWorkFiles } from './work-files.js'
@@ -837,6 +838,15 @@ export function apply(ctx, config) {
     })()
     return fallbackRefreshPromise
   }
+  let citationService
+  const citations = { begin: session => citationService?.begin(session) }
+  if (typeof ctx.inject === 'function') ctx.inject(['sessionProjections', 'sessions'], scoped => {
+    citationService = applyWorkCitations(scoped, {
+      state: () => account, refreshState: readBrokerState,
+      request: (body, signal) => enterpriseClient.handleWorkResources(body, signal)
+    })
+    scoped.effect(() => () => { citationService = undefined })
+  })
   if (typeof ctx.inject === 'function') ctx.inject(['sessionProjections'], scoped => {
     scoped.sessionProjections?.register(completionProjection)
   })
@@ -849,6 +859,7 @@ export function apply(ctx, config) {
     })
   })
   if (typeof ctx.inject === 'function') ctx.inject(['tools', 'sessions', 'systemPrompt'], scoped => { workResources = applyWorkResources(scoped, {
+    citations,
     state: () => account, refreshState: readBrokerState,
     request: (body, signal) => enterpriseClient.handleWorkResources(body, signal)
   }) })
@@ -859,6 +870,7 @@ export function apply(ctx, config) {
   }) })
   if (typeof ctx.inject === 'function') ctx.inject(['tools', 'sessions'], scoped => {
     workCapabilities = applyWorkCapabilities(scoped, {
+      citations,
       state: () => account, refreshState: readBrokerState,
       request: (body, signal) => enterpriseClient.handleWorkCapabilities(body, signal)
     })
@@ -974,7 +986,7 @@ export function apply(ctx, config) {
     auth,
     authorizationAvailable: Boolean(broker || sessionAuth || process.env.DSH_WEB_RUNTIME === '1')
   })
-  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['work-files-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
+  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['work-citation-markdown.js', 'text/javascript'], ['work-citations-client.js', 'text/javascript'], ['work-files-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
     connection.fetch.register({ path: `/api/enterprise.workbenches/${name}`, methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL(`./${name}`, import.meta.url)), { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' } }) })
   }
   connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-favorites-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-favorites-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
