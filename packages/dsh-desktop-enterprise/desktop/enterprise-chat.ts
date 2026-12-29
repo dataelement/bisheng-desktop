@@ -19,6 +19,7 @@ export const CHAT_REQUEST_KEYS = Object.freeze([
   'tool_choice',
   'temperature',
   'reasoning_effort',
+  'max_tokens',
   'max_completion_tokens',
   'stop',
   'n',
@@ -125,6 +126,12 @@ export function parseEnterpriseChatPayload(value: unknown, trustedAuditFields: r
     !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(request.reasoning_effort)
   )) {
     throw Object.assign(new Error('Chat reasoning effort is invalid.'), { status: 400 })
+  }
+  if (request.max_tokens !== undefined && (
+    !Number.isSafeInteger(request.max_tokens) || Number(request.max_tokens) <= 0 ||
+    request.max_completion_tokens !== undefined
+  )) {
+    throw Object.assign(new Error('Invalid chat output limit.'), { status: 400 })
   }
   if (request.stream !== true) {
     throw Object.assign(new Error('Enterprise chat requires streaming.'), { status: 400 })

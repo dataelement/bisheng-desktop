@@ -295,7 +295,11 @@ export function serializeEnterpriseRequest(options, model, images = new Map(), o
     ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }),
     ...(tools && tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
-    ...(options.maxTokens === undefined ? {} : { max_completion_tokens: options.maxTokens }),
+    // Titles always carry an output limit. The platform accepts max_tokens even
+    // for adapters that do not implement the OpenAI-specific completion field.
+    ...(options.maxTokens === undefined ? {} : options.purpose === 'session-title'
+      ? { max_tokens: options.maxTokens }
+      : { max_completion_tokens: options.maxTokens }),
     ...(options.stop === undefined ? {} : { stop: options.stop }),
     n: 1
   }

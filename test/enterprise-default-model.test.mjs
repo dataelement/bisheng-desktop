@@ -264,7 +264,7 @@ async function harness(options = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), 'enterprise-default-model-'))
   if (!options.directory) cleanups.push(() => rm(directory, { recursive: true, force: true }))
   const storePath = join(directory, 'enterprise-default-model.json')
-  const runtime = createEnterpriseDefaultModel({ storePath, warn: vi.fn(), checkTimeoutMs: options.checkTimeoutMs, isModelInCatalog: options.isModelInCatalog })
+  const runtime = createEnterpriseDefaultModel({ storePath, enterpriseOnly: options.enterpriseOnly, warn: vi.fn(), checkTimeoutMs: options.checkTimeoutMs, isModelInCatalog: options.isModelInCatalog })
   const root = new Context()
   await root.plugin(Defaults)
   let detach
@@ -1491,4 +1491,58 @@ it.each([['repeat',3],['different',4]])('a %s pick in a started session whose sa
   expect(h.defaults.currentSelection()).toEqual(chosen)
   b.send()
   expect(b.agent.session.requestHeader().config).toEqual(route(1))
+})
+
+describe('enterprise desktop retires personal routes', () => {
+  const local = { provider: 'private', model: 'old', reasoningEffort: 'private-effort' }
+  it('resumes existing work and scheduled targets exactly once on company default, keeping prior turns', async () => {
+    const h = await harness({ enterpriseOnly: true })
+    await h.ingest(account('alice', PERSONAL))
+    const old = h.newAgent()
+    old.pick(local)
+    old.send()
+    const history = structuredClone(old.log)
+    await h.open(old, 'resume')
+    expect(old.agent.model.current()).toEqual(route(1))
+    expect(old.log.slice(0, -1)).toEqual(history)
+    const reopened = h.newAgent({ id: old.id }, { log: old.log })
+    await h.open(reopened, 'resume')
+    expect(reopened.log).toHaveLength(history.length + 1)
+    expect(h.defaults.saves).toEqual([])
+    const fresh = h.newAgent()
+    await h.open(fresh)
+    expect(fresh.agent.model.current()).toEqual(route(3))
+  })
+
+  it('covers explicit automation and branch routes without replacing authorized enterprise picks', async () => {
+    const h = await harness({ enterpriseOnly: true })
+    await h.ingest(account('alice', PERSONAL))
+    for (const header of [{}, { isSeeded: true, origin: 'side' }, { agentPreset: 'desktop-repair' }]) {
+      const task = h.newAgent(header, { entry: 'plain', plain: local })
+      await h.open(task)
+      expect(task.agent.model.current()).toEqual(route(1))
+      task.pick(route(2))
+      task.send()
+      await h.open(task, 'resume')
+      expect(task.agent.model.current()).toEqual(route(2))
+    }
+  })
+
+  it('waits for a catalog, falls back only within it, and releases disposed sessions', async () => {
+    const h = await harness({ enterpriseOnly: true })
+    const task = h.newAgent({}, { entry: 'plain', plain: local })
+    const closed = h.newAgent({}, { entry: 'plain', plain: local })
+    await h.ingest(account('alice', TENANT, { models: [], modelsAvailable: false }))
+    await h.open(task)
+    await h.open(closed)
+    h.runtime.forgetSession({ agent: closed.agent })
+    expect(task.selections()).toEqual([])
+    await h.ingest(account('alice', TENANT, { models: [models[1]] }))
+    expect(task.selections()).toEqual([route(2)])
+    expect(closed.selections()).toEqual([])
+    await h.ingest(account('alice', undefined))
+    const older = h.newAgent()
+    await h.open(older)
+    expect(older.agent.model.current()).toEqual(route(1))
+  })
 })

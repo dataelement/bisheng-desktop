@@ -22,7 +22,7 @@ function fixture({ broker, failRegister = false, failLog = false } = {}) {
   const requestBrokerJson = vi.fn().mockRejectedValue(Object.assign(new Error('secret-token'), { code: 'BROKER_FAILED', requestId: 'req-broker' }))
   const sync = () => ({ ingest() {}, dispose() {} })
   const start = vm.runInNewContext(block + '; startEnterpriseLlm', {
-    AsyncLocalStorage, randomUUID, setTimeout, clearTimeout,
+    AsyncLocalStorage, randomUUID, setTimeout, clearTimeout, AbortSignal,
     console: { info: (_prefix, value) => { if (failLog) throw new Error('log unavailable'); entries.push(JSON.parse(value)) } },
     disabledState: () => ({ phase: 'idle', revision: 0, models: [], modelsAvailable: false }),
     createContentSafetyLocaleScope: () => ({ dispose() {} }),
@@ -31,8 +31,9 @@ function fixture({ broker, failRegister = false, failLog = false } = {}) {
     API_PATHS: { chat: '/chat', responses: '/responses' }, pickAttributionHeaders: headers => headers, fetch,
     BISHENG_PROVIDER_ROUTE: 'bisheng-enterprise', requestBrokerJson
   })
-  const handle = start({}, { registerAdapter }, broker, async () => ({ base: 'https://enterprise.test', tokens: { access_token: 'secret-token' } }))
-  return { handle, entries, registerAdapter, release, requestBrokerJson, fetch, adapterOptions }
+  const listeners = new Map()
+  const handle = start({ on(name, fn) { listeners.set(name, fn); return () => listeners.delete(name) } }, { registerAdapter }, broker, async () => ({ base: 'https://enterprise.test', tokens: { access_token: 'secret-token' } }))
+  return { handle, listeners, entries, registerAdapter, release, requestBrokerJson, fetch, adapterOptions }
 }
 
 const state = { phase: 'connected', revision: 1, modelsAvailable: true, models: [{ id: 'secret-model' }], connectionKey: 'secret-key', user: { name: 'secret-user' }, token: 'secret-token' }
@@ -139,4 +140,43 @@ it('records failed broker polling and keeps the last route until a later snapsho
   expect(f.requestBrokerJson).toHaveBeenCalledTimes(2)
   expect(JSON.stringify(f.entries)).not.toMatch(/secret-/)
   f.handle.dispose()
+})
+
+it('denies direct desktop background streams outside the enterprise adapter and after sign-out', async () => {
+  const f = fixture({ broker: {} })
+  await f.handle.ready
+  const guard = f.listeners.get('llm/stream')
+  const next = vi.fn(() => 'stream')
+  const request = { provider: 'bisheng-enterprise', model: 'secret-model' }
+  expect(() => guard(request, next)).toThrow()
+  f.handle.ingest({ ...state, connected: true })
+  expect(() => guard({ ...request, provider: 'local' }, next)).toThrow()
+  expect(guard(request, next)).toBe('stream')
+  f.handle.ingest({ ...state, revision: 2, connected: false, modelsAvailable: false })
+  expect(() => guard(request, next)).toThrow()
+  expect(next).toHaveBeenCalledTimes(1)
+  f.handle.dispose()
+  expect(f.listeners.has('llm/stream')).toBe(false)
+})
+
+it('checks the current catalog before a scheduled delivery and handles revocation during activation', async () => {
+  const f = fixture({ broker: {} })
+  await f.handle.ready
+  const resolve = f.listeners.get('schedule/resolve-agent')
+  const active = { ...state, connected: true }
+  const empty = { ...active, revision: 2, modelsAvailable: false, models: [] }
+  f.handle.ingest(active)
+  const next = vi.fn(async () => 'agent')
+  await expect(resolve('id', next)).rejects.toThrow()
+  f.requestBrokerJson.mockResolvedValueOnce(empty)
+  await expect(resolve('id', next)).rejects.toThrow('unavailable')
+  expect(next).not.toHaveBeenCalled()
+  f.requestBrokerJson.mockResolvedValue({ ...active, revision: 3 })
+  await expect(resolve('id', next)).resolves.toBe('agent')
+  await expect(resolve('id', async () => {
+    f.handle.ingest({ ...empty, revision: 4 })
+    return 'agent'
+  })).rejects.toThrow('unavailable')
+  f.handle.dispose()
+  expect(f.listeners.has('schedule/resolve-agent')).toBe(false)
 })

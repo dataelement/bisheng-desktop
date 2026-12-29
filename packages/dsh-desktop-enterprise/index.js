@@ -319,6 +319,7 @@ export function apply(ctx, config) {
     installMacChromePolicy(ctx)
   }
   const broker = brokerConfig(ctx, config)
+  if (!broker && process.env.DSH_DESKTOP_PATCH_FILE) throw new Error('Enterprise desktop login required.')
   const brokerJson = (path, body, signal) => requestBrokerJson(broker, path, body, signal)
   const connection = Reflect.get(ctx, 'connection')
   let market
@@ -366,6 +367,7 @@ export function apply(ctx, config) {
   let usageTelemetry
   let refreshUsageConnection = () => undefined
   const defaultModel = createEnterpriseDefaultModel({
+    enterpriseOnly: Boolean(broker),
     storePath: join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'enterprise-default-model.json'),
     ...(typeof ctx.llm?.isModelInCatalog === 'function' ? { isModelInCatalog: (provider, model) => ctx.llm.isModelInCatalog(provider, model) } : {}),
     warn: (reason, error) => console.warn('[enterprise-default-model]', reason, errorMessage(error))
@@ -1588,8 +1590,10 @@ export function apply(ctx, config) {
   }, 'dsh-desktop-enterprise: usage telemetry')
   void pollUsage()
   const llm = ctx.llm
+  let initialCatalog
   if (llm) {
     const handle = startEnterpriseLlm(ctx, llm, broker, ensureValidSessionAuth, ingestDefaultModelState)
+    initialCatalog = handle.ready
     ingestLlmState = handle.ingest
     if (typeof ctx.effect === 'function' && broker) {
       ctx.effect(() => handle.dispose, 'dsh-desktop-enterprise: poll broker state')
@@ -1608,7 +1612,9 @@ export function apply(ctx, config) {
     })
     if (typeof ctx.on === 'function') {
       // Returned to the Harness, which awaits creation listeners before taking input (bounded).
-      ctx.effect(() => ctx.on('agent/created', payload => defaultModel.observeSession(payload)), 'dsh-desktop-enterprise: default model for new sessions')
+      ctx.effect(() => ctx.on('agent/created', payload => initialCatalog
+        ? initialCatalog.then(() => defaultModel.observeSession(payload))
+        : defaultModel.observeSession(payload)), 'dsh-desktop-enterprise: default model for new sessions')
       ctx.effect(() => () => { defaultModel.dispose(); cancelDefaultModelRequests() }, 'dsh-desktop-enterprise: default model unload')
       ctx.effect(() => ctx.on('agent/disposed', payload => { defaultModel.forgetSession(payload) }), 'dsh-desktop-enterprise: default model session release')
       ctx.effect(() => ctx.on('session/event', (session, event) => { defaultModel.observeEvent(session, event) }), 'dsh-desktop-enterprise: default model session events')
@@ -1845,7 +1851,7 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     try {
       // Only the regular signed-in catalog poll signals the desktop. Startup,
       // telemetry, submission-related rereads and fast auth retries do not.
-      state = await requestBrokerJson(broker, '/v1/state', undefined, undefined, { accountPoll })
+      state = await requestBrokerJson(broker, '/v1/state', undefined, AbortSignal.timeout(5_000), { accountPoll })
       stateRead = true
     } catch (error) {
       // Keep the last published catalog until the next local snapshot.
@@ -1864,8 +1870,28 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     timer = setTimeout(() => { void poll(delay === connectedPollMs) }, delay)
     timer.unref?.()
   }
-  if (broker) void poll()
+  // Also cover explicit model requests from background callers outside the session controller.
+  const removeGuard = broker && typeof ctx.on === 'function' && ctx.on('llm/stream', (options, next) => {
+    if (options.provider !== BISHENG_PROVIDER_ROUTE || !routeAvailable || !latest.connected) {
+      throw new Error('企业模型不可用，请检查登录状态和模型授权。')
+    }
+    return next()
+  }, { prepend: true })
+  const ready = broker ? poll() : undefined
+  // Schedule records delivery when the inbox is persisted, before llm/stream.
+  // Reject admission while offline so the next scheduler drive still sees a due task.
+  const removeAdmission = broker && typeof ctx.on === 'function' && ctx.on('schedule/resolve-agent', async (_id, next) => {
+    await ready
+    const state = await requestBrokerJson(broker, '/v1/state', undefined, AbortSignal.timeout(5_000))
+    if (stopped) throw new Error('Enterprise model service stopped.')
+    ingestPoll(state)
+    if (!routeAvailable || !latest.connected) throw new Error('Enterprise model unavailable for scheduled delivery.')
+    const agent = await next()
+    if (stopped || !routeAvailable || !latest.connected) throw new Error('Enterprise model unavailable for scheduled delivery.')
+    return agent
+  }, { prepend: true })
   return {
+    ready,
     ingest(state) {
       if (stopped) return
       try {
@@ -1877,6 +1903,8 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     },
     dispose() {
       stopped = true
+      if (typeof removeGuard === 'function') removeGuard()
+      if (typeof removeAdmission === 'function') removeAdmission()
       disposeSafetyLocale()
       safetyLocaleScope.dispose()
       safetyLocale.disable()

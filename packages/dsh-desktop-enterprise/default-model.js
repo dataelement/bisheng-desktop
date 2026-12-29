@@ -217,7 +217,8 @@ const delay = ms => new Promise(resolve => { const timer = setTimeout(resolve, m
  * like a pick in the composer, so other readers (catalog default, repair, fork, webhook, headless)
  * keep upstream behavior.
  *
- * Determinism: a session is written only while no turn has started, and only with a decided
+ * Enterprise desktop additionally replaces obsolete personal routes on resume, including jobs.
+ * Normal default selection only writes before any turn has started, and only with a decided
  * result. When the decision needs an answer that does not arrive in time (the device catalog for
  * a device "last" model), the session is left exactly as upstream would have it.
  * Every recorded choice has an owner (plugin or employee, account, event sequence) persisted in
@@ -228,6 +229,7 @@ const delay = ms => new Promise(resolve => { const timer = setTimeout(resolve, m
  */
 export function createEnterpriseDefaultModel({
   storePath,
+  enterpriseOnly = false,
   isModelInCatalog,
   checkTimeoutMs = 1_500,
   warn = () => {}
@@ -248,6 +250,7 @@ export function createEnterpriseDefaultModel({
   const store = readStore()
   // Live, not yet started Work conversations by session id.
   const blank = new Map()
+  const awaitingCompany = new Set()
   // Work conversations (including branches) and the login that started each open turn.
   // A late answer from a previous login must not count as the new account using that model.
   const work = new Map()
@@ -333,7 +336,7 @@ export function createEnterpriseDefaultModel({
         clearSelection(value)
         pick.cleared = true
       }
-      return value
+      return enterpriseOnly && value?.provider !== DEFAULT_MODEL_PROVIDER ? undefined : value
     } catch (error) { warn('read_last_failed', error); return undefined }
   }
 
@@ -375,6 +378,7 @@ export function createEnterpriseDefaultModel({
     if (selection.provider === DEFAULT_MODEL_PROVIDER) {
       return !store.clearOnAttach && !sameRoute(selection, store.clearedSelection) && latest.models.some(model => model?.id === selection.model)
     }
+    if (enterpriseOnly) return false
     if (typeof isModelInCatalog !== 'function') return true
     return catalog.get(routeKey(selection))
   }
@@ -681,6 +685,33 @@ export function createEnterpriseDefaultModel({
     return true
   }
 
+  // A recorded personal route belongs to a specific job/conversation. Replace it once,
+  // before the first input, without changing the employee's default or replaying any turns.
+  function replacePersonal(agent) {
+    if (!enterpriseOnly || !agent) return
+    awaitingCompany.delete(agent)
+    const current = agent.model?.current?.()
+    if (!current || current.provider === DEFAULT_MODEL_PROVIDER) return
+    const freshWork = isOrdinaryConversation(agent.session.header) && fromWorkEntry(agent) &&
+      notStarted(agent) && !latestSelection(agent)
+    if (freshWork && active()) return // the normal employee default policy below owns this one
+    const state = latest?.defaultModel
+    const selection = latest?.connected && latest.modelsAvailable && resolveDefaultSelection({
+      state: {
+        personal: { unavailable: state?.personal?.unavailable, model_id: state?.personal?.model_id },
+        tenant: state?.tenant ?? {},
+        effective: { source: 'tenant', model_id: state?.tenant?.visible ? state.tenant.model_id : null }
+      },
+      models: latest.models
+    })?.selection
+    if (!selection) {
+      awaitingCompany.add(agent)
+      return
+    }
+    writing = sessionIdOf(agent)
+    try { agent.model.select(selection) } finally { writing = undefined }
+  }
+
   function signature() {
     const models = latest?.models?.map?.(model => [model?.id, model?.reasoning?.efforts?.map(effort => effort.id)])
     return JSON.stringify([identity, active() ? [latest.defaultModel, models] : awaitingState() ? ['awaiting', models] : revoked() ? ['revoked', models] : null])
@@ -709,6 +740,11 @@ export function createEnterpriseDefaultModel({
         writeStore()
       }
       latest = state
+      if (state?.connected && state.modelsAvailable) {
+        for (const agent of [...awaitingCompany]) {
+          try { replacePersonal(agent) } catch (error) { warn('replace_model_failed', error) }
+        }
+      }
       const next = signature()
       if (next !== applied) {
         applied = next
@@ -743,6 +779,7 @@ export function createEnterpriseDefaultModel({
     observeSession({ agent, source } = {}) {
       try {
         if (disposed) return undefined
+        replacePersonal(agent)
         const header = agent?.session?.header
         // Branches are only watched for employee use. A new branch comes from the Work session
         // controller; a resumed one counts only when Work reopened it (not Headless --session-id).
@@ -813,6 +850,7 @@ export function createEnterpriseDefaultModel({
     /** `agent/disposed` listener. */
     forgetSession({ agent } = {}) {
       const id = sessionIdOf(agent)
+      awaitingCompany.delete(agent)
       blank.delete(id)
       work.delete(id)
       candidates.delete(id)
@@ -877,6 +915,7 @@ export function createEnterpriseDefaultModel({
     /** Plugin unload: late answers and updates no longer touch sessions or the store. */
     dispose() {
       disposed = true
+      awaitingCompany.clear()
       blank.clear()
       work.clear()
       pendingPicks.clear()

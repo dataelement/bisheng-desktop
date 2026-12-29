@@ -68,6 +68,7 @@ export interface EnterpriseDefaultModel {
 }
 
 export declare function createEnterpriseDefaultModel(options?: {
+  enterpriseOnly?: boolean
   storePath?: string
   isModelInCatalog?: (provider: string, model: string) => Promise<boolean> | boolean
   checkTimeoutMs?: number

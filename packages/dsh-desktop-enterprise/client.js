@@ -320,6 +320,7 @@ window.__ModuleLoader__.load({
         .dshEnterpriseDefaultModelReason, .dshEnterpriseDefaultModelWarning, .dshEnterpriseDefaultModelSaved, .dshEnterpriseDefaultModelError { margin: 6px 0 0; font-size: 12px; line-height: 1.5; }
         .dshEnterpriseDefaultModelReason { color: var(--dsw-alias-label-secondary); }
         .dshEnterpriseDefaultModelWarning { color: var(--dsw-alias-state-warn-primary); }
+        .dshEnterpriseDraftNotice { margin: 0 28px 6px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
         .dshEnterpriseDefaultModelSaved { color: var(--dsw-alias-state-success-primary); }
         .dshEnterpriseDefaultModelError { color: var(--dsw-alias-state-error-primary); }
         .dshEnterprise h3 {
@@ -1086,14 +1087,16 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Default-model account snapshot for the one-time notice. */
+    /** Keep catalog availability even on servers without a default-model preference. */
     function createDefaultModelStore() {
       let snapshot = null
       let key = 'null'
+      let empty = false
       let revision = -1
       const listeners = new Set()
       return {
         get: () => snapshot,
+        isEmpty: () => empty,
         ingest(state) {
           // Snapshots arrive from several reads; revisions keep increasing across logins, so a
           // late one (this login or an earlier one) never replaces a newer one.
@@ -1103,7 +1106,10 @@ window.__ModuleLoader__.load({
           }
           const next = defaultModelSnapshot(state)
           const nextKey = JSON.stringify(next)
-          if (nextKey === key) return
+          const nextEmpty = state?.connected === true && state.phase === 'connected'
+            && Array.isArray(state.models) && state.models.length === 0
+          if (nextKey === key && empty === nextEmpty) return
+          empty = nextEmpty
           snapshot = next
           key = nextKey
           for (const listener of [...listeners]) listener()
@@ -1115,6 +1121,45 @@ window.__ModuleLoader__.load({
       }
     }
     const defaultModelStore = createDefaultModelStore()
+
+    // A saved draft hides the disabled editor's placeholder.
+    function EmptyModelDraftNotice({ input, t }) {
+      const empty = useSyncExternalStore(defaultModelStore.subscribe, defaultModelStore.isEmpty)
+      return empty && input.draft
+        ? h('div', { className: 'dshEnterpriseDraftNotice', role: 'status' }, t('noModels'))
+        : null
+    }
+
+    function bindEmptyModelComposer(ctx, store, locale, t) {
+      const { blocks } = ctx.conversation
+      const list = ctx.sessions.list
+      let owned
+      const release = () => {
+        if (owned && blocks.storeFor(owned.id).getSnapshot() === owned.block) {
+          blocks.set(owned.id, undefined)
+        }
+        owned = undefined
+      }
+      const sync = () => {
+        const id = store.isEmpty()
+          ? Object.values(list.getSnapshot().byId ?? {}).find(row => row.retainedBy?.mainView > 0)?.id
+          : undefined
+        if (!id) return release()
+        const reason = t('noModels')
+        if (owned && (owned.id !== id || owned.block.reason !== reason)) release()
+        // The registry has one slot per session. Never replace another plugin's block.
+        if (blocks.storeFor(id).getSnapshot()) return
+        const block = { reason }
+        owned = { id, block }
+        blocks.set(id, block)
+      }
+      const unsubscribe = [list.subscribe(sync), store.subscribe(sync), locale.subscribe(sync)]
+      sync()
+      return () => {
+        for (const stop of unsubscribe) stop()
+        release()
+      }
+    }
 
     // /model and the composer use the same public directory. Selecting its current model
     // succeeds without a session event, so report that success with the originating session.
@@ -3120,6 +3165,12 @@ window.__ModuleLoader__.load({
       }), 'enterprise: foreground model catalog sync')
       ctx.effect(() => bindModelPricingLabel(ctx.locale, pricingHints), 'enterprise: credit ratio in the Work model picker')
       ctx.effect(() => bindDefaultModelNotice(ctx, defaultModelStore), 'enterprise: one-time default model notice')
+      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock', id: 'enterprise-empty-model-draft', locale: NS,
+        inject: () => ({ t })
+      }, EmptyModelDraftNotice))
+      ctx.effect(() => ctx.inject?.(['sessions', 'conversation'], scoped =>
+        scoped.effect(() => bindEmptyModelComposer(scoped, defaultModelStore, ctx.locale, t), 'enterprise: empty model catalog')), 'enterprise: Work composer availability')
       ctx.effect(() => ctx.inject?.(['sessions', 'modelDirectories'], scoped =>
         scoped.effect(() => bindModelReselection(scoped, defaultModelStore), 'enterprise: repeated Work model choices')), 'enterprise: Work model directory')
       ctx.effect(() => bindEnterpriseMarketTab(ctx), 'enterprise-market: account-bound plugins tab')
