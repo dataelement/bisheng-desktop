@@ -2548,6 +2548,10 @@ export class EnterpriseService {
     if (!input || typeof input !== 'object' || !('connectionKey' in input)) throw new Error('Missing account.')
     const { connectionKey, ...body } = input
     const request = workFileRequest.parse(body)
+    // A same-account login can happen between the bridge check and broker dispatch.
+    if ('sessionVersion' in request && request.sessionVersion !== this.authState().sessionVersion) {
+      throw new EnterpriseAuthError('session_changed', 409)
+    }
     const epoch = this.authEpoch
     const controller = new AbortController()
     const transfer = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)])

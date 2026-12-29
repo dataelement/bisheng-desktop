@@ -8,7 +8,7 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)
 const positive = z.number().int().positive()
 const local = { sourceId: id, sessionId: id, root: z.string().min(1), path: z.string().min(1) }
 const chatFile = { entryId: z.string().regex(/^c_[0-9a-f]{32}$/), revision: z.string().regex(/^[0-9a-f]{32}$/),
-  requestId: id, confirmed: z.literal(true) }
+  requestId: id, confirmed: z.literal(true), sessionVersion: z.string().min(1) }
 const cloud = { fileId: id, versionId: id, requestId: id, confirmed: z.literal(true) }
 export const workFileRequest = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('compare'), ...local, sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
@@ -157,20 +157,30 @@ async function destinations(call: Call, spaceId?: number, parentId?: number) {
 }
 
 export class WorkFiles {
-  // Only the signed-in user's library results can grant additional read-only
-  // navigation targets. They never grant history rename or deletion rights.
-  private readonly conversations = new Map<string, string>()
-  private readonly downloads = new Map<string, { revision: string, filename: string, size?: number | null }>()
+  // Only the host's latest list may grant actions. Keep paged results together,
+  // and discard in-flight pages when the login, query or list membership changes.
+  private readonly libraryRows = new Map<string, z.infer<typeof chatPage>['items'][number]>()
   private libraryOwner?: string
+  private libraryGeneration = 0
 
   clearLibrary() {
+    this.libraryGeneration++
     this.libraryOwner = undefined
-    this.conversations.clear()
-    this.downloads.clear()
+    this.libraryRows.clear()
   }
 
   libraryRoute(id: string, account: string) {
-    return this.libraryOwner === account ? this.conversations.get(id) : undefined
+    if (this.libraryOwner !== account) return
+    for (const row of this.libraryRows.values()) {
+      if (row.conversation_id !== id || !row.actions.includes('open_conversation')) continue
+      return '/workspace/' + (row.conversation_kind === 'linsight' ? 'linsight' : 'c') + '/' + id
+    }
+  }
+
+  private verifyLibraryAction(account: string, entryId: string, revision: string, action: 'download' | 'hide' | 'copy') {
+    const row = this.libraryRows.get(entryId)
+    if (this.libraryOwner !== account || row?.revision !== revision || !row.actions.includes(action)) fail(409)
+    return row
   }
 
   private readonly tickets = new Map<string, Ticket>()
@@ -214,27 +224,28 @@ export class WorkFiles {
       const query = new URLSearchParams({ source: 'chat', order: input.order ?? 'desc', limit: '20' })
       if (input.q) query.set('q', input.q)
       if (input.cursor) query.set('cursor', input.cursor)
-      const page = chatPage.parse(await call(library + '?' + query))
-      check()
       if (!input.cursor || this.libraryOwner !== account) this.clearLibrary()
+      const generation = ++this.libraryGeneration
+      const page = chatPage.parse(await call(library + '?' + query).catch(error => {
+        if (generation === this.libraryGeneration && [400, 401, 403, 409].includes(error?.status)) this.clearLibrary()
+        throw error
+      }))
+      check()
+      if (generation !== this.libraryGeneration) fail(409)
       this.libraryOwner = account
       for (const item of page.items) {
-        if (item.actions.includes('download')) {
-          this.downloads.set(item.entry_id, { revision: item.revision, filename: item.name, size: item.size_bytes })
-        } else this.downloads.delete(item.entry_id)
-        if (!item.actions.includes('open_conversation')) continue
-        const route = item.conversation_kind === 'linsight' ? 'linsight' : 'c'
-        this.conversations.set(item.conversation_id, '/workspace/' + route + '/' + item.conversation_id)
+        this.libraryRows.set(item.entry_id, { ...item, actions: [...item.actions] })
       }
       return page
     }
     if (input.operation === 'chatDownload') {
-      const row = this.downloads.get(input.entryId)
-      if (!ctx.save || this.libraryOwner !== account || row?.revision !== input.revision) fail(409)
+      if (!ctx.save) fail(409)
+      const row = this.verifyLibraryAction(account, input.entryId, input.revision, 'download')
       const { url } = z.object({ url: z.string().min(1) }).parse(
         await call(library + '/' + input.entryId + '/download-url', 'POST', { revision: input.revision }))
       check()
-      return ctx.save({ url, filename: row.filename, size: row.size })
+      this.verifyLibraryAction(account, input.entryId, input.revision, 'download')
+      return ctx.save({ url, filename: row.name, size: row.size_bytes })
     }
     if (input.operation === 'workDownload') {
       if (!ctx.save) fail(409)
@@ -245,16 +256,26 @@ export class WorkFiles {
       return ctx.save({ url: result.url, filename: result.filename, size: result.size, sha256: result.sha256 })
     }
     if (input.operation === 'chatHide') {
-      return z.object({ removed_at: z.string() }).parse(await call(library + '/' + input.entryId, 'DELETE', undefined,
+      this.verifyLibraryAction(account, input.entryId, input.revision, 'hide')
+      const result = z.object({ removed_at: z.string() }).parse(await call(library + '/' + input.entryId, 'DELETE', undefined,
         { 'If-Match': input.revision, 'Idempotency-Key': input.requestId }))
+      check()
+      this.libraryGeneration++
+      if (this.libraryOwner === account && this.libraryRows.get(input.entryId)?.revision === input.revision) {
+        this.libraryRows.delete(input.entryId)
+      }
+      return result
     }
     if (input.operation === 'chatCopy') {
-      return z.object({
+      this.verifyLibraryAction(account, input.entryId, input.revision, 'copy')
+      const result = z.object({
         status: z.enum(['copying', 'approving', 'committed', 'failed', 'rejected']),
         processing_status: z.number().int().nullish()
       }).parse(await call(library + '/' + input.entryId + '/copies', 'POST', {
         request_id: input.requestId, revision: input.revision, space_id: input.spaceId, parent_id: input.parentId
       }))
+      check()
+      return result
     }
     if (input.operation === 'destinations') return destinations(call, input.spaceId, input.parentId)
     if (input.operation === 'remove') {

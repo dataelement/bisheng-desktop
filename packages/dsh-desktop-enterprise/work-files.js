@@ -249,10 +249,12 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
           return result
         }
         let result
-        if (body.operation === 'chatDownload' || body.operation === 'workDownload') {
-          if (!ctx.desktopFiles?.hostDesktop().available) fail(409)
+        const download = body.operation === 'chatDownload' || body.operation === 'workDownload'
+        const mutation = body.operation === 'chatHide' || body.operation === 'chatCopy'
+        if (download || mutation) {
+          if (download && !ctx.desktopFiles?.hostDesktop().available) fail(409)
           await verifyLogin()
-          result = await call(body)
+          result = await call(mutation ? { ...body, sessionVersion } : body)
           await verifyLogin()
         } else if (body.operation === 'mobileList') {
           const eligible = rows.filter(row => !body.sessionId || row.sessionId === body.sessionId)

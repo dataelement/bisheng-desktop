@@ -562,19 +562,121 @@ describe('cloud conversation files', () => {
     expect(call).toHaveBeenLastCalledWith('/api/v1/dsh/work-files/file1/download-url', 'POST', { version_id: 'v1' })
     expect(save).toHaveBeenCalledWith({ url: remote.url, filename: remote.filename, size: 23, sha256: remote.sha256 })
   })
-  it('requires confirmation and an exact chat revision and never deletes the work file', async () => {
+  const hide = { operation: 'chatHide', entryId, revision, confirmed: true, requestId: 'req' }
+  const copy = { ...hide, operation: 'chatCopy', spaceId: 7, parentId: null }
+  it.each([hide, copy])('requires a listed row, current login, revision and explicit permission for $operation', async body => {
     const files = new WorkFiles()
-    const command = { operation: 'chatHide', entryId, revision, confirmed: true, requestId: 'req' }
-    const ctx = { account: 'A', check: vi.fn(), call: vi.fn().mockResolvedValueOnce({ removed_at: '1' }).mockResolvedValueOnce({ status: 'approving' }) }
+    const ctx = { account: 'A:1', check: vi.fn(), call: vi.fn(async () => page) }
+    const command = { ...body, sessionVersion: 'v1' }
+    const forbidden = async (args = command, account = ctx.account) => {
+      ctx.call.mockClear()
+      await expect(files.run(args, { ...ctx, account })).rejects.toMatchObject({ status: 409 })
+      expect(ctx.call).not.toHaveBeenCalled()
+    }
+    await forbidden()
+    await files.run({ operation: 'chatList' }, ctx)
+    await forbidden({ ...command, entryId: 'c_' + 'f'.repeat(32) })
+    await forbidden({ ...command, revision: 'c'.repeat(32) })
+    await forbidden(command, 'B:1')
+    await forbidden(command, 'A:2')
+    ctx.call.mockResolvedValueOnce({ ...page, items: [{ ...row, actions: ['download', body.operation === 'chatHide' ? 'copy' : 'hide'] }] })
+    await files.run({ operation: 'chatList', cursor: page.next_cursor }, ctx)
+    await forbidden()
+    expect(files.libraryRoute('older', ctx.account)).toBeUndefined()
+    await files.run({ operation: 'chatList' }, ctx)
+    files.clearLibrary()
+    await forbidden()
+  })
+  it.each([hide, copy])('checks the live login on both sides of $operation and binds it to the broker request', async body => {
+    const root = await workRoot(onTestFinished)
+    const account = { connected: true, connectionKey: 'A', sessionVersion: 'v1' }
+    let route
+    const readSession = vi.fn(async () => account)
+    const request = vi.fn(async () => ({ ok: true }))
+    applyWorkFiles({ on() {}, effect: fn => fn(), connection: { fetch: { register: spec => { route = spec.fetch } } } },
+      { root, state: () => account, refreshState: async () => account, readSession, request })
+    const post = data => route(new Request('http://localhost', { method: 'POST', body: JSON.stringify(data) }))
+    expect((await post({ ...body, sessionVersion: 'forged' })).status).toBe(400)
+    for (const changed of [{ connected: false }, { ...account, connectionKey: 'B' }, { ...account, sessionVersion: 'v2' }]) {
+      request.mockClear()
+      readSession.mockResolvedValueOnce(changed)
+      expect((await post(body)).status).toBe(409)
+      expect(request).not.toHaveBeenCalled()
+      readSession.mockResolvedValueOnce(account).mockResolvedValueOnce(changed)
+      expect((await post(body)).status).toBe(409)
+      expect(request).toHaveBeenCalledTimes(1)
+    }
+    expect((await post(body)).status).toBe(200)
+    expect(request.mock.calls.at(-1)[0]).toEqual({ ...body, connectionKey: 'A', sessionVersion: 'v1' })
+  })
+  it('does not restore revoked grants when an older page returns after a refresh or hide', async () => {
+    const files = new WorkFiles()
+    const ctx = { account: 'A:1', check() {}, call: vi.fn(async () => page) }
+    const command = { ...hide, sessionVersion: 'v1' }
+    for (const refresh of [true, false]) {
+      await files.run({ operation: 'chatList' }, ctx)
+      let resolve
+      ctx.call.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      const late = files.run({ operation: 'chatList', cursor: page.next_cursor }, ctx)
+      if (refresh) {
+        ctx.call.mockResolvedValueOnce({ ...page, items: [] })
+        await files.run({ operation: 'chatList' }, ctx)
+      } else {
+        ctx.call.mockResolvedValueOnce({ removed_at: '1' })
+        await files.run(command, ctx)
+      }
+      resolve(page)
+      await expect(late).rejects.toMatchObject({ status: 409 })
+      await expect(files.run(command, ctx)).rejects.toMatchObject({ status: 409 })
+      expect(files.libraryRoute('older', ctx.account)).toBeUndefined()
+    }
+  })
+  it('keeps earlier pages on transient errors but drops them on denied pagination', async () => {
+    const files = new WorkFiles()
+    const ctx = { account: 'A:1', check() {}, call: vi.fn(async () => page) }
+    const more = { operation: 'chatList', cursor: page.next_cursor }
+    const add = { ...copy, sessionVersion: 'v1' }
+    await files.run({ operation: 'chatList' }, ctx)
+    ctx.call.mockRejectedValueOnce({ status: 503 })
+    await expect(files.run(more, ctx)).rejects.toMatchObject({ status: 503 })
+    ctx.call.mockResolvedValueOnce({ status: 'committed' })
+    await expect(files.run(add, ctx)).resolves.toEqual({ status: 'committed' })
+    ctx.call.mockRejectedValueOnce({ status: 403 })
+    await expect(files.run(more, ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(files.run(add, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(ctx.call).toHaveBeenCalledTimes(4)
+  })
+  it('does not start a save after download permission was revoked while signing', async () => {
+    const files = new WorkFiles()
+    const ctx = { account: 'A:1', check() {}, call: vi.fn(async () => page), save: vi.fn() }
+    ctx.call.mockResolvedValueOnce({ ...page, items: [{ ...row, actions: ['download'] }] })
+    await files.run({ operation: 'chatList' }, ctx)
+    let resolve
+    ctx.call.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const download = files.run({ operation: 'chatDownload', entryId, revision }, ctx)
+    await files.run({ operation: 'chatList' }, ctx)
+    resolve({ url: '/object/b/a?X-Amz-Signature=mock' })
+    await expect(download).rejects.toMatchObject({ status: 409 })
+    expect(ctx.save).not.toHaveBeenCalled()
+  })
+  it('copies and hides a confirmed listed entry without requiring download or deleting the Work file', async () => {
+    const files = new WorkFiles()
+    const command = { ...hide, sessionVersion: 'v1' }
+    const ctx = { account: 'A', check: vi.fn(), call: vi.fn().mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ status: 'approving' }).mockResolvedValueOnce({ removed_at: '1' }) }
     for (const bad of [{ confirmed: false }, { entryId: 'w_' + revision }, { revision: 'old' }, { fileId: 'x' }]) {
       expect(workFileRequest.safeParse({ ...command, ...bad }).success).toBe(false)
     }
+    await files.run({ operation: 'chatList' }, ctx)
+    const add = workFileRequest.parse({ ...copy, sessionVersion: 'v1' })
+    await expect(files.run(add, ctx)).resolves.toEqual({ status: 'approving' })
+    expect(ctx.call).toHaveBeenCalledWith('/api/v1/workstation/library/items/' + entryId + '/copies', 'POST',
+      { request_id: 'req', revision, space_id: 7, parent_id: null })
     await files.run(workFileRequest.parse(command), ctx)
     expect(ctx.call).toHaveBeenCalledWith('/api/v1/workstation/library/items/' + entryId, 'DELETE', undefined,
       { 'If-Match': revision, 'Idempotency-Key': 'req' })
-    await files.run(workFileRequest.parse({ ...command, operation: 'chatCopy', spaceId: 7, parentId: null }), ctx)
-    expect(ctx.call).toHaveBeenCalledWith('/api/v1/workstation/library/items/' + entryId + '/copies', 'POST',
-      { request_id: 'req', revision, space_id: 7, parent_id: null })
+    await expect(files.run(add, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(ctx.call).toHaveBeenCalledTimes(3)
   })
 })
 
