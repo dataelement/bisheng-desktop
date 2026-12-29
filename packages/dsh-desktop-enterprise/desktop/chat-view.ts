@@ -681,7 +681,9 @@ export class EnterpriseChatView {
     const epoch = this.generation
     if (this.state.phase !== 'ready') await this.connect()
     if (epoch !== this.generation || !this.view || !this.origin) throw new Error('Chat unavailable.')
-    const route = id === 'new' ? `/workspace/c/new${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}` : this.routes.get(id)
+    const route = id === 'new'
+      ? `/workspace/c/new${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`
+      : this.routes.get(id) ?? (this.deletedConversations.has(id) ? undefined : this.enterprise.libraryRoute?.(id))
     if (!route) throw new Error('Select a conversation from current Chat history.')
     await this.navigate(route, id === 'new')
   }

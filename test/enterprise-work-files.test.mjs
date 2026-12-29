@@ -2,10 +2,11 @@ import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { createHash } from 'node:crypto'
 import { readResourceJson } from '../packages/dsh-desktop-enterprise/desktop/work-resources.ts'
 import { writeFileSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { applyWorkFiles, observeWorkTurns } from '../packages/dsh-desktop-enterprise/work-files.js'
+import { saveLibraryFile } from '../packages/dsh-desktop-enterprise/desktop/library-download.ts'
 import { WorkFiles, workFileRequest } from '../packages/dsh-desktop-enterprise/desktop/work-files.ts'
 
 const session = { id: 'session1', header: {} }
@@ -252,6 +253,7 @@ describe('Work library registration', () => {
     const rows = await list()
     expect(rows).toHaveLength(2)
     expect(rows.map(row => row.folder)).toEqual(['a', 'b'])
+    expect(rows[0]).toMatchObject({ size: 6, modified: (await lstat(paths[0])).mtimeMs })
     expect(JSON.stringify(rows)).not.toContain(root)
     expect(rows[0].sourceId).not.toEqual(rows[1].sourceId)
     install()
@@ -433,8 +435,304 @@ it.each(['personal_quota', 'tenant_quota', 'file_too_large'])('propagates only s
   }
 })
 
+it('treats only an explicitly disabled Work store as empty, and only when listing', async () => {
+  const files = new WorkFiles()
+  const code = 'work_storage_disabled'
+  const ctx = response => ({ account: 'A:1', check() {}, call: () => readResourceJson(response, true) })
+  const list = response => files.run({ operation: 'list' }, ctx(response))
+  for (const response of [Response.json({ detail: { code } }, { status: 503 }),
+    Response.json({ status_code: 503, data: { code } })]) {
+    await expect(list(response)).resolves.toEqual({ items: [], disabled: true })
+  }
+  await expect(list(Response.json({ detail: { code: 'unavailable' } }, { status: 503 }))).rejects.toMatchObject({ status: 503 })
+  await expect(list(Response.json({ status_code: 403, data: { code } }))).rejects.toMatchObject({ status: 403 })
+  await expect(files.run({ operation: 'chatList' }, ctx(Response.json({ status_code: 503, data: { code } }))))
+    .rejects.toMatchObject({ status: 503 })
+})
+
 it('does not forward arbitrary error details or accept a failure envelope as success', async () => {
   await expect(readResourceJson(Response.json({ status_code: 413, data: { code: 'private' } }), true))
     .rejects.toMatchObject({ status: 413, code: undefined })
   await expect(readResourceJson(Response.json({ status_code: 403, data: null }), true)).rejects.toMatchObject({ status: 403 })
+})
+
+describe('cloud conversation files', () => {
+  const entryId = 'c_' + 'a'.repeat(32), revision = 'b'.repeat(32)
+  const row = { entry_id: entryId, name: '项目.png', revision, conversation_id: 'older',
+    conversation_kind: 'chat', actions: ['open_conversation', 'copy', 'hide'], source: 'chat', modified_at: '2026-12-20T00:00:00.000Z' }
+  const page = { items: [row], history_state: 'complete', next_cursor: 'resume.token' }
+  it('reads one page of chat only, scopes routes to the login and rejects mixed or untrusted records', async () => {
+    const files = new WorkFiles()
+    const call = vi.fn(async () => page)
+    const ctx = { call, account: 'A:1', check: vi.fn() }
+    expect(await files.run({ operation: 'chatList' }, ctx)).toEqual(page)
+    expect(call.mock.calls).toEqual([['/api/v1/workstation/library/items?source=chat&order=desc&limit=20']])
+    expect(files.libraryRoute('older', 'A:1')).toBe('/workspace/c/older')
+    expect(files.libraryRoute('older', 'A:2')).toBeUndefined()
+    expect(files.libraryRoute('older', 'B:1')).toBeUndefined()
+    call.mockResolvedValueOnce({ ...page, items: [{ ...row, conversation_kind: 'linsight', conversation_id: 'study' }] })
+    await files.run({ operation: 'chatList', cursor: 'a&x=1' }, ctx)
+    expect(call.mock.calls[1][0]).toContain('cursor=a%26x%3D1')
+    expect(files.libraryRoute('study', 'A:1')).toBe('/workspace/linsight/study')
+    files.clearLibrary()
+    expect(files.libraryRoute('older', 'A:1')).toBeUndefined()
+    for (const bad of [{ source: 'work' }, { conversation_id: '../admin' }, { entry_id: 'w_' + revision }]) {
+      call.mockResolvedValueOnce({ ...page, items: [{ ...row, ...bad }] })
+      await expect(files.run({ operation: 'chatList' }, ctx)).rejects.toThrow()
+    }
+  })
+  it('admits only desktop download commands, validates the login again, and rejects renderer overrides', async () => {
+    const root = await workRoot(onTestFinished)
+    const account = { connected: true, connectionKey: 'test', sessionVersion: 'v2' }
+    let route, desktop = false
+    const readSession = vi.fn(async () => account)
+    const request = vi.fn(async () => ({ ok: true }))
+    applyWorkFiles({
+      on: () => {}, effect: fn => fn(),
+      connection: { fetch: { register: spec => { route = spec.fetch } } },
+      desktopFiles: { hostDesktop: () => ({ available: desktop }) }
+    }, { root, state: () => account, refreshState: async () => account, readSession, request })
+    const post = body => route(new Request('http://localhost', { method: 'POST', body: JSON.stringify(body) }))
+    const download = { operation: 'chatDownload', entryId, revision }
+    expect((await post(download)).status).toBe(409)
+    desktop = true
+    expect((await post({ ...download, path: '/private' })).status).toBe(400)
+    expect((await post({ ...download, url: 'https://external.invalid/' })).status).toBe(400)
+    readSession.mockResolvedValueOnce({ ...account, sessionVersion: 'old' })
+    expect((await post(download)).status).toBe(409)
+    expect(request).not.toHaveBeenCalled()
+    const query = { operation: 'chatList', q: '文件', order: 'asc', cursor: 'page' }
+    expect((await post(query)).status).toBe(200)
+    expect(request.mock.calls[0][0]).toEqual({ ...query, connectionKey: 'test' })
+    for (const body of [download, { operation: 'workDownload', fileId: 'file', versionId: 'v2' }]) {
+      expect((await post(body)).status).toBe(200)
+      expect(request.mock.calls.at(-1)[0]).toEqual({ ...body, connectionKey: 'test' })
+    }
+  })
+  it('keeps search scoped to chat on every page and retains size and modification time', async () => {
+    const files = new WorkFiles()
+    const call = vi.fn(async () => ({ ...page, items: [{ ...row, size_bytes: 123 }] }))
+    const ctx = { call, account: 'A', check() {} }
+    const filter = { operation: 'chatList', order: 'asc', q: '项目 & source=work', cursor: 'resume.token' }
+    const result = await files.run(workFileRequest.parse(filter), ctx)
+    expect(result.items[0]).toMatchObject({ modified_at: row.modified_at, size_bytes: 123 })
+    expect(Object.fromEntries(new URL(call.mock.calls[0][0], 'https://example.org').searchParams))
+      .toEqual({ source: 'chat', order: 'asc', q: filter.q, cursor: filter.cursor, limit: '20' })
+    for (const bad of [{ order: 'new' }, { q: 'a'.repeat(1025) }, { source: 'work' }]) {
+      expect(workFileRequest.safeParse({ ...filter, ...bad }).success).toBe(false)
+    }
+  })
+  it('only downloads an authorized current chat row and never echoes the signed URL to the client', async () => {
+    const files = new WorkFiles()
+    const command = { operation: 'chatDownload', entryId, revision }
+    const call = vi.fn(async () => page)
+    const save = vi.fn(async () => ({ ok: true }))
+    const ctx = { call, account: 'A:2', check() {}, save }
+    await files.run({ operation: 'chatList' }, ctx)
+    await expect(files.run(command, ctx)).rejects.toMatchObject({ status: 409 })
+    call.mockResolvedValueOnce({ ...page, items: [{ ...row, actions: ['download'], size_bytes: 25 }] })
+    await files.run({ operation: 'chatList' }, ctx)
+    await expect(files.run(command, { ...ctx, account: 'B:1' })).rejects.toMatchObject({ status: 409 })
+    await expect(files.run({ ...command, revision: 'c'.repeat(32) }, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(save).not.toHaveBeenCalled()
+    call.mockResolvedValueOnce({ url: '/object/b/a?X-Amz-Signature=mock' })
+    await expect(files.run(command, ctx)).resolves.toEqual({ ok: true })
+    expect(call).toHaveBeenLastCalledWith('/api/v1/workstation/library/items/' + entryId + '/download-url', 'POST', { revision })
+    expect(save).toHaveBeenCalledWith({ filename: row.name, size: 25, url: '/object/b/a?X-Amz-Signature=mock' })
+    for (const bad of [{ url: 'https://unexpected.invalid' }, { filename: 'wrong' }, { path: '/elsewhere' }]) {
+      expect(workFileRequest.safeParse({ ...command, ...bad }).success).toBe(false)
+    }
+    files.clearLibrary()
+    await expect(files.run(command, ctx)).rejects.toMatchObject({ status: 409 })
+  })
+  it('only accepts Work download metadata for the exact requested version and preserves the server timestamp', async () => {
+    const files = new WorkFiles()
+    const remote = { source_id: 'src', file_id: 'file1', version_id: 'v1', filename: 'one.xlsx', size: 23,
+      sha256: 'd'.repeat(64), modified_at_ms: 1780000000000, expires_at: '1799999999', url: '/object/b/test' }
+    const call = vi.fn(async () => remote)
+    const save = vi.fn(async () => ({ ok: false, cancelled: true }))
+    const ctx = { call, account: 'A:2', check() {}, save }
+    const command = workFileRequest.parse({ operation: 'workDownload', fileId: 'file1', versionId: 'v1' })
+    call.mockResolvedValueOnce({ items: [remote] })
+    const result = await files.run({ operation: 'list' }, ctx)
+    expect(result.items[0].modified_at_ms).toBe(remote.modified_at_ms)
+    await expect(files.run({ ...command, versionId: 'v2' }, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(save).not.toHaveBeenCalled()
+    await expect(files.run(command, ctx)).resolves.toEqual({ ok: false, cancelled: true })
+    expect(call).toHaveBeenLastCalledWith('/api/v1/dsh/work-files/file1/download-url', 'POST', { version_id: 'v1' })
+    expect(save).toHaveBeenCalledWith({ url: remote.url, filename: remote.filename, size: 23, sha256: remote.sha256 })
+  })
+  const hide = { operation: 'chatHide', entryId, revision, confirmed: true, requestId: 'req' }
+  const copy = { ...hide, operation: 'chatCopy', spaceId: 7, parentId: null }
+  it.each([hide, copy])('requires a listed row, current login, revision and explicit permission for $operation', async body => {
+    const files = new WorkFiles()
+    const ctx = { account: 'A:1', check: vi.fn(), call: vi.fn(async () => page) }
+    const command = { ...body, sessionVersion: 'v1' }
+    const forbidden = async (args = command, account = ctx.account) => {
+      ctx.call.mockClear()
+      await expect(files.run(args, { ...ctx, account })).rejects.toMatchObject({ status: 409 })
+      expect(ctx.call).not.toHaveBeenCalled()
+    }
+    await forbidden()
+    await files.run({ operation: 'chatList' }, ctx)
+    await forbidden({ ...command, entryId: 'c_' + 'f'.repeat(32) })
+    await forbidden({ ...command, revision: 'c'.repeat(32) })
+    await forbidden(command, 'B:1')
+    await forbidden(command, 'A:2')
+    ctx.call.mockResolvedValueOnce({ ...page, items: [{ ...row, actions: ['download', body.operation === 'chatHide' ? 'copy' : 'hide'] }] })
+    await files.run({ operation: 'chatList', cursor: page.next_cursor }, ctx)
+    await forbidden()
+    expect(files.libraryRoute('older', ctx.account)).toBeUndefined()
+    await files.run({ operation: 'chatList' }, ctx)
+    files.clearLibrary()
+    await forbidden()
+  })
+  it.each([hide, copy])('checks the live login on both sides of $operation and binds it to the broker request', async body => {
+    const root = await workRoot(onTestFinished)
+    const account = { connected: true, connectionKey: 'A', sessionVersion: 'v1' }
+    let route
+    const readSession = vi.fn(async () => account)
+    const request = vi.fn(async () => ({ ok: true }))
+    applyWorkFiles({ on() {}, effect: fn => fn(), connection: { fetch: { register: spec => { route = spec.fetch } } } },
+      { root, state: () => account, refreshState: async () => account, readSession, request })
+    const post = data => route(new Request('http://localhost', { method: 'POST', body: JSON.stringify(data) }))
+    expect((await post({ ...body, sessionVersion: 'forged' })).status).toBe(400)
+    for (const changed of [{ connected: false }, { ...account, connectionKey: 'B' }, { ...account, sessionVersion: 'v2' }]) {
+      request.mockClear()
+      readSession.mockResolvedValueOnce(changed)
+      expect((await post(body)).status).toBe(409)
+      expect(request).not.toHaveBeenCalled()
+      readSession.mockResolvedValueOnce(account).mockResolvedValueOnce(changed)
+      expect((await post(body)).status).toBe(409)
+      expect(request).toHaveBeenCalledTimes(1)
+    }
+    expect((await post(body)).status).toBe(200)
+    expect(request.mock.calls.at(-1)[0]).toEqual({ ...body, connectionKey: 'A', sessionVersion: 'v1' })
+  })
+  it('does not restore revoked grants when an older page returns after a refresh or hide', async () => {
+    const files = new WorkFiles()
+    const ctx = { account: 'A:1', check() {}, call: vi.fn(async () => page) }
+    const command = { ...hide, sessionVersion: 'v1' }
+    for (const refresh of [true, false]) {
+      await files.run({ operation: 'chatList' }, ctx)
+      let resolve
+      ctx.call.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      const late = files.run({ operation: 'chatList', cursor: page.next_cursor }, ctx)
+      if (refresh) {
+        ctx.call.mockResolvedValueOnce({ ...page, items: [] })
+        await files.run({ operation: 'chatList' }, ctx)
+      } else {
+        ctx.call.mockResolvedValueOnce({ removed_at: '1' })
+        await files.run(command, ctx)
+      }
+      resolve(page)
+      await expect(late).rejects.toMatchObject({ status: 409 })
+      await expect(files.run(command, ctx)).rejects.toMatchObject({ status: 409 })
+      expect(files.libraryRoute('older', ctx.account)).toBeUndefined()
+    }
+  })
+  it('keeps earlier pages on transient errors but drops them on denied pagination', async () => {
+    const files = new WorkFiles()
+    const ctx = { account: 'A:1', check() {}, call: vi.fn(async () => page) }
+    const more = { operation: 'chatList', cursor: page.next_cursor }
+    const add = { ...copy, sessionVersion: 'v1' }
+    await files.run({ operation: 'chatList' }, ctx)
+    ctx.call.mockRejectedValueOnce({ status: 503 })
+    await expect(files.run(more, ctx)).rejects.toMatchObject({ status: 503 })
+    ctx.call.mockResolvedValueOnce({ status: 'committed' })
+    await expect(files.run(add, ctx)).resolves.toEqual({ status: 'committed' })
+    ctx.call.mockRejectedValueOnce({ status: 403 })
+    await expect(files.run(more, ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(files.run(add, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(ctx.call).toHaveBeenCalledTimes(4)
+  })
+  it('does not start a save after download permission was revoked while signing', async () => {
+    const files = new WorkFiles()
+    const ctx = { account: 'A:1', check() {}, call: vi.fn(async () => page), save: vi.fn() }
+    ctx.call.mockResolvedValueOnce({ ...page, items: [{ ...row, actions: ['download'] }] })
+    await files.run({ operation: 'chatList' }, ctx)
+    let resolve
+    ctx.call.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const download = files.run({ operation: 'chatDownload', entryId, revision }, ctx)
+    await files.run({ operation: 'chatList' }, ctx)
+    resolve({ url: '/object/b/a?X-Amz-Signature=mock' })
+    await expect(download).rejects.toMatchObject({ status: 409 })
+    expect(ctx.save).not.toHaveBeenCalled()
+  })
+  it('copies and hides a confirmed listed entry without requiring download or deleting the Work file', async () => {
+    const files = new WorkFiles()
+    const command = { ...hide, sessionVersion: 'v1' }
+    const ctx = { account: 'A', check: vi.fn(), call: vi.fn().mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ status: 'approving' }).mockResolvedValueOnce({ removed_at: '1' }) }
+    for (const bad of [{ confirmed: false }, { entryId: 'w_' + revision }, { revision: 'old' }, { fileId: 'x' }]) {
+      expect(workFileRequest.safeParse({ ...command, ...bad }).success).toBe(false)
+    }
+    await files.run({ operation: 'chatList' }, ctx)
+    const add = workFileRequest.parse({ ...copy, sessionVersion: 'v1' })
+    await expect(files.run(add, ctx)).resolves.toEqual({ status: 'approving' })
+    expect(ctx.call).toHaveBeenCalledWith('/api/v1/workstation/library/items/' + entryId + '/copies', 'POST',
+      { request_id: 'req', revision, space_id: 7, parent_id: null })
+    await files.run(workFileRequest.parse(command), ctx)
+    expect(ctx.call).toHaveBeenCalledWith('/api/v1/workstation/library/items/' + entryId, 'DELETE', undefined,
+      { 'If-Match': revision, 'Idempotency-Key': 'req' })
+    await expect(files.run(add, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(ctx.call).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('native library save', () => {
+  const item = { url: '/object/store/file?X-Amz-Signature=fake', filename: '../Q1.docx', size: 6 }
+  const fixture = async () => {
+    const dir = await workRoot(onTestFinished)
+    const output = join(dir, 'selected.docx')
+    await writeFile(output, 'previous')
+    const controller = new AbortController()
+    const options = {
+      base: 'https://tenant.example/app', signal: controller.signal, check: () => controller.signal.throwIfAborted(),
+      fetchImpl: vi.fn(async () => new Response('report')), pick: vi.fn(async () => output)
+    }
+    return { options, controller, output, dir }
+  }
+  it('streams signed bytes without forwarding credentials or accepting a platform path as a local filename', async () => {
+    const { options, output } = await fixture()
+    const sha256 = createHash('sha256').update('report').digest('hex')
+    await expect(saveLibraryFile({ ...item, sha256 }, options)).resolves.toEqual({ ok: true })
+    expect(options.pick.mock.calls[0][0]).toBe('_Q1.docx')
+    const [url, init] = options.fetchImpl.mock.calls[0]
+    expect(url).toBe(options.base + item.url)
+    expect(init).toMatchObject({ credentials: 'omit', redirect: 'error', cache: 'no-store' })
+    expect(init.headers.has('authorization')).toBe(false)
+    expect(init.headers.has('cookie')).toBe(false)
+    expect(await readFile(output, 'utf8')).toBe('report')
+  })
+  it('never fetches after cancelling the native picker or changing identity', async () => {
+    const { options, controller, output } = await fixture()
+    options.pick.mockResolvedValueOnce(undefined)
+    await expect(saveLibraryFile(item, options)).resolves.toEqual({ ok: false, cancelled: true })
+    options.pick.mockImplementationOnce(async () => { controller.abort(); return output })
+    await expect(saveLibraryFile(item, options)).rejects.toThrow()
+    expect(options.fetchImpl).not.toHaveBeenCalled()
+    expect(await readFile(output, 'utf8')).toBe('previous')
+  })
+  it('refuses unsigned paths, unexpected platform endpoints, redirects to other origins or base escapes', async () => {
+    const { options } = await fixture()
+    for (const url of ['https://elsewhere.invalid/object/x?X-Amz-Signature=t', '/object/b/c', '/api/v1/auth?X-Amz-Signature=t',
+      '/object/../admin?X-Amz-Signature=t', '//elsewhere.invalid/object/b/c?X-Amz-Signature=t']) {
+      await expect(saveLibraryFile({ ...item, url }, options)).rejects.toThrow()
+    }
+    expect(options.pick).not.toHaveBeenCalled()
+    expect(options.fetchImpl).not.toHaveBeenCalled()
+  })
+  it('removes partial downloads and preserves any existing file on truncation, corruption, or a late logout', async () => {
+    const { options, dir, output, controller } = await fixture()
+    await expect(saveLibraryFile({ ...item, size: 7 }, options)).rejects.toThrow()
+    await expect(saveLibraryFile({ ...item, sha256: '0'.repeat(64) }, options)).rejects.toThrow()
+    options.fetchImpl.mockImplementationOnce(async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(Buffer.from('report')) },
+      pull(c) { controller.abort(); c.close() }
+    })))
+    await expect(saveLibraryFile(item, options)).rejects.toThrow()
+    expect(await readFile(output, 'utf8')).toBe('previous')
+    expect(await readdir(dir)).toEqual(['selected.docx'])
+  })
 })

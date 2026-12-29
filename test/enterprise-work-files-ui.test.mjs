@@ -25,6 +25,7 @@ it('offers one shared confirmation from the card and the library, with a separat
   vi.stubGlobal('fetch', async (url, init) => {
     const body = JSON.parse(init.body)
     calls.push(body)
+    if (body.operation === 'chatList') return Response.json({ items: [], next_cursor: null, history_state: 'complete' })
     if (body.operation === 'list') {
       if (denied) return Response.json({}, { status: 403 })
       const response = Response.json({ local, cloud: offline ? { unavailable: true, items: [] } : { items } })
@@ -57,7 +58,7 @@ it('offers one shared confirmation from the card and the library, with a separat
   await act(async () => root.render(h(React.Fragment, null, h(slots.main),
     h(slots['deliverables.file.actions'], { actionUrl: 'api/present.open?sessionId=session&seq=2&index=0' }),
     h(slots['shell.overlay']))))
-  const more = () => act(async () => host.querySelector('[aria-haspopup=menu]').click())
+  const more = () => act(async () => host.querySelector('tbody [aria-haspopup=menu]').click())
   const agree = async title => {
     const button = () => [...host.querySelectorAll('button')].find(b => b.textContent === title)
     expect(button().disabled).toBe(true)
@@ -66,7 +67,7 @@ it('offers one shared confirmation from the card and the library, with a separat
     await click(title)
   }
   expect(host.textContent).toContain('Weekly report')
-  expect(host.querySelector('h2').textContent).toBe('我的资料')
+  expect(host.querySelector('h1').textContent).toBe('资料库')
   expect(host.querySelector('[data-overlay=end]')).toBeTruthy()
   await act(async () => host.querySelector('.bsName').click())
   await more()
@@ -351,4 +352,187 @@ it('serializes slow scans, coalesces late cards and forgets misses on a completi
   await tick()
   expect(scans).toHaveLength(7)
   expect(host.querySelector('.bsUpload')).toBeNull()
+})
+
+it('combines chat pages with Work, handles empty/error and drops stale results on account changes', async ({ onTestFinished }) => {
+  const host = document.createElement('div'), slots = {}, cleanup = []
+  const root = createRoot(host), session = { projectionsBySession: {} }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    cleanup.forEach(dispose => dispose?.())
+    vi.unstubAllGlobals()
+  })
+  let account = { epoch: 1, connected: true }, notify, messages, local = [], cloud = [], disabled = false
+  const chat = vi.fn()
+  const startSession = vi.fn(), open = vi.fn()
+  const makeRow = i => ({ entry_id: 'c_' + i, name: i === 4 ? 'deck.pptx' : 'chart-' + i + '.png',
+    modified_at: '2026-12-20T10:00:00Z', conversation_id: 'convo' + i, actions: ['open_conversation'] })
+  const page = (items, next_cursor = null, history_state = 'complete') => Response.json({ items, next_cursor, history_state })
+  const rows = () => host.querySelectorAll('tbody tr')
+  vi.stubGlobal('fetch', (_, init) => {
+    const body = JSON.parse(init.body)
+    if (body.operation === 'list') return Response.json({ local, cloud: { items: cloud, disabled } })
+    expect(body.operation).toBe('chatList')
+    return chat(body.cursor)
+  })
+  installWorkFiles({
+    layout: { selectPanel: vi.fn() }, uiWorkspace: { startSession },
+    slots: { inject: (_, fn) => fn(), register: ({ name }, view) => { slots[name] = view } },
+    locale: { bind: () => key => messages[key], register: (_, dict) => { messages = dict.zh } },
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => session } },
+    effect: fn => cleanup.push(fn())
+  }, React, { Menu: ({ anchor }) => anchor }, { snapshot: () => account, subscribe: fn => { notify = fn; return () => {} }, open })
+  chat.mockResolvedValueOnce(page([]))
+  await act(async () => root.render(React.createElement(slots.main)))
+  expect(host.querySelectorAll('tbody tr')).toHaveLength(0)
+  expect([...host.querySelectorAll('thead th')].map(cell => cell.textContent)).toEqual(['名称', '来源', '大小', '修改时间', '操作'])
+  expect(host.querySelector('[role=searchbox]')).not.toBeNull()
+  await act(async () => host.querySelector('.bsEmpty button').click())
+  expect(startSession).toHaveBeenCalledTimes(1)
+  const focus = () => act(async () => window.dispatchEvent(new Event('focus')))
+  for (const invalid of [Response.json({}, { status: 400 }), page([], 'resume.expired')]) {
+    chat.mockResolvedValueOnce(page([], 'resume.expired')).mockResolvedValueOnce(invalid).mockResolvedValueOnce(page([]))
+    await focus()
+    await act(async () => host.querySelector('.bsMoreChat').click())
+    expect(chat).toHaveBeenLastCalledWith('resume.expired')
+    await act(async () => host.querySelector('[role=alert] button').click())
+    expect(chat).toHaveBeenLastCalledWith(undefined)
+    expect(host.querySelector('.bsEmpty')).not.toBeNull()
+  }
+  chat.mockResolvedValueOnce(page([], 'resume.1')).mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockResolvedValueOnce(page([0, 1, 2, 3, 4].map(makeRow), 'second'))
+  await focus()
+  expect(host.querySelector('.bsEmpty')).toBeNull()
+  await act(async () => host.querySelector('.bsMoreChat').click())
+  expect(chat).toHaveBeenLastCalledWith('resume.1')
+  await act(async () => host.querySelector('[role=alert] button').click())
+  expect(chat).toHaveBeenLastCalledWith('resume.1')
+  expect(rows()).toHaveLength(5)
+  expect(host.querySelector('.bsUpload')).toBeNull()
+  await act(async () => rows()[4].querySelector('.bsName').click())
+  expect(open).toHaveBeenCalledWith('convo4')
+  chat.mockResolvedValueOnce(page([makeRow(4), makeRow(5)]))
+  await act(async () => host.querySelector('.bsMoreChat').click())
+  expect(rows()).toHaveLength(6)
+  local = [{ sessionId: 's', sourceId: 'src', filename: 'deck.pptx', seq: 1, index: 0 }]
+  disabled = true
+  const workRows = local
+  local = []
+  chat.mockResolvedValueOnce(page([]))
+  await focus()
+  expect(host.textContent).toContain('还没有文件')
+  expect(host.querySelector('[role=alert]')).toBeNull()
+  local = workRows
+  chat.mockResolvedValueOnce(page([]))
+  await focus()
+  expect(rows().length).toBe(1)
+  expect(host.querySelector('.bsUpload, [role=alert]')).toBeNull()
+  expect(host.querySelector('.bsName').disabled).toBe(false)
+  disabled = false
+  cloud = [{ source_id: 'src', filename: 'deck.pptx', version_id: 'ver' }]
+  chat.mockResolvedValueOnce(page([makeRow(4)]))
+  await focus()
+  expect(rows()).toHaveLength(2)
+  expect(host.textContent).toContain('本机 · 云端')
+  chat.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  await focus()
+  expect(host.textContent).toContain('对话文件暂时无法加载')
+  expect(rows()).toHaveLength(1)
+  local = []; cloud = []
+  chat.mockResolvedValueOnce(page([], null, 'syncing'))
+  await focus()
+  expect(host.querySelector('.bsEmpty')).toBeNull()
+  expect(host.textContent).toContain('整理历史对话')
+  let late
+  chat.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+  await focus()
+  account = { connected: false, epoch: 2 }
+  await act(async () => notify())
+  await act(async () => late(page([makeRow(1)])))
+  expect(rows()).toHaveLength(0)
+  expect(host.textContent).not.toContain('chart-1.png')
+})
+
+it('keeps one module heading and the same controls while changing source, sorting and searching', async ({ onTestFinished }) => {
+  const host = document.createElement('div'), slots = {}, cleanup = [], calls = []
+  const root = createRoot(host), session = { projectionsBySession: {} }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  onTestFinished(() => {
+    act(() => root.unmount())
+    cleanup.forEach(fn => fn?.())
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  let account = { connected: true, epoch: 1, phase: 'error', projectScope: 'tenant-account' }, notify
+  const usage = vi.fn(async () => ({ storage: { status: 'ready', data: { used: 0.5, limit: 1 } } }))
+  vi.stubGlobal('dshEnterpriseChat', { usage })
+  vi.stubGlobal('fetch', async (_, init) => {
+    const body = JSON.parse(init.body)
+    calls.push(body)
+    if (body.operation === 'list') return Response.json({ local: [], cloud: { items: [] } })
+    if (body.operation === 'chatDownload') return Response.json({ ok: true })
+    const file = { entry_id: 'c_1', name: 'deck.pptx', revision: 'r1', actions: ['download'],
+      size_bytes: 1024, modified_at: '2026-12-20T10:00:00Z' }
+    return Response.json({ items: body.q ? [] : [file], next_cursor: null, history_state: 'complete' })
+  })
+  let messages
+  const subscribe = () => () => {}
+  const Menu = ({ open, anchor, items, onSelect }) => React.createElement(React.Fragment, null, anchor,
+    open && items.map(({ id, label }) => React.createElement('button', { key: id, 'data-source': id, onClick: () => onSelect(id) }, label)))
+  installWorkFiles({
+    slots: { inject: (_, fn) => fn(), register: ({ name }, view) => { slots[name] = view } },
+    locale: { bind: () => (key, args) => messages[key].replace('{name}', () => args?.name), register: (_, dict) => { messages = dict.zh } },
+    sessions: { list: { subscribe, getSnapshot: () => session } }, effect: fn => cleanup.push(fn())
+  }, React, { Menu }, { snapshot: () => account, subscribe: fn => { notify = fn; return () => {} } })
+  const click = selector => act(async () => host.querySelector(selector).click())
+  await act(async () => root.render(React.createElement(slots.main)))
+  const controls = () => [...host.querySelectorAll('h1, [role=searchbox], thead, .bsUsage')]
+  const initial = controls()
+  expect(initial).toHaveLength(4)
+  expect(initial[0].textContent).toBe('资料库')
+  expect(host.textContent).not.toMatch(/我的资料|企业账号|对话文件自动保存在云端/)
+  // Usage is an explicit retry in the host. Failures change the Chat epoch without changing account.
+  expect(usage).not.toHaveBeenCalled()
+  await click('.bsFilter')
+  await click('[data-source="chat"]')
+  const before = calls.length
+  for (const epoch of [2, 3]) {
+    account = { ...account, epoch }
+    await act(async () => { notify(); await vi.advanceTimersByTimeAsync(300) })
+  }
+  expect(usage).not.toHaveBeenCalled()
+  expect(calls).toHaveLength(before)
+  expect(host.querySelector('.bsFilter').textContent).toBe('对话')
+  account = { ...account, phase: 'ready' }
+  await act(async () => { notify(); notify() })
+  expect(usage).toHaveBeenCalledTimes(1)
+  expect(initial[3].textContent).toContain('0.5 GB / 1 GB')
+  await click('.bsDownload')
+  expect(calls.at(-1)).toEqual({ operation: 'chatDownload', entryId: 'c_1', revision: 'r1' })
+  await click('.bsSort')
+  expect(calls.at(-1)).toMatchObject({ operation: 'chatList', order: 'asc' })
+  await click('.bsFilter')
+  await click('[data-source="work"]')
+  expect(host.textContent).toContain('暂无工作文件')
+  expect(host.textContent).toContain('共 0 个文件')
+  expect(host.querySelector('.bsDownload')).toBeNull()
+  controls().forEach((node, i) => expect(node).toBe(initial[i]))
+  await click('.bsEmpty button')
+  expect(host.textContent).toContain('deck.pptx')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(initial[1], 'missing')
+    initial[1].dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => { await vi.advanceTimersByTimeAsync(260) })
+  expect(calls.at(-1)).toMatchObject({ operation: 'chatList', order: 'asc', q: 'missing' })
+  expect(host.textContent).toContain('未找到匹配文件')
+  controls().forEach((node, i) => expect(node).toBe(initial[i]))
+  // An account switch must clear the filter even if the view epoch is reused.
+  account = { ...account, projectScope: 'another-account', phase: 'error' }
+  await act(async () => notify())
+  expect(initial[1].value).toBe('')
+  expect(initial[3].textContent).not.toContain('0.5 GB')
+  expect(usage).toHaveBeenCalledTimes(1)
 })

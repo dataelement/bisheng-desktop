@@ -273,6 +273,7 @@ function renderer() {
     let respondToList
     window.fetch = async (_url, { body }) => {
       const { operation } = JSON.parse(body)
+      if (operation === 'chatList') return Response.json({ items: [], next_cursor: null, history_state: 'complete' })
       if (operation === 'list') return new Promise(resolve => {
         respondToList = status => {
           respondToList = undefined
@@ -296,21 +297,24 @@ function renderer() {
     const loadingWithDrag = () => respondToList && document.querySelector('.bsFiles[aria-busy=true]') && draggable()
     await waitFor('Library drag during initial load', loadingWithDrag)
     respondToList(503)
-    const header = document.querySelector('.bsFiles > header')
+    const header = document.querySelector('.bsLibrary > header')
     const library = document.querySelector('.bsFiles')
     for (const clearance of [0, 160]) {
       library.style.width = clearance ? '360px' : '100%'
       library.style.setProperty('--dsh-frame-leading-clearance', clearance + 'px')
       document.body.toggleAttribute('data-ds-dark-theme', Boolean(clearance))
       const rect = gap().getBoundingClientRect()
-      const title = header.querySelector('strong').getBoundingClientRect()
-      if (title.left < header.getBoundingClientRect().left + clearance || rect.left < title.right ||
-          rect.right > header.querySelector('small').getBoundingClientRect().left ||
+      const title = header.querySelector('h1').getBoundingClientRect()
+      if (!draggable() || title.left < library.getBoundingClientRect().left + clearance || rect.left < title.right ||
+          rect.right > header.querySelector('span').getBoundingClientRect().left ||
           rect.bottom > header.getBoundingClientRect().bottom ||
           document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== gap()) {
         throw new Error(`Drag area exceeds the Library header gap with ${clearance}px leading clearance`)
       }
     }
+    library.style.removeProperty('width')
+    library.style.removeProperty('--dsh-frame-leading-clearance')
+    document.body.removeAttribute('data-ds-dark-theme')
     await waitFor('Library retry', () => document.querySelector('.bsLibrary [role=alert] button'))
     await click(document.querySelector('.bsLibrary [role=alert] button'))
     await waitFor('Library drag during retry', loadingWithDrag)
