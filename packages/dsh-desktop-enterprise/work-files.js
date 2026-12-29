@@ -10,12 +10,21 @@ const record = z.object({
   identity: key, pathKey: key.optional(), filename: z.string().min(1).max(255)
 }).strict()
 const source = { sourceId: key }
+const chatFile = { entryId: z.string().regex(/^c_[0-9a-f]{32}$/), revision: z.string().regex(/^[0-9a-f]{32}$/),
+  requestId: key, confirmed: z.literal(true) }
 const cloud = { fileId: key, versionId: key, requestId: key }
 const command = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('mobileList'), account: key, sessionId: key.optional(), cursor: key.optional() }),
   z.strictObject({ operation: z.literal('mobileUpload'), account: key, sourceId: key, sessionId: key,
     sourceVersion: key, requestId: key, grant: key, expectedVersion: key.nullable(), confirmed: z.literal(true) }),
   z.strictObject({ operation: z.literal('list') }),
+  z.strictObject({ operation: z.literal('chatList'), cursor: z.string().min(1).max(512).optional(),
+    q: z.string().max(1024).optional(), order: z.enum(['asc', 'desc']).optional() }),
+  z.strictObject({ operation: z.literal('chatDownload'), entryId: chatFile.entryId, revision: chatFile.revision }),
+  z.strictObject({ operation: z.literal('workDownload'), fileId: cloud.fileId, versionId: cloud.versionId }),
+  z.strictObject({ operation: z.literal('chatHide'), ...chatFile }),
+  z.strictObject({ operation: z.literal('chatCopy'), ...chatFile, spaceId: z.number().int().positive(),
+    parentId: z.number().int().positive().nullable() }),
   z.strictObject({ operation: z.literal('open'), ...source }),
   z.strictObject({ operation: z.literal('reveal'), ...source }),
   z.strictObject({ operation: z.literal('prepare'), ...source }),
@@ -200,7 +209,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
       const signal = AbortSignal.any([req.signal, lifecycle.signal])
       try {
         const text = await req.text()
-        if (text.length > 2048) fail(400)
+        if (text.length > 8192) fail(400)
         const body = command.parse(JSON.parse(text))
         await refreshState()
         const connectionKey = owner()
@@ -208,7 +217,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
         if (!connectionKey) fail(401)
         if ('account' in body && body.account !== connectionKey) fail(403)
         await pending
-        const rows = await read(location(connectionKey))
+        const rows = body.operation.startsWith('chat') || body.operation === 'workDownload' ? [] : await read(location(connectionKey))
         let peers
         const resolveOwned = async row => {
           const file = await resolveDelivery(ctx, row, signal)
@@ -240,7 +249,12 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
           return result
         }
         let result
-        if (body.operation === 'mobileList') {
+        if (body.operation === 'chatDownload' || body.operation === 'workDownload') {
+          if (!ctx.desktopFiles?.hostDesktop().available) fail(409)
+          await verifyLogin()
+          result = await call(body)
+          await verifyLogin()
+        } else if (body.operation === 'mobileList') {
           const eligible = rows.filter(row => !body.sessionId || row.sessionId === body.sessionId)
             .sort((a, b) => b.time - a.time)
           const offset = body.cursor ? eligible.findIndex(row => row.sourceId === body.cursor) + 1 : 0
@@ -287,7 +301,10 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
               // A single local file can disappear too. Stat through the workspace scope,
               // but only compute a content hash for files with a cloud copy.
               const { root, path, bytes } = await resolveOwned(rows[index])
-              if (Number.isSafeInteger(bytes) && bytes >= 0) row.size = bytes
+              const stat = await lstat(path)
+              if (!stat.isFile() || stat.nlink !== 1) fail(404)
+              row.modified = stat.mtimeMs
+              row.size = Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : stat.size
               // A short label only for desktop duplicates. Never persist or send directories.
               if (duplicate) row.folder = basename(dirname(path))
               if (stored) {
@@ -323,7 +340,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
             result = await call({ ...operation, root, path, sessionId: row.sessionId })
           }
         } else result = await call(body)
-        if (body.operation === 'list' || body.operation === 'mobileList') {
+        if (body.operation === 'chatList' || body.operation === 'list' || body.operation === 'mobileList') {
           // Local inspection can outlive logout. The cached account key survives a same-user login.
           await verifyLogin()
         }

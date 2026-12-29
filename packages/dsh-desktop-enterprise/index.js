@@ -974,7 +974,7 @@ export function apply(ctx, config) {
     auth,
     authorizationAvailable: Boolean(broker || sessionAuth || process.env.DSH_WEB_RUNTIME === '1')
   })
-  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['work-files-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
+  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['work-files-client.js', 'text/javascript'], ['library-artwork.svg', 'image/svg+xml'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
     connection.fetch.register({ path: `/api/enterprise.workbenches/${name}`, methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL(`./${name}`, import.meta.url)), { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' } }) })
   }
   connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-favorites-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-favorites-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })

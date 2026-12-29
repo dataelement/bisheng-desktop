@@ -3,21 +3,27 @@ const copy = {
   zh: {
     localFile: '本机文件', synced: '已上云', cloudReady: '云端副本可下载', cloudUnknown: '云端状态未知',
     cloudVersion: '本机有更新，本次操作仅针对云端旧版。', localVersion: '本机版本', refreshCloud: '云端副本已移除或不可用，请刷新资料库。',
-    mine: '我的资料', account: '企业账号', updated: '本机有更新', unavailableFile: '源文件不可用', retryUpload: '重试上传', uploading: '上传中',
+    updated: '本机有更新', unavailableFile: '源文件不可用', retryUpload: '重试上传', uploading: '上传中',
     uploadTitle: '上传到企业资料库', agreeUpload: '我同意上传这份原件', agreeAdd: '我同意将此版本加入所选目录',
     confirmUpload: '确认上传', confirmAdd: '确认加入', confirmRemove: '确认移除', modified: '修改于', current: '当前企业',
-    removeTitle: '移除“{name}”的云端副本？', destination: '资料库 → 我的资料', chooseSpace: '请选择知识空间',
+    removeTitle: '移除“{name}”的云端副本？', destination: '资料库', chooseSpace: '请选择知识空间',
     department: '部门知识空间', joined: '我加入的', created: '我创建的', selectSpace: '选择知识空间',
     tenant_quota: '企业资料库空间不足，请联系管理员释放空间或扩容后重试。', personal_quota: '个人资料空间不足，请移除不再需要的云端副本后重试。',
     file_too_large: '单个文件不能超过 100 MB，请减小文件后重试。', failedUpload: '上传未完成',
-    title: '资料库', name: '名称', session: '来源会话', location: '位置', actions: '操作', more: '更多操作',
+    title: '资料库', name: '名称', source: '来源', size: '大小', date: '修改时间', actions: '操作', more: '更多操作',
     local: '本机', both: '本机 · 云端', cloud: '云端', open: '打开', reveal: '在文件夹中显示',
     upload: '上传', replace: '上传新版本', check: '检查新版本', remove: '移除云端副本', add: '加入知识空间',
     invalidUpload: '文件内容校验失败，请检查本机文件后重新上传。',
     changed: '文件、账号或云端版本已变化，请刷新后重新确认。', denied: '请检查企业登录状态及文件权限。',
     unavailable: '云端资料暂不可用，本机文件仍可打开。', missing: '文件已移除或不可用，请刷新后重试。',
     cancel: '取消', retry: '刷新', pending: '处理中…', loading: '正在读取资料…',
-    empty: '还没有资料。Work 会话正式交付的 Word、Excel 和 PPT 会自动显示在这里。',
+    private: '仅本人可见', search: '搜索文件名', clearSearch: '清除', all: '全部来源', work: '工作', filter: '来源筛选，当前{name}',
+    count: '共 {name} 个文件', loaded: '已加载 {name} 个文件', usage: '个人存储空间', viewUsage: '查看用量', unlimited: '不限',
+    download: '下载', noMatch: '未找到匹配文件', emptyWork: '暂无工作文件', emptyChat: '暂无对话文件',
+    chatHint: '对话中生成的文件会自动出现在这里。', workHint: '工作中生成的文件会自动出现在这里。', clear: '清空筛选', viewAll: '查看全部文件',
+    empty: '还没有文件', emptyHint: '对话和工作中生成的文件会自动出现在这里。', localHint: '本机文件经你确认后才会上传。', start: '新建会话',
+    chat: '对话', original: '查看原会话', hide: '从资料库移除', hideTitle: '从资料库移除“{name}”？', hideHint: '仍可在原会话下载，不会释放存储空间。', hidden: '已从资料库移除',
+    chatError: '对话文件暂时无法加载。', chatSync: '正在整理历史对话文件。', chatPartial: '部分历史对话文件暂不可用。', moreChat: '加载更多', copying: '正在加入知识空间',
     privacy: '原件将从本机上传到企业服务器，仅本人可见，可用同一账号在手机下载。预计保留 30 天。',
     old: '上传完成后，手机将下载新版，知识空间副本不变。',
     removal: '手机将无法再从资料库下载。已签发的链接最多还能使用 5 分钟。本机、已下载和知识空间的文件都会保留。',
@@ -27,26 +33,32 @@ const copy = {
     fail: '操作未完成，请刷新核对文件状态后重试。', limit: '上传受限，请检查文件大小和可用空间后重试。', busy: '当前请求过多，请稍后再试。',
     awaitingApproval: '已提交，等待知识空间审批', queued: '已加入知识空间，等待处理', processing: '已加入知识空间，正在处理文件',
     processingFailed: '文件已登记，请在知识空间查看处理异常',
-    uploaded: '已上传至我的资料，手机可下载', copied: '已加入知识空间', removed: '已移除云端副本', sessionFallback: 'Work 会话'
+    uploaded: '已上传至我的资料，手机可下载', copied: '已加入知识空间', removed: '已移除云端副本'
   },
   en: {
     localFile: 'Local file', synced: 'Uploaded', cloudReady: 'Cloud copy available', cloudUnknown: 'Cloud status unknown',
     cloudVersion: 'Local edits are newer. This action only affects the previous cloud version.', localVersion: 'Local version', refreshCloud: 'This copy was removed or is unavailable. Refresh your library.',
-    mine: 'My files', account: 'Enterprise account', updated: 'Local changes', unavailableFile: 'Source unavailable', retryUpload: 'Retry', uploading: 'Uploading',
+    updated: 'Local changes', unavailableFile: 'Source unavailable', retryUpload: 'Retry', uploading: 'Uploading',
     uploadTitle: 'Upload to enterprise library', agreeUpload: 'I agree to upload this original', agreeAdd: 'I agree to add this version to the selected folder',
     confirmUpload: 'Confirm upload', confirmAdd: 'Confirm addition', confirmRemove: 'Confirm removal', modified: 'Modified', current: 'Current enterprise',
-    removeTitle: 'Remove cloud copy of “{name}”?', destination: 'Library → My files', chooseSpace: 'Choose a knowledge space',
+    removeTitle: 'Remove cloud copy of “{name}”?', destination: 'Library', chooseSpace: 'Choose a knowledge space',
     department: 'Department', joined: 'Joined', created: 'Created by me', selectSpace: 'Select knowledge space',
     tenant_quota: 'Enterprise storage is full. Ask an administrator to free space or increase capacity, then retry.', personal_quota: 'Personal storage is full. Remove unneeded cloud copies, then retry.',
     file_too_large: 'The maximum file size is 100 MB. Reduce the file size and retry.', failedUpload: 'Upload incomplete',
-    title: 'Library', name: 'Name', session: 'Conversation', location: 'Location', actions: 'Actions', more: 'More actions',
+    title: 'Library', name: 'Name', source: 'Source', size: 'Size', date: 'Modified', actions: 'Actions', more: 'More actions',
     local: 'Local', both: 'Local · Cloud', cloud: 'Cloud', open: 'Open', reveal: 'Show in folder',
     upload: 'Upload', replace: 'Upload new version', check: 'Check for changes', remove: 'Remove cloud copy', add: 'Add to knowledge space',
     invalidUpload: 'File validation failed. Check the local file and upload it again.',
     changed: 'File, account or cloud version changed. Refresh and confirm again.', denied: 'Check enterprise sign-in and file access.',
     unavailable: 'Cloud files unavailable. You can still open local files.', missing: 'File unavailable. Refresh and try again.',
     cancel: 'Cancel', retry: 'Refresh', pending: 'Working…', loading: 'Loading files…',
-    empty: 'Word, Excel and PowerPoint files delivered by Work will appear here.',
+    private: 'Only visible to you', search: 'Search by file name', clearSearch: 'Clear', all: 'All sources', work: 'Work', filter: 'Filter by source, currently {name}',
+    count: '{name} files', loaded: '{name} files loaded', usage: 'Personal storage', viewUsage: 'View usage', unlimited: 'Unlimited',
+    download: 'Download', noMatch: 'No matching files', emptyWork: 'No work files yet', emptyChat: 'No chat files yet',
+    chatHint: 'Files created in chats appear here automatically.', workHint: 'Files created in Work appear here automatically.', clear: 'Clear filters', viewAll: 'View all files',
+    empty: 'No files yet', emptyHint: 'Files from Chat and Work appear here automatically.', localHint: 'Local files are only uploaded with your confirmation.', start: 'New session',
+    chat: 'Chat', original: 'Open conversation', hide: 'Remove from library', hideTitle: 'Remove “{name}” from the library?', hideHint: 'The original is still available in the conversation. Storage usage will not change.', hidden: 'Removed from library',
+    chatError: 'Chat files could not be loaded.', chatSync: 'Organizing past chat files.', chatPartial: 'Some past chat files are unavailable.', moreChat: 'Load more', copying: 'Adding to knowledge space',
     privacy: 'Upload the original from this computer to your enterprise server. Only you can access it, including on your phone. Expected retention is 30 days.',
     old: 'Your phone will get the new version. Knowledge space copies stay unchanged.',
     removal: 'Library downloads will stop. Existing links may work for 5 more minutes. Local files, downloads and knowledge space copies stay.',
@@ -57,7 +69,7 @@ const copy = {
     awaitingApproval: 'Submitted for knowledge space approval', queued: 'Added to knowledge space. Queued for processing.',
     processing: 'Added to knowledge space. Processing file.',
     processingFailed: 'File registered. Check the processing error in the knowledge space.',
-    uploaded: 'Uploaded to My files', copied: 'Added to knowledge space', removed: 'Cloud copy removed', sessionFallback: 'Work session'
+    uploaded: 'Uploaded to My files', copied: 'Added to knowledge space', removed: 'Cloud copy removed'
   }
 }
 
@@ -83,7 +95,9 @@ function formatSize(bytes) {
 }
 
 function copyMessage(result) {
-  if (result.pending_approval) return 'awaitingApproval'
+  if (result.status === 'copying') return 'copying'
+  if (result.status === 'failed' || result.status === 'rejected') return 'fail'
+  if (result.status === 'approving' || result.pending_approval) return 'awaitingApproval'
   // KnowledgeFileStatus values from the platform. Registration can precede indexing.
   if (result.processing_status === 5) return 'queued'
   if ([1, 4].includes(result.processing_status)) return 'processing'
@@ -95,6 +109,32 @@ function coordinates(row) {
   return 'api/present.open?' + new URLSearchParams({ sessionId: row.sessionId, seq: row.seq, index: row.index })
 }
 
+const fileIcons = {
+  DOC: 'Doc', DOCX: 'Doc', WPS: 'Doc', PPT: 'Pptx', PPTX: 'Pptx', DPS: 'Pptx', XLS: 'Xls', XLSX: 'Xls', ET: 'Xls',
+  CSV: 'Csv', MD: 'Md', MARKDOWN: 'Md', HTML: 'Html', HTM: 'Html', MP3: 'Audio', WAV: 'Audio', M4A: 'Audio',
+  AAC: 'Audio', FLAC: 'Audio', OGG: 'Audio', MP4: 'Video', MOV: 'Video', WEBM: 'Video', AVI: 'Video', MKV: 'Video'
+}
+
+function displaySize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = bytes ? Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1) : 0
+  return Number((bytes / 1024 ** i).toFixed(1)) + units[i]
+}
+
+function modifiedTime(row) {
+  if (row.chat) return row.time
+  if (row.remote && !row.changed && row.remote.modified_at_ms != null) return row.remote.modified_at_ms
+  return row.modified ?? row.time
+}
+
+function displayDate(time) {
+  if (time == null) return '—'
+  const date = new Date(time)
+  const pad = n => String(n).padStart(2, '0')
+  return date.getFullYear() + '/' + pad(date.getMonth() + 1) + '/' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+}
+
 function combine({ local, cloud }, previous) {
   // The bridge returns local results even if the cloud request failed.
   const items = cloud.unavailable ? previous.map(row => row.remote).filter(Boolean) : cloud.items
@@ -102,7 +142,7 @@ function combine({ local, cloud }, previous) {
   const rows = local.map(row => {
     const remote = bySource.get(row.sourceId)
     bySource.delete(row.sourceId)
-    return { ...row, remote, cloudUnknown: !!cloud.unavailable, url: coordinates(row) }
+    return { ...row, remote, cloudUnknown: !!cloud.unavailable, cloudDisabled: !!cloud.disabled, url: coordinates(row) }
   })
   for (const remote of bySource.values()) rows.push({ sourceId: remote.source_id, filename: remote.filename, sessionId: remote.session_id, remote, cloudUnknown: !!cloud.unavailable })
   const counts = new Map()
@@ -121,7 +161,12 @@ function combine({ local, cloud }, previous) {
 export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, Toast }, navigation) {
   const h = React.createElement
   const paths = {
-    file: 'M6 3h8l4 4v14H6z', fileDetail: 'M14 3v5h4M9 12h6m-6 4h6',
+    lock: 'M5 11h14q2 0 2 2v7q0 2-2 2H5q-2 0-2-2v-7q0-2 2-2M7 11V7a5 5 0 0 1 10 0v4M12 16v1',
+    search: 'M17.5 17.5 22 22M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0',
+    clear: 'M6 6l12 12M6 18 18 6', check: 'm5 12 4 4L19 6', chevron: 'm6 9 6 6 6-6',
+    desc: 'M12 5v14m-7-7 7 7 7-7', asc: 'M12 19V5m-7 7 7-7 7 7', next: 'M5 12h14m-7-7 7 7-7 7',
+    cloud: 'M6.5 19a6.5 6.5 0 1 1 6.3-8.8H17a4.4 4.4 0 1 1 0 8.8Z',
+    download: 'M12 3v12m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4',
     upload: 'M7.4 18a4.5 4.5 0 1 1-.6-8.9 5.5 5.5 0 0 1 10.4 1.2 3.9 3.9 0 1 1 .4 7.7H7.4ZM12 16v-5m-2 2 2-2 2 2',
     open: 'M13 5h6v6m0-6-8 8M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5',
     reveal: 'M3 19V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z',
@@ -132,14 +177,30 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
       key === 'more' ? [5, 12, 19].map(cx => h('circle', { key: cx, cx, cy: 12, r: 1 })) : h('path', { d: paths[key] }),
-      key === 'file' && h('path', { d: paths.fileDetail }),
       key === 'remove' && h('circle', { cx: 12, cy: 12, r: 8 }))
   }
   const extension = row => row.filename.split('.').pop().toUpperCase()
   ctx.effect(() => ctx.locale.register(NS, copy))
   const t = ctx.locale.bind(NS)
   const subscribers = new Set()
-  let state = { rows: [], loading: false }
+  const defaults = { search: '', q: '', source: 'all', order: 'desc', quota: null }
+  let state = { ...defaults, rows: [], loading: true, chats: [] }
+  let usageRevision = 0
+  async function refreshUsage() {
+    const bridge = window.dshEnterpriseChat
+    // The host treats usage() as an explicit retry. A passive read must never restart a failed login.
+    const account = navigation.snapshot()
+    if (!libraryVisible || !account.connected || account.phase !== 'ready' || !bridge?.usage) return
+    const revision = ++usageRevision
+    try {
+      const { storage } = await bridge.usage()
+      if (revision === usageRevision) publish({ quota: storage?.status === 'ready' ? storage.data : null })
+    } catch {
+      if (revision === usageRevision) publish({ quota: null })
+    }
+  }
+  let chatRequest
+  let libraryVisible = false
   let lifetime = new AbortController()
   let scanning = false, followUp = false
   let pendingCards = new Set()
@@ -205,6 +266,38 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       }
     }
   }
+  // Chat history is paged only while the library is visible. Work delivery
+  // cards have an independent refresh cycle and must never scan chat history.
+  async function loadChats(cursor) {
+    if (!libraryVisible || !navigation.snapshot().connected) return
+    chatRequest?.abort()
+    if (state.source === 'work') {
+      publish({ chats: [], cursor: null, chatLoading: false, chatError: null, history: null })
+      return
+    }
+    const controller = new AbortController()
+    chatRequest = controller
+    const signal = AbortSignal.any([controller.signal, lifetime.signal])
+    publish({ chatLoading: true, chatError: null })
+    try {
+      const page = await request({ operation: 'chatList', cursor: cursor ?? undefined, order: state.order, q: state.q || undefined }, signal)
+      if (signal.aborted) return
+      if (cursor && page.next_cursor === cursor) throw Object.assign(new Error('Repeated library cursor'), { status: 400 })
+      const entries = new Map(cursor ? state.chats.map(row => [row.chat.entry_id, row]) : [])
+      for (const chat of page.items) {
+        entries.set(chat.entry_id, { sourceId: 'chat:' + chat.entry_id, filename: chat.name, chat,
+          time: Date.parse(chat.modified_at) })
+      }
+      publish({ chats: [...entries.values()], cursor: page.next_cursor, history: page.history_state, chatLoading: false })
+    } catch (error) {
+      if (signal.aborted) return
+      const denied = [401, 403, 409].includes(error.status)
+      // Only transient failures can be retried with the same cursor.
+      const retryCursor = !denied && error.status !== 400 ? cursor : null
+      publish({ chats: retryCursor ? state.chats : [], cursor: retryCursor, history: null,
+        chatLoading: false, chatError: denied ? 'denied' : 'chatError' })
+    }
+  }
   function reset() {
     cancelRefresh()
     scanning = followUp = false
@@ -212,7 +305,8 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     misses.clear()
     lifetime.abort()
     lifetime = new AbortController()
-    publish({ rows: [], dialog: null, loading: false, message: null, error: null, failed: null })
+    usageRevision++
+    publish({ ...defaults, rows: [], chats: [], cursor: null, history: null, chatError: null, chatLoading: false, dialog: null, loading: false, message: null, error: null, failed: null })
   }
   async function run(action) {
     if (state.dialog?.busy) return
@@ -253,20 +347,29 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     void run(async signal => {
       const body = kind === 'upload'
         ? { operation: 'upload', sourceId: row.sourceId, ticket: preview.ticket }
-        : { operation: kind === 'add' ? 'copy' : 'remove', fileId: row.remote.file_id, versionId: row.remote.version_id,
+        : { ...(row.chat
+              ? { operation: kind === 'add' ? 'chatCopy' : 'chatHide', entryId: row.chat.entry_id, revision: row.chat.revision }
+              : { operation: kind === 'add' ? 'copy' : 'remove', fileId: row.remote.file_id, versionId: row.remote.version_id }),
             requestId, ...(kind === 'add' ? { spaceId: trail[0].id, parentId: trail.length > 1 ? trail.at(-1).id : null } : {}) }
       const result = await request({ ...body, confirmed: true }, signal)
       if (!signal.aborted) {
-        if (kind === 'remove') {
+        if (row.chat) {
+          if (kind === 'remove') {
+            chatRequest?.abort()
+            publish({ chats: state.chats.filter(item => item.sourceId !== row.sourceId), chatLoading: false })
+            void loadChats()
+          }
+        } else if (kind === 'remove') {
           // A failed refresh must not restore the copy just removed by this account.
           publish({ rows: state.rows.flatMap(item => {
             if (item.remote?.version_id !== row.remote.version_id) return [item]
             return item.url ? [{ ...item, remote: undefined, changed: false }] : []
           }) })
         }
-        void refresh()
+        if (!row.chat) void refresh()
+        if (!row.chat || kind === 'add') void refreshUsage()
       }
-      const message = kind === 'add' ? copyMessage(result) : kind === 'upload' ? 'uploaded' : 'removed'
+      const message = kind === 'add' ? copyMessage(result) : kind === 'upload' ? 'uploaded' : row.chat ? 'hidden' : 'removed'
       return { dialog: null, message, failed: state.failed === row.sourceId ? null : state.failed }
     })
   }
@@ -293,7 +396,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   function Dialog() {
     const { dialog, message } = useFiles()
     if (!dialog) return message ? h(Toast, {
-      text: t(message), tone: ['uploaded', 'removed', 'copied'].includes(message) ? 'success' : undefined,
+      text: t(message), tone: ['uploaded', 'removed', 'hidden', 'copied'].includes(message) ? 'success' : undefined,
       onDone: () => publish({ message: null })
     }) : null
     const { kind, busy, row, preview, items, trail } = dialog
@@ -301,16 +404,19 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     const close = () => {
       if (state.dialog?.busy) return
       publish({ dialog: null })
-      if (error) void refresh()
+      if (error) {
+        if (row.chat) void loadChats()
+        else void refresh()
+      }
     }
     const versionNote = row.changed && row.remote && kind !== 'upload' ? t('cloudVersion') : null
     const valid = !busy && !error && (kind === 'upload' ? preview && !preview.identical : kind === 'remove' || trail.length > 0)
     const submit = kind === 'add' ? 'confirmAdd' : kind === 'remove' ? 'confirmRemove' : 'confirmUpload'
-    const title = kind === 'remove' ? 'removeTitle' : kind === 'add' ? 'add' : preview?.replacing ? 'replace' : 'uploadTitle'
+    const title = kind === 'remove' ? (row.chat ? 'hideTitle' : 'removeTitle') : kind === 'add' ? 'add' : preview?.replacing ? 'replace' : 'uploadTitle'
     return h(Modal, {
       open: true, onClose: close, closeLabel: t('cancel'), className: 'bsFileModal',
       title: kind === 'remove' ? t(title, { name: row.filename }) : t(title),
-      description: kind === 'remove' && valid ? [row.hint, versionNote, t('removal')].filter(Boolean).join(' · ') : undefined,
+      description: kind === 'remove' && valid ? [row.hint, versionNote, t(row.chat ? 'hideHint' : 'removal')].filter(Boolean).join(' · ') : undefined,
       footer: h(React.Fragment, null,
         h(Button, { variant: 'outline', onClick: close, disabled: busy, 'data-modal-autofocus': true }, t(error ? 'retry' : 'cancel')),
         valid && h(Button, { disabled: kind !== 'remove' && !dialog.consent, variant: 'primary', onClick: () => confirm(dialog) }, t(submit)))
@@ -344,60 +450,176 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     return row.changed ? 'updated' : null
   }
   function uploadAction(row, dialog, failed) {
-    if (!row.url || row.unavailable || (row.remote && !row.changed)) return null
+    if (!row.url || row.unavailable || row.cloudDisabled || (row.remote && !row.changed)) return null
     const pending = dialog?.kind === 'upload' && dialog.row.sourceId === row.sourceId && dialog.busy && dialog.preview
     const label = t(pending ? 'uploading' : failed === row.sourceId ? 'retryUpload' : row.changed ? 'replace' : 'upload')
     return h('button', { type: 'button', className: 'bsUpload', title: label, disabled: !!dialog || row.cloudUnknown,
       'aria-label': label + ' ' + row.filename + (row.hint ? ' ' + row.hint : ''), onClick: () => begin('upload', row) },
       icon('upload', 14), h('span', null, label))
   }
+  function artwork(id, size) {
+    return h('svg', { width: size, height: size, 'aria-hidden': true },
+      h('use', { href: '/api/enterprise.workbenches/library-artwork.svg#' + id }))
+  }
   function Row({ row, title, dialog, failed }) {
     const [menu, setMenu] = React.useState(false)
+    const [saving, setSaving] = React.useState(false)
     const local = row.url && !row.unavailable
+    const canDownload = row.chat ? row.chat.actions.includes('download') : !local && row.remote && !row.cloudUnknown
+    async function download() {
+      if (saving) return
+      const signal = lifetime.signal
+      setSaving(true)
+      try {
+        await request(row.chat
+          ? { operation: 'chatDownload', entryId: row.chat.entry_id, revision: row.chat.revision }
+          : { operation: 'workDownload', fileId: row.remote.file_id, versionId: row.remote.version_id }, signal)
+      } catch (error) {
+        if (!signal.aborted) publish({ message: errorKey(error) })
+      } finally {
+        if (!signal.aborted) setSaving(false)
+      }
+    }
     const item = id => ({ id, label: t(id), icon: icon(id), danger: id === 'remove' })
+    const canOpen = row.chat?.actions.includes('open_conversation')
     const items = local ? [item('open'), item('reveal')] : []
+    if (row.chat) {
+      if (canOpen) items.push({ ...item('open'), label: t('original') })
+      if (row.chat.actions.includes('copy')) items.push(item('add'))
+      if (row.chat.actions.includes('hide')) items.push({ ...item('remove'), label: t('hide') })
+    }
     if (row.remote && !row.cloudUnknown) {
       if (items.length) items.push({ type: 'separator', id: 'cloud' })
       items.push(item('add'), item('remove'))
     }
     const click = id => {
       setMenu(false)
-      if (id === 'open' || id === 'reveal') void open(row, id)
+      if (id === 'open' && canOpen) {
+        ctx.layout.selectPanel(null)
+        void navigation.open(row.chat.conversation_id)
+      } else if (id === 'open' || id === 'reveal') void open(row, id)
       else begin(id, row)
     }
     const label = row.filename + (row.hint ? ' · ' + row.hint : '')
     const status = fileStatus(row, dialog, failed)
+    const date = displayDate(modifiedTime(row))
     return h('tr', null,
-      h('td', null, h(local ? 'button' : 'span', { className: 'bsName', title: label, onClick: local ? () => click('open') : undefined },
-        h('span', { 'data-ext': extension(row) }, icon('file')),
+      h('td', null, h(local || canOpen ? 'button' : 'span', { className: 'bsName', title: canOpen ? t('original') + ' · ' + label : label, onClick: local || canOpen ? () => click('open') : undefined },
+        artwork(fileIcons[extension(row)] || 'Txt', 20),
         h('span', { className: 'bsNameCopy' }, h('span', null, row.filename),
-          row.hint && h('small', { className: 'bsHint' }, row.hint), h('small', { className: 'bsInline' }, title)))),
-      h('td', { className: 'bsSource', title }, h('span', null, title)),
-      h('td', { className: 'bsLocation' }, h('span', null, t(row.unavailable ? 'unavailableFile' : !row.url ? 'cloud' : row.remote ? 'both' : 'local')),
-        status && h('small', null, t(status))),
+          row.hint && h('small', { className: 'bsHint' }, row.hint)),
+        !row.chat && h('small', { className: 'bsLocation' }, h('span', null, t(row.unavailable ? 'unavailableFile' : !row.url ? 'cloud' : row.remote ? 'both' : 'local')),
+          status && h('small', null, t(status))))),
+      h('td', { className: 'bsSource', title }, t(row.chat ? 'chat' : 'work'),
+        !row.chat && title && h('span', { className: 'bsSession' }, title)),
+      h('td', { className: 'bsSize' }, displaySize(row.chat ? row.chat.size_bytes : row.size ?? row.remote?.size)),
+      h('td', null, h('time', { title: date }, date)),
       h('td', null, h('div', { className: 'bsFilesActions' }, uploadAction(row, dialog, failed),
+        canDownload && h('button', { type: 'button', className: 'bsDownload', title: t('download'), disabled: saving,
+          'aria-label': t('download') + ' ' + label, onClick: download }, icon('download', 16)),
         items.length > 0 && h(Menu, { open: menu, portal: true, align: 'end', dense: true, autoFocus: true,
           className: 'bsMoreAnchor', listClassName: 'bsFileMenu', onClose: () => setMenu(false), onSelect: click, items,
           anchor: h('button', { title: t('more'), 'aria-label': t('more') + ' ' + label, 'aria-expanded': menu,
-            'aria-haspopup': 'menu', onClick: () => setMenu(!menu) }, icon('more', 14)) }))))
+            'aria-haspopup': 'menu', onClick: () => setMenu(!menu) }, icon('more', 16)) }))))
+  }
+  function EmptyLibrary({ source, q }) {
+    const intro = !q && source === 'all'
+    const title = q ? 'noMatch' : intro ? 'empty' : source === 'chat' ? 'emptyChat' : 'emptyWork'
+    return h('div', { className: 'bsEmpty' },
+      artwork('empty', 120),
+      h('h2', { role: 'status' }, t(title)),
+      !q && h('p', null, intro ? h(React.Fragment, null, t('emptyHint'), h('br'), t('localHint'))
+        : t(source === 'work' ? 'workHint' : 'chatHint')),
+      h('button', { type: 'button', onClick: () => intro ? ctx.uiWorkspace.startSession() : filter({ source: 'all', q: '', search: '' }) },
+        t(intro ? 'start' : q ? 'clear' : 'viewAll'), icon('next')))
+  }
+  function filter(patch) {
+    if (Object.entries(patch).every(([key, value]) => state[key] === value)) return
+    publish({ ...patch, chats: [], cursor: null, history: null, chatError: null })
+    void loadChats()
+  }
+  function SourceFilter({ source }) {
+    const [open, setOpen] = React.useState(false)
+    return h(Menu, { open, portal: true, align: 'start', dense: true, autoFocus: true,
+      listClassName: 'bsFileMenu', onClose: () => setOpen(false), onSelect: id => {
+        setOpen(false)
+        filter({ source: id })
+      },
+      items: ['all', 'chat', 'work'].map(id => ({ id, label: t(id), icon: id === source ? icon('check') : undefined })),
+      anchor: h('button', { type: 'button', className: 'bsFilter', 'aria-label': t('filter', { name: t(source) }),
+        'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen(!open) },
+        t(source === 'all' ? 'source' : source), icon('chevron', 13)) })
+  }
+  function Usage({ quota }) {
+    const small = quota && (quota.limit < 0 ? quota.used : quota.limit) < 1
+    const amount = gb => Number((small ? gb * 1024 : gb).toFixed(2)) + (small ? ' MB' : ' GB')
+    const openUsage = () => window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id: 'enterprise-account' } }))
+    return h('button', { type: 'button', className: 'bsUsage', onClick: openUsage },
+      icon('cloud'), quota && t('usage') + ' ' + amount(quota.used) + ' / ' + (quota.limit < 0 ? t('unlimited') : amount(quota.limit)),
+      h('span', null, t('viewUsage')))
   }
   function Library() {
-    const { rows, loading, error, dialog, failed } = useFiles()
+    const { rows: work, chats, cursor, chatLoading, chatError, history, loading, error, dialog, failed, source, q, search, order, quota } = useFiles()
+    const rows = React.useMemo(() => {
+      const term = q.normalize().toLowerCase()
+      const matching = source === 'chat' ? [] : work.filter(row => row.filename.normalize().toLowerCase().includes(term))
+      return [...matching, ...chats].sort((a, b) => {
+        const left = modifiedTime(a), right = modifiedTime(b)
+        if (left == null || right == null) return Number(left == null) - Number(right == null)
+        return order === 'asc' ? left - right : right - left
+      })
+    }, [work, chats, source, order, q])
+    const workVisible = source !== 'chat'
+    const busy = (workVisible && loading) || chatLoading
+    const problem = workVisible && error
+    const empty = !rows.length && !busy && !problem && !chatError && !cursor && (source === 'work' || history === 'complete')
     const sessions = React.useSyncExternalStore(ctx.sessions.list.subscribe, ctx.sessions.list.getSnapshot)
     React.useEffect(() => {
-      if (!state.dialog) void refresh()
+      libraryVisible = true
+      if (!state.dialog) { void refresh(); void loadChats(); void refreshUsage() }
+      return () => { libraryVisible = false; chatRequest?.abort(); usageRevision++ }
     }, [])
-    return h('section', { className: 'bsFiles', 'aria-label': t('title'), 'aria-busy': loading },
-      h('header', null, h('strong', null, t('title')), h('small', null, t('account'))),
-      h('div', { className: 'bsScroll' }, h('div', { className: 'bsLibrary' },
-        h('h2', null, t('mine')),
-        error && h('p', { role: 'alert' }, t(error), h('button', { onClick: refresh }, t('retry'))),
-        loading ? h('p', { role: 'status' }, t('loading')) : !rows.length && !error ? h('p', null, t('empty')) : null,
-        rows.length > 0 && h('table', { 'aria-label': t('mine') },
-          h('thead', null, h('tr', null, ...['name','session','location','actions'].map(key =>
-            h('th', { key, scope: 'col', className: key === 'session' ? 'bsSource' : undefined }, t(key))))),
-          h('tbody', null, ...rows.map(row => h(Row, { key: row.sourceId, row, dialog, failed,
-            title: sessions.projectionsBySession[row.sessionId]?.values.title || (row.url ? t('sessionFallback') : '—') })))))))
+    React.useEffect(() => {
+      if (search.trim() === q) return
+      const timer = setTimeout(() => filter({ q: search.trim() }), 250)
+      return () => clearTimeout(timer)
+    }, [search, q])
+    const scroll = React.useRef(null)
+    React.useEffect(() => { if (scroll.current) scroll.current.scrollTop = 0 }, [source, q, order])
+    const ascending = order === 'asc'
+    return h('section', { className: 'bsFiles', 'aria-label': t('title'), 'aria-busy': !!busy },
+      h('div', { className: 'bsLibrary' },
+        h('header', null, h('h1', null, t('title')), h('span', null, icon('lock', 14), t('private'))),
+        h('div', { className: 'bsSearch' }, icon('search', 16),
+          h('input', { type: 'text', role: 'searchbox', maxLength: 1024, 'aria-label': t('search'), placeholder: t('search'),
+            value: search, onChange: event => publish({ search: event.target.value }) }),
+          search && h('button', { type: 'button', 'aria-label': t('clearSearch'), onClick: () => publish({ search: '' }) }, icon('clear', 14))),
+        h('div', { className: 'bsScroll', ref: scroll },
+          h('table', { 'aria-label': t('title') },
+            h('thead', null, h('tr', null,
+              h('th', { scope: 'col' }, t('name')),
+              h('th', { scope: 'col' }, h(SourceFilter, { source })),
+              h('th', { scope: 'col', className: 'bsSize' }, t('size')),
+              h('th', { scope: 'col', 'aria-sort': ascending ? 'ascending' : 'descending' },
+                h('button', { type: 'button', className: 'bsSort', onClick: () => filter({ order: ascending ? 'desc' : 'asc' }) },
+                  t('date'), icon(order, 13))),
+              h('th', { scope: 'col' }, t('actions')))),
+            h('tbody', null, ...rows.map(row => h(Row, { key: row.sourceId, row, dialog, failed,
+              title: row.chat ? t('chat') : sessions.projectionsBySession[row.sessionId]?.values.title })))),
+          chatError && h('p', { role: 'alert' }, t(chatError), h('button', { onClick: () => loadChats(cursor) }, t('retry'))),
+          history && history !== 'complete' && !chatLoading && h('p', { role: 'status' },
+            t(history === 'partial' ? 'chatPartial' : 'chatSync'), h('button', { onClick: () => loadChats() }, t('retry'))),
+          problem && h('p', { role: 'alert' }, t(error), h('button', { onClick: () => {
+            void refresh()
+            if (!history) void loadChats()
+          } }, t('retry'))),
+          busy && h('p', { role: 'status' }, t('loading')),
+          empty && h(EmptyLibrary, { source, q })),
+        h('footer', null,
+          (!busy || !!rows.length) && !problem && !chatError && h('span', null, t(cursor ? 'loaded' : 'count', { name: String(rows.length) })),
+          cursor && !chatError && h('button', { type: 'button', className: 'bsMoreChat', disabled: !!chatLoading,
+            onClick: () => loadChats(cursor) }, t('moreChat')),
+          h(Usage, { quota }))))
   }
   function Card({ actionUrl }) {
     const { rows, dialog, failed } = useFiles()
@@ -422,10 +644,28 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     let previous = navigation.snapshot()
     const unnav = navigation.subscribe(() => {
       const next = navigation.snapshot()
-      if (previous.epoch === next.epoch && previous.connected === next.connected) return
+      // Chat may recreate its view (new epoch) without switching platform, tenant or member.
+      // Older hosts without a stable account scope still invalidate by epoch.
+      const sameScope = previous.projectScope === next.projectScope &&
+        (next.projectScope || previous.epoch === next.epoch)
+      const becameReady = previous.phase !== 'ready' && next.phase === 'ready'
+      const sameAccount = previous.connected === next.connected && sameScope
       previous = next
+      if (sameAccount) {
+        if (becameReady) {
+          void refreshUsage()
+          if (state.chatError && !state.chatLoading) void loadChats()
+          if (state.error) scheduleRefresh()
+        }
+        return
+      }
       reset()
-      scheduleRefresh()
+      if (next.connected) {
+        publish({ loading: true })
+        void refreshUsage()
+        void loadChats()
+        scheduleRefresh()
+      }
     })
     const seen = new Map()
     const update = () => {
@@ -436,7 +676,11 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       }
     }
     // A conversation card may be visible even when the library is unmounted.
-    const onFocus = () => { if (!state.dialog && !scanning) void refresh() }
+    const onFocus = () => {
+      if (!state.dialog && !scanning) void refresh()
+      if (!state.dialog && !state.chatLoading) void loadChats()
+      if (!state.dialog) void refreshUsage()
+    }
     window.addEventListener('focus', onFocus)
     const unsub = ctx.sessions.list.subscribe(update)
     scheduleRefresh()
@@ -446,36 +690,50 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     const style = document.createElement('style')
     style.dataset.pluginCss = NS
     style.textContent = `
-      body :is(.bsFiles,.bsUpload){box-sizing:border-box;color-scheme:light;--ink:#192333;--dim:#5d6778;--paper:#fff;--wash:#f7f8fa;--hair:#eceff3;--hover:#f0f2f6;--accent:#3157bb;--warn:#815b25;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink)}
-      body[data-ds-dark-theme] :is(.bsFiles,.bsUpload){color-scheme:dark;--ink:var(--dsw-alias-label-primary);--dim:var(--dsw-alias-label-secondary);--paper:var(--dsw-alias-bg-base);--wash:var(--dsw-alias-bg-layer-2);--hair:var(--dsw-alias-border-l2);--hover:var(--dsw-alias-interactive-bg-hover);--accent:var(--dsw-alias-state-business-primary);--warn:#f6c782;}
-      .bsFiles{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--paper)}
+      body :is(.bsFiles,.bsUpload){box-sizing:border-box;--ink:var(--dsw-alias-label-primary);--dim:var(--dsw-alias-label-tertiary);--paper:var(--dsw-alias-bg-base);--hair:var(--dsw-alias-border-l3);--hover:var(--dsw-alias-interactive-bg-hover);--accent:var(--dsw-alias-state-business-primary);--warn:var(--dsw-alias-state-error-primary);font:14px/22px var(--dsw-font-family,-apple-system),sans-serif;color:var(--ink)}
+      /* Same desktop frame and title as the embedded Knowledge module (ModuleHome). */
+      .bsFiles{width:100%;height:100%;min-height:0;overflow:auto;background:var(--paper);container-type:inline-size;padding:56px clamp(24px,4vw,48px) 48px;scrollbar-gutter:stable;-webkit-font-smoothing:antialiased}
+      .bsFiles::-webkit-scrollbar{width:5px}
       .bsFiles *,.bsFileModal *{box-sizing:border-box}
-      .bsFiles header{display:flex;flex:none;align-items:center;justify-content:space-between;gap:10px;height:54px;padding:0 20px;border-bottom:1px solid var(--hair)}
-      .bsFiles header strong{font-size:13px;font-weight:550}
-      .bsFiles header small{font-size:11px;color:var(--dim)}
-      .bsScroll{padding:17px clamp(16px,3vw,40px) 10px;min-height:0;overflow:auto;flex:1}
-      @media(max-width:1200px){.bsScroll{padding-inline:17px}}
-      @media(max-width:600px){.bsScroll{padding-inline:12px}}
-      .bsLibrary{max-width:760px;margin-inline:auto;container-type:inline-size}
-      .bsLibrary h2{margin:0 0 10px;font-size:18px;font-weight:700;line-height:1.35}
-      .bsLibrary table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:12px;line-height:1.55;color:var(--dim)}
-      .bsLibrary th{padding:6px 8px;color:var(--dim);font-size:11px;font-weight:500;text-align:left}
-      .bsLibrary th:nth-child(2){width:22%}.bsLibrary th:nth-child(3){width:103px}.bsLibrary th:last-child{width:132px;text-align:right;padding-right:12px}
-      .bsLibrary td{height:35px;border-top:1px solid var(--hair);padding:2px 8px;vertical-align:middle;color:#53617a}
-      body[data-ds-dark-theme] .bsLibrary td{color:var(--dim)}
-      .bsLibrary tr:hover td{background:var(--wash)}
+      .bsLibrary{display:flex;flex-direction:column;margin-inline:auto;max-width:960px;height:100%}
       .bsLibrary button,body button.bsUpload{cursor:pointer;border:0;background:transparent;font:inherit;color:inherit;padding:0}
+      .bsLibrary button:disabled{opacity:.5;cursor:default}
       .bsLibrary button:focus-visible,button.bsUpload:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-      .bsLibrary .bsName{display:flex;align-items:center;gap:7px;width:100%;min-width:0;padding:2px 0;text-align:left;color:var(--ink)}
-      .bsName:enabled:hover .bsNameCopy>span{color:var(--accent);text-decoration:underline}
-      .bsNameCopy{min-width:0}.bsNameCopy>span,.bsSource span,.bsNameCopy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .bsNameCopy>span{font-size:12px;font-weight:500;line-height:16px}
-      .bsNameCopy small{font-size:10px;color:var(--dim)}
-      .bsNameCopy .bsHint{white-space:normal;overflow-wrap:anywhere}
-      .bsNameCopy .bsInline{display:none}
-      .bsName [data-ext]{display:inline-flex;flex:none;color:#3865bd}
-      .bsName [data-ext=XLSX]{color:#258062}.bsName [data-ext=PPTX]{color:#aa5d42}
-      .bsLocation>span{white-space:nowrap}
+      .bsLibrary header,.bsLibrary footer,.bsLibrary header span,.bsLibrary .bsUsage,.bsLibrary .bsSearch{display:flex;align-items:center;gap:8px;flex:none;font-size:12px;line-height:20px;color:var(--dim)}
+      .bsLibrary header{min-height:32px;align-items:flex-start;justify-content:space-between}
+      .bsLibrary header span{min-height:28px}
+      .bsLibrary h1{font:var(--dsw-font-l-20,500 20px/28px var(--dsw-font-family,-apple-system),sans-serif);letter-spacing:normal;margin:0;color:var(--ink)}
+      .bsLibrary .bsSearch{height:32px;margin:16px 0 12px;padding:0 12px;border:1px solid var(--hair);border-radius:6px}
+      .bsLibrary .bsSearch:focus-within{border-color:var(--accent)}
+      .bsSearch input{line-height:22px;background:none;border:none;outline:none;box-shadow:none;flex:1;min-width:0;padding:0;color:var(--ink);font-family:inherit;font-size:14px}
+      .bsSearch input::placeholder{color:var(--dim)}
+      .bsSearch button{display:flex}
+      .bsLibrary .bsScroll{flex:1;min-height:120px;overflow:auto;display:flex;flex-direction:column}
+      .bsLibrary table{flex:none;border-spacing:0;border-collapse:separate;width:100%;table-layout:fixed;text-align:left;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+      .bsLibrary thead{position:sticky;top:0;background:var(--paper);z-index:1}
+      .bsLibrary th{padding:8px;color:var(--dim);font-size:12px;line-height:20px;font-weight:400;text-align:left;border-bottom:1px solid var(--hair)}
+      .bsLibrary th:nth-child(2){width:16%}.bsLibrary th.bsSize{width:12%}.bsLibrary th:nth-child(4){width:24%}.bsLibrary th:last-child{width:88px;text-align:center}
+      .bsLibrary th button{display:flex;gap:4px;align-items:center}
+      .bsLibrary th button:hover,.bsLibrary .bsName:enabled:hover,.bsLibrary .bsUsage:hover{color:var(--accent)}
+      .bsLibrary td{padding:6px 8px;vertical-align:middle;border-bottom:1px solid var(--hair);height:45px}
+      .bsLibrary tr:hover td{background:var(--hover)}
+      .bsLibrary .bsName{display:flex;align-items:center;gap:8px;width:100%;min-width:0;text-align:left;font-size:14px;line-height:22px;color:var(--ink)}
+      .bsLibrary svg{flex:none;display:block}
+      .bsNameCopy{min-width:0}.bsNameCopy>span,.bsNameCopy small,.bsSession{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .bsSession,.bsNameCopy small,.bsLocation{font-size:11px;line-height:15px;color:var(--dim)}
+      .bsLocation{white-space:nowrap}
+      .bsLibrary footer{min-height:32px;flex-wrap:wrap;justify-content:flex-end;margin:16px 8px 0}
+      .bsLibrary footer>span{margin-right:auto}
+      .bsLibrary .bsUsage span,.bsLibrary button.bsMoreChat,.bsLibrary .bsEmpty button,.bsLibrary [role=status] button{color:var(--accent)}
+      .bsLibrary .bsEmpty{display:flex;flex:1;min-height:320px;flex-direction:column;align-items:center;justify-content:center;padding-inline:16px;text-align:center}
+      .bsLibrary .bsEmpty>svg{color:var(--accent);margin-bottom:16px}
+      .bsLibrary .bsEmpty h2{margin:0;font-size:16px;line-height:24px;font-weight:500}
+      .bsLibrary .bsEmpty p{margin:4px 0 0;color:var(--dim)}
+      .bsLibrary .bsEmpty button{display:flex;align-items:center;gap:8px;margin-top:16px;height:32px}
+      .bsLibrary .bsScroll>p{font-size:13px;text-align:center;color:var(--dim);margin:20px 0}
+      .bsLibrary .bsScroll>p button{margin-left:8px}
+      @container(max-width:740px){.bsLibrary .bsSize{display:none}.bsLibrary th:nth-child(4){width:148px}}
+      @container(max-width:540px){.bsLibrary :is(td,th){padding-inline:2px}.bsLibrary th:nth-child(4){width:96px}.bsLibrary th:nth-child(2){width:58px}.bsLibrary th:last-child{width:68px}.bsLibrary .bsName>svg{display:none}.bsLibrary .bsName{display:block}.bsLibrary .bsEmpty>svg{width:80px;height:80px}.bsLibrary .bsUsage{gap:4px}.bsLibrary footer{margin-inline:0}}
       .bsDelivery{display:inline-flex;align-items:center;gap:6px;min-width:0}
       .bsDeliveryState{font:11px/16px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--dsw-alias-state-business-primary);white-space:nowrap}
       .bsDeliveryState>span{color:var(--dsw-alias-label-secondary)}
@@ -493,19 +751,18 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       @container(max-width:370px){.bsDeliveryState>span{display:none}}
       @container(max-width:390px){.bsDelivery button.bsUpload span{display:none}.bsDelivery{gap:2px}}
       @container(max-width:320px){[data-presented-file] .bsDeliveryState{max-width:calc(100% - 86px)}}
-      .bsLocation{font-size:11px}.bsLocation small{display:block;font-size:10px;color:var(--warn)}
-      .bsFilesActions{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 26px;gap:4px}
+      .bsFilesActions{display:grid;align-items:center;grid-template-columns:32px 32px;gap:2px;justify-content:center}
       .bsFilesActions .bsMoreAnchor{grid-column:2;grid-row:1}
-      .bsFilesActions .bsMoreAnchor button,body button.bsUpload{display:inline-flex;gap:5px;align-items:center;justify-content:center;font-size:11px;white-space:nowrap;height:28px;min-height:28px;padding:0 4px;color:var(--dim);border-radius:8px}
-      .bsFilesActions .bsMoreAnchor button{width:26px}
+      .bsFilesActions .bsMoreAnchor button,.bsFilesActions .bsDownload,body button.bsUpload{display:inline-flex;gap:5px;align-items:center;justify-content:center;font-size:11px;white-space:nowrap;height:32px;min-height:28px;padding:0 4px;color:var(--dim);border-radius:6px}
+      .bsFilesActions .bsMoreAnchor button,.bsFilesActions .bsDownload,.bsFilesActions button.bsUpload{width:32px}
+      .bsFilesActions .bsUpload span{display:none}
+      .bsDelivery button.bsUpload{height:28px}
       body .bsFileMenu[role=menu]{min-width:min(172px,calc(100vw - 24px));border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
       body .bsFileMenu [role=menuitem]{font-size:12px;min-height:30px;border-radius:4px}
       .bsFilesActions .bsUpload{grid-column:1;grid-row:1;justify-self:end}
       .bsFilesActions svg,.bsUpload svg{flex:none}
       .bsFilesActions button:hover,body button.bsUpload:hover,.bsFilesActions button[aria-expanded=true]{background:var(--hover);color:var(--ink)}
       .bsFiles .bsLibrary [role=alert] button{color:var(--accent);padding:0 6px}
-      @container(max-width:565px){.bsLibrary th:nth-child(3){width:79px}.bsLibrary th:last-child{width:72px}.bsFilesActions{grid-template-columns:26px 26px}.bsFilesActions .bsUpload{width:26px;padding-inline:0}.bsFilesActions .bsUpload span{display:none}}
-      @container(max-width:420px){.bsSource{display:none}.bsNameCopy .bsInline{display:block}}
       body .bsFileModal[role=dialog]{font-family:var(--dsw-font-family,-apple-system),sans-serif;max-height:100%;overflow:auto;overflow-wrap:anywhere}
       .bsFilesConfirm{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;overflow-wrap:anywhere;font-size:14px;line-height:21px;color:var(--dsw-alias-label-primary)}
       .bsFilesConfirm p{margin:0;color:var(--dsw-alias-label-secondary)}

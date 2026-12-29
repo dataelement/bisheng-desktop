@@ -19,8 +19,8 @@ export function parseWorkResourceRequest(input: unknown): WorkResourceRequest {
 }
 
 export async function readResourceJson(response: Response, workFile = false): Promise<unknown> {
-  // Work upload limits carry a safe discriminator in the body even on HTTP 413.
-  if (!response.ok && !(workFile && response.status === 413)) { await response.body?.cancel(); throw Object.assign(new Error(`Knowledge request failed (${response.status}).`), { status: response.status }) }
+  // Work limits and disabled storage carry safe discriminators in both API formats.
+  if (!response.ok && !(workFile && (response.status === 413 || response.status === 503) && response.body)) { await response.body?.cancel(); throw Object.assign(new Error(`Knowledge request failed (${response.status}).`), { status: response.status }) }
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Knowledge response is empty.')
   const chunks: Uint8Array[] = []
@@ -44,7 +44,9 @@ export async function readResourceJson(response: Response, workFile = false): Pr
   if (workFile && (!response.ok || result?.status_code !== 200)) {
     const status = response.ok ? result?.status_code : response.status
     const reason = response.ok ? result?.data?.code : result?.detail?.code
-    const code = status === 413 && ['file_too_large', 'personal_quota', 'tenant_quota'].includes(reason) ? reason : undefined
+    const knownLimit = status === 413 && ['file_too_large', 'personal_quota', 'tenant_quota'].includes(reason)
+    const disabled = status === 503 && reason === 'work_storage_disabled'
+    const code = knownLimit || disabled ? reason : undefined
     throw Object.assign(new Error('Work file request failed.'), {
       status: Number.isInteger(status) && status >= 400 && status < 600 ? status : 502, code
     })

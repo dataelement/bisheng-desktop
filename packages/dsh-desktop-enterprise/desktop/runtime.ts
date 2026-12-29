@@ -1,7 +1,7 @@
 import { createEnterpriseMobileExtension } from './mobile/mobile-extension'
 import { join } from 'node:path'
 import { adoptLegacyCloudState } from '../legacy-cloud-state.js'
-import { app, ipcMain, net, Notification, powerMonitor, safeStorage, screen, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, dialog, ipcMain, net, Notification, powerMonitor, safeStorage, screen, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { LoginGateController } from './login-gate-controller'
 import { EnterpriseLoginGateView } from './login-gate-view'
 import { PublishTracker, type TrackerEvent } from './publish-tracker'
@@ -64,6 +64,11 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     signal: context.signal,
     desktopVersion: context.version,
     productName: app.getName(),
+    pickLibraryDestination: async name => {
+      if (disposed || !mainWindow || mainWindow.isDestroyed() || !isEnterpriseAppUrl(mainWindow.webContents.getURL())) return
+      const result = await dialog.showSaveDialog(mainWindow, { defaultPath: join(app.getPath('downloads'), name) })
+      return result.canceled ? undefined : result.filePath
+    },
     activateDesktop: () => { mainWindow?.show(); mainWindow?.focus() },
     onAccountPoll: () => {
       if (disposed || !mainWindow || mainWindow.isDestroyed() || enterpriseDesktop.authGateState() !== 'open') return
