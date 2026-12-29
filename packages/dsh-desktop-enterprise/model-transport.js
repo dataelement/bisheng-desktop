@@ -6,16 +6,16 @@ import { randomUUID } from 'node:crypto'
  * @param {unknown} body Serialized model request, already checked by the adapter.
  * @param {AbortSignal | undefined} signal Caller cancellation.
  * @param {Record<string, string>} attribution Allowlisted attribution headers.
- * @param {string | undefined} [connectionKey] Negotiated Responses connection.
+ * @param {{ connectionKey?: string, responses?: boolean }} [target] Local identity binding; never sent upstream.
  * @returns {Promise<Response>}
  */
-export async function brokerChat(broker, body, signal, attribution, connectionKey) {
+export async function brokerChat(broker, body, signal, attribution, { connectionKey, responses = false } = {}) {
   if (!broker) return Response.json({ error: { code: 'enterprise_models_unavailable', message: 'Enterprise models are unavailable.' } }, { status: 503 })
   const requestId = randomUUID()
   const startedAt = Date.now()
   let response
   try {
-    response = await fetch(new URL(connectionKey === undefined ? '/v1/chat' : '/v1/responses', `${broker.origin}/`), {
+    response = await fetch(new URL(responses ? '/v1/responses' : '/v1/chat', `${broker.origin}/`), {
       method: 'POST',
       redirect: 'error',
       signal,

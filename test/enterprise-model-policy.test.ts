@@ -153,3 +153,39 @@ it.each(['search', 'fetch'])('keeps the implicit key of an independently configu
   await prepareEnterpriseModels(home, false)
   expect(parse(await read(credentials)).refs.DEEPSEEK_API_KEY).toBe('shared')
 })
+
+it.each(['search', 'fetch'])('EM06 preserves the default key for %s API billing without endpoint overrides', async capability => {
+  await write(profile, `- id: web
+  config: { ${capability}Provider: deepseek-${capability}-api }
+- id: web-deepseek-api
+  config: { ${capability}Billing: api-key }
+- id: llm-deepseek
+`)
+  await write(credentials, 'version: 1\nrefs: { DEEPSEEK_API_KEY: shared }\n')
+  await prepareEnterpriseModels(home, false)
+  await prepareEnterpriseModels(home, false)
+  expect(parse(await read(credentials)).refs.DEEPSEEK_API_KEY).toBe('shared')
+})
+
+it.each(['search', 'fetch'])('EM06 protects selected %s auto billing but cleans account-only keys', async capability => {
+  for (const billing of ['auto', undefined, 'account']) {
+    await write(profile, `- id: web
+  config: { ${capability}Provider: deepseek-${capability}-api }
+- id: llm-deepseek
+`)
+    await write('cordis.patch.yml', billing ? `- id: web-deepseek-api
+  config: { ${capability}Billing: ${billing} }
+` : '[]')
+    await write(credentials, 'version: 1\nrefs: { DEEPSEEK_API_KEY: shared }\n')
+    await prepareEnterpriseModels(home, false)
+    expect(parse(await read(credentials)).refs.DEEPSEEK_API_KEY).toBe(billing === 'account' ? undefined : 'shared')
+  }
+})
+
+it('EM06 ignores obsolete billing overrides when identifying active shared credentials', async () => {
+  await write(profile, '- id: web\n  config: { fetchProvider: deepseek-fetch-api }\n- id: web-deepseek-api\n  config: { fetchBilling: api-key }\n')
+  await write('settings.yaml.imported', 'web-deepseek-api: { fetchBilling: account }\n')
+  await write(credentials, 'version: 1\nrefs: { DEEPSEEK_API_KEY: shared }\n')
+  await prepareEnterpriseModels(home, false)
+  expect(parse(await read(credentials)).refs.DEEPSEEK_API_KEY).toBe('shared')
+})

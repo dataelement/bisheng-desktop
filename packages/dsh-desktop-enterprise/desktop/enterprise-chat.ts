@@ -64,6 +64,7 @@ export function desktopChatAbortError(reason: unknown): Error | undefined {
 }
 
 export interface ParsedEnterpriseChat {
+  connectionKey?: string
   request: Record<string, unknown>
   attribution: Record<string, string>
   model: string
@@ -105,7 +106,10 @@ export function parseEnterpriseChatPayload(value: unknown, trustedAuditFields: r
   if (!isPlainObject(value) || !isPlainObject(value.request)) {
     throw Object.assign(new Error('Chat request is required.'), { status: 400 })
   }
-  const extra = Object.keys(value).filter((key) => key !== 'request' && key !== 'attribution')
+  if (value.connectionKey !== undefined && (typeof value.connectionKey !== 'string' || !/^[a-f0-9]{16}$/.test(value.connectionKey))) {
+    throw Object.assign(new Error('Invalid enterprise connection.'), { status: 400 })
+  }
+  const extra = Object.keys(value).filter((key) => key !== 'request' && key !== 'attribution' && key !== 'connectionKey')
   if (extra.length > 0) {
     throw Object.assign(new Error('Chat request includes unsupported fields.'), { status: 400 })
   }
@@ -151,6 +155,7 @@ export function parseEnterpriseChatPayload(value: unknown, trustedAuditFields: r
   const auditContext = normalizeAuditContext(rawContext, trustedAuditFields, request.messages.length)
   return {
     request: { ...businessRequest, ...(auditContext ? { audit_context: auditContext } : {}) },
+    ...(value.connectionKey === undefined ? {} : { connectionKey: value.connectionKey }),
     attribution: pickAttributionHeaders(value.attribution),
     model: request.model
   }

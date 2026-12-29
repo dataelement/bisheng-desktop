@@ -29,7 +29,7 @@ export function apply(ctx) {
       const { sessionId } = await ctx.sessionController.create({ sessionId: 'session-scheduled-test' })
       const { agent } = await ctx.sessionController.resolveAgent(sessionId)
       agent.model.select({ provider: 'legacy-private', model: 'retired' })
-      const task = await ctx.schedule.create({
+      const task = process.env.FIXTURE_SINGLE ? undefined : await ctx.schedule.create({
         title: 'Recurring report', prompt: 'scheduled-report-975',
         timing: { kind: 'every', every_seconds: 60 }, target: { kind: 'session', sessionId }
       })
@@ -66,12 +66,13 @@ const catalog = { phase: 'connected', connected: true, base: 'https://example.in
     tenant: { model_id: 7, visible: true }, effective: { source: 'personal', model_id: 12 }
   } }
 
-it('continues a persisted personal-model schedule across upgrade using the company default', async () => {
+it.each(['empty', 'switched'])('EM04/05 resumes a personal-model schedule on the original company default (%s)', async scenario => {
   await ensureHostBundle()
   const home = await mkdtemp(join(tmpdir(), 'enterprise-schedule-'))
   const directory = join(home, 'profiles/desktop')
   const plugin = join(directory, 'node_modules/schedule-probe')
-  let authorized = true
+  const single = scenario === 'switched'
+  let snapshot = catalog
   const requests = []
   const retiredCalls = []
   const broker = createServer(async (request, response) => {
@@ -81,7 +82,8 @@ it('continues a persisted personal-model schedule across upgrade using the compa
     } else if (request.url === '/v1/chat') {
       let text = ''
       for await (const part of request) text += part
-      const { request: body } = JSON.parse(text)
+      const { request: body, connectionKey } = JSON.parse(text)
+      body.testConnection = connectionKey
       requests.push(body)
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       const chunk = { id: 'fixture', object: 'chat.completion.chunk', model: body.model,
@@ -89,9 +91,7 @@ it('continues a persisted personal-model schedule across upgrade using the compa
       response.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n')
     } else {
       response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify(authorized ? catalog : {
-        ...catalog, revision: 2, modelsAvailable: false, models: []
-      }))
+      response.end(JSON.stringify(snapshot))
     }
   })
   await new Promise(resolve => broker.listen(0, '127.0.0.1', resolve))
@@ -108,7 +108,7 @@ it('continues a persisted personal-model schedule across upgrade using the compa
     host = new DesktopHostProcess({
       node: process.execPath, entry: hostBundle, runtimeDir: projectRoot,
       projectDir: directory, dshHome: home, profile: 'desktop', environment: {
-        HOME: home, FIXTURE_STAGE: stage, DSH_DESKTOP_PATCH_FILE: patch,
+        HOME: home, FIXTURE_STAGE: stage, ...(single ? { FIXTURE_SINGLE: '1' } : {}), DSH_DESKTOP_PATCH_FILE: patch,
         DSH_DESKTOP_ENTERPRISE_BROKER_URL: 'http://127.0.0.1:' + broker.address().port,
         DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY: 'fixture-capability'
       }, onOutput: (_source, chunk) => { output = (output + chunk).slice(-4000) }
@@ -151,8 +151,10 @@ it('continues a persisted personal-model schedule across upgrade using the compa
     expect((await events()).filter(row => row.type === 'model/selection').at(-1).data)
       .toEqual({ provider: 'legacy-private', model: 'retired' })
     // A due reminder must remain pending while the company has no available model.
-    authorized = false
-    await boot('empty')
+    snapshot = single
+      ? { ...catalog, revision: 2, tenant: { id: 'other' }, connectionKey: 'other' }
+      : { ...catalog, revision: 2, modelsAvailable: false, models: [] }
+    await boot(scenario)
     await new Promise(resolve => setTimeout(resolve, Math.max(0, Date.parse(once.scheduledAt) - Date.now()) + 1500))
     const paused = await events()
     const pending = paused.filter(row => row.type === 'tasks').at(-1).items.find(item => item.id === once.id)
@@ -160,9 +162,9 @@ it('continues a persisted personal-model schedule across upgrade using the compa
     expect(pending.lastDelivery).toBeUndefined()
     expect(paused.some(row => row.type === 'turn/start')).toBe(false)
     expect(requests).toHaveLength(0)
-    await host.stop()
-    authorized = true
-    await boot('upgraded')
+    // No restart, task edit or second due timer. The regular catalog poll must
+    // reactivate the overdue reminder before the 60-second recurring task.
+    snapshot = { ...catalog, revision: 3 }
     expect(await readFile(join(home, '.credentials.yaml'), 'utf8')).not.toContain('FIXTURE_OLD_KEY')
     expect(await readFile(join(directory, 'cordis.patch.yml'), 'utf8')).not.toContain('legacy-private')
     const completed = async count => vi.waitFor(async () => {
@@ -172,13 +174,14 @@ it('continues a persisted personal-model schedule across upgrade using the compa
       const replies = rows.filter(row => row.type === 'assistant/message')
       expect(replies).toHaveLength(count)
       for (const reply of replies) {
-        expect(reply.session).toBe(task.target.sessionId)
+        expect(reply.session).toBe(once.target.sessionId)
         expect(reply.data.message.content).toContainEqual({ type: 'text', text: 'schedule-finished' })
         expect(reply.data.message.source.model).toBe('bisheng:7')
       }
       expect(turns.every(row => row.data.reason.kind === 'completed')).toBe(true)
       const items = rows.filter(row => row.type === 'tasks').at(-1).items
       expect(items.find(item => item.title === 'One-shot').status).toBe('ended')
+      if (single) return
       const current = items.find(item => item.id === task.id)
       expect(current.target).toEqual(task.target)
       expect(current.status).toBe('active')
@@ -190,9 +193,16 @@ it('continues a persisted personal-model schedule across upgrade using the compa
         expect(Date.parse(current.lastDelivery.scheduledAt)).toBe(due - 60000)
       }
       return current
-    }, { timeout: count === 1 ? 25000 : 70000, interval: 400 })
+    }, { timeout: count === 1 ? 39000 : 70000, interval: 400 })
     await completed(1)
     expect(JSON.stringify(requests[0].messages)).toContain('one-shot-814')
+    expect(requests[0].testConnection).toBe(catalog.connectionKey)
+    if (single) {
+      expect((await events()).filter(row => row.type === 'tasks').at(-1).items).toHaveLength(1)
+      expect(requests).toHaveLength(1)
+      expect(retiredCalls).toHaveLength(0)
+      return
+    }
     const first = await completed(2)
     await host.stop()
     await boot('restarted')

@@ -796,8 +796,9 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
       // Optional live-session metadata must not interrupt a model call.
       session = undefined
     }
+    // Pin the identity before asynchronous image preparation for both protocols.
+    const connectionKey = this.options.connectionKey?.(options.sessionId)
     if (model.capabilities.responses === true) {
-      const connectionKey = this.options.connectionKey?.()
       const { streamEnterpriseResponses } = await import('./responses.js')
       yield* streamEnterpriseResponses(options, model, this.options, connectionKey, session, diagnostic, operationId, context)
       return
@@ -837,7 +838,8 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
     const response = await this.options.request(
       request,
       options.signal,
-      headers
+      headers,
+      connectionKey
     )
     recordModelResponse(response, diagnostic, context)
     if (!response.ok) throw await responseFailure(response, localizeContentSafety)

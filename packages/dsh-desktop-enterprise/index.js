@@ -1592,7 +1592,7 @@ export function apply(ctx, config) {
   const llm = ctx.llm
   let initialCatalog
   if (llm) {
-    const handle = startEnterpriseLlm(ctx, llm, broker, ensureValidSessionAuth, ingestDefaultModelState)
+    const handle = startEnterpriseLlm(ctx, llm, broker, ensureValidSessionAuth, ingestDefaultModelState, defaultModel)
     initialCatalog = handle.ready
     ingestLlmState = handle.ingest
     if (typeof ctx.effect === 'function' && broker) {
@@ -1674,7 +1674,7 @@ function contentSafetyLocale(request) {
   }
 }
 
-function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState = () => {}) {
+function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState = () => {}, policy) {
   const safetyLocale = new AsyncLocalStorage()
   const disposeSafetyLocale = typeof ctx.on === 'function'
     ? ctx.on('connection/request', (request, _response, next) =>
@@ -1761,8 +1761,8 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
         return undefined
       }
     },
-    request: async (body, signal, headers) => {
-      if (broker) return brokerChat(broker, body, signal, pickAttributionHeaders(headers))
+    request: async (body, signal, headers, connectionKey) => {
+      if (broker) return brokerChat(broker, body, signal, pickAttributionHeaders(headers), { connectionKey })
       const session = await getSessionAuth?.()
       if (!session?.tokens?.access_token) unavailable()
       const forwarded = pickAttributionHeaders(headers)
@@ -1781,7 +1781,7 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
       })
     },
     requestResponses: async (body, signal, headers, connectionKey) => {
-      if (broker) return brokerChat(broker, body, signal, pickAttributionHeaders(headers), connectionKey)
+      if (broker) return brokerChat(broker, body, signal, pickAttributionHeaders(headers), { connectionKey, responses: true })
       const session = await getSessionAuth?.()
       if (!session?.tokens?.access_token) unavailable()
       const forwarded = pickAttributionHeaders(headers)
@@ -1799,11 +1799,42 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
         body: JSON.stringify({ ...body, connectionKey })
       })
     },
-    connectionKey: () => latest.connectionKey,
+    connectionKey: id => {
+      if (broker && policy && !policy.canUseSession(id)) throw new Error('Enterprise session changed.')
+      return latest.connectionKey
+    },
     contentSafetyFormatterFor: options => safetyLocaleScope.formatterFor(options),
     onReplayDegrade: (reason) => ctx.logger?.info?.(`Enterprise Responses replay degraded: ${reason}`),
     readImage: (ref, signal) => ctx.get?.('attachments')?.readImageRequest?.(ref, enterpriseImageRequestTarget(ref), signal)
   })
+
+  // dsh-schedule 0.3.0-rc.4 disarms a rejected delivery until another drive.
+  // Signal its coalescing timer only. Manual run() would duplicate a due turn.
+  const blocked = new Set()
+  let observedRuntime
+  function scheduleRuntime(changed = false) {
+    const runtime = ctx.get?.('schedule')?.runtime
+    if (runtime && latest.connected && policy && typeof runtime.tasks === 'function' &&
+        (changed || runtime !== observedRuntime)) {
+      policy.trackSchedules(runtime.tasks(), changed && runtime === observedRuntime)
+      observedRuntime = runtime
+    }
+    return runtime
+  }
+  const removeTaskObserver = broker && ctx.on?.('schedule/changed', () => { scheduleRuntime(true) })
+  function resumeDue() {
+    if (!broker || stopped) return
+    const runtime = scheduleRuntime()
+    if (!blocked.size || !routeAvailable || !latest.connected) return
+    const due = [...blocked].filter(id => !policy || policy.admitSchedule(id))
+    if (!due.length) return
+    if (typeof runtime?.requestDrive !== 'function') {
+      note('schedule_drive_unavailable', latest)
+      return
+    }
+    runtime.requestDrive()
+    for (const id of due) blocked.delete(id)
+  }
 
   const ingest = (state) => {
     // Revisions keep increasing across logins: an older snapshot must not replace the catalog.
@@ -1858,7 +1889,10 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
       note('broker_state_failed', latest, error)
     }
     if (stateRead) {
-      try { ingestPoll(state) }
+      try {
+        ingestPoll(state)
+        resumeDue()
+      }
       catch (error) { note('adapter_ingest_failed', state, error) }
     }
     if (stopped) return
@@ -1872,7 +1906,8 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
   }
   // Also cover explicit model requests from background callers outside the session controller.
   const removeGuard = broker && typeof ctx.on === 'function' && ctx.on('llm/stream', (options, next) => {
-    if (options.provider !== BISHENG_PROVIDER_ROUTE || !routeAvailable || !latest.connected) {
+    if (options.provider !== BISHENG_PROVIDER_ROUTE || !routeAvailable || !latest.connected ||
+        (policy && !policy.canUseSession(options.sessionId))) {
       throw new Error('企业模型不可用，请检查登录状态和模型授权。')
     }
     return next()
@@ -1880,14 +1915,26 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
   const ready = broker ? poll() : undefined
   // Schedule records delivery when the inbox is persisted, before llm/stream.
   // Reject admission while offline so the next scheduler drive still sees a due task.
-  const removeAdmission = broker && typeof ctx.on === 'function' && ctx.on('schedule/resolve-agent', async (_id, next) => {
+  const removeAdmission = broker && typeof ctx.on === 'function' && ctx.on('schedule/resolve-agent', async (id, next) => {
     await ready
-    const state = await requestBrokerJson(broker, '/v1/state', undefined, AbortSignal.timeout(5_000))
-    if (stopped) throw new Error('Enterprise model service stopped.')
-    ingestPoll(state)
-    if (!routeAvailable || !latest.connected) throw new Error('Enterprise model unavailable for scheduled delivery.')
+    const check = async () => {
+      const state = await requestBrokerJson(broker, '/v1/state', undefined, AbortSignal.timeout(5_000))
+      if (stopped) throw new Error('Enterprise model service stopped.')
+      ingestPoll(state)
+      scheduleRuntime()
+      if (!latest.connected || (policy && !policy.admitSchedule(id)) || !routeAvailable) {
+        throw new Error('Enterprise model unavailable for scheduled delivery.')
+      }
+      return latest.connectionKey
+    }
+    const pending = error => {
+      if (!stopped) blocked.add(id)
+      throw error
+    }
+    const account = await check().catch(pending)
     const agent = await next()
-    if (stopped || !routeAvailable || !latest.connected) throw new Error('Enterprise model unavailable for scheduled delivery.')
+    if (await check().catch(pending) !== account) pending(new Error('Enterprise session changed.'))
+    blocked.delete(id)
     return agent
   }, { prepend: true })
   return {
@@ -1896,6 +1943,7 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
       if (stopped) return
       try {
         ingest(state)
+        resumeDue()
       } catch (error) {
         // Settings reads must not fail if adapter registration throws.
         note('adapter_ingest_failed', state, error)
@@ -1905,6 +1953,9 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
       stopped = true
       if (typeof removeGuard === 'function') removeGuard()
       if (typeof removeAdmission === 'function') removeAdmission()
+      if (typeof removeTaskObserver === 'function') removeTaskObserver()
+      blocked.clear()
+      observedRuntime = undefined
       disposeSafetyLocale()
       safetyLocaleScope.dispose()
       safetyLocale.disable()

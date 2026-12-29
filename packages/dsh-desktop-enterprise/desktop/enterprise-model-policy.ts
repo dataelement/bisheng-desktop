@@ -65,7 +65,7 @@ function retainAnchors(doc: Document): () => string {
   }
 }
 
-function cleanProfile(text: string, refs: Set<string>, shared: Set<string>): string {
+function cleanProfile(text: string, refs: Set<string>, tools: Map<string, string>): string {
   const doc = parseDocument(text, { logLevel: 'silent' })
   // Leave malformed files to the existing recovery flow. An unreadable legacy backup
   // must not prevent startup or allow a key mentioned in it to be discarded.
@@ -82,18 +82,19 @@ function cleanProfile(text: string, refs: Set<string>, shared: Set<string>): str
   function personalDefault(config: unknown): boolean {
     return isMap(config) && config.has('provider') && config.get('provider') !== 'bisheng-enterprise'
   }
-  // Standalone tools endpoints use the default key when no explicit ref is set.
-  function keepToolCredentials(config: unknown): void {
+  // Provider, billing and endpoint may reside in different configuration layers.
+  function collectTools(config: unknown, fields: string[]): void {
     if (!isMap(config)) return
     for (const prefix of ['search', 'fetch']) {
-      const base = config.get(prefix + 'BaseURL')
-      const ref = config.get(prefix + 'ApiKeyEnv')
-      if (typeof base === 'string' && base.trim() && !(typeof ref === 'string' && ref.trim())) {
-        shared.add('DEEPSEEK_API_KEY')
+      for (const field of fields) {
+        const key = prefix + field
+        const value = config.get(key)
+        if (typeof value === 'string') tools.set(key, value.trim())
       }
     }
   }
   function cleanSearch(config: unknown): void {
+    collectTools(config, ['Provider'])
     if (isMap(config) && config.get('searchProvider') === 'deepseek-official') {
       config.delete('searchProvider')
       changed = true
@@ -106,7 +107,7 @@ function cleanProfile(text: string, refs: Set<string>, shared: Set<string>): str
       if (!isMap(row)) continue
       const id = row.get('id')
       if (id === 'web-deepseek-api' || row.get('name') === '@deepseek-ai/dsh-web-deepseek-api') {
-        keepToolCredentials(row.get('config', true))
+        collectTools(row.get('config', true), ['ApiKeyEnv', 'BaseURL', 'Billing'])
       }
       if (id === 'web' || row.get('name') === '@deepseek-ai/dsh-web') cleanSearch(row.get('config', true))
       const insert = row.get('insert', true)
@@ -124,7 +125,7 @@ function cleanProfile(text: string, refs: Set<string>, shared: Set<string>): str
   const root = doc.contents
   if (isMap(root)) {
     cleanSearch(root.get('web', true))
-    keepToolCredentials(root.get('web-deepseek-api', true))
+    collectTools(root.get('web-deepseek-api', true), ['ApiKeyEnv', 'BaseURL', 'Billing'])
     for (const key of [...disabled, 'agent-default-model']) {
       const config = root.get(key, true)
       if (key === 'agent-default-model' && !personalDefault(config)) continue
@@ -181,14 +182,27 @@ export async function prepareEnterpriseModels(home: string, safeMode: boolean): 
   await replace(home, product, original, overlay)
 
   const refs = new Set(['DEEPSEEK_API_KEY'])
-  const shared = new Set<string>()
+  // Inherit the root patch separately for each active profile. Imported and
+  // backup settings must never override a live tool's implicit credential.
+  let sharedDefault = false
+  const rootTools = new Map<string, string>()
   const profiles = []
   for (const path of profileFiles) {
     const text = await readManaged(home, path)
     if (text === undefined) continue
-    profiles.push({ path, text, result: cleanProfile(text, refs, shared) })
+    const tools = path === 'cordis.patch.yml' ? rootTools :
+      new Map<string, string>(path.startsWith('profiles/') ? rootTools : undefined)
+    profiles.push({ path, text, result: cleanProfile(text, refs, tools) })
+    for (const prefix of ['search', 'fetch']) {
+      if (tools.get(prefix + 'ApiKeyEnv')) continue
+      const billing = tools.get(prefix + 'Billing') || 'auto'
+      const selected = tools.get(prefix + 'Provider') === 'deepseek-' + prefix + '-api'
+      if (tools.get(prefix + 'BaseURL') || billing === 'api-key' || (selected && billing === 'auto')) {
+        sharedDefault = true
+      }
+    }
   }
-  for (const ref of shared) refs.delete(ref)
+  if (sharedDefault) refs.delete('DEEPSEEK_API_KEY')
   // Remove keys first. An interrupted run can still discover their names in the original profiles.
   const credentials = '.credentials.yaml'
   const text = await readManaged(home, credentials)

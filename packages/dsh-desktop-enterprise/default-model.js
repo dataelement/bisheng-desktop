@@ -247,10 +247,14 @@ export function createEnterpriseDefaultModel({
   let applied = ''
   let writing
   let disposed = false
+  let unreadable = false
   const store = readStore()
+  // Durable ownership is separate from the disposable choice of a blank composer.
+  const bindings = new Map(Object.entries(store.sessionAccounts ?? {}))
   // Live, not yet started Work conversations by session id.
   const blank = new Map()
   const awaitingCompany = new Set()
+  const conflictingTargets = new Set()
   // Work conversations (including branches) and the login that started each open turn.
   // A late answer from a previous login must not count as the new account using that model.
   const work = new Map()
@@ -273,6 +277,10 @@ export function createEnterpriseDefaultModel({
           (value.lastAccount !== undefined && (typeof value.lastAccount !== 'string' || !value.lastAccount))) {
         throw new Error('Invalid default model store')
       }
+      if (value.sessionAccounts !== undefined && (!isObject(value.sessionAccounts) ||
+          Object.values(value.sessionAccounts).some(owner => typeof owner !== 'string' || !owner))) {
+        throw new Error('Invalid enterprise session ownership')
+      }
       const cleared = isObject(value.clearedSelection) && typeof value.clearedSelection.provider === 'string' && typeof value.clearedSelection.model === 'string'
         ? { provider: value.clearedSelection.provider, model: value.clearedSelection.model } : undefined
       const effort = value.clearedEffort
@@ -291,12 +299,14 @@ export function createEnterpriseDefaultModel({
         ...(isObject(effort) && typeof effort.model === 'string' && typeof effort.reasoningEffort === 'string'
           ? { clearedEffort: { provider: DEFAULT_MODEL_PROVIDER, model: effort.model, reasoningEffort: effort.reasoningEffort } } : {}),
         owners,
+        ...(value.sessionAccounts ? { sessionAccounts: value.sessionAccounts } : {}),
         ...(typeof value.lastAccount === 'string' ? { lastAccount: value.lastAccount } : {}),
         ...(typeof value.migrationAccount === 'string' && value.migrationAccount ? { migrationAccount: value.migrationAccount } : {}),
         ...(notice ? { notice } : {})
       }
     } catch (error) {
       if (error?.code === 'ENOENT') return empty
+      unreadable = true
       warn('read_failed', error)
       // Unknown ownership is not a first install. Quarantine the persisted enterprise pick.
       return { owners: {}, clearOnAttach: true }
@@ -304,18 +314,21 @@ export function createEnterpriseDefaultModel({
   }
 
   function writeStore() {
-    if (!storePath || disposed) return
+    if (disposed || (enterpriseOnly && unreadable)) return false
+    if (!storePath) return true
     const temporary = `${storePath}.${randomUUID()}.tmp`
     try {
       mkdirSync(dirname(storePath), { recursive: true })
       writeFileSync(temporary, JSON.stringify(store), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
       renameSync(temporary, storePath)
+      return true
     } catch (error) {
-      // The in-memory state still protects this run.
+      // A new binding must be durable before the scheduled work can start.
       warn('write_failed', error)
       if (error?.code !== 'EEXIST') {
         try { rmSync(temporary, { force: true }) } catch (cleanupError) { warn('cleanup_failed', cleanupError) }
       }
+      return false
     }
   }
 
@@ -596,7 +609,7 @@ export function createEnterpriseDefaultModel({
    */
   function apply(id, agent, decision, value) {
     if (!notStarted(agent)) { release(id); return }
-    if (!pluginOwns(agent)) return
+    if (!canUseSession(id) || !pluginOwns(agent)) return
     const owner = store.owners[id]
     if (!decision.resolved) {
       restoreLast(agent, owner, value, revoked() || authorizing())
@@ -685,16 +698,82 @@ export function createEnterpriseDefaultModel({
     return true
   }
 
-  // A recorded personal route belongs to a specific job/conversation. Replace it once,
-  // before the first input, without changing the employee's default or replaying any turns.
+  function canUseSession(id) {
+    if (!enterpriseOnly || !id) return true
+    const owner = bindings.get(id)
+    return !unreadable && (!owner || owner === identityKey(latest))
+  }
+
+  // Record the owner before rewriting a selection or admitting a scheduled turn.
+  // A missing legacy record belongs to the migration login, never the next login.
+  function bindSession(id, fallback) {
+    if (!enterpriseOnly) return true
+    if (!id || unreadable) return false
+    if (bindings.has(id)) return canUseSession(id)
+    const owner = store.owners[id]?.account || fallback
+    if (!owner) return false
+    bindings.set(id, owner)
+    store.sessionAccounts = Object.fromEntries(bindings)
+    if (!writeStore()) {
+      bindings.delete(id)
+      delete store.sessionAccounts[id]
+      return false
+    }
+    return canUseSession(id)
+  }
+
+  // Existing tasks belong to the migration login. A subsequent task is bound
+  // on creation, before its first delivery (which could happen after a switch).
+  function trackSchedules(tasks, created = false) {
+    if (!enterpriseOnly || unreadable || !identityKey(latest)) return
+    const changes = new Map()
+    conflictingTargets.clear()
+    for (const task of tasks) {
+      if (task.status !== 'active') continue
+      const target = task.target.kind === 'new' ? task.pendingDelivery?.targetSessionId : task.target.sessionId
+      const key = 'schedule/' + task.record.id
+      const owner = bindings.get(key) || bindings.get(target) || store.owners[target]?.account ||
+        (created ? identityKey(latest) : store.migrationAccount)
+      if (!owner) continue
+      if (!bindings.has(key)) changes.set(key, owner)
+      if (!target) continue
+      // Schedule can batch several tasks into one activation. If their owners
+      // disagree, refuse that batch until the conflicting target is corrected.
+      const existing = bindings.get(target) || changes.get(target) || store.owners[target]?.account
+      if (existing && existing !== owner) conflictingTargets.add(target)
+      else if (!bindings.has(target)) changes.set(target, owner)
+    }
+    if (!changes.size) return
+    store.sessionAccounts = Object.fromEntries([...bindings, ...changes])
+    if (writeStore()) {
+      for (const [key, owner] of changes) bindings.set(key, owner)
+    } else {
+      store.sessionAccounts = Object.fromEntries(bindings)
+    }
+  }
+
+  function admitSchedule(id) {
+    return !conflictingTargets.has(id) && !!identityKey(latest) && bindSession(id, store.migrationAccount)
+  }
+
+  function isFreshWork(agent) {
+    return isOrdinaryConversation(agent.session.header) && fromWorkEntry(agent) &&
+      notStarted(agent) && !latestSelection(agent)
+  }
+
+  // A blank created while the catalog was empty still belongs to the normal
+  // default policy on restoration. Only recorded personal work gets a durable owner.
   function replacePersonal(agent) {
     if (!enterpriseOnly || !agent) return
     awaitingCompany.delete(agent)
     const current = agent.model?.current?.()
     if (!current || current.provider === DEFAULT_MODEL_PROVIDER) return
-    const freshWork = isOrdinaryConversation(agent.session.header) && fromWorkEntry(agent) &&
-      notStarted(agent) && !latestSelection(agent)
+    const freshWork = isFreshWork(agent)
     if (freshWork && active()) return // the normal employee default policy below owns this one
+    if (!freshWork && !bindSession(sessionIdOf(agent), store.migrationAccount)) {
+      awaitingCompany.add(agent)
+      return
+    }
     const state = latest?.defaultModel
     const selection = latest?.connected && latest.modelsAvailable && resolveDefaultSelection({
       state: {
@@ -755,6 +834,9 @@ export function createEnterpriseDefaultModel({
       if (!active()) return undefined
       return fallbackWhileChecking(value)?.resolved ?? resolveAssuming(value, true)
     },
+    canUseSession,
+    trackSchedules,
+    admitSchedule,
     forgetAccountSelection,
     /** Read-only access to the Harness "last used" model; returns a detach function. */
     useLastModel(service) {
@@ -780,6 +862,10 @@ export function createEnterpriseDefaultModel({
       try {
         if (disposed) return undefined
         replacePersonal(agent)
+        // A resumed personal pick must never enter the reusable blank-session
+        // policy. In particular, a different login may not replace it there.
+        if (enterpriseOnly && (awaitingCompany.has(agent) || bindings.has(sessionIdOf(agent))) &&
+            (!isFreshWork(agent) || !canUseSession(sessionIdOf(agent)))) return undefined
         const header = agent?.session?.header
         // Branches are only watched for employee use. A new branch comes from the Work session
         // controller; a resumed one counts only when Work reopened it (not Headless --session-id).

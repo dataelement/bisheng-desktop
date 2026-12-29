@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../packages/dsh-desktop-enterprise/index.js
 const block = source.slice(source.indexOf('function startEnterpriseLlm('))
 afterEach(() => vi.useRealTimers())
 
-function fixture({ broker, failRegister = false, failLog = false } = {}) {
+function fixture({ broker, policy, failRegister = false, failLog = false } = {}) {
   vi.useFakeTimers()
   const entries = []
   let adapterOptions
@@ -32,8 +32,9 @@ function fixture({ broker, failRegister = false, failLog = false } = {}) {
     BISHENG_PROVIDER_ROUTE: 'bisheng-enterprise', requestBrokerJson
   })
   const listeners = new Map()
-  const handle = start({ on(name, fn) { listeners.set(name, fn); return () => listeners.delete(name) } }, { registerAdapter }, broker, async () => ({ base: 'https://enterprise.test', tokens: { access_token: 'secret-token' } }))
-  return { handle, listeners, entries, registerAdapter, release, requestBrokerJson, fetch, adapterOptions }
+  const requestDrive = vi.fn()
+  const handle = start({ get: key => key === 'schedule' ? { runtime: { requestDrive } } : undefined, on(name, fn) { listeners.set(name, fn); return () => listeners.delete(name) } }, { registerAdapter }, broker, async () => ({ base: 'https://enterprise.test', tokens: { access_token: 'secret-token' } }), undefined, policy)
+  return { handle, listeners, requestDrive, entries, registerAdapter, release, requestBrokerJson, fetch, adapterOptions }
 }
 
 const state = { phase: 'connected', revision: 1, modelsAvailable: true, models: [{ id: 'secret-model' }], connectionKey: 'secret-key', user: { name: 'secret-user' }, token: 'secret-token' }
@@ -179,4 +180,46 @@ it('checks the current catalog before a scheduled delivery and handles revocatio
   })).rejects.toThrow('unavailable')
   f.handle.dispose()
   expect(f.listeners.has('schedule/resolve-agent')).toBe(false)
+})
+
+it('EM04 wakes a blocked scheduler once without editing tasks, restarting or waiting for a second timer', async () => {
+  const f = fixture({ broker: {} })
+  await f.handle.ready
+  const resolve = f.listeners.get('schedule/resolve-agent')
+  const next = vi.fn()
+  const active = { ...state, revision: 3, connected: true }
+  f.requestBrokerJson.mockResolvedValueOnce({ ...active, revision: 2, modelsAvailable: false, models: [] })
+  await expect(resolve('only', next)).rejects.toThrow('unavailable')
+  expect(next).not.toHaveBeenCalled()
+  f.handle.ingest(active)
+  f.handle.ingest({ ...active, revision: 4 })
+  expect(f.requestDrive).toHaveBeenCalledTimes(1)
+  f.handle.dispose()
+})
+
+it('EM05 rejects a cross-account activation and direct stream even when both have the same model', async () => {
+  let allowed = true
+  const policy = { canUseSession: () => allowed, admitSchedule: () => allowed }
+  const f = fixture({ broker: {}, policy })
+  await f.handle.ready
+  f.requestBrokerJson.mockResolvedValue({ ...state, connected: true })
+  const resolve = f.listeners.get('schedule/resolve-agent')
+  await expect(resolve('old', async () => { allowed = false })).rejects.toThrow()
+  const next = vi.fn()
+  await expect(resolve('old', next)).rejects.toThrow()
+  expect(() => f.listeners.get('llm/stream')({ sessionId: 'old', provider: 'bisheng-enterprise' }, next)).toThrow()
+  expect(next).not.toHaveBeenCalled()
+  f.handle.dispose()
+})
+
+it('EM05 detects a broker-only account switch during activation and waits for the original account', async () => {
+  const a = { ...state, connected: true, connectionKey: 'A' }
+  const b = { ...a, revision: 2, connectionKey: 'B' }
+  const f = fixture({ broker: {} })
+  await f.handle.ready
+  f.requestBrokerJson.mockResolvedValueOnce(a).mockResolvedValue(b)
+  const resolve = f.listeners.get('schedule/resolve-agent')
+  await expect(resolve('old', async () => 'agent')).rejects.toThrow()
+  expect(f.requestBrokerJson).toHaveBeenCalledTimes(3)
+  f.handle.dispose()
 })

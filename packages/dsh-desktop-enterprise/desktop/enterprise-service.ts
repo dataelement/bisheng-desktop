@@ -961,6 +961,9 @@ export class EnterpriseService {
 
   async proxyChat(payload: unknown, response: ServerResponse, signal: AbortSignal, requestId?: string): Promise<void> {
     const parsed = parseEnterpriseChatPayload(payload, this.auditFields)
+    if (parsed.connectionKey !== undefined && parsed.connectionKey !== this.connectionKey()) {
+      throw Object.assign(new Error('Enterprise session changed.'), { status: 409 })
+    }
     await this.proxyModel(parsed, response, signal, requestId)
   }
 

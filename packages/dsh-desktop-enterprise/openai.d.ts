@@ -24,8 +24,8 @@ export interface EnterpriseModelDiagnostic {
 export interface EnterpriseAdapterOptions {
   models(): readonly EnterpriseAdapterModel[]
   providerName?(): string
-  connectionKey?(): string | undefined
-  request(body: Record<string, unknown>, signal?: AbortSignal, headers?: Record<string, string>): Promise<Response>
+  connectionKey?(sessionId?: string): string | undefined
+  request(body: Record<string, unknown>, signal?: AbortSignal, headers?: Record<string, string>, connectionKey?: string): Promise<Response>
   requestResponses?(body: Record<string, unknown>, signal: AbortSignal, headers: Record<string, string>, connectionKey: string): Promise<Response>
   readImage?(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<{ data: Uint8Array; mediaType: string } | undefined>
   onComplete?(model: string): void | Promise<void>

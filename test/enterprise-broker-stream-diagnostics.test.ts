@@ -98,9 +98,9 @@ async function fixture(options: {
   const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
   cleanups.push(async () => { await service.stop(); await broker.stop() })
   const traceId = randomUUID()
-  const post = (signal?: AbortSignal, attribution: Record<string, string> = { 'x-trace-id': traceId }, request?: Record<string, unknown>) => fetch(broker.url + '/v1/chat', {
+  const post = (signal?: AbortSignal, attribution: Record<string, string> = { 'x-trace-id': traceId }, request?: Record<string, unknown>, connectionKey?: string) => fetch(broker.url + '/v1/chat', {
     method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json' }, signal,
-    body: JSON.stringify({ request: request ?? { model: service.snapshot().models[0]?.id, messages: [], stream: true, stream_options: { include_usage: true } }, attribution })
+    body: JSON.stringify({ connectionKey, request: request ?? { model: service.snapshot().models[0]?.id, messages: [], stream: true, stream_options: { include_usage: true } }, attribution })
   })
   return { service, entries, requests, traceId, post, upstream: () => {
     if (!upstream) throw new Error('Upstream has not started.')
@@ -368,4 +368,18 @@ it('forwards a single positive title output limit and rejects conflicting or inv
   }
   expect(() => parseEnterpriseChatPayload({ request: { ...request, max_completion_tokens: 128 } }))
     .toThrow('output limit')
+})
+
+it('EM05 rejects a stale Chat identity at the broker before sending the same model to a different account', async () => {
+  const { post, requests, service } = await fixture()
+  const current = service.snapshot().connectionKey
+  expect(current).toMatch(/^[a-f0-9]{16}$/)
+  const stale = current === 'aaaaaaaaaaaaaaaa' ? 'bbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaa'
+  expect((await post(undefined, {}, undefined, stale)).status).toBe(409)
+  expect((await post(undefined, {}, undefined, 'invalid')).status).toBe(400)
+  expect(requests).toHaveLength(0)
+  const response = await post(undefined, {}, undefined, current)
+  expect(response.status).toBe(200)
+  await response.body?.cancel()
+  expect(requests).toHaveLength(1)
 })
