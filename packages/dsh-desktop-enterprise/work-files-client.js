@@ -496,7 +496,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     }
     if (row.remote && !row.cloudUnknown) {
       if (items.length) items.push({ type: 'separator', id: 'cloud' })
-      items.push(item('add'), item('remove'))
+      // Older platforms omit the flag. Keep their existing Office workflow.
+      if (row.remote.supports_knowledge_copy !== false) items.push(item('add'))
+      items.push(item('remove'))
     }
     const click = id => {
       setMenu(false)

@@ -555,6 +555,14 @@ describe('cloud conversation files', () => {
     files.clearLibrary()
     await expect(files.run(command, ctx)).rejects.toMatchObject({ status: 409 })
   })
+  it.each([false, true, undefined])('keeps the server knowledge-copy capability (%s) in the desktop list', async flag => {
+    const files = new WorkFiles()
+    const item = { source_id: 'src', file_id: 'file1', version_id: 'v1', filename: 'source', size: 23,
+      sha256: 'd'.repeat(64), expires_at: '1799999999', ...(flag === undefined ? {} : { supports_knowledge_copy: flag }) }
+    const call = vi.fn(async () => ({ items: [item] }))
+    const result = await files.run({ operation: 'list' }, { call, account: 'A:2', check() {} })
+    expect(result.items).toEqual([item])
+  })
   it('only accepts Work download metadata for the exact requested version and preserves the server timestamp', async () => {
     const files = new WorkFiles()
     const remote = { source_id: 'src', file_id: 'file1', version_id: 'v1', filename: 'one.xlsx', size: 23,

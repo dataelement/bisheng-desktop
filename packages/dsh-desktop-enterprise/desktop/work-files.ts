@@ -31,7 +31,8 @@ export const workFileRequest = z.discriminatedUnion('operation', [
 ])
 const file = z.object({
   source_id: id, file_id: id, version_id: id, session_id: id.optional(), filename: z.string(), size: positive,
-  sha256: z.string().regex(/^[0-9a-f]{64}$/), expires_at: z.string(), modified_at_ms: z.number().int().nonnegative().optional()
+  sha256: z.string().regex(/^[0-9a-f]{64}$/), expires_at: z.string(), modified_at_ms: z.number().int().nonnegative().optional(),
+  supports_knowledge_copy: z.boolean().optional()
 })
 const cursor = z.string().min(1).max(2048).nullish()
 const library = '/api/v1/workstation/library/items'

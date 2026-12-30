@@ -111,6 +111,15 @@ it('offers one shared confirmation from the card and the library, with a separat
   expect(host.querySelector('.bsUpload')).toBeNull()
   expect(card().textContent).toContain('已上云')
   const focus = () => act(async () => window.dispatchEvent(new Event('focus')))
+  // Menu actions apply to the cloud version, regardless of the local filename.
+  for (const supported of [false, true, undefined]) {
+    items[0].supports_knowledge_copy = supported
+    await focus()
+    await more()
+    expect(host.textContent.includes('加入知识空间')).toBe(supported !== false)
+    expect(host.textContent).toContain('移除云端副本')
+    await more()
+  }
   items.push({ source_id: 'elsewhere', file_id: 'f2', version_id: 'v2', filename: 'Elsewhere.xlsx' })
   await focus()
   expect(host.textContent).toContain('Elsewhere.xlsx')
