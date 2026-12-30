@@ -33,7 +33,8 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('checks native Chat v
     child.stdout.on('data', value => { output += value })
     child.stderr.on('data', value => { output += value })
     let timedOut = false
-    const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 25000)
+    // Windows CI previously finished in ~24s; keep enough margin for slower runners.
+    const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 55000)
     const { code, signal } = await new Promise((resolve, reject) => {
       child.once('error', reject)
       child.once('close', (code, signal) => resolve({ code, signal }))
@@ -43,7 +44,7 @@ it.skipIf(!['darwin', 'win32'].includes(process.platform))('checks native Chat v
     expect(code, output).toBe(0)
     expect(output, output).toContain('NATIVE_OVERLAY_SUCCESS')
   } finally { await rm(directory, { recursive: true, force: true }) }
-}, 30000)
+}, 60000)
 
 function main() {
   const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron')

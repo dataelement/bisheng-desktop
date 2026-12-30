@@ -39,7 +39,6 @@ export const PUBLIC_OVERRIDES = [
   { file: 'src/shared/desktop-daily-messages.ts', oid: 'da774cce298610c59c7c8139fec1989dccb5443f', reason: 'BISHENG keeps the current pairing-window titles' },
   { file: 'test/desktop-client-locales.test.mjs', oid: '5cf4444a04f0d486e3a1f3526d53cd83cf2a4bf5', reason: 'BISHENG keeps the pre-#1043/#1047 settings and pairing locale coverage' },
   { file: 'test/desktop-client-ui.test.ts', oid: 'a9561395fa6e2fb1bd30704b969e9b9935a164a2', reason: 'BISHENG keeps the pre-#1043 settings launcher coverage' },
-  { file: 'test/host/plugin-isolation-product.test.ts', oid: 'cf33ca451409e08dae5a76d388958b9b72d9a133', reason: 'BISHENG keeps the current pairing page and only takes the hang-only 1500ms isolation startup budget' },
   // Skip dsh #1037 slim packaging. Keep V1.7.0 bytes; 0.17.0 baseline still requires the new files to exist.
   { file: 'docs/office-runtime.md', oid: 'e91baaa4b868022ef6b2558f70f7efe4e5dc23b3', reason: 'BISHENG keeps the pre-#1037 office runtime notes' },
   { file: 'docs/source-build-contract.md', oid: '4ea6131e32fb9eaaf35bbe54df5a22dd09bcd274', reason: 'BISHENG keeps the pre-#1037 source and build contract' },
