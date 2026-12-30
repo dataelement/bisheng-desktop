@@ -3102,7 +3102,12 @@ describe('native desktop workspace', () => {
     const response = (path: string, id: number, statusCode: number, method = 'GET') =>
       hooks(jar, 'onHeadersReceived', { url: base + path, webContentsId: wc.id, id, statusCode, method, resourceType: 'xhr',
         responseHeaders: { 'set-cookie': ['platform_access_bad=evil', 'platform_refresh_bad=evil', 'app=ok'] } })
-    return { ...f, wc, jar, credential, loggedOut, send, response }
+    const rotate = (cookie: string, expiresAt = credential.expiresAt) => {
+      credential.native.current = () => false
+      const replacement = { ...credential, cookie, expiresAt, native: { ...credential.native, current: () => true } }
+      f.enterprise.webSession.mockResolvedValue(replacement)
+    }
+    return { ...f, wc, jar, credential, loggedOut, send, response, rotate }
   }
 
   it('verifies an isolated cookie jar and the host-owned session before opening the original page', async () => {
@@ -3130,36 +3135,34 @@ describe('native desktop workspace', () => {
     } finally { f.host.dispose() }
   })
 
-  it('skips rechecking a current workspace on focus, but revalidates on wake and credential changes', async () => {
+  it('reuses a verified workspace on focus and wake until the native credential changes', async () => {
     const f = await setup()
     try {
       for (let i = 0; i < 10; i++) {
-        f.host.resumeNativeSession('focus')
+        f.host.resumeNativeSession()
         await settle()
       }
       expect(f.enterprise.webSession).toHaveBeenCalledOnce()
       expect(f.jar.cookies.set).toHaveBeenCalledTimes(2)
       expect(f.jar.fetch).toHaveBeenCalledOnce()
-      f.host.resumeNativeSession('wake')
+      expect(f.send('/workspace/api/v1/chat/list', 1).requestHeaders.Cookie).toContain('platform_access_' + sid + '=desktop-AT')
+      f.rotate('new')
+      f.host.resumeNativeSession()
       await settle()
       expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
-      f.credential.native.current = () => false
-      const replacement = { ...f.credential, cookie: 'new', native: { ...f.credential.native, current: () => true } }
-      f.enterprise.webSession.mockResolvedValue(replacement)
-      f.host.resumeNativeSession('focus')
-      await settle()
+      expect(f.jar.fetch).toHaveBeenCalledTimes(2)
       expect(f.jar.cookies.set.mock.calls.at(-2)[0].value).toBe('new')
     } finally { f.host.dispose() }
   })
 
-  it('renews ahead of expiry and on wake, updating the opened page in place', async () => {
+  it('renews ahead of expiry and picks up a rotation during sleep without reloading', async () => {
     vi.useFakeTimers()
     const f = await setup()
     try {
       f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'rotated-AT', expiresAt: Date.now() + 700_000 })
       await elapse(271_000)
       expect(f.jar.cookies.set.mock.calls[2][0].value).toBe('rotated-AT')
-      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'after-wake', expiresAt: Date.now() + 800_000 })
+      f.rotate('after-wake', Date.now() + 800_000)
       f.host.resumeNativeSession()
       await settle()
       expect(f.jar.cookies.set.mock.calls[4][0].value).toBe('after-wake')
@@ -3202,7 +3205,7 @@ describe('native desktop workspace', () => {
     const f = await setup()
     try {
       f.jar.cookies.set.mockRejectedValueOnce(new Error('temporary store failure'))
-      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'renewed' })
+      f.rotate('renewed')
       f.host.resumeNativeSession()
       await settle()
       expect(f.wc.close).not.toHaveBeenCalled()
@@ -3216,9 +3219,7 @@ describe('native desktop workspace', () => {
   it('holds the first requests after sleep until the verified replacement is in the jar', async () => {
     const f = await setup()
     try {
-      f.credential.native.current = () => false
-      const replacement = { ...f.credential, cookie: 'awake-AT', native: { ...f.credential.native, current: () => true } }
-      f.enterprise.webSession.mockResolvedValue(replacement)
+      f.rotate('awake-AT')
       const queued = Array.from({ length: 6 }, (_, i) => f.send('/workspace/api/v1/chat/list', i))
       for (const complete of queued) expect(complete).not.toHaveBeenCalled()
       await settle()
@@ -3238,7 +3239,7 @@ describe('native desktop workspace', () => {
       f.jar.cookies.set.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
       const logout = '/api/v1/auth/logout'
       f.send(logout, 41, { method: 'POST', requestHeaders: { 'X-Platform-Session': sid, 'X-CSRF-Token': 'proof' } })
-      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'stale' })
+      f.rotate('stale')
       f.host.resumeNativeSession()
       await settle()
       f.change({ connected: false, connectionKey: 'tenant-a' })

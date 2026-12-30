@@ -18,12 +18,16 @@ export function createWorkResourceSelections({ sessionFor, request, state }) {
     selections.delete(id)
     return undefined
   }
+  const invalidate = () => {
+    const entry = latest
+    latest = undefined
+    entry?.pending?.controller.abort(new Error('Knowledge space list changed. Refresh the list.'))
+  }
   const load = async (entry, signal) => {
     const { connectionKey } = entry
     const result = await request({ operation: 'list', connectionKey }, signal)
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     if (state().connectionKey !== connectionKey || !state().connected) throw new Error('Enterprise account changed.')
-    if (entry !== latest) throw new Error('Knowledge space list changed. Refresh the list.')
     const byId = new Map(result.spaces.map(space => [space.id, space]))
     entry.byId = byId
     for (const [id, selected] of selections) {
@@ -35,17 +39,38 @@ export function createWorkResourceSelections({ sessionFor, request, state }) {
     return { ...result, connectionKey }
   }
   const catalog = async signal => {
+    signal?.throwIfAborted()
     const { connected, connectionKey } = state()
+    if (latest && (!connected || latest.connectionKey !== connectionKey)) invalidate()
     if (!connected || !connectionKey) throw new Error('Connect your enterprise account in Settings.')
-    const entry = { connectionKey }
-    latest = entry
-    try {
-      entry.loading = load(entry, signal)
-      return await entry.loading
-    } finally {
-      delete entry.loading
-      if (entry === latest && !entry.byId) latest = undefined
+    // Keep the last successful list available to submissions during a refresh.
+    const entry = latest ??= { connectionKey }
+    if (!entry.pending) {
+      const controller = new AbortController()
+      const loading = load(entry, controller.signal).catch(error => {
+        if (!controller.signal.aborted && [401, 403, 404].includes(error?.status)) delete entry.byId
+        throw error
+      }).finally(() => {
+        if (entry.pending?.controller === controller) delete entry.pending
+      })
+      entry.pending = { controller, loading, waiters: 0 }
     }
+    // Pickers and pending submissions share the fetch, but own their cancellation.
+    const pending = entry.pending
+    const wait = signal ? AbortSignal.any([signal, pending.controller.signal]) : pending.controller.signal
+    pending.waiters++
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        reject(wait.reason)
+        if (--pending.waiters === 0 && entry.pending === pending) {
+          delete entry.pending
+          pending.controller.abort()
+        }
+      }
+      if (wait.aborted) abort()
+      else wait.addEventListener('abort', abort, { once: true })
+      pending.loading.then(resolve, reject).finally(() => wait.removeEventListener('abort', abort))
+    })
   }
   return {
     catalog,
@@ -66,7 +91,7 @@ export function createWorkResourceSelections({ sessionFor, request, state }) {
       if (!cached?.byId) {
         const attempt = {}
         restoring.set(live, attempt)
-        await (cached?.loading ?? catalog(signal))
+        await catalog(signal)
         signal?.throwIfAborted()
         if (restoring.get(live) !== attempt) throw new Error('Knowledge selection changed.')
         restoring.delete(live)
@@ -92,13 +117,13 @@ export function createWorkResourceSelections({ sessionFor, request, state }) {
       } catch (error) {
         if ((error?.status === 403 || error?.status === 404) && selections.get(id) === selected) {
           selections.delete(id)
-          latest = undefined
+          invalidate()
         }
         throw error
       } finally { active.delete(id) }
     },
     forget: id => selections.delete(id),
-    clear() { selections.clear(); latest = undefined }
+    clear() { selections.clear(); invalidate() }
   }
 }
 

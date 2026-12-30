@@ -136,16 +136,16 @@ function attach(runtime, window = fakeWindow()) {
 }
 
 describe('enterprise desktop product runtime', () => {
-  it('distinguishes a window focus from waking the machine when recovering a workspace', async () => {
+  it('runs the same expiry check and workspace recovery on focus and wake', async () => {
     const runtime = await startRuntime()
     const { window } = attach(runtime)
     const { powerMonitor } = await import('electron')
     window.emit('focus')
     await tick()
-    expect(mocks.views[0].resumeNativeSession).toHaveBeenCalledWith('focus')
+    expect(mocks.views[0].resumeNativeSession).toHaveBeenCalledOnce()
     powerMonitor.on.mock.calls.find(([event]) => event === 'resume')[1]()
     await tick()
-    expect(mocks.views[0].resumeNativeSession).toHaveBeenLastCalledWith('wake')
+    expect(mocks.views[0].resumeNativeSession).toHaveBeenCalledTimes(2)
     expect(mocks.desktop.refreshIfExpiring).toHaveBeenCalledTimes(2)
   })
 
