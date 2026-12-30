@@ -10,13 +10,13 @@ import { tmpdir } from 'node:os'
 import type { UpdateSession } from '../src/main/update/managed-update'
 
 const mocks = vi.hoisted(() => ({
-  translated: false, ready: true, directory: '', handle: vi.fn(), prepare: vi.fn(async () => {}), installFailed: vi.fn(),
+  request: vi.fn(), translated: false, ready: true, directory: '', handle: vi.fn(), prepare: vi.fn(async () => {}), installFailed: vi.fn(),
   updater: { setFeedURL: vi.fn(), checkForUpdates: vi.fn(), downloadUpdate: vi.fn(), quitAndInstall: vi.fn(), on: vi.fn(), once: vi.fn(), removeListener: vi.fn() }
 }))
 vi.mock('electron', () => ({
   app: { get runningUnderARM64Translation() { return mocks.translated }, isPackaged: true, getVersion: () => '1.7.0', getPath: () => mocks.directory, isReady: () => true },
   BrowserWindow: { getAllWindows: () => [] }, powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
-  ipcMain: { handle: mocks.handle }, net: { fetch: async () => Response.json({ versions: [
+  ipcMain: { handle: mocks.handle }, net: { request: mocks.request, fetch: async () => Response.json({ versions: [
     { version: '1.6.0', tag: 'v1.6.0', archiveUrl: 'archive/1.6.0/' }
   ] }) }
 }))
@@ -545,27 +545,100 @@ it.each(['legacy', 'official', 'local', 'downgrade'])('handles the public gatewa
   }
 })
 
-it.each(['https:', 'http:'])('checks the public version catalog redirect protocol before following %s', async protocol => {
+// Electron cancels manual redirects unless followRedirect() runs inside the event.
+function catalogRequest() {
+  const request = Object.assign(new EventEmitter(), { end: vi.fn(), abort: vi.fn(), followRedirect: vi.fn() })
+  mocks.request.mockReturnValueOnce(request)
+  return request
+}
+
+it('follows public catalog redirects synchronously and returns selectable history', async () => {
   await connectUpdateService(async () => routeMissing())
-  const { net } = await import('electron')
-  const request = vi.spyOn(net, 'fetch')
-    .mockResolvedValueOnce(Response.redirect(protocol + '//cdn.invalid/versions.json'))
-    .mockResolvedValueOnce(Response.json({ versions: [] }))
-  try {
+  const request = catalogRequest()
+  const list = ipc('list-versions')()
+  await vi.waitFor(() => expect(request.end).toHaveBeenCalledOnce())
+  expect(mocks.request).toHaveBeenCalledWith({
+    url: packagedRoot + 'versions.json', redirect: 'manual', credentials: 'omit', cache: 'no-store'
+  })
+  for (const status of [302, 307]) {
+    request.emit('redirect', status, 'GET', 'https://cdn.invalid/' + status)
+    expect(request.followRedirect).toHaveBeenCalledOnce()
+    request.followRedirect.mockClear()
+  }
+  const response = Object.assign(new EventEmitter(), { statusCode: 200 })
+  request.emit('response', response)
+  response.emit('data', Buffer.from('{"versions":['))
+  response.emit('data', Buffer.from('{"version":"1.6.0","tag":"v1.6.0","archiveUrl":"ignored"}]}'))
+  response.emit('end')
+  await expect(list).resolves.toEqual([{
+    version: '1.6.0', tag: 'v1.6.0', archiveUrl: packagedRoot + 'archive/1.6.0/', selectionId: expect.any(String)
+  }])
+})
+
+it.each(['http://cdn.invalid/', 'https://user:pass@cdn.invalid/', 'invalid'])(
+  'stops an unsafe public catalog redirect to %s', async target => {
+    await connectUpdateService(async () => settings('official'))
+    const request = catalogRequest()
     const list = ipc('list-versions')()
-    if (protocol === 'https:') {
-      await expect(list).resolves.toEqual([])
-      expect(request).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(request.end).toHaveBeenCalledOnce())
+    request.emit('redirect', 302, 'GET', target)
+    await expect(list).rejects.toThrow('Invalid public update URL')
+    expect(request.followRedirect).not.toHaveBeenCalled()
+    expect(request.abort).toHaveBeenCalledOnce()
+  }
+)
+
+it('bounds public catalog redirects', async () => {
+  await connectUpdateService(async () => routeMissing())
+  const request = catalogRequest()
+  const list = ipc('list-versions')()
+  await vi.waitFor(() => expect(request.end).toHaveBeenCalledOnce())
+  for (let i = 0; i < 11; i++) request.emit('redirect', 302, 'GET', 'https://cdn.invalid/' + i)
+  await expect(list).rejects.toThrow('Too many public update redirects')
+  expect(request.followRedirect).toHaveBeenCalledTimes(10)
+  expect(request.abort).toHaveBeenCalledOnce()
+})
+
+it.each(['sign-out', 'timeout', 'aborted', 'http-error'] as const)(
+  'rejects incomplete public catalog responses on %s', async reason => {
+    await connectUpdateService(async () => routeMissing())
+    if (reason === 'timeout') vi.useFakeTimers()
+    const request = catalogRequest()
+    const list = ipc('list-versions')()
+    await vi.waitFor(() => expect(request.end).toHaveBeenCalledOnce())
+    const response = Object.assign(new EventEmitter(), { statusCode: reason === 'http-error' ? 503 : 200 })
+    request.emit('response', response)
+    if (reason === 'http-error') {
+      await expect(list).rejects.toThrow('Version index request failed: 503')
     } else {
-      await expect(list).rejects.toThrow('Invalid public update URL')
-      expect(request).toHaveBeenCalledOnce()
+      response.emit('data', Buffer.from('{"versions":['))
+      if (reason === 'aborted') {
+        response.emit('aborted')
+        await expect(list).rejects.toThrow('Version index response aborted')
+        return
+      }
+      if (reason === 'timeout') vi.advanceTimersByTime(8_000)
+      else {
+        session = undefined
+        changed()
+      }
+      await expect(list).rejects.toThrow()
     }
-    for (const [, options] of request.mock.calls) {
-      expect(options).toMatchObject({ redirect: 'manual', credentials: 'omit' })
-      expect(options?.headers).toBeUndefined()
-    }
+    expect(request.abort).toHaveBeenCalledOnce()
+  }
+)
+
+it('keeps enterprise catalog credentials on the original feed and rejects redirects', async () => {
+  await connectUpdateService(async () => settings('local'))
+  const { net } = await import('electron')
+  const fetch = vi.spyOn(net, 'fetch').mockRejectedValueOnce(new Error('Redirect was cancelled'))
+  try {
+    await expect(ipc('list-versions')()).rejects.toThrow('Redirect was cancelled')
+    expect(fetch).toHaveBeenCalledWith('https://tenant.invalid/demo/api/v1/dsh/updates/feed/windows/x64/versions.json',
+      expect.objectContaining({ redirect: 'error', headers: { authorization: 'Bearer local-token' } }))
+    expect(mocks.request).not.toHaveBeenCalled()
   } finally {
-    request.mockRestore()
+    fetch.mockRestore()
   }
 })
 
