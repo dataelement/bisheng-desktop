@@ -13,7 +13,7 @@ const copy = {
     title: '资料库', name: '名称', source: '来源', size: '大小', date: '修改时间', actions: '操作', more: '更多操作',
     local: '本机', both: '本机 · 云端', cloud: '云端', open: '打开', reveal: '在文件夹中显示',
     upload: '上传', replace: '上传新版本', check: '检查新版本', remove: '移除云端副本', add: '加入知识空间',
-    invalidUpload: '文件内容校验失败，请检查本机文件后重新上传。',
+    invalidUpload: '文件名或内容校验失败，请检查名称、文件大小和内容后重试。',
     changed: '文件、账号或云端版本已变化，请刷新后重新确认。', denied: '请检查企业登录状态及文件权限。',
     unavailable: '云端资料暂不可用，本机文件仍可打开。', missing: '文件已移除或不可用，请刷新后重试。',
     cancel: '取消', retry: '刷新', pending: '处理中…', loading: '正在读取资料…',
@@ -48,7 +48,7 @@ const copy = {
     title: 'Library', name: 'Name', source: 'Source', size: 'Size', date: 'Modified', actions: 'Actions', more: 'More actions',
     local: 'Local', both: 'Local · Cloud', cloud: 'Cloud', open: 'Open', reveal: 'Show in folder',
     upload: 'Upload', replace: 'Upload new version', check: 'Check for changes', remove: 'Remove cloud copy', add: 'Add to knowledge space',
-    invalidUpload: 'File validation failed. Check the local file and upload it again.',
+    invalidUpload: 'File validation failed. Check the name, size and contents, then retry.',
     changed: 'File, account or cloud version changed. Refresh and confirm again.', denied: 'Check enterprise sign-in and file access.',
     unavailable: 'Cloud files unavailable. You can still open local files.', missing: 'File unavailable. Refresh and try again.',
     cancel: 'Cancel', retry: 'Refresh', pending: 'Working…', loading: 'Loading files…',
@@ -106,6 +106,7 @@ function copyMessage(result) {
 }
 
 function coordinates(row) {
+  if (row.output) return 'local-output:' + row.sourceId
   return 'api/present.open?' + new URLSearchParams({ sessionId: row.sessionId, seq: row.seq, index: row.index })
 }
 
@@ -179,7 +180,10 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       key === 'more' ? [5, 12, 19].map(cx => h('circle', { key: cx, cx, cy: 12, r: 1 })) : h('path', { d: paths[key] }),
       key === 'remove' && h('circle', { cx: 12, cy: 12, r: 8 }))
   }
-  const extension = row => row.filename.split('.').pop().toUpperCase()
+  const extension = row => {
+    const dot = row.filename.lastIndexOf('.')
+    return dot > 0 ? row.filename.slice(dot + 1).toUpperCase() : ''
+  }
   ctx.effect(() => ctx.locale.register(NS, copy))
   const t = ctx.locale.bind(NS)
   const subscribers = new Set()
@@ -482,7 +486,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     }
     const item = id => ({ id, label: t(id), icon: icon(id), danger: id === 'remove' })
     const canOpen = row.chat?.actions.includes('open_conversation')
-    const items = local ? [item('open'), item('reveal')] : []
+    const items = []
+    if (local && !row.revealOnly) items.push(item('open'))
+    if (local) items.push(item('reveal'))
     if (row.chat) {
       if (canOpen) items.push({ ...item('open'), label: t('original') })
       if (row.chat.actions.includes('copy')) items.push(item('add'))
@@ -504,7 +510,8 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     const status = fileStatus(row, dialog, failed)
     const date = displayDate(modifiedTime(row))
     return h('tr', null,
-      h('td', null, h(local || canOpen ? 'button' : 'span', { className: 'bsName', title: canOpen ? t('original') + ' · ' + label : label, onClick: local || canOpen ? () => click('open') : undefined },
+      h('td', null, h(local || canOpen ? 'button' : 'span', { className: 'bsName', title: canOpen ? t('original') + ' · ' + label : local && row.revealOnly ? t('reveal') + ' · ' + label : label,
+        onClick: local || canOpen ? () => click(local && row.revealOnly ? 'reveal' : 'open') : undefined },
         artwork(fileIcons[extension(row)] || 'Txt', 20),
         h('span', { className: 'bsNameCopy' }, h('span', null, row.filename),
           row.hint && h('small', { className: 'bsHint' }, row.hint)),

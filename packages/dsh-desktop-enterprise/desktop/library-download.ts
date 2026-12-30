@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { resolveEnterpriseEndpoint } from './enterprise-request'
 import { createEnterpriseFetch, type EnterpriseFetch } from './platform-fetch'
 
-type Download = { url: string, filename: string, size?: number | null, sha256?: string }
+type Download = { work?: true, url: string, filename: string, size?: number | null, sha256?: string }
 type Options = {
   base: string
   check: () => void
@@ -27,7 +27,8 @@ export async function saveLibraryFile(item: Download, options: Options) {
     options.allowInsecureLoopback, options.allowInsecurePrivateHttp)
   if (!endpoint.href.startsWith(base.replace(/\/+$/u, '') + '/object/') || endpoint.hash ||
       !endpoint.searchParams.get('X-Amz-Signature')) invalid()
-  const name = item.filename.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}]/gu, '_').trim().replace(/^[. ]+|[. ]+$/gu, '')
+  const unsafeDots = item.work ? /^[. ]{2,}|[. ]+$/gu : /^[. ]+|[. ]+$/gu
+  const name = item.filename.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}]/gu, '_').trim().replace(unsafeDots, '')
   check()
   const destination = await options.pick(name || 'download')
   check()

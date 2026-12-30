@@ -77,13 +77,24 @@ it('offers one shared confirmation from the card and the library, with a separat
   ])
   const card = () => host.querySelector('.bsDelivery')
   expect(card().textContent).toContain('DOCX · 4.7 KB · 本机文件')
+  const original = local[0]
+  local[0] = { ...original, filename: 'job.command', revealOnly: true }
+  await act(async () => window.dispatchEvent(new Event('focus')))
+  await act(async () => host.querySelector('.bsName').click())
+  expect(calls.at(-1)).toEqual({ operation: 'reveal', sourceId: 'src' })
+  await more()
+  expect(host.textContent).not.toContain('打开')
+  expect(host.textContent).toContain('在文件夹中显示')
+  await more()
+  local[0] = original
+  await act(async () => window.dispatchEvent(new Event('focus')))
   await act(async () => card().querySelector('button.bsUpload').click())
   expect(host.querySelector('[role=dialog]').textContent).toContain('本机版本 abcdef')
   expect(host.textContent).toContain('仅本人')
   await click('取消')
   expect(calls.some(body => body.operation === 'upload')).toBe(false)
   for (const [code, text] of [['tenant_quota','企业资料库空间不足'], ['personal_quota','个人资料空间不足'], ['file_too_large','单个文件不能超过'],
-    [409, '云端版本已变化'], [422, '文件内容校验失败']]) {
+    [409, '云端版本已变化'], [422, '文件名或内容校验失败']]) {
     limit = code
     await act(async () => host.querySelector('.bsUpload').click())
     await agree('确认上传')

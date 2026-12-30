@@ -16,11 +16,11 @@ const presented = paths => event('deliverables/presented', 2, { callId: 'call', 
 const end = event('turn/end', 3, { reason: { kind: 'completed' } })
 
 describe('Work library registration', () => {
-  it('only records explicit completed Office deliveries from one owner and one main turn', () => {
+  it('only records explicit completed deliveries regardless of extension from one owner and one main turn', () => {
     const receive = vi.fn()
     const emit = observeWorkTurns(receive)
     const child = { ...session, header: { origin: 'subagent' } }
-    const delivery = presented(['/a/a.docx','/a/a.docx','/b/a.docx','/b/notes.md'])
+    const delivery = presented(['/a/a.docx','/a/a.docx','/b/a.docx','/b/notes.md','/b/notes.md.exe','/b/README','/b/result.design'])
     for (const item of [start, delivery, end]) emit(child, item, 'a')
     for (const item of [start, delivery, event('turn/end', 3, { reason: { kind: 'cancelled' } })]) emit(session, item, 'a')
     for (const item of [start, event('workspace/changes', 2), event('user/message', 3), end]) emit(session, item, 'a')
@@ -29,7 +29,17 @@ describe('Work library registration', () => {
     emit(session, end, 'b')
     expect(receive).not.toHaveBeenCalled()
     for (const item of [start, delivery, end]) emit(session, item, 'a')
-    expect(receive.mock.calls[0][1].map(row => row.index)).toEqual([1, 2])
+    expect(receive.mock.calls[0][1].map(row => row.index)).toEqual([1, 2, 3, 4, 5, 6])
+  })
+
+  it('ignores Markdown inputs, writes and links without a successful presentation', () => {
+    const receive = vi.fn()
+    const emit = observeWorkTurns(receive)
+    for (const item of [start, event('user/message', 2, { files: [{ path: '/a/input.md' }] }),
+      event('tool/result', 3, { meta: { operation: 'create', path: '/a/notes.md' } }),
+      event('assistant/message', 4, { text: '[Reference](/a/notes.md)' }),
+      event('turn/end', 5, { reason: { kind: 'completed' } })]) emit(session, item, 'a')
+    expect(receive).not.toHaveBeenCalled()
   })
 
   it('keeps offline rows only while the same login still owns the completed list', async ({ onTestFinished }) => {
@@ -560,7 +570,7 @@ describe('cloud conversation files', () => {
     expect(save).not.toHaveBeenCalled()
     await expect(files.run(command, ctx)).resolves.toEqual({ ok: false, cancelled: true })
     expect(call).toHaveBeenLastCalledWith('/api/v1/dsh/work-files/file1/download-url', 'POST', { version_id: 'v1' })
-    expect(save).toHaveBeenCalledWith({ url: remote.url, filename: remote.filename, size: 23, sha256: remote.sha256 })
+    expect(save).toHaveBeenCalledWith({ url: remote.url, filename: remote.filename, size: 23, sha256: remote.sha256, work: true })
   })
   const hide = { operation: 'chatHide', entryId, revision, confirmed: true, requestId: 'req' }
   const copy = { ...hide, operation: 'chatCopy', spaceId: 7, parentId: null }
@@ -704,6 +714,20 @@ describe('native library save', () => {
     expect(init.headers.has('authorization')).toBe(false)
     expect(init.headers.has('cookie')).toBe(false)
     expect(await readFile(output, 'utf8')).toBe('report')
+  })
+  it.each(['.gitignore', '.env.example', 'README', '图.设计'])('preserves the valid suggested name %s', async filename => {
+    const { options } = await fixture()
+    options.pick.mockResolvedValueOnce(undefined)
+    await saveLibraryFile({ ...item, filename, work: true }, options)
+    expect(options.pick).toHaveBeenCalledWith(filename)
+    expect(options.fetchImpl).not.toHaveBeenCalled()
+  })
+  it('retains the existing Chat name cleanup while preserving Work dotfiles', async () => {
+    const { options } = await fixture()
+    options.pick.mockResolvedValue(undefined)
+    await saveLibraryFile({ ...item, filename: '.env' }, options)
+    await saveLibraryFile({ ...item, filename: '.env', work: true }, options)
+    expect(options.pick.mock.calls).toEqual([['env'], ['.env']])
   })
   it('never fetches after cancelling the native picker or changing identity', async () => {
     const { options, controller, output } = await fixture()

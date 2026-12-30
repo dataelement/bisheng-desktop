@@ -53,7 +53,7 @@ type Context = {
   enterprise: string
   check: () => void
   call: Call
-  save?: (download: { url: string, filename: string, size?: number | null, sha256?: string }) => Promise<{ ok: boolean, cancelled?: boolean }>
+  save?: (download: { work?: true, url: string, filename: string, size?: number | null, sha256?: string }) => Promise<{ ok: boolean, cancelled?: boolean }>
   track?: (transfer: Promise<unknown>) => void
 }
 function fail(status: number): never {
@@ -83,7 +83,7 @@ async function directory(call: Call) {
 // refuses further reads if the underlying file changes after openAsBlob.
 async function snapshot(input: Local, check: () => void, deniedPathStatus: 403 | 404 = 403) {
   const { root, path } = input
-  if (!isAbsolute(root) || !isAbsolute(path) || !/\.(docx|xlsx|pptx)$/i.test(path)) fail(deniedPathStatus)
+  if (!isAbsolute(root) || !isAbsolute(path)) fail(deniedPathStatus)
   const canonical = await realpath(path)
   const within = relative(await realpath(root), canonical)
   if (canonical !== path || !within || within === '..' || within.startsWith('..' + sep) || isAbsolute(within)) fail(deniedPathStatus)
@@ -253,7 +253,7 @@ export class WorkFiles {
         await call(prefix + '/' + input.fileId + '/download-url', 'POST', { version_id: input.versionId }))
       check()
       if (result.file_id !== input.fileId || result.version_id !== input.versionId) fail(409)
-      return ctx.save({ url: result.url, filename: result.filename, size: result.size, sha256: result.sha256 })
+      return ctx.save({ work: true, url: result.url, filename: result.filename, size: result.size, sha256: result.sha256 })
     }
     if (input.operation === 'chatHide') {
       this.verifyLibraryAction(account, input.entryId, input.revision, 'hide')
