@@ -32,8 +32,8 @@
 
 ## 受控工作台复用桌面登录
 
-- 主进程在 HTTPS 上携带 Bearer 和 `X-Bisheng-Native-Cookie: 1` 查询 `GET /api/v1/auth/session`，不发送 Cookie。只有服务端确认 `native_cookie_v1=true`、`client_id=bisheng-desktop`、`refresh_mode=native` 且用户、租户、会话一致时才启用。历史 DSH 凭据、无 SID、HTTP、明确未提供该接口或未启用能力时保留 `POST /api/v1/dsh/web-session`。认证、网络、身份核对失败不切换协议。
-- Work 只向第一方业务接口发送 Bearer。Chat 和设置共用独立内存分区。原版工作台固定使用站点根路径下的 `/workspace` 和 `/api/v1/auth`，因此仅在受信的 HTTPS 根部署中直接复用桌面会话。反代前缀部署的嵌入页保留原兼容路径。启用前应确保该来源只发布受控工作台资源，宿主不检查网页构建版本。
+- 主进程在 HTTPS 上携带 Bearer 和 `X-Bisheng-Native-Cookie: 1` 查询 `GET /api/v1/auth/session`，不发送 Cookie。新版服务端验证已绑定的桌面主登录后，默认返回 `native_cookie_v1=true` 和 `client_id=bisheng-desktop`，无需额外配置。桌面端核对 `refresh_mode=native`、用户、租户和会话后自动复用该登录。历史 DSH 凭据、无 SID、HTTP、旧服务未声明能力或明确返回 404、405 时保留 `POST /api/v1/dsh/web-session`。401、403、网络错误和身份核对失败均不会触发换票。
+- Work 只向第一方业务接口发送 Bearer。Chat 和设置共用独立内存分区。原版工作台固定使用站点根路径下的 `/workspace` 和 `/api/v1/auth`，因此仅在受信的 HTTPS 根部署中直接复用桌面会话。反代前缀部署的嵌入页保留原兼容路径。部署方应确保该来源只发布受控工作台资源，宿主不检查网页构建版本。
 - 主进程在加载工作台前写入 Secure 的 HttpOnly Access 和会话选择提示，回读核对字节和属性，再用该分区查询 `GET /api/v1/auth/session`，确认返回 `refresh_mode=host` 且身份一致。网页无需修改。主进程在到期前主动续期，唤醒、收到 401 或凭据变化时复核并原地同步。并发更新共享刷新任务，短暂写入失败保留账号并重试保存。宿主不重放网页请求。
 - 原网页主动发起 `POST /api/v1/auth/logout` 或 `logout-all` 时，主进程核对会话选择与 CSRF 请求头，允许后端按原规则撤销。收到成功响应后主进程清理本端，不再发送第二次注销请求。
 - 托管应用及预览使用不带工作台 preload 的单独分区。仅在指定应用入口附加选定 Cookie，不向应用发送平台 Bearer。独立 Web 代理仅使用独立短票，阻止上游平台认证 Cookie 进入本地浏览器。

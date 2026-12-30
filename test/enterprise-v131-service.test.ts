@@ -1477,13 +1477,15 @@ it('reads only the current login’s selectable skill metadata through the deskt
 
 describe('Desktop native session reuse', () => {
   const sid = 'a'.repeat(32)
-  const base = 'https://enterprise.example/tenant'
-  const identity = { session_id: sid, user: { id: '7' }, tenant: { id: '8' }, refresh_mode: 'native', client_id: 'bisheng-desktop', native_cookie_v1: true }
+  const metadata = { session_id: sid, user: { id: '7' }, tenant: { id: '8' }, refresh_mode: 'native', delivery_state: 'BOUND' }
+  const identity = { ...metadata, client_id: 'bisheng-desktop', native_cookie_v1: true }
   const accepted = () => Response.json({ status_code: 200, data: identity })
-  async function login(probe = accepted, access = 'host-token', rejectReads = false) {
+  const legacyServer = () => Response.json({ status_code: 200, data: metadata })
+  async function login(probe = accepted, access = 'host-token', rejectReads = false, base = 'https://enterprise.example/tenant') {
+    const api = new URL(base).pathname.replace(/\/$/, '') + '/api/v1/'
     const calls: { path: string, headers: Headers, credentials?: string }[] = []
     const { service, vault } = await createService(async (url, init) => {
-      const path = new URL(url).pathname.replace('/tenant/api/v1/', '')
+      const path = new URL(url).pathname.replace(api, '')
       calls.push({ path, headers: new Headers(init?.headers), credentials: init?.credentials })
       if (path === 'auth/session') return probe()
       if (path === 'dsh/market/workbenches') {
@@ -1554,11 +1556,10 @@ describe('Desktop native session reuse', () => {
   })
 
   it('never crosses into a legacy session after a refused access credential', async () => {
-    let enabled = true
-    const { service, calls, key } = await login(() => enabled ? accepted()
-      : Response.json({ status_code: 200, data: { ...identity, native_cookie_v1: undefined } }))
+    let server = accepted
+    const { service, calls, key } = await login(() => server())
     const session = await service.webSession(key)
-    enabled = false
+    server = legacyServer
     await expect(service.webSession(key, session)).rejects.toThrow()
     expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
   })
@@ -1572,13 +1573,12 @@ describe('Desktop native session reuse', () => {
   })
 
   it('discards the cached legacy workbench ticket when a rebuilt workspace negotiates native mode', async () => {
-    let enabled = false
-    const { service, calls, key } = await login(() => enabled ? accepted()
-      : Response.json({ status_code: 200, data: { ...identity, native_cookie_v1: undefined } }))
+    let server = legacyServer
+    const { service, calls, key } = await login(() => server())
     const input = { packageName: '@acme/board', connectionKey: key, method: 'GET', path: '/api/read' }
     const signal = new AbortController().signal
     await (await service.workbenchCloud(input, signal)).body?.cancel()
-    enabled = true
+    server = accepted
     await service.webSession(key, undefined, 'recheck')
     await (await service.workbenchCloud(input, signal)).body?.cancel()
     const req = calls.filter(c => c.path === '/tenant/apps/board/api/read').at(-1)!
@@ -1625,11 +1625,18 @@ describe('Desktop native session reuse', () => {
     expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
   })
 
-  it.each(['no flag', 'legacy', 'old server'])('retains the installed protocol for %s', async condition => {
+  it('automatically uses the desktop login when the HTTPS server advertises support', async () => {
+    const { service, calls, key } = await login(accepted, undefined, false, 'https://enterprise.example')
+    expect((await service.webSession(key, undefined, 'workspace')).native?.sid).toBe(sid)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it.each(['older metadata', 'legacy', 404, 405])('keeps the installed workspace protocol for %s', async condition => {
     const legacy = Buffer.from(JSON.stringify({ typ: 'bisheng-dsh-access+jwt' })).toString('base64url') + '.payload.sig'
-    const { service, calls, key } = await login(() => condition === 'old server' ? new Response('', { status: 404 })
-      : Response.json({ status_code: 200, data: { ...identity, native_cookie_v1: undefined } }), condition === 'legacy' ? legacy : undefined)
-    expect((await service.webSession(key)).cookieName).toBe('access_token_cookie')
+    const { service, calls, key } = await login(() => typeof condition === 'number' ? new Response('', { status: condition })
+      : legacyServer(), condition === 'legacy' ? legacy : undefined, false, 'https://enterprise.example')
+    expect((await service.webSession(key, undefined, 'workspace')).cookieName).toBe('access_token_cookie')
     expect(calls.some(c => c.path === 'auth/session')).toBe(condition !== 'legacy')
+    expect(calls.filter(c => c.path === 'dsh/web-session')).toHaveLength(1)
   })
 })
