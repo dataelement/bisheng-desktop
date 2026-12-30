@@ -77,13 +77,24 @@ it('offers one shared confirmation from the card and the library, with a separat
   ])
   const card = () => host.querySelector('.bsDelivery')
   expect(card().textContent).toContain('DOCX · 4.7 KB · 本机文件')
+  const original = local[0]
+  local[0] = { ...original, filename: 'job.command', revealOnly: true }
+  await act(async () => window.dispatchEvent(new Event('focus')))
+  await act(async () => host.querySelector('.bsName').click())
+  expect(calls.at(-1)).toEqual({ operation: 'reveal', sourceId: 'src' })
+  await more()
+  expect(host.textContent).not.toContain('打开')
+  expect(host.textContent).toContain('在文件夹中显示')
+  await more()
+  local[0] = original
+  await act(async () => window.dispatchEvent(new Event('focus')))
   await act(async () => card().querySelector('button.bsUpload').click())
   expect(host.querySelector('[role=dialog]').textContent).toContain('本机版本 abcdef')
   expect(host.textContent).toContain('仅本人')
   await click('取消')
   expect(calls.some(body => body.operation === 'upload')).toBe(false)
   for (const [code, text] of [['tenant_quota','企业资料库空间不足'], ['personal_quota','个人资料空间不足'], ['file_too_large','单个文件不能超过'],
-    [409, '云端版本已变化'], [422, '文件内容校验失败']]) {
+    [409, '云端版本已变化'], [422, '文件名或内容校验失败']]) {
     limit = code
     await act(async () => host.querySelector('.bsUpload').click())
     await agree('确认上传')
@@ -100,6 +111,15 @@ it('offers one shared confirmation from the card and the library, with a separat
   expect(host.querySelector('.bsUpload')).toBeNull()
   expect(card().textContent).toContain('已上云')
   const focus = () => act(async () => window.dispatchEvent(new Event('focus')))
+  // Menu actions apply to the cloud version, regardless of the local filename.
+  for (const supported of [false, true, undefined]) {
+    items[0].supports_knowledge_copy = supported
+    await focus()
+    await more()
+    expect(host.textContent.includes('加入知识空间')).toBe(supported !== false)
+    expect(host.textContent).toContain('移除云端副本')
+    await more()
+  }
   items.push({ source_id: 'elsewhere', file_id: 'f2', version_id: 'v2', filename: 'Elsewhere.xlsx' })
   await focus()
   expect(host.textContent).toContain('Elsewhere.xlsx')
