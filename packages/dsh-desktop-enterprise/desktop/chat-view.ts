@@ -757,10 +757,6 @@ export class EnterpriseChatView {
   private async renewSettingsSession(): Promise<void> {
     const key = this.key, isolated = this.isolated
     if (!key || !isolated) throw new Error('Enterprise login required.')
-    if (this.native) {
-      await this.native.synchronize(await this.enterprise.webSession(key, this.native.credential))
-      return
-    }
     const credential = await this.enterprise.webSession(key)
     if (credential.native) throw new Error('Enterprise workspace requires a new partition.')
     if (this.isolated !== isolated || this.key !== key) return
@@ -867,7 +863,7 @@ export class EnterpriseChatView {
       const url = this.pageURL(contents.getURL() || 'about:blank')
       const login = url.origin === this.origin && (url.pathname === '/login' ||
         (url.pathname === '/' && url.searchParams.has('return_to')))
-      if (!login || !this.settingsSection) { fail('unexpected_path'); return }
+      if (this.native || !login || !this.settingsSection) { fail('unexpected_path'); return }
       if (renewalRequest !== this.settingsRequest) {
         renewalRequest = this.settingsRequest
         renewal = undefined
@@ -1365,7 +1361,8 @@ export class EnterpriseChatView {
         let serverError = false
         view.webContents.on('did-navigate', (_event, url, status) => {
           if (generation !== this.generation || this.view !== view) return
-          serverError = status >= 500 && status < 600 && /^\/workspace(?:\/|$)/u.test(this.pageURL(url).pathname)
+          serverError = ((!!this.native && status === 401) || (status >= 500 && status < 600)) &&
+            /^\/workspace(?:\/|$)/u.test(this.pageURL(url).pathname)
           if (!serverError) return
           this.documentFailed = true
           this.resetModalPresentation()
@@ -1546,7 +1543,7 @@ export class EnterpriseChatView {
     const key = this.key
     const state = this.enterprise.snapshot()
     const sameAccount = Boolean(key) && state.connected && state.connectionKey === key
-    const canRecover = this.renewalMode && sameAccount && !!this.view && !this.view.webContents.isDestroyed()
+    const canRecover = !this.native && this.renewalMode && sameAccount && !!this.view && !this.view.webContents.isDestroyed()
     if (canRecover && (this.backoffScheduled || this.offWorkspaceRecovery)) {
       this.renewalMode = true
       this.state = { phase: 'loading' }

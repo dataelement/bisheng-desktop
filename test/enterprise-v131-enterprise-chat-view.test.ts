@@ -3253,6 +3253,58 @@ describe('native desktop workspace', () => {
     } finally { f.host.dispose() }
   })
 
+  it('reopens only a committed top-level GET 401 once after installing its successor', async () => {
+    const f = await setup()
+    try {
+      const url = f.wc.getURL()
+      const path = url.slice(base.length)
+      const commit = (status: number, method = 'GET') => {
+        f.send(path, 1, { resourceType: 'mainFrame', method })
+        f.wc.emit('did-navigate', {}, url, status, '')
+        f.wc.emit('did-finish-load')
+      }
+      f.wc.emit('did-frame-navigate', {}, url, 401, '', false)
+      f.send(path, 2, { resourceType: 'image' })
+      f.response(path, 2, 401)
+      commit(401, 'POST')
+      commit(403)
+      await settle()
+      expect(f.enterprise.webSession).toHaveBeenCalledOnce()
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'renewed' })
+      commit(401)
+      await settle()
+      expect(f.jar.cookies.set.mock.calls.at(-2)[0].value).toBe('renewed')
+      expect(f.wc.loadURL).toHaveBeenCalledTimes(2)
+      expect(f.wc.loadURL).toHaveBeenLastCalledWith(url)
+      commit(401)
+      await settle()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.wc.loadURL).toHaveBeenCalledTimes(2)
+      commit(200)
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'again' })
+      commit(401)
+      await settle()
+      expect(f.wc.loadURL).toHaveBeenCalledTimes(3)
+    } finally { f.host.dispose() }
+  })
+
+  it.each(['navigation', 'logout', 'failed verification'])('abandons document recovery on %s', async reason => {
+    const f = await setup()
+    try {
+      const url = f.wc.getURL()
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'renewed' })
+      if (reason === 'failed verification') f.jar.cookies.get.mockResolvedValue([])
+      f.send(url.slice(base.length), 1, { resourceType: 'mainFrame' })
+      f.wc.emit('did-navigate', {}, url, 401, '')
+      f.wc.emit('did-finish-load')
+      if (reason === 'navigation') f.wc.emit('did-start-navigation', { isMainFrame: true }, url, false, true)
+      if (reason === 'logout') f.change({ connected: false, connectionKey: 'tenant-a' })
+      await settle()
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
   it('deduplicates concurrent 401s, ignores late failures, never replays a write and blocks web refresh', async () => {
     const f = await setup()
     try {
@@ -3297,7 +3349,12 @@ describe('native desktop workspace', () => {
       expect(f.send('/api/v1/chat/list', 3, { webContentsId: 777 }).cancel).toBe(true)
       expect(f.send('/workspace/bisheng/signed', 4).requestHeaders).toEqual({})
       expect(f.send('/workspace/assets/app.js', 5, { resourceType: 'script' }).requestHeaders).toEqual({})
-      expect(f.send('/workspace/apps', 6, { resourceType: 'mainFrame' }).requestHeaders).toEqual({})
+      expect(f.send('/workspace/apps', 6, { resourceType: 'mainFrame' }).requestHeaders).toEqual({
+        Cookie: 'platform_access_' + sid + '=desktop-AT; platform_session_hint=' + sid
+      })
+      expect(f.send('/workspace/assets/app.js', 11, { resourceType: 'mainFrame' }).cancel).toBe(true)
+      expect(f.send('/workspace/apps', 12, { resourceType: 'subFrame' }).cancel).toBe(true)
+      expect(f.send('/workspace/apps', 13, { resourceType: 'mainFrame', method: 'POST' }).requestHeaders).toEqual({})
       const path = '/apps/preview/abc12345/'
       f.wc.setURL(base + '/workspace/apps?embed=dsh')
       f.wc.setWindowOpenHandler.mock.calls[0][0]({ url: base + path })

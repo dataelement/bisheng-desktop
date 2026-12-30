@@ -60,6 +60,7 @@ function applyCookies(headers: Record<string, string>, session: EnterpriseWebSes
 /** Host-owned memory partition. The unmodified SPA never receives a token or a refresh channel. */
 export class NativeWorkspace {
   private readonly documents = new Map<number, WebContents>()
+  private readonly navigations = new WeakMap<WebContents, { url: string, generation: number, unauthorized?: string }>()
   private readonly requests = new Map<number, number>()
   private readonly base: URL
   private stopped = false
@@ -99,13 +100,22 @@ export class NativeWorkspace {
       if (this.stopped || !path || (!contents && !host) || details.resourceType === 'subFrame' || details.frame?.parent ||
           (details.initiatorOrigin && details.initiatorOrigin !== this.base.origin) ||
           (details.resourceType === 'script' && !workspaceDocument(path)) ||
-          (details.resourceType === 'mainFrame' && (!contents || !workspaceDocument(path))) ||
+          (details.resourceType === 'mainFrame' && (!contents || !workspaceDocument(path) ||
+            /^\/workspace\/(?:assets|static)(?:\/|$)/.test(path))) ||
           /^\/apps(?:\/|$)/.test(path) || /^\/api\/v1\/auth\/(?:login|refresh|web-session|web-bootstrap)(?:\/|$)/.test(api)) {
         done({ cancel: true })
         return
       }
       if (!business) {
         for (const name of Object.keys(headers)) if (/^(cookie|authorization)$/i.test(name)) delete headers[name]
+        if (contents && details.resourceType === 'mainFrame') {
+          this.navigations.delete(contents)
+          if (details.method === 'GET') {
+            if (!this.active() || url.protocol !== 'https:') return done({ cancel: true })
+            applyCookies(headers, this.credential)
+            this.navigations.set(contents, { url: url.href, generation: this.generation })
+          }
+        }
         done({ requestHeaders: headers })
         return
       }
@@ -150,6 +160,32 @@ export class NativeWorkspace {
     const id = contents.id
     this.documents.set(id, contents)
     contents.once('destroyed', () => this.documents.delete(id))
+    let retried = false
+    contents.on('did-start-navigation', details => {
+      if (details.isMainFrame) this.navigations.delete(contents)
+    })
+    // did-navigate only reports a committed top document. Never replay a
+    // POST or reload the view for an API, iframe, or subresource failure.
+    contents.on('did-navigate', (_event, url, status) => {
+      if (status >= 200 && status < 300) retried = false
+      if (this.stopped || retried || status !== 401) return
+      const request = this.navigations.get(contents)
+      if (request && request.url === url.split('#')[0]) request.unauthorized = url
+    })
+    // Starting another load at commit can abort the caller's original loadURL.
+    contents.on('did-finish-load', () => {
+      const request = this.navigations.get(contents)
+      const url = request?.unauthorized
+      if (this.stopped || retried || !url || !request || contents.getURL() !== url) return
+      retried = true
+      const ready = request.generation === this.generation ? this.renew(this.credential) : Promise.resolve()
+      void ready.then(() => {
+        if (request === this.navigations.get(contents) && request.generation !== this.generation &&
+            this.admitted(contents) && contents.getURL() === url) {
+          return contents.loadURL(url)
+        }
+      }).catch(() => {}) // A new navigation or account switch can abort the load.
+    })
   }
 
   private renew(rejected?: EnterpriseWebSession): Promise<void> {
