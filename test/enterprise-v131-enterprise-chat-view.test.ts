@@ -3130,6 +3130,28 @@ describe('native desktop workspace', () => {
     } finally { f.host.dispose() }
   })
 
+  it('skips rechecking a current workspace on focus, but revalidates on wake and credential changes', async () => {
+    const f = await setup()
+    try {
+      for (let i = 0; i < 10; i++) {
+        f.host.resumeNativeSession('focus')
+        await settle()
+      }
+      expect(f.enterprise.webSession).toHaveBeenCalledOnce()
+      expect(f.jar.cookies.set).toHaveBeenCalledTimes(2)
+      expect(f.jar.fetch).toHaveBeenCalledOnce()
+      f.host.resumeNativeSession('wake')
+      await settle()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      f.credential.native.current = () => false
+      const replacement = { ...f.credential, cookie: 'new', native: { ...f.credential.native, current: () => true } }
+      f.enterprise.webSession.mockResolvedValue(replacement)
+      f.host.resumeNativeSession('focus')
+      await settle()
+      expect(f.jar.cookies.set.mock.calls.at(-2)[0].value).toBe('new')
+    } finally { f.host.dispose() }
+  })
+
   it('renews ahead of expiry and on wake, updating the opened page in place', async () => {
     vi.useFakeTimers()
     const f = await setup()

@@ -880,7 +880,7 @@ export class EnterpriseService {
   private async refreshFor(owner: string, accessToken: string): Promise<boolean> {
     if (this.catalogOwner() !== owner) return false
     if (this.session?.access_token === accessToken) await this.refresh()
-    return this.catalogOwner() === owner
+    return !this.pendingNativeSave && this.catalogOwner() === owner
   }
 
   /** Synchronize catalog metadata using the current account's host-held credentials. */
@@ -1212,9 +1212,9 @@ export class EnterpriseService {
       if (this.epoch !== expectedEpoch) return 'cancelled'
       return 'committed'
     } catch (error) {
-      // The server has already rotated this pair. Retry only the atomic write and keep the old page blocked.
-      if (kind === 'refresh' && this.nativeSession && this.epoch === expectedEpoch &&
-          (!(error instanceof EnterpriseVaultError) || error.code === 'unavailable')) {
+      // Rotation can precede the first workspace probe on cold start. Retry only the atomic write.
+      if (kind === 'refresh' && (!this.authEnabled || this.epoch !== expectedEpoch || this.vaultGeneration !== expectedGeneration)) return 'cancelled'
+      if (kind === 'refresh' && (!(error instanceof EnterpriseVaultError) || error.code === 'unavailable')) {
         this.pendingNativeSave = session
         this.phase = 'degraded'
         this.error = this.errorCode = 'storage_failed'
@@ -1249,7 +1249,10 @@ export class EnterpriseService {
       this.errorCode = 'storage_failed'
       this.publish()
       try {
-        if (this.options.vault.available) {
+        if (error instanceof EnterpriseVaultError && error.code === 'stale') {
+          // A competing login owns the new generation. Never erase its credentials.
+          this.vaultGeneration = (await this.options.vault.read()).generation
+        } else if (this.options.vault.available) {
           const cleared = await this.options.vault.clear()
           this.vaultGeneration = cleared.generation
         }
@@ -1349,7 +1352,7 @@ export class EnterpriseService {
     let accessToken = this.session.access_token
     try {
       const contract = await loadEnterpriseContract()
-      if (contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now())) {
+      if (this.pendingNativeSave || contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now())) {
         if (!await this.refreshFor(owner, accessToken)) return
         if (this.epoch !== epoch || this.catalogOwner() !== owner || !this.session?.access_token) return
         accessToken = this.session.access_token

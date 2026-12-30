@@ -34,6 +34,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
   const client = enterpriseClient || new EnterpriseClient({ getSessionAuth, refreshSessionTokens })
 
   return async function handleEnterpriseProxy(req, res) {
+    const login = client.loginSignal
     // The independent Web runtime has no trusted Electron host. Keep its short-lived bridge separate.
     let localPath
     try { localPath = new URL(req.url, 'http://localhost').pathname } catch { localPath = '' }
@@ -107,7 +108,7 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
       delete outgoingHeaders['x-platform-session']
       const webCookie = signedObject ? null : await client.getWebSessionCookie(false, sessionAuth)
       const current = await client._getSessionAuth().catch(() => null)
-      if (!sameEnterpriseSession(auth, current) || current.tokens?.access_token !== sessionAuth.tokens.access_token ||
+      if (login?.aborted || !sameEnterpriseSession(auth, current) || current.tokens?.access_token !== sessionAuth.tokens.access_token ||
           (!signedObject && (!webCookie || webCookie === sessionAuth.tokens.access_token || !/^[a-zA-Z0-9._-]+$/.test(webCookie)))) {
         res.writeHead(401, { 'cache-control': 'no-store' }).end()
         return
@@ -151,10 +152,16 @@ export function createEnterpriseProxyHandler({ getSessionAuth, refreshSessionTok
 
       const proxyReq = httpClient.request(targetUrl, {
         method: req.method,
+        signal: login,
         headers: outgoingHeaders
       })
 
       proxyReq.on('error', (err) => {
+        if (login?.aborted) {
+          if (!res.headersSent) res.writeHead(409, { 'cache-control': 'no-store' }).end()
+          else res.destroy()
+          return
+        }
         console.warn('[enterprise-proxy] upstream request failed')
         if (!res.headersSent) {
           res.writeHead(502, { 'content-type': 'application/json' })

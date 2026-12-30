@@ -1160,7 +1160,8 @@ export class EnterpriseChatView {
     void view.webContents.executeJavaScript(chatLocaleScript(locale)).catch(() => this.note('[enterprise-chat] locale_delivery_failed'))
   }
 
-  resumeNativeSession(): void {
+  resumeNativeSession(reason: 'focus' | 'wake' = 'wake'): void {
+    if (reason === 'focus' && this.state.phase === 'ready' && this.view && this.native?.admitted(this.view.webContents)) return
     if (this.native && !this.native.refreshing && !this.pending) void this.connect(true)
   }
 

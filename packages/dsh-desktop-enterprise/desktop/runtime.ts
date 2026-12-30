@@ -78,18 +78,20 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     try { await enterpriseDesktop.stop() } finally { await diagnosticLog.close() }
     context.signal.throwIfAborted()
   }
-  const recoverSession = (): void => {
+  const recoverSession = (reason: 'focus' | 'wake'): void => {
     if (disposed) return
     const gate = enterpriseDesktop.authGateState()
     if (loginGate?.blocksRecovery() && gate === 'locked') return
     if (gate === 'open') {
-      void enterpriseDesktop.refreshIfExpiring().then(() => enterpriseChat?.resumeNativeSession())
+      void enterpriseDesktop.refreshIfExpiring().then(() => enterpriseChat?.resumeNativeSession(reason))
       return
     }
     const state = enterpriseDesktop.snapshot()
     if (gate === 'locked' && state.phase === 'degraded' && state.connected) void enterpriseDesktop.retryAuthGate()
   }
-  powerMonitor.on('resume', recoverSession)
+  const onWake = () => recoverSession('wake')
+  const onFocus = () => recoverSession('focus')
+  powerMonitor.on('resume', onWake)
   // F009 F1: follow in-flight publishes and applications; notify on change; hand "online" to the Harness for the version swap.
   const chinese = () => app.getLocale().startsWith('zh')
   const pendingOnline: Array<{ path: string; packageName: string }> = []
@@ -310,7 +312,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     stopDialogVisibility = undefined
     if (window.isDestroyed()) return
     window.webContents.removeListener('did-finish-load', deliverPendingEnterpriseLogin)
-    window.removeListener('focus', recoverSession)
+    window.removeListener('focus', onFocus)
   }
   try {
     registerEnterpriseChatHandlers()
@@ -410,7 +412,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
         window.removeListener('closed', onDialogWindowClosed)
         app.off('dsh-desktop-dialog-visibility' as 'window-all-closed', onDialogVisibility as () => void)
       }
-      window.on('focus', recoverSession)
+      window.on('focus', onFocus)
       // Work mode may never create the Chat view. Watch the host window itself.
       layoutProbe = startWindowLayoutProbe({
         window,
@@ -424,7 +426,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
-      powerMonitor.removeListener('resume', recoverSession)
+      powerMonitor.removeListener('resume', onWake)
       loginListeners.delete(onLogin)
       for (const channel of channels) ipcMain.removeHandler(channel)
       releaseMainWindow(mainWindow)

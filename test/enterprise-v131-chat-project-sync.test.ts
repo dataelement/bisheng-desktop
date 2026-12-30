@@ -24,6 +24,22 @@ async function fixture() {
   return { controller, fetch, changed }
 }
 
+it('renews after 401 but only retries project reads, never writes', async () => {
+  const fetch = vi.fn(async () => json(snapshot()))
+  const renew = vi.fn(async () => {})
+  const controller = new EnterpriseChatProjects({ epoch: 4, changed: vi.fn(), note: vi.fn(), renew, fetch })
+  try {
+    fetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    await expect(controller.action({ operation: 'delete', project_id: projectId }, 4)).rejects.toMatchObject({ code: 401 })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(renew).toHaveBeenCalledOnce()
+    fetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    expect((await controller.refresh()).phase).toBe('ready')
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(renew).toHaveBeenCalledTimes(2)
+  } finally { controller.dispose() }
+})
+
 it('publishes a created conversation immediately and reconciles it with the server', async () => {
   const { controller, fetch, changed } = await fixture()
   try {

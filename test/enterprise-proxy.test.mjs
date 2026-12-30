@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import http from 'node:http'
+import { EnterpriseClient } from '../packages/dsh-desktop-enterprise/enterprise-client.js'
 import { createEnterpriseProxyHandler, PROXY_ROUTE_PREFIXES } from '../packages/dsh-desktop-enterprise/enterprise-proxy.js'
 
 function startMockUpstream(handler) {
@@ -17,6 +18,26 @@ function startMockUpstream(handler) {
 }
 
 describe('Enterprise Proxy Middleware', () => {
+  it('drops the upstream response when the login is replaced during a request', async () => {
+    let client
+    const upstream = await startMockUpstream((req, res) => {
+      if (req.url.endsWith('/web-session')) return res.end(JSON.stringify({ cookie: 'short-ticket' }))
+      client.invalidate()
+      res.end('previous history')
+    })
+    client = new EnterpriseClient({ getSessionAuth: async () => ({ base: upstream.base, tokens: { access_token: 'old' } }) })
+    const local = http.createServer(createEnterpriseProxyHandler({ enterpriseClient: client }))
+    await new Promise(resolve => local.listen(0, '127.0.0.1', resolve))
+    try {
+      const response = await fetch(`http://127.0.0.1:${local.address().port}/api/v1/chat/list`)
+      expect(response.status).toBe(409)
+      expect(await response.text()).not.toContain('previous history')
+    } finally {
+      await new Promise(resolve => local.close(resolve))
+      await upstream.close()
+    }
+  })
+
   it('preserves signed object URLs without adding bearer authorization', async () => {
     let received
     const upstream = await startMockUpstream((req, res) => {

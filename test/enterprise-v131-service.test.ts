@@ -1481,7 +1481,7 @@ describe('Desktop native session reuse', () => {
   const identity = { ...metadata, client_id: 'bisheng-desktop', native_cookie_v1: true }
   const accepted = () => Response.json({ status_code: 200, data: identity })
   const legacyServer = () => Response.json({ status_code: 200, data: metadata })
-  async function login(probe = accepted, access = 'host-token', rejectReads = false, base = 'https://enterprise.example/tenant') {
+  async function login(probe = accepted, access = 'host-token', rejectReads = false, base = 'https://enterprise.example/tenant', failColdSave = false) {
     const api = new URL(base).pathname.replace(/\/$/, '') + '/api/v1/'
     const calls: { path: string, headers: Headers, credentials?: string }[] = []
     const { service, vault } = await createService(async (url, init) => {
@@ -1508,7 +1508,9 @@ describe('Desktop native session reuse', () => {
     })
     const expiry = new Date(Date.now() + 3600_000).toISOString()
     await vault.replace((await vault.read()).generation, { base, user: identity.user, tenant: identity.tenant,
-      access_token: access, refresh_token: 'host-refresh', session_id: sid, access_expires_at: expiry, refresh_expires_at: expiry })
+      access_token: access, refresh_token: 'host-refresh', session_id: sid,
+      access_expires_at: failColdSave ? new Date(Date.now() + 10_000).toISOString() : expiry, refresh_expires_at: expiry })
+    if (failColdSave) vi.spyOn(vault, 'replace').mockRejectedValue(new Error('storage unavailable'))
     await service.restore()
     const key = service.snapshot().connectionKey!
     return { service, calls, key, vault }
@@ -1597,6 +1599,26 @@ describe('Desktop native session reuse', () => {
     expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
     expect(calls.filter(c => c.path === 'linsight/skill/selectable' && c.headers.get('authorization') === 'Bearer host-new')).toHaveLength(10)
     expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('retains a rotated pair when storage fails during cold restore before any native probe', async () => {
+    const { service, calls, key, vault } = await login(accepted, 'host-token', false, 'https://enterprise.example', true)
+    await service.refreshModels()
+    expect(service.snapshot()).toMatchObject({ connected: true, phase: 'degraded', errorCode: 'storage_failed' })
+    expect(calls.some(c => c.path === 'auth/session' || c.path === 'dsh/models')).toBe(false)
+    expect((await vault.read()).session?.access_token).toBe('host-token')
+    vi.mocked(vault.replace).mockRestore()
+    expect((await service.webSession(key)).cookie).toBe('host-new')
+    expect((await vault.read()).session).toMatchObject({ access_token: 'host-new', refresh_token: 'next' })
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+  })
+
+  it('does not clear a newer saved login when the refresh detects a stale vault generation', async () => {
+    const { service, vault } = await login()
+    const saved = await vault.read()
+    const newer = await vault.replace(saved.generation, { ...saved.session!, access_token: 'newer-login', session_id: 'b'.repeat(32) })
+    expect((await service.refresh()).connected).toBe(false)
+    expect(await vault.read()).toEqual(newer)
   })
 
   it('pauses a native workspace after a transient vault error and saves the rotated pair without consuming a second refresh', async () => {

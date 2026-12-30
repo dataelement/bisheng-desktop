@@ -84,6 +84,7 @@ export class EnterpriseChatProjects {
       await response.body?.cancel()
       this.publish({ phase: 'error', connection: 'auth_required', error: 'auth_required', projects: [], assignments: {}, identity: undefined })
       await this.renew()
+      if (init.method && !['GET', 'HEAD'].includes(init.method)) throw new ProjectTransportError(response.status)
       response = await send()
       this.current()
     }

@@ -27,13 +27,13 @@ const user = { id: 'user-one', username: 'fixture', display_name: 'Fixture user'
 function tokenReply() { return { token_type: 'Bearer', access_token: 'renewed-access', refresh_token: 'renewed-refresh', expires_in: 3600, refresh_expires_in: 7200, session_id: 'session-one', session_expires_at: new Date(Date.now() + 7200000).toISOString(), user, tenant } }
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 
-async function pluginFixture({ expired = false, sessionExpired = false, fetchImpl } = {}) {
+async function pluginFixture({ expired = false, sessionExpired = false, fetchImpl, sessionId = 'session-one' } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'enterprise-web-auth-'))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   vi.stubEnv('DSH_HOME', home)
   vi.stubEnv('DSH_DESKTOP_ENTERPRISE_BROKER_URL', '')
   vi.stubEnv('DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY', '')
-  const tokens = parseToken(tokenReply(), base)
+  const tokens = parseToken({ ...tokenReply(), session_id: sessionId }, base)
   if (expired) tokens.access_expires_at = new Date(0).toISOString()
   if (sessionExpired) tokens.session_expires_at = new Date(0).toISOString()
   const file = join(home, 'enterprise-session.json')
@@ -70,12 +70,12 @@ it.each([['', 'BISHENG'], ['Example & <Web>', 'Example &amp; &lt;Web&gt;']])('us
   expect(page).not.toContain('<Web>')
 })
 
-function loginFixture() {
-  return pluginFixture({ fetchImpl: async url => {
+function loginFixture(sessionId = 'session-one') {
+  return pluginFixture({ sessionId, fetchImpl: async url => {
     const { origin, pathname } = new URL(url)
     if (pathname.endsWith('/config')) return Response.json({ enabled: true, client_id: 'dsh-desktop', contract_version: '0.5.0' })
     if (pathname.endsWith('/authorizations')) return Response.json({ auth_id: 'auth', authorize_url: origin + '/desktop-login?auth_id=auth', expires_in: 60 })
-    if (pathname.endsWith('/token')) return Response.json({ ...tokenReply(), access_token: 'replacement' })
+    if (pathname.endsWith('/token')) return Response.json({ ...tokenReply(), session_id: sessionId, access_token: 'replacement' })
     return Response.json({ status_code: 200, data: [] })
   } })
 }
@@ -105,6 +105,33 @@ it.each(['replace', 'logout', 'dispose'])('does not publish a login invalidated 
     expect(fixture.account.state()).toMatchObject({ connected: false, phase: 'authorizing', connectionKey: before })
     expect(JSON.parse(await readFile(fixture.file, 'utf8')).tokens.access_token).toBe('renewed-access')
   }
+})
+
+it('aborts and discards delayed history on sign-in even when the same account comes back', async () => {
+  const sessionId = 'a'.repeat(32)
+  const fixture = await loginFixture(sessionId)
+  const started = deferred(), gate = deferred()
+  const original = fixture.fetchMock.getMockImplementation()
+  fixture.fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/auth/session')) return Response.json({ status_code: 200, data: {
+      native_cookie_v1: true, client_id: 'bisheng-desktop', refresh_mode: 'native', session_id: sessionId, user, tenant
+    } })
+    if (!String(url).includes('/chat/list?')) return original(url, init)
+    started.resolve(init.signal)
+    await gate.promise
+    return Response.json({ data: [{ chat_id: 'old', name: 'old history' }] })
+  })
+  const history = fixture.route('/api/enterprise.chat.history')
+  const signal = await Promise.race([started.promise, history.then(() => { throw new Error('History was not held') })])
+  try {
+    expect((await fixture.route('/api/enterprise.login.start', { base })).status).toBe(200)
+    expect((await fixture.route('/api/enterprise.login.manual', { identityTicket: 'ticket' })).status).toBe(200)
+    expect(signal.aborted).toBe(true)
+    expect(fixture.fetchMock.mock.calls.some(([url]) => String(url).endsWith('/web-session'))).toBe(false)
+  } finally { gate.resolve() }
+  const reply = await history
+  expect(reply.status).toBe(409)
+  expect(await reply.text()).not.toContain('old history')
 })
 
 it('makes the old Web account unavailable to transports while another login is pending', async () => {
