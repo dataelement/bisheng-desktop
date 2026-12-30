@@ -206,7 +206,8 @@ const modulePaths: Record<string, RegExp> = {
   channel: /^\/channel$/u,
   apps: /^\/apps(?:\/[a-zA-Z0-9_-]+)*$/u,
   skills: /^\/skills$/u,
-  square: /^\/square$/u
+  square: /^\/square$/u,
+  forum: /^\/forum(?:\/[a-zA-Z0-9_-]+)*$/u
 }
 const moduleGrants: Record<string, string> = { capabilities: 'home', knowledge: 'knowledge_space', channel: 'subscription', apps: 'apps', skills: 'home' }
 /** A reported approval backlog is advisory presentation data, never an authorization signal. */
