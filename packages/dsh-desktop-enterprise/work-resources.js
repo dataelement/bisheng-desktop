@@ -3,7 +3,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 /** Session-owned selection; account and live-session identity are checked on every use. */
 export function createWorkResourceSelections({ sessionFor, request, state }) {
   const selections = new Map()
+  const restoring = new WeakMap()
   const active = new Set()
+  let latest
   const session = id => {
     if (typeof id !== 'string' || id.length > 256) throw new Error('Choose a Work task.')
     const live = sessionFor(id)
@@ -16,20 +18,34 @@ export function createWorkResourceSelections({ sessionFor, request, state }) {
     selections.delete(id)
     return undefined
   }
-  const catalog = async signal => {
-    const account = state()
-    if (!account.connected || !account.connectionKey) throw new Error('Connect your enterprise account in Settings.')
-    const result = await request({ operation: 'list', connectionKey: account.connectionKey }, signal)
+  const load = async (entry, signal) => {
+    const { connectionKey } = entry
+    const result = await request({ operation: 'list', connectionKey }, signal)
     signal?.throwIfAborted()
-    if (state().connectionKey !== account.connectionKey || !state().connected) throw new Error('Enterprise account changed.')
-    const allowed = new Set(result.spaces.map(space => space.id))
+    if (state().connectionKey !== connectionKey || !state().connected) throw new Error('Enterprise account changed.')
+    if (entry !== latest) throw new Error('Knowledge space list changed. Refresh the list.')
+    const byId = new Map(result.spaces.map(space => [space.id, space]))
+    entry.byId = byId
     for (const [id, selected] of selections) {
-      if (selected.connectionKey === account.connectionKey) {
-        const spaces = selected.spaces.filter(space => allowed.has(space.id))
+      if (selected.connectionKey === connectionKey) {
+        const spaces = selected.spaces.filter(space => byId.has(space.id))
         if (spaces.length < selected.spaces.length) selections.set(id, { ...selected, spaces })
       }
     }
-    return { ...result, connectionKey: account.connectionKey }
+    return { ...result, connectionKey }
+  }
+  const catalog = async signal => {
+    const { connected, connectionKey } = state()
+    if (!connected || !connectionKey) throw new Error('Connect your enterprise account in Settings.')
+    const entry = { connectionKey }
+    latest = entry
+    try {
+      entry.loading = load(entry, signal)
+      return await entry.loading
+    } finally {
+      delete entry.loading
+      if (entry === latest && !entry.byId) latest = undefined
+    }
   }
   return {
     catalog,
@@ -38,8 +54,25 @@ export function createWorkResourceSelections({ sessionFor, request, state }) {
       const live = session(id)
       if (active.has(id)) throw new Error('Wait for the current knowledge search to finish.')
       if (!Array.isArray(ids) || ids.length > 50 || ids.some(value => !Number.isSafeInteger(value) || value <= 0)) throw new Error('Invalid knowledge space selection.')
-      const { spaces, connectionKey } = await catalog(signal)
-      const byId = new Map(spaces.map(space => [space.id, space]))
+      signal?.throwIfAborted()
+      restoring.delete(live)
+      if (!ids.length) {
+        selections.delete(id)
+        return []
+      }
+      // Older clients and restored tasks may submit a selection without opening the picker first.
+      const account = state()
+      const cached = account.connected && latest?.connectionKey === account.connectionKey ? latest : undefined
+      if (!cached?.byId) {
+        const attempt = {}
+        restoring.set(live, attempt)
+        await (cached?.loading ?? catalog(signal))
+        signal?.throwIfAborted()
+        if (restoring.get(live) !== attempt) throw new Error('Knowledge selection changed.')
+        restoring.delete(live)
+      }
+      if (!latest?.byId || latest.connectionKey !== account.connectionKey || latest.connectionKey !== state().connectionKey || !state().connected) throw new Error('Enterprise account changed.')
+      const { connectionKey, byId } = latest
       if (ids.some(value => !byId.has(value))) throw new Error('A selected knowledge space is unavailable. Refresh the list.')
       if (session(id) !== live || active.has(id)) throw new Error('Work task changed. Select knowledge spaces again.')
       const selected = [...new Set(ids)].map(value => byId.get(value))
@@ -56,10 +89,16 @@ export function createWorkResourceSelections({ sessionFor, request, state }) {
         signal?.throwIfAborted()
         if (current(id) !== selected) throw new Error('Knowledge selection or enterprise identity changed.')
         return result
+      } catch (error) {
+        if ((error?.status === 403 || error?.status === 404) && selections.get(id) === selected) {
+          selections.delete(id)
+          latest = undefined
+        }
+        throw error
       } finally { active.delete(id) }
     },
     forget: id => selections.delete(id),
-    clear: () => selections.clear()
+    clear() { selections.clear(); latest = undefined }
   }
 }
 
@@ -75,7 +114,8 @@ export function applyWorkResources(ctx, { request, state, refreshState }) {
         if (text.length > 8192) throw new Error('Resource request is too large.')
         const body = JSON.parse(text)
         if (!body || typeof body !== 'object' || Object.keys(body).some(key => !['operation', 'sessionId', 'spaceIds'].includes(key))) throw new Error('Invalid resource request.')
-        await refreshState()
+        const clearing = body.operation === 'select' && Array.isArray(body.spaceIds) && !body.spaceIds.length
+        if (!clearing) await refreshState()
         let result
         if (body.operation === 'catalog') result = await resources.catalog(request.signal)
         else if (body.operation === 'get') result = { spaces: resources.get(body.sessionId) }

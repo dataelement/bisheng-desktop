@@ -183,6 +183,154 @@ it('logs the same client request ID sent to the backend when a caller aborts bef
   expect(entries).toContainEqual(expect.objectContaining({ event: 'chat_caller_aborted', code: 'response_headers', clientRequestId: sentId, conversationId: 'conversation-123', purpose: 'chat' }))
 })
 
+describe('model request renewal and usage', () => {
+  async function signedIn(intercept: (url: URL, headers: Headers) => Promise<Response | undefined>, now = Date.now) {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    let ready = false
+    const { service, vault } = await createService(createEnterpriseFetch(async (input, init) => {
+      if (ready) {
+        const response = await intercept(new URL(input), new Headers(init?.headers))
+        if (response) return response
+        if (new URL(input).pathname.endsWith('/chat/completions')) {
+          return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+        }
+      }
+      return fetch(input, init)
+    }), { now })
+    await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+    await waitFor(() => service.snapshot().phase === 'connected' && service.snapshot().modelsAvailable)
+    const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
+    cleanups.push(() => broker.stop())
+    ready = true
+    const send = async (model = 'bisheng:42') => {
+      const response = await fetch(broker.url + '/v1/chat', {
+        method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json', connection: 'close' },
+        body: JSON.stringify({ request: { model, messages: [], stream: true, stream_options: { include_usage: true } } })
+      })
+      await response.text()
+      return response.status
+    }
+    return { service, vault, send }
+  }
+
+  it('sends with persisted credentials before the background catalog returns', async () => {
+    let now = Date.now()
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    let reading = false
+    const tokens: Array<string | null> = []
+    const { service, vault, send } = await signedIn(async (url, headers) => {
+      if (url.pathname.endsWith('/config')) { reading = true; await held }
+      if (url.pathname.endsWith('/chat/completions')) tokens.push(headers.get('authorization'))
+      return undefined
+    }, () => now)
+    const before = (await vault.read()).session?.access_token
+    now += 275_000
+    const pending = send()
+    try {
+      await waitFor(() => reading)
+      await waitFor(() => tokens.length > 0, 1000)
+      const saved = (await vault.read()).session?.access_token
+      expect(saved).not.toBe(before)
+      expect(tokens).toEqual(['Bearer ' + saved])
+      expect(service.snapshot().phase).toBe('connected')
+    } finally {
+      release()
+      await pending
+    }
+  })
+
+  it('retries staggered model 401s with one rotation for the rejected credential', async () => {
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    let rotations = 0
+    const tokens: Array<string | null> = []
+    const { send } = await signedIn(async (url, headers) => {
+      if (url.pathname.endsWith('/token')) rotations++
+      if (!url.pathname.endsWith('/chat/completions')) return
+      tokens.push(headers.get('authorization'))
+      if (tokens.length === 1) await held
+      if (headers.get('authorization') === tokens[0]) return new Response(null, { status: 401 })
+    })
+    const first = send()
+    try {
+      await waitFor(() => tokens.length === 1)
+      expect(await send()).toBe(200)
+    } finally { release() }
+    expect(await first).toBe(200)
+    expect(rotations).toBe(1)
+    expect(tokens).toEqual([tokens[0], tokens[0], tokens[2], tokens[2]])
+    expect(tokens[0]).not.toBe(tokens[2])
+  })
+
+  it('combines concurrent successful and quota-limited completions into one read per scope', async () => {
+    const reads: (string | null)[] = []
+    let chats = 0
+    const { service, send } = await signedIn(async url => {
+      if (url.pathname.endsWith('/chat/completions') && ++chats % 2 === 0) return Response.json({}, { status: 429 })
+      if (url.pathname.endsWith('/usage')) {
+        reads.push(url.searchParams.get('model'))
+        return Response.json({ used: 71, limit: 100 })
+      }
+    })
+    const ids = ['bisheng:42', 'openai:gpt-4.1']
+    const statuses = await Promise.all(Array.from({ length: 10 }, (_, i) => send(ids[i % 2])))
+    expect(statuses.filter(status => status === 200)).toHaveLength(5)
+    expect(statuses.filter(status => status === 429)).toHaveLength(5)
+    await waitFor(() => ids.every(id => service.snapshot().modelUsage?.[id]?.used === 71))
+    expect(service.snapshot().usage?.used).toBe(71)
+    expect(reads.sort()).toEqual([null, ...ids].sort())
+  })
+
+  it('reads each scope once more when a burst finishes after a slow usage read began', async () => {
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    const reads: (string | null)[] = []
+    const { service, send } = await signedIn(async url => {
+      if (!url.pathname.endsWith('/usage')) return
+      reads.push(url.searchParams.get('model'))
+      const old = reads.length <= 2
+      if (old) await held
+      return Response.json({ used: old ? 1 : 11, limit: 100 })
+    })
+    await send()
+    try {
+      await waitFor(() => reads.length === 2)
+      await Promise.all(Array.from({ length: 10 }, () => send()))
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(reads).toHaveLength(2)
+    } finally { release() }
+    await waitFor(() => service.snapshot().usage?.used === 11 && service.snapshot().modelUsage?.['bisheng:42']?.used === 11, 1500)
+    expect(reads.sort()).toEqual(['bisheng:42', 'bisheng:42', null, null])
+  })
+
+  it('shares pending usage reads and ignores their results after logout', async () => {
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    const reads: (string | null)[] = []
+    const { service } = await signedIn(async url => {
+      if (!url.pathname.endsWith('/usage')) return
+      reads.push(url.searchParams.get('model'))
+      await held
+      return Response.json({ used: 71, limit: 100 })
+    })
+    const scopes = [null, ...service.snapshot().models.map(model => model.id)]
+    const pending = Promise.all([service.refreshModels(true), service.refreshModels(true)])
+    try {
+      await waitFor(() => reads.length >= scopes.length)
+      expect(reads.sort()).toEqual(scopes.sort())
+      await service.logout()
+    } finally {
+      release()
+      await pending
+    }
+    expect(service.snapshot().usage).toBeUndefined()
+    expect(service.snapshot().modelUsage).toBeUndefined()
+  })
+})
+
 describe('enterprise service login loop', () => {
   it('does not poll after login or retry in the background after failure, but recovers on demand', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
@@ -1319,26 +1467,29 @@ describe('enterprise browser session handoff', () => {
     expect(calls).toEqual(confirmed ? [base] : [])
   })
 
-  it('checks effective space visibility across picker groups and rejects incomplete permission results', async () => {
+  it('lists twenty visible spaces in one request, follows cursors and rejects invalid pagination', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()
     cleanups.push(async () => platform.close())
-    const checks: unknown[] = []
-    let malformed = false
+    const reads: string[] = []
+    let checks = 0
+    const spaces = Array.from({ length: 20 }, (_, index) => ({ id: index + 1, name: 'Space ' + index }))
+    let mode: 'single' | 'paged' | 'missing' | 'repeated' = 'single'
     const fetchImpl: EnterpriseFetch = async (input, init) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/v1/dsh/web-session') return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
       if (path.startsWith('/api/v1/knowledge/space/')) {
-        const rows = path.endsWith('/department') ? [{ id: 7, name: 'Revoked department' }] :
-          path.endsWith('/mine') ? [{ id: 9, name: 'Owned space' }] :
-          [{ id: 7, name: 'Duplicate revoked' }, { id: 11, name: 'Authorized group space', user_role: null }]
-        return Response.json({ status_code: 200, data: rows })
+        const url = new URL(input)
+        reads.push(path + url.search)
+        const more = mode !== 'single' && (mode !== 'paged' || !url.searchParams.has('cursor'))
+        return Response.json({ status_code: 200, data: {
+          data: more ? [] : [...spaces, { id: 1, name: 'Duplicate' }], has_more: more,
+          next_cursor: more && mode !== 'missing' ? '+' : null
+        } })
       }
       if (path === '/api/v1/permissions/check') {
-        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
-        const body = JSON.parse(String(init?.body))
-        checks.push(body)
-        return Response.json({ status_code: 200, data: malformed ? {} : { allowed: body.resource_id !== '7' } })
+        checks++
+        return Response.json({ status_code: 200, data: { allowed: true } })
       }
       return globalThis.fetch(input, init)
     }
@@ -1347,10 +1498,18 @@ describe('enterprise browser session handoff', () => {
     await completeBrowserLogin(origin, login.authorizationUrl)
     await waitFor(() => service.snapshot().connected)
     const request = { operation: 'list', connectionKey: service.snapshot().connectionKey }
-    expect(await service.workResources(request)).toMatchObject({ spaces: [{ id: 9 }, { id: 11 }] })
-    expect(checks).toEqual([7, 9, 11].map(id => ({ resource_type: 'knowledge_space', resource_id: String(id), action: 'visible' })))
-    malformed = true
-    await expect(service.workResources(request)).rejects.toThrow('permission response is invalid')
+    const expected = { spaces: spaces.map(space => ({ ...space, group: 'visible' })) }
+    expect(await service.workResources(request)).toMatchObject(expected)
+    const first = '/api/v1/knowledge/space/list?page_size=200'
+    expect(reads).toEqual([first])
+    mode = 'paged'
+    expect(await service.workResources(request)).toMatchObject(expected)
+    expect(reads.slice(1)).toEqual([first, first + '&cursor=%2B'])
+    mode = 'missing'
+    await expect(service.workResources(request)).rejects.toThrow('Knowledge space list is invalid')
+    mode = 'repeated'
+    await expect(service.workResources(request)).rejects.toThrow('Knowledge space list is invalid')
+    expect(checks).toBe(0)
   })
   it('describes eight local files without waiting on web credentials and still checks device and login', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
@@ -1488,6 +1647,7 @@ describe('Desktop native session reuse', () => {
       const path = new URL(url).pathname.replace(api, '')
       calls.push({ path, headers: new Headers(init?.headers), credentials: init?.credentials })
       if (path === 'auth/session') return probe()
+      if (path === 'knowledge/space/list') return Response.json({ status_code: 200, data: { data: [], has_more: false, next_cursor: null } })
       if (path === 'dsh/market/workbenches') {
         const board = { id: '1'.repeat(32), package_name: '@acme/board', display_name: 'Board', source: 'cloud', disabled: false,
           current_version: { id: '2'.repeat(32), version: '1.0.0' }, cloud: { app_id: '3'.repeat(32), slug: 'board', state: 'online' } }

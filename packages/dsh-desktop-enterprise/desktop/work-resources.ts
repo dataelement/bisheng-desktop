@@ -49,6 +49,11 @@ export async function readResourceJson(response: Response, workFile = false): Pr
       status: Number.isInteger(status) && status >= 400 && status < 600 ? status : 502, code
     })
   }
+  // The v1 API also reports deleted or inaccessible spaces in successful HTTP responses.
+  if ([403, 404, 18000, 18040, 19000].includes(result?.status_code)) {
+    const status = result.status_code === 404 || result.status_code === 18000 ? 404 : 403
+    throw Object.assign(new Error('Knowledge space is unavailable. Refresh the list.'), { status })
+  }
   if (result?.status_code !== 200 || result.data === undefined) throw new Error('Knowledge service could not complete the request.')
   return result.data
 }

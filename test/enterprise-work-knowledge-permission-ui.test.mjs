@@ -16,7 +16,7 @@ const { WorkKnowledgeAccess, WorkKnowledgePicker, installWorkResources } = new F
   'createWorkKnowledgeComposer', 'RESOURCE_NS', 'MAX_WORK_KNOWLEDGE_SPACES',
   `${componentSource}; return { WorkKnowledgeAccess, WorkKnowledgePicker, installWorkResources }`
 )(React, MenuSurface, useAnchoredMaxHeight, 'button', Icon, workResourceRequest, () => ({
-  read: () => [], prepare() {}, state: () => ({ subscribe: () => () => {} })
+  read: () => [], prepare() {}, refresh: async () => (await workResourceRequest()).spaces, state: () => ({ subscribe: () => () => {} })
 }), 'test-resources', 50)
 let root, container
 const panel = () => container.querySelector('[role=region][aria-label=selectKnowledge]')
@@ -27,14 +27,15 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-async function mount({ catalog = [], initialSpaces = [{ id: 7, name: 'Policy' }] } = {}) {
+async function mount({ catalog = [], initialSpaces = [{ id: 7, name: 'Policy' }], restoreError } = {}) {
   vi.useFakeTimers()
   workResourceRequest.mockReset().mockResolvedValue({ spaces: catalog })
+  if (restoreError) workResourceRequest.mockRejectedValueOnce(restoreError)
   let phase = 'plain', spaces = initialSpaces
   const listeners = new Set()
   const state = { getSnapshot: () => ({ phase }), subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) } }
   const knowledge = {
-    state: () => state, read: () => spaces, refresh: vi.fn(async () => {}),
+    state: () => state, read: () => spaces, refresh: vi.fn(async () => (await workResourceRequest()).spaces),
     setSelected: vi.fn((_sessionId, space, selected) => {
       const next = spaces.filter(current => current.id !== space.id)
       if (selected) next.push(space)
@@ -68,38 +69,39 @@ async function searchFor(keyword) {
   return search
 }
 
-it('refreshes restored drafts, foreground windows and editable reference changes', async () => {
-  const { knowledge, change } = await mount()
+it('refreshes restored drafts and picker opens only, ignoring phase changes, focus and timers', async () => {
+  const { knowledge, change, open } = await mount()
   expect(knowledge.refresh).toHaveBeenCalledTimes(1)
   await act(async () => window.dispatchEvent(new Event('focus')))
-  expect(knowledge.refresh).toHaveBeenCalledTimes(2)
-  await change('plain')
-  expect(knowledge.refresh).toHaveBeenCalledTimes(2)
   await change('plain', [{ id: 9, name: 'New space' }])
-  expect(knowledge.refresh).toHaveBeenCalledTimes(3)
   await change('submitting')
-  expect(knowledge.refresh).toHaveBeenCalledTimes(3)
   await change('plain')
-  expect(knowledge.refresh).toHaveBeenCalledTimes(4)
   await act(async () => vi.advanceTimersByTime(30_000))
-  expect(knowledge.refresh).toHaveBeenCalledTimes(5)
+  expect(knowledge.refresh).toHaveBeenCalledTimes(1)
+  await open()
+  expect(knowledge.refresh).toHaveBeenCalledTimes(2)
 })
 
-it('cancels obsolete checks and releases listeners and timers on unmount', async () => {
+it('cancels restored draft checks on unmount', async () => {
   const { knowledge, listeners } = await mount()
   const first = knowledge.refresh.mock.calls[0][1]
-  await act(async () => window.dispatchEvent(new Event('focus')))
-  expect(first.aborted).toBe(true)
-  const current = knowledge.refresh.mock.calls.at(-1)[1]
   await act(async () => root.unmount())
   root = undefined
-  expect(current.aborted).toBe(true)
+  expect(first.aborted).toBe(true)
   expect(listeners.size).toBe(0)
   await act(async () => {
     window.dispatchEvent(new Event('focus'))
     vi.advanceTimersByTime(60_000)
   })
-  expect(knowledge.refresh).toHaveBeenCalledTimes(2)
+  expect(knowledge.refresh).toHaveBeenCalledTimes(1)
+})
+
+it('clears an obsolete restoration error when the user edits the draft without reloading', async () => {
+  const { change, knowledge } = await mount({ restoreError: new Error('List unavailable') })
+  expect(container.querySelector('[role=alert]').textContent).toBe('List unavailable')
+  await change('plain', [])
+  expect(container.querySelector('[role=alert]')).toBeNull()
+  expect(knowledge.refresh).toHaveBeenCalledTimes(1)
 })
 
 it('keeps the catalog order in a flat picker and restores rows when the query is empty', async () => {
@@ -120,6 +122,14 @@ it('keeps the catalog order in a flat picker and restores rows when the query is
   expect(document.activeElement).toBe(search)
   expect(picker.querySelector('[aria-label=Policy]').checked).toBe(true)
   expect(knowledge.setSelected).not.toHaveBeenCalled()
+})
+
+it('displays server-filtered visible spaces without legacy membership groups', async () => {
+  const space = { id: 8, name: 'Shared', group: 'visible' }
+  const { open, knowledge } = await mount({ catalog: [space], initialSpaces: [] })
+  await open()
+  await act(async () => panel().querySelector('[aria-label=Shared]').click())
+  expect(knowledge.read()).toEqual([space])
 })
 
 it('shows configured descriptions after their names and omits empty descriptions', async () => {
@@ -265,21 +275,19 @@ it('surfaces a failed edit and keeps earlier selected references', async () => {
   expect(panel().querySelector('[role=alert]')).toBeNull()
 })
 
-it('applies a choice before background revalidation and keeps it on an immediate outside click', async () => {
+it('applies a picker choice without another catalog request and keeps it on an immediate outside click', async () => {
   const catalog = [{ id: 7, name: 'Policy', group: 'mine' }, { id: 9, name: 'Alpha', group: 'department' }]
-  const { knowledge, open } = await mount({ catalog, initialSpaces: [catalog[1]] })
-  let finish
-  knowledge.refresh.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const { knowledge, open } = await mount({ catalog, initialSpaces: [] })
+  expect(knowledge.refresh).not.toHaveBeenCalled()
   await open()
   await act(async () => {
     panel().querySelector('[aria-label=Policy]').click()
-    expect(knowledge.read()).toEqual([catalog[1], catalog[0]])
+    expect(knowledge.read()).toEqual([catalog[0]])
     container.dispatchEvent(new Event('pointerdown', { bubbles: true }))
   })
   expect(panel()).toBeNull()
-  expect(knowledge.refresh.mock.lastCall[1].aborted).toBe(false)
-  await act(async () => finish())
-  expect(knowledge.read()).toEqual([catalog[1], catalog[0]])
+  expect(knowledge.refresh).toHaveBeenCalledTimes(1)
+  expect(knowledge.read()).toEqual([catalog[0]])
 })
 
 it('uses Enter to toggle the first match or the focused result and keeps arrow navigation', async () => {

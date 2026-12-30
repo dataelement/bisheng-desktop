@@ -239,13 +239,17 @@ const NEED_PERMISSION_MESSAGE = '当前账号没有「插件和工作台 → 使
 
 const hasDefaultModelField = (body: unknown): boolean => Boolean(body && typeof body === 'object' && 'default_model' in body)
 const DEFAULT_MODEL_RECHECK_MS = 2 * 60_000
+const USAGE_BATCH_MS = 200
+
+type Renewal = { catalog: Promise<void> } | undefined
+type UsageRead = { promise: Promise<void>, trailing?: Promise<void> }
 
 export class EnterpriseService {
   private mutation: Promise<unknown> = Promise.resolve()
   private readonly profile = new EnterpriseProfileState()
   private profileInFlight: Promise<EnterprisePublicState> | undefined
   private profileReadRevision = 0
-  private refreshInFlight: { owner: string, promise: Promise<EnterprisePublicState> } | undefined
+  private refreshInFlight: { owner: string, promise: Promise<Renewal> } | undefined
   private epoch = 0
   private loginGeneration = 0
   private activeLoginAttempt: number | undefined
@@ -264,6 +268,9 @@ export class EnterpriseService {
   private modelsAvailable = false
   private usage: EnterprisePublicUsage | undefined
   private modelUsage: Record<string, EnterprisePublicUsage> = {}
+  private readonly usageReads = new Map<string, UsageRead>()
+  private readonly pendingUsageModels = new Set<string>()
+  private usageTimer?: NodeJS.Timeout
   private error: string | undefined
   private errorCode: string | undefined
   private requestId: string | undefined
@@ -719,9 +726,9 @@ export class EnterpriseService {
     const quarter = typeof lifetime === 'number' && lifetime > 0 ? lifetime * 1000 / 4 : 0
     if (Date.parse(this.session.access_expires_at) - now >= Math.max(60_000, quarter)) return this.snapshot()
     try {
-      const state = await this.refresh()
+      await this.renewAccess()
       this.keepaliveRefreshedAt = this.now()
-      return state
+      return this.snapshot()
     } catch {
       this.keepaliveCooldownUntil = this.now() + 30_000
       return this.snapshot()
@@ -863,11 +870,21 @@ export class EnterpriseService {
   }
 
   async refresh(): Promise<EnterprisePublicState> {
+    // Only an explicit full refresh waits for metadata. Never hold the credential queue on it.
+    const renewal = await this.renewAccess(true)
+    await renewal?.catalog
+    return this.snapshot()
+  }
+
+  private async renewAccess(explicit = false): Promise<Renewal> {
     const owner = this.catalogOwner()
     if (this.refreshInFlight?.owner === owner) return this.refreshInFlight.promise
     // Profile and catalog both refresh on restore. Share the renewal, but never queue one
     // for a different login if a sign-in or logout overtook it.
-    const promise = this.enqueueMutation(async () => this.catalogOwner() === owner ? this.refreshLocked() : this.snapshot())
+    const token = this.session?.access_token
+    const promise = this.enqueueMutation(async () => {
+      if (this.catalogOwner() === owner && this.session?.access_token === token) return this.refreshLocked(explicit)
+    })
     this.refreshInFlight = { owner, promise }
     try {
       return await promise
@@ -879,7 +896,7 @@ export class EnterpriseService {
   /** A delayed rejection for an already renewed token can retry without another renewal. */
   private async refreshFor(owner: string, accessToken: string): Promise<boolean> {
     if (this.catalogOwner() !== owner) return false
-    if (this.session?.access_token === accessToken) await this.refresh()
+    if (this.session?.access_token === accessToken) await this.renewAccess()
     return !this.pendingNativeSave && this.catalogOwner() === owner
   }
 
@@ -1127,7 +1144,7 @@ export class EnterpriseService {
     }
   }
 
-  private async refreshLocked(): Promise<EnterprisePublicState> {
+  private async refreshLocked(explicit = false): Promise<Renewal> {
     this.options.signal?.throwIfAborted()
     if (this.pendingLogin || this.resumeAfterLogin) throw Object.assign(new Error('Enterprise sign-in is in progress.'), { status: 409 })
     if (!this.session?.base || !this.session.refresh_token) {
@@ -1138,6 +1155,7 @@ export class EnterpriseService {
     }
     const epoch = this.epoch
     const generation = this.vaultGeneration
+    const authEpoch = this.authEpoch
     this.phase = 'refreshing'
     this.clearError()
     this.publish()
@@ -1157,7 +1175,7 @@ export class EnterpriseService {
         this.session.base,
         this.now()
       )
-      if (this.epoch !== epoch) return this.snapshot()
+      if (this.epoch !== epoch) return
       this.options.signal?.throwIfAborted()
       const rotated = token as EnterpriseCredentialSession
       if (this.session.session_id && this.session.session_id !== rotated.session_id ||
@@ -1166,26 +1184,33 @@ export class EnterpriseService {
         throw new EnterprisePlatformError('Desktop refresh changed identity.', { code: 'invalid_refresh_token', status: 401 })
       }
       const committed = await this.commitSession(rotated, epoch, generation, 'refresh')
-      if (committed !== 'committed') return this.snapshot()
+      if (committed !== 'committed' || this.authEpoch !== authEpoch) return
       this.keepaliveRefreshedAt = this.now()
-      await this.syncCatalog(epoch, { includeUsage: true })
+      if (!explicit) {
+        this.phase = 'connected'
+        this.publish()
+      }
+      // On restore the catalog poll already owns the model and usage reads.
+      const catalog = !explicit && this.modelsRefresh?.epoch === epoch
+        ? this.refreshAuditCapability()
+        : this.syncCatalog(epoch, { includeUsage: true })
       this.note('refresh_committed')
-      return this.snapshot()
+      return { catalog: catalog.catch(error => this.note('catalog_unavailable', noteFromError(error))) }
     } catch (error) {
       this.options.signal?.throwIfAborted()
-      if (this.epoch !== epoch) return this.snapshot()
+      if (this.epoch !== epoch) return
       this.rememberRequest(error)
       if (isInvalidRefreshError(error)) {
         await this.endSessionKeepingError('idle')
         this.note('refresh_invalid', noteFromError(error))
-        return this.snapshot()
+        return
       }
       if (isTransientPlatformError(error)) {
         this.phase = this.session ? 'degraded' : 'idle'
         this.modelsAvailable = false
         this.publish()
         this.note('refresh_degraded', noteFromError(error))
-        return this.snapshot()
+        return
       }
       this.phase = this.session ? 'degraded' : 'error'
       this.publish()
@@ -1207,6 +1232,7 @@ export class EnterpriseService {
       this.vaultGeneration = stored.generation
       this.session = stored.session
       this.pendingNativeSave = undefined
+      this.usageReads.clear()
       this.publishMobileAccessAccount()
       this.clearError()
       if (this.epoch !== expectedEpoch) return 'cancelled'
@@ -1302,11 +1328,14 @@ export class EnterpriseService {
 
   private async syncCatalog(expectedEpoch: number, options: { includeUsage: boolean }): Promise<void> {
     if (this.epoch !== expectedEpoch || !this.session?.base || !this.session.access_token) return
-    const contract = await loadEnterpriseContract()
-    await this.refreshAuditCapability()
-    if (this.epoch !== expectedEpoch) return
-    const defaultModelGeneration = this.defaultModelGeneration
     const owner = this.catalogOwner()
+    const session = this.session
+    const current = () => !this.pendingNativeSave && this.session === session && this.catalogOwner() === owner
+    const contract = await loadEnterpriseContract()
+    if (!current()) return
+    await this.refreshAuditCapability()
+    if (!current()) return
+    const defaultModelGeneration = this.defaultModelGeneration
     const ownerKey = this.connectionKey()
     const seq = ++this.catalogRequestSeq
     try {
@@ -1319,22 +1348,20 @@ export class EnterpriseService {
           ...this.platformRequestOptions()
         }
       )
-      if (this.epoch !== expectedEpoch) return
-      if (this.catalogOwner() === owner) {
-        if (this.applyCatalog(contract, modelsResult.body, ownerKey, seq, defaultModelGeneration, true)) {
-          this.rememberRequest(undefined, modelsResult.requestId)
-        }
-        this.publish()
+      if (!current()) return
+      if (this.applyCatalog(contract, modelsResult.body, ownerKey, seq, defaultModelGeneration, true)) {
+        this.rememberRequest(undefined, modelsResult.requestId)
       }
+      this.publish()
     } catch (error) {
-      if (this.epoch !== expectedEpoch) return
-      if (this.catalogOwner() === owner && seq >= this.catalogAppliedSeq) {
+      if (!current()) return
+      if (seq >= this.catalogAppliedSeq) {
         this.rememberRequest(error)
         this.phase = 'degraded'
       }
     }
     if (options.includeUsage) await this.refreshUsageCatalog(expectedEpoch)
-    if (this.epoch !== expectedEpoch) return
+    if (!current()) return
     if (this.phase === 'refreshing') this.phase = 'connected'
     this.publish()
   }
@@ -1414,8 +1441,10 @@ export class EnterpriseService {
     logicalTraceId?: string
   ): Promise<void> {
     if (this.epoch !== epoch) throw enterpriseSessionChangedAbortReason()
+    const owner = this.catalogOwner()
     const accessToken = await this.ensureAccess(epoch)
     const contract = await loadEnterpriseContract()
+    if (this.catalogOwner() !== owner) throw enterpriseSessionChangedAbortReason()
     const totalController = new AbortController()
     const totalTimer = setTimeout(() => totalController.abort(Object.assign(new Error('Enterprise model response timed out.'), { code: 'upstream_timeout' })), CHAT_TOTAL_TIMEOUT_MS)
     const headerController = new AbortController()
@@ -1466,7 +1495,7 @@ export class EnterpriseService {
       } else {
         phase = 'first_chunk'
         const completed = await this.pipeSse(upstream, response, upstreamSignal, 'protocol' in parsed, report, callerSignal, { requestId, traceId }, totalController.signal)
-        if (completed && this.epoch === epoch) void this.syncUsage(epoch, parsed.model)
+        if (completed && this.catalogOwner() === owner) this.queueUsage(epoch, parsed.model)
         return
       }
     } catch (error) {
@@ -1493,7 +1522,10 @@ export class EnterpriseService {
 
     // A refresh is a separate platform request. Keep its own rejection, status and ID.
     try {
-      await this.refresh()
+      if (!await this.refreshFor(owner, accessToken)) throw enterpriseSessionChangedAbortReason()
+      if (this.session?.access_token === accessToken) {
+        throw new EnterprisePlatformError('Enterprise credential renewal failed.', { status: 503 })
+      }
     } catch (error) {
       // Concurrent chats may share this refresh rejection. Correlate each trace in its own note.
       report('chat_failed', noteFromError(error))
@@ -1525,6 +1557,11 @@ export class EnterpriseService {
     // The getter remains authoritative: expired or already-revoked sessions emit {}.
     this.publishMobileAccessAccount()
     this.authEpoch += 1
+    this.auditRefreshGeneration += 1
+    clearTimeout(this.usageTimer)
+    this.usageTimer = undefined
+    this.pendingUsageModels.clear()
+    this.usageReads.clear()
     this.profile.clear()
     this.profileInFlight = undefined
     for (const controller of this.authenticatedControllers) controller.abort(enterpriseSessionChangedAbortReason())
@@ -2173,6 +2210,7 @@ export class EnterpriseService {
     let batch: ReturnType<typeof contract.parseUsageEventBatch>
     try { batch = contract.parseUsageEventBatch(request.batch) } catch { throw invalid() }
     const epoch = this.epoch
+    const owner = this.catalogOwner()
     const assertConnection = () => {
       if (!this.session?.base || !this.snapshot().connected || !this.usageTelemetryAvailable ||
           epoch !== this.epoch || request.usageTelemetryEpoch !== epoch || request.connectionKey !== this.connectionKey() ||
@@ -2202,7 +2240,7 @@ export class EnterpriseService {
         } catch (error) {
           assertConnection()
           if (error instanceof EnterprisePlatformError && error.status === 401 && attempt === 0) {
-            await this.refresh()
+            if (!await this.refreshFor(owner, accessToken)) throw enterpriseSessionChangedAbortReason()
             assertConnection()
             continue
           }
@@ -2261,6 +2299,7 @@ export class EnterpriseService {
     let update
     try { update = contract.parseAuditTitleUpdate(request.update) } catch { throw invalid() }
     const epoch = this.epoch
+    const owner = this.catalogOwner()
     const assertConnection = () => {
       if (!this.session?.base || !this.snapshot().connected || !this.auditTitleAvailable ||
           epoch !== this.epoch || request.auditTitleEpoch !== epoch || request.connectionKey !== this.connectionKey() ||
@@ -2296,7 +2335,7 @@ export class EnterpriseService {
         } catch (error) {
           assertConnection()
           if (error instanceof EnterprisePlatformError && error.status === 401 && attempt === 0) {
-            await this.refresh()
+            if (!await this.refreshFor(owner, accessToken)) throw enterpriseSessionChangedAbortReason()
             assertConnection()
             continue
           }
@@ -2319,6 +2358,7 @@ export class EnterpriseService {
     let update
     try { update = contract.parseAuditFeedbackUpdate(request.update) } catch { throw invalid() }
     const epoch = this.epoch
+    const owner = this.catalogOwner()
     const assertConnection = () => {
       if (!this.session?.base || !this.snapshot().connected || !this.auditFeedbackAvailable ||
           epoch !== this.epoch || request.auditFeedbackEpoch !== epoch || request.connectionKey !== this.connectionKey() ||
@@ -2354,7 +2394,7 @@ export class EnterpriseService {
         } catch (error) {
           assertConnection()
           if (error instanceof EnterprisePlatformError && error.status === 401 && attempt === 0) {
-            await this.refresh()
+            if (!await this.refreshFor(owner, accessToken)) throw enterpriseSessionChangedAbortReason()
             assertConnection()
             continue
           }
@@ -2462,6 +2502,7 @@ export class EnterpriseService {
   async marketRequest(input: unknown): Promise<{ bytes: Buffer, binary: boolean }> {
     const request = parseMarketRequest(input)
     const epoch = this.epoch
+    const owner = this.catalogOwner()
     const assertConnection = () => {
       if (!this.session?.base || !this.snapshot().connected || (this.session.session_expires_at !== undefined && !(Date.parse(this.session.session_expires_at) > this.now())) ||
           this.epoch !== epoch || this.connectionKey() !== request.connectionKey) {
@@ -2485,7 +2526,7 @@ export class EnterpriseService {
       assertConnection()
       if (response.status === 401 && attempt === 0) {
         await response.body?.cancel()
-        await this.refresh()
+        if (!await this.refreshFor(owner, accessToken)) throw enterpriseSessionChangedAbortReason()
         continue
       }
       if (!response.ok) {
@@ -2694,31 +2735,26 @@ export class EnterpriseService {
     }
     const spaces: { id: number, name: string, description: string, group: string, updatedAt: string }[] = []
     const seen = new Set<number>()
-    for (const group of ['department', 'mine', 'joined']) {
-      const data = await call(`/api/v1/knowledge/space/${group}`)
-      if (!Array.isArray(data)) throw new Error('Knowledge space list is invalid.')
-      for (const row of data) {
-        if (!Number.isSafeInteger(row.id) || row.id <= 0 || typeof row.name !== 'string') continue
+    // The picker and remote Work clients consume one flat, server-filtered catalog.
+    const cursors = new Set<string>()
+    const params = new URLSearchParams({ page_size: '200' })
+    while (true) {
+      const page = await call(`/api/v1/knowledge/space/list?${params}`)
+      if (!page || typeof page !== 'object' || !('data' in page) || !Array.isArray(page.data) ||
+          !('has_more' in page) || typeof page.has_more !== 'boolean') throw new Error('Knowledge space list is invalid.')
+      for (const row of page.data) {
+        if (!Number.isSafeInteger(row?.id) || row.id <= 0 || typeof row.name !== 'string') continue
         if (seen.has(row.id)) continue
         seen.add(row.id)
-        spaces.push({ id: row.id, name: row.name, description: typeof row.description === 'string' ? row.description : '', group, updatedAt: typeof row.update_time === 'string' ? row.update_time : '' })
+        spaces.push({ id: row.id, name: row.name, description: typeof row.description === 'string' ? row.description : '', group: 'visible', updatedAt: typeof row.update_time === 'string' ? row.update_time : '' })
       }
+      if (!page.has_more) return { spaces }
+      if (!('next_cursor' in page) || typeof page.next_cursor !== 'string' || !page.next_cursor || cursors.has(page.next_cursor)) {
+        throw new Error('Knowledge space list is invalid.')
+      }
+      cursors.add(page.next_cursor)
+      params.set('cursor', page.next_cursor)
     }
-    const available = []
-    for (let offset = 0; offset < spaces.length; offset += 10) {
-      const batch = spaces.slice(offset, offset + 10)
-      const allowed = await Promise.all(batch.map(async space => {
-        const result = await call('/api/v1/permissions/check', {
-          resource_type: 'knowledge_space', resource_id: String(space.id), action: 'visible'
-        })
-        if (typeof result !== 'object' || result === null || !('allowed' in result) || typeof result.allowed !== 'boolean') {
-          throw new Error('Knowledge space permission response is invalid.')
-        }
-        return result.allowed
-      }))
-      available.push(...batch.filter((_space, index) => allowed[index]))
-    }
-    return { spaces: available }
   }
 
   /** Select the native credential or the installed bridge only after an explicit compatibility decision. */
@@ -2891,7 +2927,7 @@ export class EnterpriseService {
     const contract = await loadEnterpriseContract()
     if (this.pendingNativeSave || (this.session.access_expires_at &&
       contract.accessNeedsRefresh(this.session as { access_expires_at: string }, this.now()))) {
-      await this.refresh()
+      await this.renewAccess()
     }
     if (this.pendingNativeSave) throw new EnterprisePlatformError('Desktop credential storage unavailable.', { status: 503 })
     if (this.epoch !== epoch || !this.session?.access_token) {
@@ -2912,73 +2948,70 @@ export class EnterpriseService {
       void this.syncCatalog(epoch, { includeUsage: false })
     }
     if (status === 429) {
-      void this.syncUsage(epoch, model)
+      this.queueUsage(epoch, model)
     }
     this.note('chat_upstream', { status })
   }
 
-  private async readUsage(path: string) {
-    const contract = await loadEnterpriseContract()
-    const usageResult = await requestEnterpriseJson(
-      this.options.fetchImpl,
-      this.session!.base!,
-      path,
-      {
-        accessToken: this.session!.access_token,
-        ...this.platformRequestOptions()
-      }
-    )
-    return contract.parseUsageLenient(usageResult.body)
+  private queueUsage(epoch: number, model: string): void {
+    if (this.epoch !== epoch || !this.authEnabled) return
+    this.pendingUsageModels.add(model)
+    if (this.usageTimer) return
+    // A fixed window also flushes during continuous traffic.
+    this.usageTimer = setTimeout(() => {
+      this.usageTimer = undefined
+      const models = [...this.pendingUsageModels]
+      this.pendingUsageModels.clear()
+      void this.refreshUsageCatalog(epoch, models).catch(error => this.note('usage_unavailable', noteFromError(error)))
+    }, USAGE_BATCH_MS)
+    this.usageTimer.unref()
   }
 
-  private async refreshUsageCatalog(expectedEpoch: number): Promise<void> {
-    if (this.epoch !== expectedEpoch || !this.session?.base || !this.session.access_token) return
-    const contract = await loadEnterpriseContract()
-    try {
-      this.usage = await this.readUsage(contract.API_PATHS.usage)
-    } catch {
-      this.usage = contract.unavailableUsage()
-    }
-    if (this.epoch !== expectedEpoch) return
-    const nextModelUsage = { ...this.modelUsage }
-    await Promise.all(this.models.map(async (model) => {
-      try {
-        const next = await this.readUsage(
-          `${contract.API_PATHS.usage}?model=${encodeURIComponent(model.id)}`
-        )
-        if (next.used !== null || next.limit !== null || !nextModelUsage[model.id]) {
-          nextModelUsage[model.id] = next
-        }
-      } catch {
-        if (!nextModelUsage[model.id]) nextModelUsage[model.id] = contract.unavailableUsage()
-      }
-    }))
-    if (this.epoch !== expectedEpoch) return
-    this.modelUsage = nextModelUsage
+  private async refreshUsageCatalog(epoch: number, completedModels?: string[]): Promise<void> {
+    const session = this.session
+    if (this.epoch !== epoch || !this.authEnabled || !session?.base || !session.access_token || this.pendingNativeSave) return
+    const owner = this.catalogOwner()
+    const models = completedModels ?? this.models.map(model => model.id)
+    await Promise.all(['', ...models].map(id => this.readUsage(id, completedModels !== undefined)))
+    if (this.session === session && this.catalogOwner() === owner) this.publish()
   }
 
-  private async syncUsage(expectedEpoch: number, modelId?: string): Promise<void> {
-    if (this.epoch !== expectedEpoch || !this.session?.base || !this.session.access_token) return
-    const contract = await loadEnterpriseContract()
-    try {
-      this.usage = await this.readUsage(contract.API_PATHS.usage)
-    } catch {
-      this.usage = contract.unavailableUsage()
+  private async readUsage(modelId: string, afterCompletion = false): Promise<void> {
+    const pending = this.usageReads.get(modelId)
+    if (pending) {
+      if (!afterCompletion) return pending.promise
+      // An older read may predate the charge. Merge later completions into one trailing read.
+      const session = this.session
+      const authEpoch = this.authEpoch
+      pending.trailing ??= pending.promise.then(() => {
+        if (this.session === session && this.authEpoch === authEpoch && !this.pendingNativeSave) return this.readUsage(modelId)
+      })
+      return pending.trailing
     }
-    if (this.epoch !== expectedEpoch) return
-    if (modelId) {
+    const base = this.session?.base
+    const accessToken = this.session?.access_token
+    if (!base || !accessToken) return
+    // Rotation and logout detach outstanding reads before accepting another account's data.
+    const promise: Promise<void> = loadEnterpriseContract().then(async contract => {
+      if (this.usageReads.get(modelId)?.promise !== promise) return
+      const path = contract.API_PATHS.usage + (modelId ? '?model=' + encodeURIComponent(modelId) : '')
+      let usage: EnterprisePublicUsage
       try {
-        this.modelUsage = {
-          ...this.modelUsage,
-          [modelId]: await this.readUsage(
-            `${contract.API_PATHS.usage}?model=${encodeURIComponent(modelId)}`
-          )
-        }
+        const result = await requestEnterpriseJson(this.options.fetchImpl, base, path, {
+          accessToken, ...this.platformRequestOptions()
+        })
+        usage = contract.parseUsageLenient(result.body)
       } catch {
-        // Keep the last known per-model usage.
+        usage = contract.unavailableUsage()
       }
-    }
-    if (this.epoch === expectedEpoch) this.publish()
+      if (this.usageReads.get(modelId)?.promise !== promise) return
+      if (!modelId) this.usage = usage
+      else if (usage.used !== null || usage.limit !== null || !this.modelUsage[modelId]) this.modelUsage[modelId] = usage
+    }).finally(() => {
+      if (this.usageReads.get(modelId)?.promise === promise) this.usageReads.delete(modelId)
+    })
+    this.usageReads.set(modelId, { promise })
+    return promise
   }
 
   private writeForwarded(response: ServerResponse, upstream: Response, text: string): void {

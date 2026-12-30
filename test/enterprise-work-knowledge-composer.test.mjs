@@ -81,7 +81,7 @@ describe('Work inline knowledge references', () => {
     await composer.refresh('one')
     expect(notifyRevoked).toHaveBeenCalledTimes(1)
   })
-  it('removes the last selection locally and clears the retrieval scope on the next send', async () => {
+  it('never commits an unsent choice removed from the draft', async () => {
     const { composer, request, update, input, enter } = setup()
     update([a])
     composer.setSelected('one', a, false, () => { throw new Error('Removal must not capture an insertion span') })
@@ -89,7 +89,7 @@ describe('Work inline knowledge references', () => {
     expect(input.state.getSnapshot().draft).toBe('hello  ')
     expect(request).not.toHaveBeenCalled()
     await enter()
-    expect(request).toHaveBeenLastCalledWith('select', 'one', [], expect.any(AbortSignal))
+    expect(request).not.toHaveBeenCalled()
   })
   it('removes revoked references from the draft while preserving text and other references', async () => {
     const { composer, request, update, input, setNodes } = setup()
@@ -171,6 +171,110 @@ describe('Work inline knowledge references', () => {
     expect(request).toHaveBeenCalledTimes(1)
     setNodes(['next question']); await enter()
     expect(request.mock.calls.at(-1)[2]).toEqual([])
+  })
+  it('reuses a 20-space picker result and clears once for ten subsequent plain messages without platform traffic', async () => {
+    const { applyWorkResources } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
+    const session = { id: 'one', header: {} }
+    const spaces = Array.from({ length: 20 }, (_, index) => ({ id: index + 1, name: 'Space ' + index }))
+    const platform = vi.fn(async () => ({ spaces }))
+    const refreshState = vi.fn()
+    let route
+    const resources = applyWorkResources({
+      sessions: { get: () => session }, on() {}, effect() {},
+      connection: { fetch: { register: value => { route = value } } },
+      tools: { register() {} }, systemPrompt: { context() {} }
+    }, { request: platform, state: () => ({ connected: true, connectionKey: 'account-a' }), refreshState })
+    const { composer, update, enter, request } = setup()
+    request.mockImplementation(async (operation, sessionId, spaceIds, signal) => {
+      const response = await route.fetch(new Request('https://work.test' + route.path, {
+        method: 'POST', body: JSON.stringify({ operation, sessionId, spaceIds }), signal
+      }))
+      expect(response.ok).toBe(true)
+      return response.json()
+    })
+    const catalog = await composer.refresh('one')
+    expect(catalog).toEqual(spaces)
+    update([catalog[0]])
+    await enter()
+    await enter()
+    expect(resources.get('one')).toEqual([spaces[0]])
+    expect(platform).toHaveBeenCalledTimes(1)
+    request.mockClear()
+    refreshState.mockClear()
+    update([])
+    for (let i = 0; i < 10; i++) await enter()
+    expect(resources.get('one')).toEqual([])
+    expect(request).toHaveBeenCalledExactlyOnceWith('select', 'one', [], expect.any(AbortSignal))
+    expect(refreshState).not.toHaveBeenCalled()
+    expect(platform).toHaveBeenCalledTimes(1)
+  })
+  it('supports selection without an open picker, rejects revoked spaces and isolates accounts', async () => {
+    const { createWorkResourceSelections } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
+    let connectionKey = 'first'
+    const session = { id: 'one' }
+    const request = vi.fn().mockResolvedValueOnce({ spaces: [a, b] }).mockResolvedValueOnce({ spaces: [b] }).mockResolvedValueOnce({ spaces: [a] })
+    const resources = createWorkResourceSelections({ request, sessionFor: () => session, state: () => ({ connected: true, connectionKey }) })
+    await resources.select('one', [7, 9])
+    await resources.catalog()
+    expect(resources.get('one')).toEqual([b])
+    await expect(resources.select('one', [7])).rejects.toThrow('unavailable')
+    expect(request).toHaveBeenCalledTimes(2)
+    connectionKey = 'second'
+    expect(resources.get('one')).toEqual([])
+    await expect(resources.select('one', [9])).rejects.toThrow('unavailable')
+    expect(request.mock.calls.at(-1)[0].connectionKey).toBe('second')
+  })
+  it.each([[18040, 403], [18000, 404], [19000, 403], [403, 403], [404, 404]])('invalidates refused spaces when HTTP 200 carries business code %i', async (code, status) => {
+    const { createWorkResourceSelections } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
+    const { readResourceJson } = await import('../packages/dsh-desktop-enterprise/desktop/work-resources.ts')
+    const session = { id: 'one' }
+    const request = vi.fn().mockResolvedValueOnce({ spaces: [a] })
+      .mockImplementationOnce(() => readResourceJson(Response.json({ status_code: code })))
+      .mockResolvedValueOnce({ spaces: [] })
+    const resources = createWorkResourceSelections({ request, sessionFor: () => session, state: () => ({ connected: true, connectionKey: 'first' }) })
+    await resources.select('one', [7])
+    await expect(resources.retrieve('one', 'policy')).rejects.toMatchObject({ status })
+    expect(resources.get('one')).toEqual([])
+    await expect(resources.select('one', [7])).rejects.toThrow('unavailable')
+  })
+  it('cannot reintroduce revoked spaces from an older catalog response', async () => {
+    const { createWorkResourceSelections } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
+    const session = { id: 'one' }
+    let release
+    const request = vi.fn().mockImplementationOnce(() => new Promise(resolve => { release = resolve })).mockResolvedValueOnce({ spaces: [b] })
+    const resources = createWorkResourceSelections({ request, sessionFor: () => session, state: () => ({ connected: true, connectionKey: 'first' }) })
+    const old = resources.catalog()
+    await resources.catalog()
+    release({ spaces: [a] })
+    await expect(old).rejects.toThrow('changed')
+    await expect(resources.select('one', [7])).rejects.toThrow('unavailable')
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+  it('does not restore a selection cleared while a legacy client was loading its list', async () => {
+    const { createWorkResourceSelections } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
+    const session = { id: 'one' }
+    let release
+    const request = () => new Promise(resolve => { release = resolve })
+    const resources = createWorkResourceSelections({ request, sessionFor: () => session, state: () => ({ connected: true, connectionKey: 'first' }) })
+    const old = resources.select('one', [7])
+    await resources.select('one', [])
+    release({ spaces: [a] })
+    await expect(old).rejects.toThrow('changed')
+    expect(resources.get('one')).toEqual([])
+  })
+  it('shares a pending restoration when the user submits before the list arrives', async () => {
+    const { createWorkResourceSelections } = await import('../packages/dsh-desktop-enterprise/work-resources.js')
+    const session = { id: 'one' }
+    let release
+    const slow = new Promise(resolve => { release = resolve })
+    const request = vi.fn(() => slow)
+    const resources = createWorkResourceSelections({ request, sessionFor: () => session, state: () => ({ connected: true, connectionKey: 'first' }) })
+    const restore = resources.catalog()
+    const selection = resources.select('one', [7])
+    release({ spaces: [a] })
+    await Promise.all([restore, selection])
+    expect(resources.get('one')).toEqual([a])
+    expect(request).toHaveBeenCalledTimes(1)
   })
   it('leaves ordinary local Work submissions independent of enterprise login', async () => {
     const { enter, request } = setup()
