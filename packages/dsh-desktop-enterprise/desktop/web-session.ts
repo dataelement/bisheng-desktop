@@ -10,7 +10,7 @@ export interface EnterpriseWebSession {
     userId: string
     tenantId: string
     current(): boolean
-    logout(): Promise<void>
+    loggedOut(): Promise<void>
   }
 }
 

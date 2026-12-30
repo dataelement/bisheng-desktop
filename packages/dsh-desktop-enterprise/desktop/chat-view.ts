@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { app, dialog, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
+import { app, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseWebSession } from './web-session'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
@@ -946,7 +946,6 @@ export class EnterpriseChatView {
     if (!view || !origin) throw new Error('Enterprise page unavailable.')
     const current = this.pageURL(view.webContents.getURL())
     current.searchParams.delete('embed')
-    current.searchParams.delete('bsNativeCookie')
     current.searchParams.delete('dshTheme')
     current.searchParams.delete('dshLocale')
     // A new-conversation action must reset the web draft even at the same URL.
@@ -1150,7 +1149,6 @@ export class EnterpriseChatView {
   private entryURL(path: string, base: string): string {
     const url = resolveEnterpriseUrl(path, base)
     url.searchParams.set('embed', 'dsh')
-    if (this.native) url.searchParams.set('bsNativeCookie', '1')
     url.searchParams.set('dshTheme', this.presentation?.theme ?? 'light')
     if (this.presentation?.locale) url.searchParams.set('dshLocale', this.presentation.locale)
     return url.href
@@ -1218,31 +1216,14 @@ export class EnterpriseChatView {
             workspace ? () => this.native === workspace && workspace.admitted(source.webContents) ? workspace.credential : undefined : undefined)
         })
         if (credential.native) {
-          this.native = new NativeWorkspace(isolated, credential, {
-            fail: () => {
-              if (generation === this.generation) this.failExchange(key, new Error('Workspace verification failed.'), 'cookie')
-            },
-            refresh: async rejected => {
-              const fresh = await this.enterprise.webSession(key, rejected)
-              if (generation !== this.generation) throw new Error('Workspace changed.')
-              this.armTimer(Math.max(1000, fresh.expiresAt - Date.now() - 30_000), key, false)
-              return fresh
-            },
-            accepted: contents => {
-              if (generation !== this.generation || contents !== view.webContents || !this.renewalMode) return
-              this.state = { phase: 'ready' }
-              this.syncSettings(); this.layout(); this.notify()
-            },
-            confirmLogout: async () => {
-              if (!this.owner || this.owner.isDestroyed() || generation !== this.generation) return false
-              const english = this.presentation?.locale === 'en'
-              const answer = await dialog.showMessageBox(this.owner, {
-                type: 'question', defaultId: 0, cancelId: 0,
-                buttons: english ? ['Cancel', 'Sign out'] : ['取消', '退出登录'],
-                message: english ? 'Sign out of this desktop?' : '确认退出当前桌面端登录？'
-              })
-              return generation === this.generation && answer.response === 1
+          this.native = new NativeWorkspace(isolated, credential, async rejected => {
+            if (generation !== this.generation) return
+            if (this.pending) {
+              await this.pending
+              if (!rejected) return
             }
+            if (generation !== this.generation || !this.native || (rejected && rejected.cookie !== this.native.credential.cookie)) return
+            await this.connect(true, !!rejected)
           })
           this.native.attach(view.webContents)
         }
@@ -1398,7 +1379,7 @@ export class EnterpriseChatView {
             // Host-owned module styles live in this document until the next full load replaces it.
             if (!serverError) void view.webContents.insertCSS(`${MODULE_THEME_CSS}\n${chatLayoutCss(process.platform)}`).catch(() => this.note('[enterprise-chat] module_style_failed'))
             this.dialogViewport = undefined
-            if (!this.native) {
+            if (!this.native || this.native.admitted(view.webContents)) {
               this.state = { phase: 'ready' }
               this.syncSettings(); this.layout(); this.notify()
             }
@@ -1414,11 +1395,8 @@ export class EnterpriseChatView {
       const view = this.view
       if (!view) throw new Error('Enterprise page unavailable.')
       stage = 'cookie'
-      if (this.native) {
-        if (!this.onWorkspace()) await loadWithin(view.webContents.loadURL(this.entryURL('/workspace/', credential.base)), DOCUMENT_LOAD_TIMEOUT_MS)
-        if (generation !== this.generation) return
-        await this.native.synchronize(credential)
-      } else await this.setSessionCookie(view.webContents.session, credential)
+      if (this.native) await this.native.synchronize(credential)
+      else await this.setSessionCookie(view.webContents.session, credential)
       if (generation !== this.generation) return
       if (!this.projects && this.isolated && this.origin) {
         const isolated = this.isolated, origin = this.origin
@@ -1473,8 +1451,10 @@ export class EnterpriseChatView {
         return
       }
       if (!recovering) this.offWorkspaceAttempt = 0
-      const expiration = this.native?.credential.expiresAt ?? credential.expiresAt
-      this.armTimer(Math.max(1000, expiration - Date.now() - 30_000), key, false)
+      const remaining = (this.native?.credential.expiresAt ?? credential.expiresAt) - Date.now()
+      // ensureAccess rotates inside 60 seconds. Short lifetimes still need room between renewals.
+      const margin = this.native ? Math.min(30_000, remaining / 4) : 30_000
+      this.armTimer(Math.max(1000, remaining - margin), key, false)
       this.note('[enterprise-chat] session_ready')
     } catch (error) {
       if (generation !== this.generation) return
@@ -1507,7 +1487,7 @@ export class EnterpriseChatView {
       const state = this.enterprise.snapshot()
       if (!state.connected || state.connectionKey !== key) return
       void this.connect(true)
-    }, delayMs)
+    }, Math.min(delayMs, 2_147_483_647)) // Node turns longer delays into 1 ms. Recheck on each segment.
   }
 
   private failExchange(key: string, error: unknown, stage: ExchangeStage): void {

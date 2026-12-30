@@ -250,7 +250,7 @@ export async function startEnterpriseDesktop(options: {
       authGate.onStateChange({ connected: false, phase: 'idle' })
       return service.cancelLogin()
     },
-    webSession: (key, rejected) => service.webSession(key, rejected, true),
+    webSession: (key, rejected) => service.webSession(key, rejected, 'workspace'),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async readThirdPartyPolicy() {
       const closed = { allowThirdPartyPlugins: false, allowThirdPartyWorkbenches: false }

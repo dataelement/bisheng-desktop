@@ -34,7 +34,7 @@ export class NativeSessionProbe {
     const response = await fetchImpl(url.href, {
       method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000),
       headers: { authorization: 'Bearer ' + auth.access_token, 'x-bisheng-native-cookie': '1', accept: 'application/json' }
-    })
+    }).catch(() => { throw Object.assign(new Error('Enterprise session check unavailable.'), { status: 503 }) })
     if (!response.ok) {
       await response.body?.cancel()
       if (response.status === 404 || response.status === 405) return false

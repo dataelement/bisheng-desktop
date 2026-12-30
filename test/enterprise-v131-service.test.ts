@@ -1536,6 +1536,41 @@ describe('Desktop native session reuse', () => {
     await expect(service.webSession(key)).rejects.toThrow()
   })
 
+  it('only uses the compatibility session for an unmodified SPA served behind a prefix', async () => {
+    const { service, calls, key } = await login()
+    expect((await service.webSession(key, undefined, 'workspace')).native).toBeUndefined()
+    expect((await service.webSession(key)).native?.sid).toBe(sid)
+    expect(calls.filter(c => c.path === 'dsh/web-session')).toHaveLength(1)
+  })
+
+  it('permits one rotation after a wake probe returns 401, with no second rotation or compatibility downgrade', async () => {
+    let phase = 'ok'
+    const { service, calls, key } = await login(() => phase === 'ok' ? accepted() : Response.json({}, { status: 401 }))
+    await service.webSession(key)
+    phase = 'denied'
+    await expect(service.webSession(key, undefined, 'recheck')).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('never crosses into a legacy session after a refused access credential', async () => {
+    let enabled = true
+    const { service, calls, key } = await login(() => enabled ? accepted()
+      : Response.json({ status_code: 200, data: { ...identity, native_cookie_v1: undefined } }))
+    const session = await service.webSession(key)
+    enabled = false
+    await expect(service.webSession(key, session)).rejects.toThrow()
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('clears locally once a browser logout has already revoked the session', async () => {
+    const { service, calls, key } = await login()
+    const session = await service.webSession(key)
+    await session.native!.loggedOut()
+    expect(service.snapshot().connected).toBe(false)
+    expect(calls.some(c => c.path.endsWith('logout'))).toBe(false)
+  })
+
   it('discards the cached legacy workbench ticket when a rebuilt workspace negotiates native mode', async () => {
     let enabled = false
     const { service, calls, key } = await login(() => enabled ? accepted()
@@ -1544,7 +1579,7 @@ describe('Desktop native session reuse', () => {
     const signal = new AbortController().signal
     await (await service.workbenchCloud(input, signal)).body?.cancel()
     enabled = true
-    await service.webSession(key, undefined, true)
+    await service.webSession(key, undefined, 'recheck')
     await (await service.workbenchCloud(input, signal)).body?.cancel()
     const req = calls.filter(c => c.path === '/tenant/apps/board/api/read').at(-1)!
     expect(req.headers.get('cookie')).toBe('platform_access_' + sid + '=host-token; platform_session_hint=' + sid)

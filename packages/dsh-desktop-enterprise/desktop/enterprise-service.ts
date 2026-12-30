@@ -935,7 +935,11 @@ export class EnterpriseService {
     })
   }
 
-  async logout(): Promise<EnterprisePublicState> {
+  logout(): Promise<EnterprisePublicState> {
+    return this.finishLogout(true)
+  }
+
+  private async finishLogout(revoke: boolean): Promise<EnterprisePublicState> {
     const pending = this.pendingNativeSave
     this.invalidateAuthSession()
     // Keep the credential for the remote logout, but revoke local views synchronously.
@@ -943,7 +947,7 @@ export class EnterpriseService {
     return this.enqueueMutation(async () => {
       const current = pending ?? this.session
       await this.cancelPendingLogin()
-      if (current?.base && (current.access_token || current.refresh_token)) {
+      if (revoke && current?.base && (current.access_token || current.refresh_token)) {
         try {
           const contract = await loadEnterpriseContract()
           await requestEnterpriseJson(this.options.fetchImpl, current.base, contract.API_PATHS.logout, {
@@ -2715,7 +2719,7 @@ export class EnterpriseService {
   }
 
   /** Select the native credential or the installed bridge only after an explicit compatibility decision. */
-  async webSession(connectionKey: string, rejected?: EnterpriseWebSession, recheck = false): Promise<EnterpriseWebSession> {
+  async webSession(connectionKey: string, rejected?: EnterpriseWebSession, use: 'work' | 'workspace' | 'recheck' = 'work'): Promise<EnterpriseWebSession> {
     const epoch = this.epoch
     const owner = this.catalogOwner()
     const assertCurrent = () => {
@@ -2732,15 +2736,34 @@ export class EnterpriseService {
     }
     let accessToken = await this.ensureAccess(epoch)
     assertCurrent()
-    const session = this.session
-    if (!session?.base) throw new Error('Enterprise login required.')
-    const base = session.base
-    const enabled = await this.nativeProbe.check({ ...session, base, access_token: accessToken }, createEnterpriseFetch(this.options.fetchImpl), recheck)
+    const base = this.session?.base
+    if (!base) throw new Error('Enterprise login required.')
+    const probe = () => this.nativeProbe.check({ ...this.session, base, access_token: accessToken },
+      createEnterpriseFetch(this.options.fetchImpl), use !== 'work')
+    let enabled: boolean
+    let recovering = !!rejected?.native
+    try {
+      enabled = await probe()
+    } catch (error) {
+      // Wakeup can race access expiry. A failed second probe must not loop or switch protocols.
+      assertCurrent()
+      if (recovering || !this.nativeSession || !(error instanceof Error) || !('status' in error) || error.status !== 401) throw error
+      recovering = true
+      await this.refreshFor(owner, accessToken)
+      assertCurrent()
+      if (!this.session?.access_token || this.session.access_token === accessToken) throw error
+      accessToken = this.session.access_token
+      enabled = await probe()
+    }
     assertCurrent()
-    if (this.session?.access_token !== accessToken) return this.webSession(connectionKey)
+    const session = this.session
+    if (session?.access_token !== accessToken) return this.webSession(connectionKey, rejected, use)
+    if (recovering && !enabled) throw new EnterprisePlatformError('Desktop session verification failed.', { status: 401 })
     if (enabled !== this.nativeSession) this.workbenchWebSession = undefined
     this.nativeSession = enabled
-    if (enabled) {
+    // The original SPA owns /workspace and resolves its auth endpoints at the origin root.
+    const compatiblePath = use !== 'workspace' || new URL(base).pathname === '/'
+    if (enabled && compatiblePath) {
       const sid = session.session_id!
       const expiresAt = Date.parse(session.access_expires_at!)
       if (!(expiresAt > this.now())) throw new EnterprisePlatformError('Desktop access expired.', { status: 401 })
@@ -2749,7 +2772,7 @@ export class EnterpriseService {
       return { base, connectionKey, cookie: accessToken, cookieName: 'platform_access_' + sid, expiresAt,
         native: {
           sid, userId: session.user!.id!, tenantId: session.tenant!.id!, current,
-          logout: async () => { assertCurrent(); await this.logout() }
+          loggedOut: async () => { assertCurrent(); await this.finishLogout(false) }
         } }
     }
     const exchange = () => requestEnterpriseJson(this.options.fetchImpl, base, '/api/v1/dsh/web-session', {
@@ -2765,7 +2788,7 @@ export class EnterpriseService {
       result = await exchange()
     }
     assertCurrent()
-    if (this.nativeSession) return this.webSession(connectionKey)
+    if (this.nativeSession && compatiblePath) return this.webSession(connectionKey, undefined, use)
     this.options.note?.({ event: 'web_session_created', status: result.status })
     return parseWebSession(result.body, base, connectionKey, this.now())
   }
