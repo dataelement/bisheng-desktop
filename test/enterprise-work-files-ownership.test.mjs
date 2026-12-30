@@ -68,23 +68,25 @@ async function setup() {
     history.set(id, events)
     for (const event of events) emit(session, event)
   }
-  function start(id) {
-    const session = { id, header: {} }
-    const events = []
+  function start(id, { header = {}, turn = 1, firstLiveSeq = 0 } = {}) {
+    const session = { id, header, firstLiveSeq }
+    const events = history.get(id) ?? []
     history.set(id, events)
     const send = (type, data) => {
       const seq = events.length
-      const event = { type, seq, time: 900 + seq, data: { turn: 1, ...data } }
+      const event = { type, seq, time: 900 + seq, data: { turn, ...data } }
       events.push(event)
       emit(session, event)
     }
     send('turn/start')
     const text = guidance({ session })
     const folder = text.match(/output\/[0-9a-f]+\//)?.[0]
-    expect(folder).toBeTruthy()
-    expect(guidance({ session })).toBe(text)
-    expect(text).toContain('bisheng-work-')
-    return { dir: join(root, folder.slice(0, -1)), send,
+    if (!header.origin && !firstLiveSeq) {
+      expect(folder).toBeTruthy()
+      expect(guidance({ session })).toBe(text)
+      expect(text).toContain('bisheng-work-')
+    }
+    return { dir: folder && join(root, folder.slice(0, -1)), send,
       mutation: (name, path) => observed?.(path, { kind: 'present' }, { name, agent: { session } }),
       finish: (kind = 'completed') => send('turn/end', { reason: { kind } }) }
   }
@@ -518,4 +520,133 @@ it.each(['legacy', 'restart'])('protects a %s index before a pending overwrite h
   expect((await rows())[0].unavailable).toBe(true)
   install()
   expect((await post({ operation: 'prepare', sourceId })).status).toBe(404)
+})
+
+function written(turn, path) {
+  turn.send('tool/result', { message: { role: 'tool', toolCallId: 'write', isError: false },
+    meta: { operation: 'update', path } })
+}
+
+it.each(['child-result', 'child-fs', 'reload-result', 'reload-fs'])(
+  'revokes across %s without admitting a delivery from an ineligible turn', async mode => {
+    const { start, path, deliver, login, rows, install, post, uploads } = await setup()
+    await writeFile(path, 'alice')
+    deliver('a')
+    const [{ sourceId }] = await rows()
+    const prepare = { operation: 'prepare', sourceId }
+    const { ticket } = await (await post(prepare)).json()
+    login('bob')
+    const child = mode.startsWith('child')
+    const b = start('b', child ? { header: { origin: 'subagent', delegationDepth: 1 } } : {})
+    if (!child) install()
+    await writeFile(path, 'bob')
+    if (mode.endsWith('fs')) b.mutation('edit', path)
+    else written(b, path)
+    b.send('deliverables/presented', { callId: 'p', files: [{ path }] })
+    b.finish(mode.endsWith('fs') ? 'completed' : 'cancelled')
+    expect(await rows()).toEqual([])
+    login('alice')
+    install()
+    expect((await rows())[0].unavailable).toBe(true)
+    expect((await post(prepare)).status).toBe(404)
+    expect((await post({ operation: 'upload', sourceId, ticket, confirmed: true })).status).toBe(404)
+    expect(uploads).toEqual([])
+  })
+
+it.each(['write', 'card', 'batch', 'no-write'])('does not reclaim %s after A to B to A', async kind => {
+  const { start, login, rows, root, uploads } = await setup()
+  const a = start('first')
+  await mkdir(a.dir, { recursive: true })
+  const path = join(kind === 'batch' ? a.dir : join(root, 'output'), 'shared.md')
+  await writeFile(path, 'alice')
+  if (kind === 'card') a.send('deliverables/presented', { callId: 'p', files: [{ path }] })
+  else if (kind !== 'batch') written(a, path)
+  login('bob')
+  if (kind !== 'no-write') {
+    const b = start('second')
+    await writeFile(path, 'bob')
+    written(b, path)
+    b.finish('cancelled')
+    expect(await rows()).toEqual([])
+  }
+  login('alice')
+  a.finish()
+  expect(await rows()).toEqual([])
+  expect(uploads).toEqual([])
+})
+
+it('does not treat historical write results as new mutations', async () => {
+  const { start, login, deliver, path, rows } = await setup()
+  await writeFile(path, 'alice')
+  deliver('first')
+  const [before] = await rows()
+  login('bob')
+  const replay = start('restored', { firstLiveSeq: 10 })
+  written(replay, path)
+  replay.finish()
+  login('alice')
+  expect(await rows()).toEqual([before])
+})
+
+it.each([true, false])('preserves an existing card only when still verifiable (%s)', async valid => {
+  const { start, root, rows, install, history } = await setup()
+  await mkdir(join(root, 'output'))
+  const path = join(root, 'output', 'report.md')
+  const a = start('work')
+  await writeFile(path, 'version one')
+  a.send('deliverables/presented', { callId: 'p', files: [{ path }] })
+  a.finish()
+  const [original] = await rows()
+  if (!valid) history.get('work')[1].data.files = []
+  const b = start('work', { turn: 2 })
+  await writeFile(path, 'second version')
+  written(b, path)
+  b.finish()
+  const result = await rows()
+  expect(result).toHaveLength(1)
+  expect(result[0]).toMatchObject({ sourceId: original.sourceId, seq: valid ? 1 : 4, size: 14 })
+  install()
+  expect(await rows()).toEqual(result)
+  const c = start('other')
+  written(c, path)
+  c.finish()
+  const both = await rows()
+  expect(new Set(both.map(row => row.sessionId))).toEqual(new Set(['work', 'other']))
+  expect(new Set(both.map(row => row.sourceId)).size).toBe(2)
+})
+
+it('invalidates only the pending path overwritten by an unattributed live mutation', async () => {
+  const { start, rows } = await setup()
+  const main = start('main')
+  await mkdir(main.dir, { recursive: true })
+  const shared = join(main.dir, 'shared.md')
+  const safe = join(main.dir, 'safe.md')
+  await writeFile(shared, 'first')
+  await writeFile(safe, 'untouched')
+  written(main, shared)
+  const untracked = start('restored', { firstLiveSeq: 10 })
+  await writeFile(shared, 'unknown')
+  untracked.mutation('apply_patch', shared)
+  main.finish()
+  expect((await rows()).map(row => row.filename)).toEqual(['safe.md'])
+})
+
+it('preserves verified same-owner edits by a child and permits a fresh turn after re-login', async () => {
+  const { start, login, path, rows, deliver, post } = await setup()
+  await writeFile(path, 'first')
+  deliver('original')
+  const [{ sourceId }] = await rows()
+  const child = start('child', { header: { origin: 'subagent', delegationDepth: 1 } })
+  await writeFile(path, 'second')
+  child.mutation('edit', path)
+  written(child, path)
+  child.finish()
+  expect((await post({ operation: 'prepare', sourceId })).status).toBe(200)
+  login('bob')
+  login('alice')
+  const fresh = start('new')
+  await mkdir(fresh.dir, { recursive: true })
+  await writeFile(join(fresh.dir, 'fresh.md'), 'new')
+  fresh.finish()
+  expect((await rows()).map(row => row.sessionId).sort()).toEqual(['new', 'original'])
 })

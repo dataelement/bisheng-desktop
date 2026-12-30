@@ -92,25 +92,37 @@ async function batchFiles(ctx, batch, signal) {
   }))
 }
 
+function isLiveEvent(session, event) {
+  return event.seq >= Math.max(session.firstLiveSeq ?? 0, session.inheritedEventCount ?? 0)
+}
+
 // Only live events can establish account ownership. Restored log prefixes and
 // imported sessions must never be attributed to whoever opens them next.
 export function observeWorkTurns(onComplete, turns = new WeakMap()) {
-  return (session, event, account) => {
+  return (session, event, account, sessionVersion) => {
     // A rewind replaces the archived main session. Keep its own ID and skip
     // both the inherited prefix and any later turns restored from disk.
-    if (!account || !isMainWorkSession(session.header)) {
+    if (!isLiveEvent(session, event)) return
+    if (!account) {
       turns.delete(session)
       return
     }
-    if (event.seq < Math.max(session.firstLiveSeq ?? 0, session.inheritedEventCount ?? 0)) return
     if (event.type === 'turn/start') {
-      turns.set(session, { account, turn: event.data.turn, files: new Map(),
+      turns.set(session, { account, sessionVersion, turn: event.data.turn, files: new Map(), invalidated: new Set(),
         seq: event.seq, folder: batchId(account, session.id, event) })
       return
     }
     const current = turns.get(session)
-    if (!current || current.account !== account) { turns.delete(session); return }
+    if (!current || current.account !== account || current.sessionVersion !== sessionVersion) {
+      turns.delete(session)
+      return
+    }
     if (current.turn !== event.data?.turn) return
+    // A child can identify a writer, but never publish its own deliveries.
+    if (!isMainWorkSession(session.header)) {
+      if (event.type === 'turn/end') turns.delete(session)
+      return
+    }
     const written = outputWrite(event)
     if (written && !current.files.has(written)) {
       current.files.set(written, { sessionId: session.id, seq: event.seq, index: 0 })
@@ -126,8 +138,9 @@ export function observeWorkTurns(onComplete, turns = new WeakMap()) {
     if (event.data.reason?.kind === 'completed' && (current.files.size || current.guided)) {
       const terminal = { end: event.seq, time: event.time }
       const files = [...current.files.values()].map(file => ({ ...file, ...terminal }))
-      if (!current.guided) return onComplete(account, files)
-      onComplete(account, files, { sessionId: session.id, seq: current.seq, folder: current.folder, ...terminal })
+      if (!current.guided && !current.invalidated.size) return onComplete(account, files)
+      const batch = current.guided ? { sessionId: session.id, seq: current.seq, folder: current.folder, ...terminal } : undefined
+      onComplete(account, files, batch, current.invalidated)
     }
   }
 }
@@ -192,7 +205,7 @@ const indexQueues = new Map()
 export function applyWorkFiles(ctx, { root, state, refreshState, readSession, request }) {
   const lifecycle = new AbortController()
   const owner = () => state().connected ? state().connectionKey : undefined
-  const turns = new WeakMap()
+  const turns = new Map()
   // Without prompt injection, explicit deliveries and witnessed output/ writes still work.
   ctx.inject?.(['systemPrompt'], ({ systemPrompt }) => {
     systemPrompt.section({
@@ -201,7 +214,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
       text: ({ session }) => {
         if (!owner() || !session || !isMainWorkSession(session.header)) return ''
         const turn = turns.get(session)
-        const active = turn && turn.account === owner()
+        const active = turn && turn.account === owner() && turn.sessionVersion === state().sessionVersion
         if (active) turn.guided = true
         const targets = active
           ? 'Save finished deliverables directly in workspace-relative output/' + turn.folder + '/. ' +
@@ -303,7 +316,7 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
     }
     return peers
   }
-  const observe = observeWorkTurns((account, files, batch) => {
+  const observe = observeWorkTurns((account, files, batch, invalidated) => {
     // The completed live turn owns this write, even if logout happens before
     // the queue drains. Publish revocation before exposing new coordinates.
     queue.pending = queue.pending.then(async () => {
@@ -320,11 +333,12 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
         let delivery
         try { delivery = await resolveDelivery(ctx, file, lifecycle.signal, account) }
         catch { console.warn('[work-files] Skipped unavailable delivery'); continue }
-        const { identity, filename, pathKey } = delivery
+        const { identity, filename, pathKey, output } = delivery
+        if (invalidated?.has(pathKey)) continue
         try {
           if (!additions.has(identity)) await claimPath(pathKey, account)
           failedClaims.delete(pathKey)
-          additions.set(identity, { ...file, identity, filename, pathKey })
+          additions.set(identity, { row: { ...file, identity, filename, pathKey }, output })
         } catch {
           failedClaims.add(pathKey)
           console.warn('[work-files] Ownership update failed')
@@ -333,20 +347,38 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
       // A damaged account index must not leave the previous account authorized.
       if (!additions.size) return
       const rows = new Map((await read(location(account))).map(row => [row.identity, row]))
-      for (const file of additions.values()) {
-        const sourceId = rows.get(file.identity)?.sourceId ?? randomUUID()
-        rows.set(file.identity, record.parse({ ...file, sourceId }))
+      // The platform keys a source by session as well as sourceId. Within
+      // that session keep a verified explicit card across automatic updates.
+      for (const { row, output } of additions.values()) {
+        const previous = rows.get(row.identity)
+        if (output && previous) {
+          try {
+            const prior = await resolveDelivery(ctx, previous, lifecycle.signal, account)
+            if (!prior.output && prior.pathKey === row.pathKey) {
+              rows.set(row.identity, { ...previous, time: row.time, pathKey: row.pathKey })
+              continue
+            }
+          } catch { lifecycle.signal.throwIfAborted() }
+        }
+        rows.set(row.identity, record.parse({ ...row, sourceId: previous?.sourceId ?? randomUUID() }))
       }
       await replace(location(account), JSON.stringify([...rows.values()]))
     }).catch(() => { if (!lifecycle.signal.aborted) console.warn('[work-files] Index update failed') })
   }, turns)
   // Withdraw access at the write, never at turn completion: the writer can
   // cancel, fail or log out. Only the completed-turn queue above grants access.
-  function observeMutation(session, path) {
+  function observeMutation(session, path, turnId) {
+    if (typeof path !== 'string' || !isAbsolute(path)) return
     const turn = turns.get(session)
-    if (!turn || typeof path !== 'string' || !isAbsolute(path)) return
-    const account = turn.account === owner() ? turn.account : undefined
+    const version = state().sessionVersion
+    const account = turn && (turnId === undefined || turn.turn === turnId) &&
+      turn.account === owner() && turn.sessionVersion === version ? turn.account : undefined
     const pathKey = pathIdentity(path)
+    // A live write without its start (e.g. after reload) can revoke, never
+    // establish ownership. Also block claims queued by older active turns.
+    for (const candidate of turns.values()) {
+      if (candidate.account !== account || candidate.sessionVersion !== version) candidate.invalidated.add(pathKey)
+    }
     queue.pending = queue.pending.then(() => revokeOtherOwner(pathKey, account, path)).catch(() => {
       failedClaims.add(pathKey)
       console.warn('[work-files] Ownership revocation failed')
@@ -357,18 +389,16 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
     // including partially committed edits, so inspect the actual mutations.
     if (observation.kind !== 'present' || !['write', 'edit', 'apply_patch'].includes(actor?.name)) return
     const session = actor.agent?.session
-    if (turns.has(session)) observeMutation(session, ctx.fs.processPath(target))
+    observeMutation(session, ctx.fs.processPath(target))
   })
   ctx.on('session/event', (session, event) => {
-    const turn = turns.get(session)
-    if (turn && turn.turn === event.data?.turn &&
-        event.seq >= Math.max(session.firstLiveSeq ?? 0, session.inheritedEventCount ?? 0)) {
-      const written = successfulWrite(event)
-      if (written) observeMutation(session, written)
-    }
-    observe(session, event, owner())
+    if (!isLiveEvent(session, event)) return
+    const written = successfulWrite(event)
+    if (written) observeMutation(session, written, event.data.turn)
+    observe(session, event, owner(), state().sessionVersion)
   })
   ctx.effect(() => async () => {
+    turns.clear()
     lifecycle.abort()
     await queue.pending
     if (--queue.users === 0 && !failedClaims.size) indexQueues.delete(root)
