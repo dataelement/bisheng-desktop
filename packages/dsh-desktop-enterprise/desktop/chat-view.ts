@@ -1208,9 +1208,9 @@ export class EnterpriseChatView {
         const view = createWorkspaceView(isolated, credential.base, this.note, (source, url) => {
           if (generation !== this.generation || this.view !== source || !this.owner || this.owner.isDestroyed()) return
           const workspace = this.native
-          if (workspace && !workspace.admitted(source.webContents)) return
+          if (workspace && !workspace.ownsDocument(source.webContents)) return
           this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation,
-            workspace ? () => this.native === workspace && workspace.admitted(source.webContents) ? workspace.credential : undefined : undefined)
+            workspace ? () => this.native === workspace ? workspace.forHostedApp(source.webContents) : undefined : undefined)
         })
         if (credential.native) {
           this.native = new NativeWorkspace(isolated, credential, async rejected => {

@@ -32,20 +32,27 @@ function filterResponseCookies(session: Session, observe?: (response: Electron.O
 }
 
 /** The app has its own jar. Only its exact entry path gets the host's selected credentials, including on redirects and WS. */
-export function restrictHostedSession(session: Session, root: URL, credential: () => EnterpriseWebSession | undefined): void {
+export type HostedCredential = () => EnterpriseWebSession | undefined | Promise<EnterpriseWebSession | undefined>
+
+export function restrictHostedSession(session: Session, root: URL, credential: HostedCredential): void {
   filterResponseCookies(session)
   session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   session.setPermissionCheckHandler(() => false)
   session.webRequest.onBeforeSendHeaders((request, done) => {
     const url = new URL(request.url)
-    const current = credential()
-    if (!current?.native?.current() || !scopedPath(url, root) ||
+    if (!scopedPath(url, root) ||
         !['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
       done({ cancel: true })
       return
     }
-    applyCookies(request.requestHeaders, current)
-    done({ requestHeaders: request.requestHeaders })
+    const send = (current?: EnterpriseWebSession) => {
+      if (!current?.native?.current()) return done({ cancel: true })
+      applyCookies(request.requestHeaders, current)
+      done({ requestHeaders: request.requestHeaders })
+    }
+    const current = credential()
+    if (current instanceof Promise) void current.then(send, () => done({ cancel: true }))
+    else send(current)
   })
 }
 
@@ -111,9 +118,19 @@ export class NativeWorkspace {
         if (contents && details.resourceType === 'mainFrame') {
           this.navigations.delete(contents)
           if (details.method === 'GET') {
-            if (!this.active() || url.protocol !== 'https:') return done({ cancel: true })
-            applyCookies(headers, this.credential)
-            this.navigations.set(contents, { url: url.href, generation: this.generation })
+            if (url.protocol !== 'https:') return done({ cancel: true })
+            const request = { url: url.href, generation: this.generation }
+            this.navigations.set(contents, request)
+            const send = () => {
+              if (!this.active() || contents.isDestroyed() || this.documents.get(contents.id) !== contents ||
+                  this.navigations.get(contents) !== request) return done({ cancel: true })
+              request.generation = this.generation
+              applyCookies(headers, this.credential)
+              done({ requestHeaders: headers })
+            }
+            if (this.active()) send()
+            else void this.ready().then(send)
+            return
           }
         }
         done({ requestHeaders: headers })
@@ -141,7 +158,7 @@ export class NativeWorkspace {
         done({ requestHeaders: headers })
       }
       if (this.active()) send()
-      else void this.renew().then(send)
+      else void this.ready().then(send)
     })
   }
 
@@ -151,8 +168,24 @@ export class NativeWorkspace {
     return !this.stopped && this.verified && !!this.credential.native?.current()
   }
 
+  private async ready(): Promise<void> {
+    await this.writing
+    if (!this.active()) await this.renew()
+  }
+
+  forHostedApp(contents: WebContents) {
+    const read = () => this.admitted(contents) ? this.credential : undefined
+    if (!this.ownsDocument(contents)) return
+    if (this.active()) return this.credential
+    return this.ready().then(read)
+  }
+
   admitted(contents: WebContents): boolean {
-    return this.active() && this.documents.get(contents.id) === contents && !contents.isDestroyed() &&
+    return this.active() && this.ownsDocument(contents)
+  }
+
+  ownsDocument(contents: WebContents): boolean {
+    return !this.stopped && !contents.isDestroyed() && this.documents.get(contents.id) === contents &&
       workspaceDocument(scopedPath(new URL(contents.getURL() || 'about:blank'), this.base))
   }
 

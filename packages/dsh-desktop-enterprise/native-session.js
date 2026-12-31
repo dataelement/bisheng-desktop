@@ -35,12 +35,17 @@ export class NativeSessionProbe {
       method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000),
       headers: { authorization: 'Bearer ' + auth.access_token, 'x-bisheng-native-cookie': '1', accept: 'application/json' }
     }).catch(() => { throw Object.assign(new Error('Enterprise session check unavailable.'), { status: 503 }) })
-    if (!response.ok) {
+    if (!response.ok && response.status !== 401) {
       await response.body?.cancel()
       if (response.status === 404 || response.status === 405) return false
       throw Object.assign(new Error('Enterprise session check failed.'), { status: response.status })
     }
     const envelope = await response.json().catch(() => null)
+    // A proxy or a business API can also reject a request. Only an explicit
+    // access-expired response from the session endpoint authorizes rotation.
+    if (response.status === 401 || (response.status === 200 && envelope?.status_code === 10651)) {
+      throw Object.assign(new Error('Enterprise session check denied.'), { status: 401, code: envelope?.status_code })
+    }
     const data = envelope?.data
     if (envelope?.status_code !== 200 || !data || !auth.user?.id || !auth.tenant?.id ||
         data.session_id !== auth.session_id || String(data.user?.id) !== auth.user.id ||

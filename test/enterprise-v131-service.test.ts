@@ -1640,6 +1640,10 @@ describe('Desktop native session reuse', () => {
   const identity = { ...metadata, client_id: 'bisheng-desktop', native_cookie_v1: true }
   const accepted = () => Response.json({ status_code: 200, data: identity })
   const legacyServer = () => Response.json({ status_code: 200, data: metadata })
+  function expiredOnRecheck(status = 401) {
+    let probes = 0
+    return () => ++probes === 2 ? Response.json({ status_code: 10651 }, { status }) : accepted()
+  }
   async function login(probe = accepted, access = 'host-token', rejectReads = false, base = 'https://enterprise.example/tenant', failColdSave = false) {
     const api = new URL(base).pathname.replace(/\/$/, '') + '/api/v1/'
     const calls: { path: string, headers: Headers, credentials?: string }[] = []
@@ -1677,7 +1681,7 @@ describe('Desktop native session reuse', () => {
   }
 
   it('uses one verified access for Work, skills, MCP and Chat, without replaying a tool', async () => {
-    const { service, calls, key } = await login()
+    const { service, calls, key } = await login(expiredOnRecheck())
     const [credential] = await Promise.all([service.webSession(key), service.workSkills({ connectionKey: key, operation: 'selectable' }),
       service.workResources({ connectionKey: key, operation: 'list' }), service.workFiles({ connectionKey: key, operation: 'destinations' }, new AbortController().signal)])
     await expect(service.workMcp({ connectionKey: key, message: { jsonrpc: '2.0', id: 1, method: 'tools/call' } })).rejects.toMatchObject({ status: 401 })
@@ -1707,9 +1711,27 @@ describe('Desktop native session reuse', () => {
     expect(calls.filter(c => c.path === 'dsh/web-session')).toHaveLength(1)
   })
 
-  it('permits one rotation after a wake probe returns 401, with no second rotation or compatibility downgrade', async () => {
+  it('does not rotate or replay a denied read when the same native credential still verifies', async () => {
+    const { service, calls, key } = await login(accepted, 'host-token', true)
+    await service.webSession(key)
+    await expect(service.workSkills({ connectionKey: key, operation: 'selectable' })).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === 'auth/session')).toHaveLength(2)
+    expect(calls.filter(c => c.path === 'linsight/skill/selectable')).toHaveLength(1)
+    expect(calls.some(c => c.path === 'dsh/token')).toBe(false)
+  })
+
+  it('does not consume the refresh token on a bare 401 from the session probe', async () => {
+    let server = accepted
+    const { service, calls, key } = await login(() => server())
+    const session = await service.webSession(key)
+    server = () => Response.json({}, { status: 401 })
+    await expect(service.webSession(key, session)).rejects.toMatchObject({ status: 401 })
+    expect(calls.some(c => c.path === 'dsh/token' || c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('permits one rotation after a wake probe returns 10651, with no second rotation or compatibility downgrade', async () => {
     let phase = 'ok'
-    const { service, calls, key } = await login(() => phase === 'ok' ? accepted() : Response.json({}, { status: 401 }))
+    const { service, calls, key } = await login(() => phase === 'ok' ? accepted() : Response.json({ status_code: 10651 }, { status: 401 }))
     await service.webSession(key)
     phase = 'denied'
     await expect(service.webSession(key, undefined, 'recheck')).rejects.toMatchObject({ status: 401 })
@@ -1752,7 +1774,7 @@ describe('Desktop native session reuse', () => {
   })
 
   it('rotates once on concurrent expired Work reads and ignores the previous page credential', async () => {
-    const { service, calls, key } = await login(accepted, 'host-token', true)
+    const { service, calls, key } = await login(expiredOnRecheck(200), 'host-token', true)
     const page = await service.webSession(key)
     await Promise.all(Array.from({ length: 10 }, () => service.workSkills({ connectionKey: key, operation: 'selectable' })))
     expect((await service.webSession(key, page)).cookie).toBe('host-new')
@@ -1782,7 +1804,7 @@ describe('Desktop native session reuse', () => {
   })
 
   it('pauses a native workspace after a transient vault error and saves the rotated pair without consuming a second refresh', async () => {
-    const { service, calls, key, vault } = await login()
+    const { service, calls, key, vault } = await login(expiredOnRecheck())
     const credential = await service.webSession(key)
     vi.spyOn(vault, 'replace').mockRejectedValueOnce(new Error('storage unavailable'))
     await expect(service.webSession(key, credential)).rejects.toThrow()

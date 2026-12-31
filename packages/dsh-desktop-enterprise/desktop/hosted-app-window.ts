@@ -1,7 +1,6 @@
 import { BrowserWindow, shell, session as electronSession, type Session } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { restrictHostedSession } from './native-workspace'
-import type { EnterpriseWebSession } from './web-session'
+import { restrictHostedSession, type HostedCredential } from './native-workspace'
 import { resolveEnterpriseUrl } from 'dsh-desktop-enterprise/deep-link'
 import { hostedAppErrorPage, RETRY_LINK } from './hosted-app-error'
 import type { EnterpriseChatPresentation } from './shared/enterprise-chat-view'
@@ -36,7 +35,7 @@ export class HostedAppWindows {
     if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
   }
 
-  open(source: string, url: string, base: string, session: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>, native?: () => EnterpriseWebSession | undefined): void {
+  open(source: string, url: string, base: string, session: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>, native?: HostedCredential): void {
     const root = appRoot(source, url, base)
     if (!root) return this.external(url)
 

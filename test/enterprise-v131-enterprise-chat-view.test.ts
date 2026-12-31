@@ -3232,6 +3232,37 @@ describe('native desktop workspace', () => {
     } finally { f.host.dispose() }
   })
 
+  it('waits for the cookie write for main documents and hosted apps, dropping superseded navigation', async () => {
+    const f = await setup()
+    try {
+      const path = '/apps/preview/abc12345/'
+      f.wc.setURL(base + '/workspace/apps?embed=dsh')
+      let release!: () => void
+      const write = f.jar.cookies.set.getMockImplementation()!
+      f.jar.cookies.set.mockImplementationOnce(async (cookie: Electron.CookiesSetDetails) => {
+        await new Promise<void>(resolve => { release = resolve })
+        await write(cookie)
+      })
+      f.rotate('awake-AT')
+      f.host.resumeNativeSession()
+      await settle()
+      const old = f.send('/workspace/apps', 1, { resourceType: 'mainFrame' })
+      const page = f.send('/workspace/chat', 2, { resourceType: 'mainFrame' })
+      f.wc.setWindowOpenHandler.mock.calls[0][0]({ url: base + path })
+      const hosted = fake.windows[0]!.options.webPreferences!.session!
+      const app = f.send(path, 3, {}, hosted)
+      for (const complete of [old, page, app]) expect(complete).not.toHaveBeenCalled()
+      release()
+      await settle()
+      expect(old).toHaveBeenCalledWith({ cancel: true })
+      for (const complete of [page, app]) {
+        expect(complete).toHaveBeenCalledOnce()
+        expect(complete.mock.calls[0][0].requestHeaders.Cookie).toContain('platform_access_' + sid + '=awake-AT')
+      }
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    } finally { f.host.dispose() }
+  })
+
   it('drops old responses after an account change even when a cookie write is pending', async () => {
     const f = await setup()
     try {

@@ -1637,7 +1637,9 @@ export class EnterpriseService {
       refresh: async request => {
         if (!native) { freshSession = true; return }
         if (request.method !== 'GET' && request.method !== 'HEAD') throw new EnterpriseAuthError('authorization_denied', 401)
-        native = await this.webSession(envelope.connectionKey, native)
+        const fresh = await this.webSession(envelope.connectionKey, native)
+        if (fresh.cookie === native.cookie) throw new EnterpriseAuthError('authorization_denied', 401)
+        native = fresh
       },
       fetch: this.options.fetchImpl,
       audit: entry => this.note('workbench_cloud_request', entry),
@@ -2570,6 +2572,7 @@ export class EnterpriseService {
     init.signal?.throwIfAborted()
     const fresh = await this.webSession(session.connectionKey, session)
     if (!fresh.native || this.catalogOwner() !== owner) throw enterpriseSessionChangedAbortReason()
+    if (fresh.cookie === session.cookie) throw new EnterprisePlatformError('Enterprise request denied.', { status: 401 })
     return send(fresh)
   }
 
@@ -2769,24 +2772,22 @@ export class EnterpriseService {
     assertCurrent()
     if (rejected?.native) {
       if (rejected.native.sid !== this.session?.session_id || rejected.connectionKey !== connectionKey) throw new Error('Enterprise account changed.')
-      await this.refreshFor(owner, rejected.cookie)
-      assertCurrent()
-      if (this.session?.access_token === rejected.cookie) throw new EnterprisePlatformError('Desktop refresh was not confirmed.', { status: 503 })
     }
+    const original = rejected?.cookie ?? this.session?.access_token
     let accessToken = await this.ensureAccess(epoch)
     assertCurrent()
     const base = this.session?.base
     if (!base) throw new Error('Enterprise login required.')
     const probe = () => this.nativeProbe.check({ ...this.session, base, access_token: accessToken },
-      createEnterpriseFetch(this.options.fetchImpl), use !== 'work')
+      createEnterpriseFetch(this.options.fetchImpl), use !== 'work' || rejected?.cookie === accessToken)
     let enabled: boolean
-    let recovering = !!rejected?.native
+    let recovering = false
     try {
       enabled = await probe()
     } catch (error) {
       // Wakeup can race access expiry. A failed second probe must not loop or switch protocols.
       assertCurrent()
-      if (recovering || !this.nativeSession || !(error instanceof Error) || !('status' in error) || error.status !== 401) throw error
+      if (accessToken !== original || !(error instanceof Error) || !('code' in error) || error.code !== 10651) throw error
       recovering = true
       await this.refreshFor(owner, accessToken)
       assertCurrent()
@@ -2797,7 +2798,7 @@ export class EnterpriseService {
     assertCurrent()
     const session = this.session
     if (session?.access_token !== accessToken) return this.webSession(connectionKey, rejected, use)
-    if (recovering && !enabled) throw new EnterprisePlatformError('Desktop session verification failed.', { status: 401 })
+    if ((recovering || rejected?.native) && !enabled) throw new EnterprisePlatformError('Desktop session verification failed.', { status: 401 })
     if (enabled !== this.nativeSession) this.workbenchWebSession = undefined
     this.nativeSession = enabled
     // The original SPA owns /workspace and resolves its auth endpoints at the origin root.
