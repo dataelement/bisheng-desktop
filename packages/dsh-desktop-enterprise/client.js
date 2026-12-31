@@ -892,6 +892,19 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function bindPluginMentions(ctx) {
+      return ctx.inject?.(['inputTriggers', 'uiConversation', 'slots', 'locale', 'remote'], scoped => {
+        let disposed = false, cleanup
+        import('/api/enterprise.market/plugin-mention-client.js').then(module => {
+          if (disposed) return
+          cleanup = module.mountPluginMentions(scoped, { React, primitives, api, accountEvent: ACCOUNT_CHANGED_EVENT })
+        }).catch(() => {
+          if (!disposed) console.warn('[enterprise-market] Plugin references unavailable')
+        })
+        return () => { disposed = true; cleanup?.() }
+      })
+    }
+
     function bindAuditIndicator(ctx) {
       return ctx.inject?.(['slots', 'locale', 'sessions', 'modelDirectories'], scoped => {
         let disposed = false, cleanup
@@ -3123,6 +3136,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.inject?.(['sessions', 'modelDirectories'], scoped =>
         scoped.effect(() => bindModelReselection(scoped, defaultModelStore), 'enterprise: repeated Work model choices')), 'enterprise: Work model directory')
       ctx.effect(() => bindEnterpriseMarketTab(ctx), 'enterprise-market: account-bound plugins tab')
+      ctx.effect(() => bindPluginMentions(ctx), 'enterprise-market: plugin references')
       ctx.effect(() => bindEnterpriseWorkbenchCollection(ctx), 'enterprise-workbench: market collection')
       ctx.effect(() => bindEnterpriseWorkUi(ctx), 'enterprise: Chat and Work composition')
       ctx.effect(() => ctx.inject?.(['connection', 'remote', 'remote.agentPresets', 'desktopOffice', 'desktopPresentation'], scoped => bindEnterpriseWelcomeCases(scoped)), 'enterprise-welcome: example tasks')

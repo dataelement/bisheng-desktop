@@ -114,9 +114,13 @@ describe('BiSheng compatible client API mock', () => {
     applyEnterprise(ctx as never)
 
     expect(routes.map(route => route.path)).toEqual([
+      '/api/enterprise.market.references',
+      '/api/enterprise.market.references/resolve',
       '/api/enterprise.market.state',
       '/api/enterprise.market.catalog',
       '/api/enterprise.market.action',
+      '/api/enterprise.market/plugin-mention-client.js',
+      '/api/enterprise.market/plugin-mention-grammar.js',
       '/api/enterprise.workbenches/audit-indicator-client.js',
       '/api/enterprise.workbenches/work-ui-client.js',
       '/api/enterprise.workbenches/work-files-client.js',
@@ -155,6 +159,9 @@ describe('BiSheng compatible client API mock', () => {
       '/api/enterprise.chat.delete'
     ])
     expect(routes.every(route => route.requestBody === 'buffered')).toBe(true)
+    expect(routes.filter(route => route.path.startsWith('/api/enterprise.market.references') ||
+      route.path.startsWith('/api/enterprise.market/plugin-mention-')).map(route => route.methods))
+      .toEqual([['GET'], ['POST'], ['GET'], ['GET']])
   })
 
   it('accepts supported config versions while preserving the server version', () => {

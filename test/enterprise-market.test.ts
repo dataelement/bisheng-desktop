@@ -210,7 +210,7 @@ async function fixture(options: { authorizationAvailable?: boolean; community?: 
     if (path.endsWith('/artifact')) return current.bytes
     let data: unknown
     if (path.endsWith('/capabilities')) data = { enabled: true, contract_version: 2, tenant_id: '2', sync_seconds: 60 }
-    else if (path.endsWith('/sync')) data = { tenant_id: '2', user_id: '20', device_id: body!.device_id, synced_at: Math.floor(Date.now() / 1000),
+    else if (path.endsWith('/sync')) data = { tenant_id: '2', user_id: identity.user.id, device_id: body!.device_id, synced_at: Math.floor(Date.now() / 1000),
       policies: [{ plugin_id: pluginId, name: 'company-demo', disabled, revision, current_version_id: disabled ? null : currentId, versions: [...approved].map(([id, digest]) => ({ id, digest })) }] }
     else data = { total: disabled ? 0 : 1, data: disabled ? [] : [{ id: pluginId, name: 'company-demo', display_name: 'Company Demo', current_version_id: currentId, revision,
       versions: [{ id: currentId, version: current.expected.version, digest: current.expected.digest, manifest: current.manifest }] }] }
@@ -223,13 +223,156 @@ async function fixture(options: { authorizationAvailable?: boolean; community?: 
       const fiber = ctx.plugin(module, record.config)
       await fiber
       active.add(record.version)
-      return { dispose: async () => { active.delete(record.version); await fiber.dispose() } }
+      return { get state() { return active.has(record.version) ? fiber.state : 0 }, dispose: async () => { active.delete(record.version); await fiber.dispose() } }
     } })
   controllers.push(market)
   return { root, market, request, active, setDesktopVersion: (value: string) => { identity = { ...identity, desktopVersion: value } }, swap: () => { identity = { ...account, user: { id: '21' } } }, disconnect: () => { connected = false }, offline: () => { online = false }, reconnect: () => { online = true }, disable: () => { disabled = true; revision++ }, update: (source?: string) => {
     current = bundle('1.1.0', source); currentId = 'c'.repeat(32); approved.set(currentId, current.expected.digest); revision++
   } }
 }
+
+describe('account-bound plugin references', () => {
+  it.each(['keep', 'revoke', 'swap', 'timeout'])('uses only the freshly synchronized policy during a timer tick (%s)', async mode => {
+    const { market, request, disable, swap } = await fixture()
+    await market.act({ action: 'install', plugin_id: pluginId })
+    const ref = (await market.listReferences())[0]!.ref
+    const original = request.getMockImplementation()!
+    let release!: () => void, notify!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => { notify = resolve })
+    request.mockImplementation(async (path, body) => {
+      if (path.endsWith('/sync')) { notify(); await gate }
+      return original(path, body)
+    })
+    const sync = market.tick()
+    await started
+    try {
+      if (mode === 'timeout') vi.useFakeTimers()
+      const result = market.resolveReferences([ref])
+      if (mode === 'timeout') {
+        const check = expect(result).rejects.toMatchObject({ code: 'market_unavailable' })
+        await vi.advanceTimersByTimeAsync(5_001)
+        await check
+      } else {
+        if (mode === 'revoke') disable()
+        if (mode === 'swap') swap()
+        release()
+        if (mode === 'swap') await expect(result).rejects.toMatchObject({ code: 'market_unavailable' })
+        else if (mode === 'revoke') expect(await result).toEqual([{ ref, unavailable: true }])
+        else expect(await result).toMatchObject([{ ref, name: 'company-demo' }])
+      }
+    } finally {
+      vi.useRealTimers()
+      release()
+      if (mode === 'swap') await expect(sync).rejects.toThrow(/account changed/)
+      else await sync
+    }
+  })
+
+  it('projects only the live, authorized metadata and preserves order without fetching or activating', async () => {
+    const { market, request, active, update, disable } = await fixture()
+    const state = await market.act({ action: 'install', plugin_id: pluginId, config: { secret: 'private-value' } })
+    request.mockClear()
+    const [item] = await market.listReferences()
+    expect(item).toEqual({ ref: expect.stringMatching(/^[a-f0-9]{64}$/), title: 'Company Demo', name: 'company-demo', version: '1.0.0' })
+    const ref = item!.ref, missing = 'f'.repeat(64)
+    expect(ref).not.toBe(state.accountKey)
+    const resolved = { ...item, bundle: `enterprise:${state.accountKey}:${pluginId}` }
+    expect(await market.resolveReferences([missing, ref])).toEqual([{ ref: missing, unavailable: true }, resolved])
+    active.clear()
+    expect(await market.listReferences()).toEqual([])
+    expect(request).not.toHaveBeenCalled()
+    active.add('1.0.0')
+    update()
+    await market.act({ action: 'install', plugin_id: pluginId })
+    expect(await market.resolveReferences([ref])).toEqual([{ ...resolved, version: '1.1.0' }])
+    disable()
+    await market.synchronize()
+    expect(await market.resolveReferences([ref])).toEqual([{ ref, unavailable: true }])
+  })
+
+  it('never rebinds an old reference to the same enterprise plugin installed by another account', async () => {
+    const { market, swap } = await fixture()
+    await market.act({ action: 'install', plugin_id: pluginId })
+    const oldRef = (await market.listReferences())[0]!.ref
+    swap()
+    await market.act({ action: 'install', plugin_id: pluginId })
+    const newRef = (await market.listReferences())[0]!.ref
+    expect(newRef).not.toBe(oldRef)
+    expect(await market.resolveReferences([oldRef, newRef])).toMatchObject([
+      { ref: oldRef, unavailable: true }, { ref: newRef, name: 'company-demo' }
+    ])
+    await market.act({ action: 'uninstall', plugin_id: pluginId })
+    expect(await market.resolveReferences([newRef])).toEqual([{ ref: newRef, unavailable: true }])
+  })
+
+  it('rechecks snapshot age, account, logout and availability at resolution time', async () => {
+    const { market, swap, disconnect, offline, reconnect } = await fixture()
+    await market.act({ action: 'install', plugin_id: pluginId })
+    const ref = (await market.listReferences())[0]!.ref
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 6 * 60_000)
+    await expect(market.resolveReferences([ref])).rejects.toMatchObject({ code: 'market_unavailable' })
+    vi.useRealTimers()
+    offline()
+    await market.synchronize()
+    await expect(market.listReferences()).rejects.toMatchObject({ code: 'market_unavailable' })
+    reconnect()
+    await market.synchronize()
+    expect(await market.listReferences()).toMatchObject([{ ref }])
+    swap()
+    await expect(market.resolveReferences([ref])).rejects.toMatchObject({ code: 'market_unavailable' })
+    disconnect()
+    await expect(market.resolveReferences([ref])).rejects.toMatchObject({ code: 'session_expired' })
+  })
+
+  it('uses the same authorization at both read-only endpoints and rejects forged input or an in-flight swap', async () => {
+    const { root, request } = await fixture()
+    const ctx = new Context()
+    const routes = new Map<string, (request: Request) => Promise<Response>>()
+    ctx.provide('connection', { fetch: { register(config: { path: string; fetch: (request: Request) => Promise<Response> }) {
+      routes.set(config.path, config.fetch)
+      return () => undefined
+    } } })
+    let current = account
+    const refreshState = vi.fn(async () => {})
+    const readReferenceIdentity = vi.fn(async () => current)
+    const call = (body?: string) => {
+      const path = '/api/enterprise.market.references' + (body === undefined ? '' : '/resolve')
+      const handler = routes.get(path)
+      if (!handler) throw new Error('Reference route missing')
+      return handler(new Request('http://localhost' + path, { method: body === undefined ? 'GET' : 'POST', body }))
+    }
+    try {
+      const market = applyEnterpriseMarket(ctx, { state: () => current, marketRequest: request, refreshState, readReferenceIdentity },
+        { home: root, target, load: async () => ({ state: 2, dispose: async () => {} }) })
+      await market.act({ action: 'install', plugin_id: pluginId })
+      refreshState.mockClear()
+      const listing = await call()
+      expect(listing.status).toBe(200)
+      expect(listing.headers.get('cache-control')).toBe('no-store')
+      const { items } = await listing.json()
+      expect(items).toMatchObject([{ title: 'Company Demo' }])
+      const body = JSON.stringify({ refs: [items[0].ref] })
+      expect(items[0]).not.toHaveProperty('bundle')
+      expect(await (await call(body)).json()).toEqual({ items: [{ ...items[0], bundle: `enterprise:${market.state().accountKey}:${pluginId}` }] })
+      for (const input of ['{', '{}', '{"refs":["bad"]}', '{"refs":[],"accountKey":"forged"}']) {
+        const response = await call(input)
+        expect(response.status).toBe(400)
+        expect(await response.json()).toMatchObject({ errorCode: 'invalid_references' })
+      }
+      expect(refreshState).not.toHaveBeenCalled()
+      readReferenceIdentity.mockResolvedValueOnce({ ...account, user: { id: '21' } })
+      expect((await call(body)).status).toBe(503)
+      readReferenceIdentity.mockResolvedValueOnce({ ...account, sessionExpiresAt: new Date(0).toISOString() })
+      expect((await call(body)).status).toBe(401)
+      readReferenceIdentity.mockImplementationOnce(async () => { current = { ...account, user: { id: '21' } }; return account })
+      expect((await call(body)).status).toBe(503)
+      current = { ...account, connected: false }
+      expect((await call()).status).toBe(401)
+    } finally { await ctx.fiber.dispose() }
+  })
+})
 
 describe('account-bound lifecycle', () => {
   it('installs and re-enables a community generation through the enterprise controller', async () => {
