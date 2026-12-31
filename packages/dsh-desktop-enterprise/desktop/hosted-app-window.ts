@@ -28,7 +28,7 @@ function isLocalOrPrivateHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '')
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host === '::1' || host === '0.0.0.0') return true
   if (host.includes(':')) {
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/u.exec(host)?.[1]
+    const mapped = ipv4MappedAddress(host)
     if (mapped) return isLocalOrPrivateHost(mapped)
     return host === '::' || host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:') || host.startsWith('ff')
   }
@@ -43,6 +43,34 @@ function isLocalOrPrivateHost(hostname: string): boolean {
     (first === 192 && second === 0 && (third === 0 || third === 2)) ||
     (first === 198 && second >= 18 && second <= 19) || (first === 198 && second === 51 && third === 100) ||
     (first === 203 && second === 0 && third === 113) || first >= 224
+}
+
+function ipv4MappedAddress(value: string): string | undefined {
+  const sections = value.split('::')
+  if (sections.length > 2) return
+  const parse = (part: string): number[] | undefined => {
+    if (!part) return []
+    const groups: number[] = []
+    for (const item of part.split(':')) {
+      if (/\./u.test(item)) {
+        const octets = item.split('.').map(Number)
+        const [a, b, c, d] = octets
+        if (a === undefined || b === undefined || c === undefined || d === undefined || octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > 255)) return
+        groups.push((a << 8) | b, (c << 8) | d)
+      } else {
+        if (!/^[0-9a-f]{1,4}$/u.test(item)) return
+        groups.push(Number.parseInt(item, 16))
+      }
+    }
+    return groups
+  }
+  const left = parse(sections[0] ?? '')
+  const right = parse(sections[1] ?? '')
+  if (!left || !right) return
+  const groups = [...left, ...Array(8 - left.length - right.length).fill(0), ...right]
+  if (groups.length !== 8 || groups.slice(0, 5).some(group => group !== 0) || groups[5] !== 0xffff) return
+  if (groups[6] === undefined || groups[7] === undefined) return
+  return [groups[6] >> 8, groups[6] & 255, groups[7] >> 8, groups[7] & 255].join('.')
 }
 
 function isPublicAddress(address: string): boolean {

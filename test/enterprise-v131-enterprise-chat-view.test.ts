@@ -139,7 +139,7 @@ describe('enterprise Chat host boundary', () => {
         expect(shell.openExternal).toHaveBeenCalledWith(link)
       }
       const externalCalls = vi.mocked(shell.openExternal).mock.calls.length
-      for (const link of ['https://10.0.0.8/help', 'https://intranet.local/docs', 'http://127.0.0.1:51568/']) open({ url: link })
+      for (const link of ['https://10.0.0.8/help', 'https://intranet.local/docs', 'http://127.0.0.1:51568/', 'https://[::ffff:a00:8]/']) open({ url: link })
       expect(shell.openExternal).toHaveBeenCalledTimes(externalCalls)
       contents.setURL(base + '/workspace/c/new')
       open({ url })
