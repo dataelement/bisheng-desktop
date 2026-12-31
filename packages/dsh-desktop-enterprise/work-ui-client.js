@@ -2114,6 +2114,8 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const cloudRenameOpen = renameRequest !== null
       const { mode, settingsOpen, settingsSurface } = state
       const workLanding = hasWorkLanding(state)
+      const libraryActive = mode === 'work' && state.panelOpen && state.activePanelId === 'enterprise-work-files' &&
+        !waitingForContent && !state.signInPromptOpen
       const candidate = state.landingMorph
       const morph = candidate?.to === mode && candidate.epoch === state.epoch && hasSharedLanding(state) &&
         !projectDialogOpen && !cloudDeleteOpen ? candidate : undefined
@@ -2267,7 +2269,10 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
 const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mode-page')
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
-const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
+const desktopDialogOpen = document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
+const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || desktopDialogOpen
+workPanel.current?.toggleAttribute('data-dsh-library-active', Boolean(libraryActive && !surfaceOpen &&
+  !hostModalOpen && !safeModePageOpen && !overlays.intersects(rect, workPanel.current)))
 const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
@@ -2304,7 +2309,7 @@ const presentation = { ...(palette ? { palette } : {}), ...composerGeometry, the
 // The modal may mount before its visibility event, and a remote section may
 // arrive before capture finishes. Treat both as one uninterrupted occlusion.
 if (bridge.capture && !state.documentFailed && mode === 'chat' && state.connected && !safeModePageOpen &&
-    (surfaceOpen || overlays.isModal(panel.current)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
+    (surfaceOpen || overlays.isModal(panel.current) || (desktopDialogOpen && seatVisible && chatVisible)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
   const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible } : undefined
   return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground, occluded)
 }
@@ -2355,7 +2360,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (presentSurface.current === present) presentSurface.current = null
           stopWarmup(); seatVisibility.disconnect(); overlays.dispose(); interaction.disconnect(); resize.disconnect(); composerMount?.disconnect(); chromeLayout.disconnect(); theme.disconnect(); unsubscribeLocale(); window.removeEventListener('resize', present)
         }
-      }, [mode, waitingForContent, state.documentFailed, state.phase, morph, workLanding, usesModuleFrame, macLoadingFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
+      }, [mode, waitingForContent, state.documentFailed, state.phase, morph, workLanding, libraryActive, usesModuleFrame, macLoadingFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
       React.useEffect(() => { surfacePresenter.current?.invalidate() }, [state.path, state.pageId, state.phase])
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})
