@@ -35,6 +35,13 @@ export function chatDialogViewportScript(bounds: ContentBounds | undefined): str
     html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-landing :is(.dsh-chat-hero, .dsh-chat-welcome-hero, .chat-welcome-examples) {
       max-width: min(100%, var(--dsh-welcome-max-width));
     }
+    /* Match active Chat content and composer width to the Work composer width. */
+    html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-content {
+      max-width: min(100%, ${bounds.landingComposerWidth}px);
+    }
+    html[data-bisheng-surface="desktop"][data-dsh-chat-viewport] .dsh-chat-surface .dsh-chat-composer-seat {
+      max-width: min(100%, ${bounds.landingComposerWidth + 32}px);
+    }
     ${bounds.landingComposerCenter === undefined ? '' : `
     /* The last measured Work center can outlive a narrower native view. */
     @media (min-width: ${bounds.landingComposerCenter + bounds.landingComposerWidth / 2}px) {

@@ -92,7 +92,7 @@ it('reveals the host before the legacy sidebar starts a session and restores the
 
 // V1.6.0: the sidebar keeps showing an open workbench or the workbench market after a reload or a
 // sign-in, so the main area must not land on Chat under it (亚运 12-14; Callum 12-15 自测).
-function navigationWith({ panel = null, panels = [], ready = true, late = false } = {}) {
+function navigationWith({ panel = null, panels = [], ready = true, late = false, sidebarRight } = {}) {
   let onChatState
   window.dshEnterpriseChat = {
     state: () => new Promise(() => {}),
@@ -115,6 +115,7 @@ function navigationWith({ panel = null, panels = [], ready = true, late = false 
   const uiWorkspace = { startSession() {}, openSession: opened }
   const layout = { panelInfo, selectPanel, beginNavigation }
   const navigation = context.createChatNavigation({ uiWorkspace,
+    get: name => name === 'sidebarRight' ? sidebarRight : undefined,
     slots: { entries: name => name === 'main' ? panels.map(key => ({ options: { key } })) : [] },
     layout, sessions: { list: store({ phase: 'ready', byId: {} }) } })
   let workbench = { ready, enabled: true, state: { active: null } }
@@ -828,6 +829,45 @@ it.each([{ conversationId: 'existing' }, { conversationId: 'new', running: ['tas
     expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', restoring: false })
     ctx.restore('bench')
     expect(ctx.navigation.snapshot().mode).toBe('chat')
+  } finally { ctx.dispose() }
+})
+
+it.each(['new', 'existing'])('collapses the right sidebar when switching from Work to Chat (%s conversation)', conversationId => {
+  let expanded = false
+  const sidebarRight = { isExpanded: () => expanded, toggleExpanded: () => { expanded = !expanded } }
+  const ctx = navigationWith({ sidebarRight })
+  try {
+    ctx.signIn({ conversationId })
+    ctx.navigation.choose('work')
+    sidebarRight.toggleExpanded()
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+    expect(expanded).toBe(true)
+
+    ctx.navigation.choose('chat')
+    expect(ctx.navigation.snapshot().mode).toBe('chat')
+    expect(expanded).toBe(false)
+    ctx.navigation.choose('work')
+    expect(ctx.navigation.snapshot().mode).toBe('work')
+    expect(expanded).toBe(false)
+
+    sidebarRight.toggleExpanded()
+    ctx.state({ conversationId: 'new' })
+    expect(expanded).toBe(true)
+    sidebarRight.toggleExpanded()
+    ctx.navigation.choose('chat')
+    expect(expanded).toBe(false)
+    ctx.navigation.choose('work')
+    expect(expanded).toBe(false)
+  } finally { ctx.dispose() }
+})
+
+it('leaves the Work sidebar expanded when Chat requires sign-in', () => {
+  const sidebarRight = { isExpanded: () => true, toggleExpanded: vi.fn() }
+  const ctx = navigationWith({ sidebarRight })
+  try {
+    expect(ctx.navigation.choose('chat')).toBe(false)
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'work', signInPromptOpen: true })
+    expect(sidebarRight.toggleExpanded).not.toHaveBeenCalled()
   } finally { ctx.dispose() }
 })
 

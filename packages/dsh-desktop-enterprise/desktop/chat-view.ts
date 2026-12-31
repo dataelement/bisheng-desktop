@@ -1066,8 +1066,9 @@ export class EnterpriseChatView {
     // Settings hides the view while changing locale; its navigation labels still need updates.
     if (this.state.phase === 'ready') this.applyLocale()
     const pathname = this.pageURL(this.view.webContents.getURL() || 'about:blank').pathname
-    const landingComposerWidth = pathname === '/workspace/c/new' ? this.presentation.landingComposerWidth : undefined
-    if (!visible && !measureHiddenLanding && landingComposerWidth === undefined) return
+    const isChatRoute = /^\/workspace\/c(?:\/|$)/u.test(pathname)
+    const landingComposerWidth = isChatRoute ? this.presentation.landingComposerWidth : undefined
+    if (!visible && !measureHiddenLanding && !(pathname === '/workspace/c/new' && landingComposerWidth !== undefined)) return
     const windowDialog = this.modalOpen && !this.modalOpening
     const modulePage = new RegExp(MODULE_ROUTE_PATTERN, 'u').test(pathname)
     const background = modulePage ? moduleBackground : fallback
@@ -1075,7 +1076,7 @@ export class EnterpriseChatView {
     const hostCenter = this.presentation.landingComposerCenter
     // Native bounds are clipped for the resize handle and rounded in DIPs.
     const center = hostCenter === undefined ? undefined : (hostCenter * zoom - x) / viewZoom
-    const landingComposerCenter = landingComposerWidth !== undefined && center !== undefined &&
+    const landingComposerCenter = pathname === '/workspace/c/new' && landingComposerWidth !== undefined && center !== undefined &&
       center - landingComposerWidth / 2 >= 0 && center + landingComposerWidth / 2 <= contentBounds.width / viewZoom
       ? center : undefined
     // Install the seat before any modal appears. CSS follows native resizing in the same paint;

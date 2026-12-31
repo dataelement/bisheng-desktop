@@ -993,7 +993,13 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           }
         },
         choose(mode, landingMorph) {
-          if (mode === 'chat' && value.connected && value.conversationId !== 'new') {
+          const enteringChat = mode === 'chat' && value.connected
+          if (enteringChat && value.mode === 'work') {
+            // Work stays mounted under Chat, so collapse its session's dock before either route hides it.
+            const sidebarRight = ctx.get('sidebarRight')
+            if (sidebarRight?.isExpanded()) sidebarRight.toggleExpanded()
+          }
+          if (enteringChat && value.conversationId !== 'new') {
             // open() selects Chat and arms the route guard in the same update.
             void open('new')
             return true
@@ -1863,6 +1869,21 @@ function workLandingHorizontalGeometry(card) {
   }
 }
 
+// Mirror ConversationWidthControls' persisted content width (+32px card padding)
+// so Chat keeps the user's dragged width even when Work is not on its landing.
+function savedWorkComposerGeometry(columnWidth) {
+  if (!Number.isFinite(columnWidth) || columnWidth <= 0) return
+  try {
+    const raw = window.localStorage?.getItem('dsh.conversation.contentWidth')
+    if (raw === null || raw === undefined) return
+    const pref = Number(raw)
+    if (!Number.isFinite(pref) || pref <= 0) return
+    const max = Math.max(640, columnWidth - 176)
+    const contentWidth = Math.min(Math.max(pref, 640), max)
+    return { landingComposerWidth: contentWidth + 32 }
+  } catch { return undefined }
+}
+
 function sameLandingHorizontalGeometry(left, right) {
   return left?.landingComposerWidth === right?.landingComposerWidth &&
     left?.landingComposerCenter === right?.landingComposerCenter
@@ -2211,7 +2232,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
             observedScrollport = composer?.closest('[data-conversation-scroll]')
             if (observedScrollport) resize.observe(observedScrollport)
           }
-          const composerGeometry = workLandingHorizontalGeometry(composer)
+          const composerGeometry = workLandingHorizontalGeometry(composer) ?? savedWorkComposerGeometry(rect.width)
           presentedComposer.current = composerGeometry
           // Native WebContentsView paints above DOM chrome regardless of z-index.
           // macOS moves the sidebar opener into this seat when the rail disappears.
@@ -2389,7 +2410,11 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
             React.createElement(Button, { type: 'button', variant: 'primary', onClick: navigation.signIn }, t('signIn')))
         }, React.createElement('p', { className: 'dshChatSignInDescription' }, t('signInDescription'))),
         waitingForContent && React.createElement('div', { className: 'dshChatStatus', role: 'progressbar', 'aria-label': t('loading') }),
-        !waitingForContent && showModePicker && React.createElement('header', { className: 'dshModesHeader' },
+        !waitingForContent && showModePicker && React.createElement('header', {
+          className: 'dshModesHeader',
+          'data-work-columns': mode === 'work' && columns ? '' : undefined,
+          style: mode === 'work' && columns ? { gridTemplateColumns: columns } : undefined
+        },
           React.createElement('div', { role: 'tablist', 'aria-label': t('label'), className: 'dshModesTabs', onKeyDown: keyDown },
             ...['chat', 'work'].map((key) => React.createElement('button', { key, id: `dsh-mode-${key}`, type: 'button', role: 'tab', 'aria-selected': mode === key, 'aria-controls': `dsh-panel-${key}`, tabIndex: mode === key ? 0 : -1, ref: (node) => { tabs.current[key] = node }, onClick: () => chooseMode(key) }, t(key))))),
         React.createElement('div', { className: 'dshModeStage', style: waitingForContent ? { visibility: 'hidden' } : undefined }, React.createElement('section', {
@@ -2745,6 +2770,8 @@ function installDesktopModes(ctx) {
           }
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
+          .dshModesHeader[data-work-columns]{display:grid;place-items:center}
+          .dshModesHeader[data-work-columns]>.dshModesTabs{grid-column:1}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
           .dshModesTabs{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(2,1fr);padding:3px;border-radius:24px;background:var(--dsw-alias-bg-layer-2);-webkit-app-region:no-drag}
           /* Keep one indicator mounted so it can slide without delaying the mode change. */
@@ -2764,6 +2791,11 @@ function installDesktopModes(ctx) {
           .dshWorkContent{display:grid;grid-template-rows:minmax(0,1fr);isolation:isolate}.dshWorkContent[hidden]{display:none}
           /* The contributed handle keeps frame coordinates; anchor it to the nested right track. */
           .dshWorkContent > [data-side="rightbar"]{grid-column:2;left:0!important}
+          /* Extend the Work rightbar and its resize handle to the window top across the mode header band. */
+          .dshModes:has(>.dshModesHeader) .dshWorkContent>[data-rightbar-col]{margin-top:-56px;height:calc(100% + 56px)}
+          .dshModes:has(>.dshModesHeader) .dshWorkContent>[data-side="rightbar"]{top:-56px}
+          /* Pin the collapsed rightbar expand button to the top-right chrome corner when the mode header is shown. */
+          .dshModes:has(>.dshModesHeader) .dshWorkContent:not([hidden]) [data-sidebar-right-expand]{position:fixed;top:calc(var(--dsh-windows-titlebar-height,0px) + 11px);right:12px;z-index:15;-webkit-app-region:no-drag}
           /* Keep Harness's column ResizeObserver at the real width while its landing is behind Chat. */
           .dshWorkContent[hidden][data-keep-landing-layout]{display:grid;visibility:hidden;opacity:0;pointer-events:none}
           /* Replay the Work cards when its retained landing becomes visible. */
