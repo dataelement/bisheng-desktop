@@ -25,6 +25,8 @@ afterEach(() => {
   document.getElementById('dsh-desktop-update-root')?.remove()
   ipc.handlers.clear()
   document.body.replaceChildren()
+  document.documentElement.removeAttribute('data-dsh-desktop-dialog-open')
+  document.documentElement.removeAttribute('data-dsh-about-open')
   delete document.documentElement.dataset.platform
   vi.restoreAllMocks()
   delete window.dshEnterpriseChat
@@ -86,6 +88,55 @@ it('leaves spinner color bound to the platform primary on every module and trans
   delete document.documentElement.dataset.dshHostTheme
   delete document.documentElement.dataset.dshPage
 })
+it.each(['close', 'switch'])('keeps a non-interactive Chat frame behind native About and clears it on %s', async action => {
+  const capture = vi.fn(async () => ({ dataURL: 'data:image/png;base64,YQ==' }))
+  const f = fixture({ capture, initialState: { conversationId: 'new', landing: true } })
+  const create = document.createElement.bind(document)
+  vi.spyOn(document, 'createElement').mockImplementation((tag, ...args) => {
+    const node = create(tag, ...args)
+    if (tag === 'img') node.decode = async () => {}
+    return node
+  })
+  const html = document.documentElement
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+  html.setAttribute('data-dsh-desktop-dialog-open', '')
+  html.setAttribute('data-dsh-about-open', '')
+  await vi.waitFor(() => expect(f.present.mock.lastCall[0].visible).toBe(false))
+  const frame = document.querySelector('#dsh-panel-chat [data-dsh-native-frame]')
+  expect(frame?.style.pointerEvents).toBe('none')
+  expect(frame.getAttribute('aria-hidden')).toBe('true')
+  html.removeAttribute('data-dsh-desktop-dialog-open')
+  await flush()
+  expect(frame.isConnected).toBe(true)
+  expect(capture).toHaveBeenCalledOnce()
+  if (action === 'switch') {
+    capture.mockResolvedValue(undefined)
+    await f.change({ epoch: 2 })
+    expect(frame.isConnected).toBe(false)
+    expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
+  }
+  html.removeAttribute('data-dsh-about-open')
+  await flush()
+  expect(f.present.mock.lastCall[0].visible).toBe(true)
+  expect(frame.isConnected).toBe(false)
+})
+
+it.each(['close', 'logout'])('discards a late desktop dialog capture on %s', async action => {
+  let finish
+  const capture = vi.fn(() => new Promise(resolve => { finish = resolve }))
+  const f = fixture({ capture })
+  document.documentElement.setAttribute('data-dsh-desktop-dialog-open', '')
+  await flush()
+  expect(capture).toHaveBeenCalledOnce()
+  if (action === 'close') document.documentElement.removeAttribute('data-dsh-desktop-dialog-open')
+  else await f.change({ connected: false, epoch: 2 })
+  await flush()
+  finish({ dataURL: 'data:image/png;base64,YQ==' })
+  await flush()
+  expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
+  expect(f.present.mock.lastCall[0].visible).toBe(action === 'close')
+})
+
 it('yields to the actual preload About dialog in a closed shadow root outside body', async () => {
   const f = fixture()
   vi.resetModules()

@@ -2237,7 +2237,8 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
 const safeModePageOpen = document.documentElement.hasAttribute('data-dsh-safe-mode-page')
 const surface = remote ? document.querySelector(`[data-dsh-native-surface="${remote.section}"]`) : panel.current
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
-const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
+const desktopDialogOpen = document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
+const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || desktopDialogOpen
 // Only the Library's own header gap can drag. Yield to host overlays before they receive input.
 workPanel.current?.toggleAttribute('data-dsh-library-active', Boolean(libraryActive && !surfaceOpen &&
   !hostModalOpen && !safeModePageOpen && !overlays.intersects(rect, workPanel.current)))
@@ -2277,7 +2278,8 @@ const presentation = { ...(palette ? { palette } : {}), ...composerGeometry, the
 // The modal may mount before its visibility event, and a remote section may
 // arrive before capture finishes. Treat both as one uninterrupted occlusion.
 if (bridge.capture && !state.documentFailed && mode === 'chat' && state.connected && !safeModePageOpen &&
-    (surfaceOpen || overlays.isModal(panel.current)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
+    (surfaceOpen || overlays.isModal(panel.current) || (desktopDialogOpen && seatVisible && chatVisible)) &&
+    !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
   const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible } : undefined
   return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground, occluded)
 }

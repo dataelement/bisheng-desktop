@@ -2784,12 +2784,15 @@ export class EnterpriseService {
     }
   }
 
-  async updateAccess(sessionVersion: string): Promise<string> {
-    const valid = () => this.authState().connected && this.authState().sessionVersion === sessionVersion
+  async updateAccess(sessionVersion: string, base: string) {
+    const valid = () => {
+      const auth = this.authState()
+      return auth.connected && auth.sessionVersion === sessionVersion && this.session?.base === base
+    }
     if (!valid()) throw new EnterpriseAuthError('session_changed', 409)
     const token = await this.ensureAccess(this.epoch)
     if (!valid()) throw new EnterpriseAuthError('session_changed', 409)
-    return token
+    return { token, confirmedHttpBase: this.allowPrivateHttpForSession ? base : undefined }
   }
 
   private async ensureAccess(epoch: number): Promise<string> {
