@@ -502,7 +502,12 @@ export function applyWorkFiles(ctx, { root, state, refreshState, readSession, re
               // A single local file can disappear too. Stat through the workspace scope,
               // but only compute a content hash for files with a cloud copy.
               const { root, path, bytes, stat, output } = await resolveOwned(rows[index])
-              if (output) row.output = true
+              if (output) {
+                row.output = true
+                // Only a verified automatic delivery needs a turn-tail card.
+                // The assistant message seq may precede the final file write.
+                row.outputEnd = rows[index].end
+              }
               if (revealOnly(path)) row.revealOnly = true
               row.modified = stat.mtimeMs
               row.size = Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : stat.size
