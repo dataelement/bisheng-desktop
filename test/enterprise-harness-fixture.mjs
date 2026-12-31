@@ -54,4 +54,8 @@ export function shippedFixture(source) {
   }
 }
 
-export const workUiBundle = readFileSync('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8').replace('export function createWorkUi(React, primitives = {}) {', "window.__ModuleLoader__.load({ factory(require) { const React = require('react'); const primitives = require('@deepseek-ai/dsh-client-ui-primitives');").replace(/}\s*$/, '} })')
+// The VM executes a classic script. Keep the tab fallback available to createWorkUi.
+export const workUiBundle = readFileSync('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
+  .replace('export function createFallbackSegmentedTabs(', 'function createFallbackSegmentedTabs(')
+  .replace('export function createWorkUi(React, primitives = {}) {', "window.__ModuleLoader__.load({ factory(require) { const React = require('react'); const primitives = require('@deepseek-ai/dsh-client-ui-primitives');")
+  .replace(/}\s*$/, '} })')

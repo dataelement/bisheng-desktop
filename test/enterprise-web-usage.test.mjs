@@ -33,6 +33,32 @@ it('loads same-origin statistics and storage into the existing heatmap', async (
   expect(document.querySelector('.dshUsageStorage')).not.toBeNull()
   await cleanup()
 })
+it('renders the complete Bisheng-aligned usage skeleton while requests are pending', async () => {
+  const pending = []
+  const request = vi.fn((_path, options) => new Promise((resolve, reject) => { pending.push({ resolve, reject, signal: options.signal }) }))
+  const cleanup = await setup(request)
+  try {
+    expect(document.querySelector('.dshUsage[aria-busy="true"]')).not.toBeNull()
+    expect(document.querySelector('.dshUsageSkeleton[role="status"][aria-label="loading"]')).not.toBeNull()
+    expect(document.querySelector('.dshUsageSkeletonStorage')).not.toBeNull()
+    expect(document.querySelector('.dshSettingsStatus')).toBeNull()
+    expect(document.querySelectorAll('.dshUsageSkeletonBlock[aria-hidden="true"]').length).toBeGreaterThan(3)
+    expect(document.querySelector('.dshUsageSkeletonGrid [role=listitem]')).toBeNull()
+    expect(document.querySelector('.dshUsageSkeleton button')).toBeNull()
+    pending[0].resolve(ok(summary))
+    await act(async () => { await Promise.resolve() })
+    expect(document.querySelector('.dshUsage[aria-busy="true"]')).not.toBeNull()
+    pending[1].resolve(ok([{ resource_type: 'knowledge_space_file', user_used: 0.5, effective: 1 }]))
+    await act(async () => { await Promise.resolve() })
+    expect(document.querySelector('.dshUsage[aria-busy="true"]')).toBeNull()
+    expect(document.querySelector('.dshUsageSkeleton')).toBeNull()
+    expect(document.querySelectorAll('.dshUsageOverview > div')).toHaveLength(3)
+    expect(document.querySelectorAll('.dshUsageGrid [role=listitem]')).toHaveLength(1)
+    expect(document.querySelector('.dshUsageProgress').value).toBe(0.5)
+  } finally {
+    await cleanup()
+  }
+})
 it('rejects invalid summary independently and retries', async () => {
   let invalid = true
   const request = vi.fn(async path => ok(path.endsWith('usage-summary') ? (invalid ? { ...summary, points: [{ ...summary.points[0], message_count: -1 }] } : summary) : []))

@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives/src/client/SegmentedTabs.tsx'
 import { afterEach, expect, it, vi } from 'vitest'
+import { createFallbackSegmentedTabs } from '../packages/dsh-desktop-enterprise/work-ui-client.js'
 import { moduleThemeScript } from '../packages/dsh-desktop-enterprise/desktop/chat-module-theme'
 
 const ipc = vi.hoisted(() => ({ handlers: new Map(), invoke: vi.fn(async () => ({ phase: 'idle', currentVersion: '1.0.0', manual: false })) }))
@@ -27,10 +29,13 @@ afterEach(() => {
   document.body.replaceChildren()
   delete document.documentElement.dataset.platform
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete window.dshEnterpriseChat
   vi.useRealTimers()
 })
 function fixture({ capture, palette, initialState = {} } = {}) {
+  // Vitest compiles the primitive’s TSX source with the classic JSX runtime.
+  vi.stubGlobal('React', React)
   document.body.innerHTML = '<div id="root"></div>'
   const bounds = { x: 200, y: 48, width: 800, height: 600, right: 1000, bottom: 648 }
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(bounds)
@@ -42,7 +47,7 @@ function fixture({ capture, palette, initialState = {} } = {}) {
     return true
   }
   const ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
-  const context = vm.createContext({ React, window, document, Element, HTMLDialogElement, MutationObserver, ResizeObserver,
+  const context = vm.createContext({ React, SegmentedTabs, window, document, Element, HTMLDialogElement, MutationObserver, ResizeObserver,
     getComputedStyle, setTimeout, clearTimeout, requestAnimationFrame, cancelAnimationFrame, console,
     fetch: vi.fn(async () => ({})), hostPalette: () => palette })
   vm.runInContext(source.slice(source.indexOf('function observeHostOverlays('), source.indexOf('const NAV_ICON_PATHS =')), context)
@@ -52,14 +57,34 @@ function fixture({ capture, palette, initialState = {} } = {}) {
   const listeners = new Set()
   const empty = { subscribe: () => () => {}, getSnapshot: () => null }
   const project = { editor: null }
+  const choose = vi.fn(() => true)
   const navigation = { snapshot: () => state, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-    projects: { snapshot: () => project, subscribe: () => () => {} }, deletion: empty, renaming: empty, start: () => () => {} }
+    choose, projects: { snapshot: () => project, subscribe: () => () => {} }, deletion: empty, renaming: empty, start: () => () => {} }
   const locale = { getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} }
   root = createRoot(document.getElementById('root'))
   act(() => root.render(React.createElement(context.DesktopModes, { work: null, navigation, t: key => key, locale })))
-  return { context, present, change: async patch => { await act(async () => { state = { ...state, ...patch }; for (const fn of listeners) fn() }) } }
+  return { context, present, choose, change: async patch => { await act(async () => { state = { ...state, ...patch }; for (const fn of listeners) fn() }) } }
 }
 const flush = async () => { await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }) }
+it('keeps the Chat/Work switch usable when primitives omit SegmentedTabs', () => {
+  vi.stubGlobal('React', React)
+  const FallbackTabs = createFallbackSegmentedTabs(React)
+  const selected = vi.fn()
+  document.body.innerHTML = '<div id="root"></div>'
+  root = createRoot(document.getElementById('root'))
+  act(() => root.render(React.createElement(FallbackTabs, {
+    items: [{ value: 'chat', label: '对话', id: 'dsh-mode-chat', panelId: 'dsh-panel-chat' }, { value: 'work', label: '工作', id: 'dsh-mode-work', panelId: 'dsh-panel-work' }],
+    value: 'chat', onChange: selected, label: '对话与工作', size: 'sm'
+  })))
+  const tabs = document.querySelector('[role=tablist]')
+  const [chat, work] = tabs.querySelectorAll('[role=tab]')
+  expect(tabs.getAttribute('aria-label')).toBe('对话与工作')
+  expect(tabs.dataset.size).toBe('sm')
+  expect(chat.getAttribute('aria-controls')).toBe('dsh-panel-chat')
+  act(() => chat.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })))
+  expect(document.activeElement).toBe(work)
+  expect(selected).toHaveBeenCalledWith('work')
+})
 it('leaves spinner color bound to the platform primary on every module and transition', () => {
   const doc = document.implementation.createHTMLDocument()
   const palette = { surface: [30, 30, 30], raised: [50, 50, 50], strong: [60, 60, 60],
@@ -221,6 +246,28 @@ it('prepares late-arriving sections during capture and ignores capture after clo
   await f.change({ approvalsOpen: false })
   finishCapture(undefined); await flush()
   expect(f.present.mock.calls.every(([value]) => value.visible && !value.settings)).toBe(true)
+})
+it('uses the native small tabs for Chat and Work and follows the committed mode', async () => {
+  const f = fixture({ initialState: { conversationId: 'new', landing: true, nativeWork: true, workLanding: true } })
+  const tabs = document.querySelector('.dshModesHeader [role=tablist]')
+  expect(tabs.dataset.size).toBe('sm')
+  const [chat, work] = tabs.querySelectorAll('[role=tab]')
+  expect(chat.getAttribute('aria-controls')).toBe('dsh-panel-chat')
+  expect(work.getAttribute('aria-controls')).toBe('dsh-panel-work')
+  expect(tabs.getAttribute('aria-label')).toBe('label')
+  expect(document.getElementById('dsh-panel-chat').getAttribute('aria-labelledby')).toBe('dsh-mode-chat')
+  expect(document.getElementById('dsh-panel-work').getAttribute('aria-labelledby')).toBe('dsh-mode-work')
+  expect(document.getElementById('dsh-panel-chat').getAttribute('role')).toBe('tabpanel')
+  expect(document.getElementById('dsh-panel-work').getAttribute('role')).toBe('tabpanel')
+  act(() => chat.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+  expect(f.choose).toHaveBeenCalledWith('work', undefined)
+  expect(document.activeElement).toBe(work)
+  expect(chat.getAttribute('aria-selected')).toBe('true')
+  await f.change({ mode: 'work' })
+  expect(work.getAttribute('aria-selected')).toBe('true')
+  expect([chat.tabIndex, work.tabIndex]).toEqual([-1, 0])
+  act(() => chat.click())
+  expect(f.choose).toHaveBeenLastCalledWith('chat', undefined)
 })
 it.each(['settingsOpen', 'approvalsOpen'])('keeps the original Chat frame and tabs throughout %s', async flag => {
   const bounds = { x: 400, y: 130, width: 360, height: 400 }

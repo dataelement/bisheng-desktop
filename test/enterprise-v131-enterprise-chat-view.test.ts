@@ -137,6 +137,58 @@ describe('enterprise Chat host boundary', () => {
     } finally { f.host.dispose() }
   })
 
+  it('opens external apps in separate sandboxed windows without enterprise cookies', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      const url = 'https://enterprise.example/workspace/external-apps/070a415586db47ef8241445705d223e0/open?view=mine#today'
+      contents.setURL('https://enterprise.example/workspace/apps?embed=dsh')
+      const calls = vi.mocked(shell.openExternal).mock.calls.length
+      for (const link of ['file:///tmp/test', 'javascript:void(0)', 'https://user:pass@tasks.example/']) open({ url: link })
+      expect(fake.windows).toHaveLength(0)
+      expect(open({ url })).toEqual({ action: 'deny' })
+      open({ url: 'https://enterprise.example/workspace/external-apps/another/open' })
+      expect(shell.openExternal).toHaveBeenCalledTimes(calls)
+      const [child, other] = fake.windows
+      if (!child || !other) throw new Error('Missing external windows')
+      const relay = fake.views[1].webContents
+      expect(relay.session).toBe(contents.session)
+      expect(relay.loadURL).toHaveBeenCalledWith(url)
+      const redirect = { preventDefault: vi.fn() }
+      const destination = 'http://localhost:4001/workspace/c?view=mine#today'
+      relay.emit('will-navigate', redirect, destination)
+      await flush()
+      expect(redirect.preventDefault).toHaveBeenCalledOnce()
+      expect(relay.close).toHaveBeenCalledOnce()
+      expect(child.loadURL).toHaveBeenCalledWith(destination)
+      expect(child.options).toMatchObject({ width: 1280, height: 860 })
+      const prefs = child.options.webPreferences
+      expect(prefs).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true })
+      expect(prefs?.preload).toBeUndefined()
+      expect(prefs?.session).toBeDefined()
+      expect(prefs?.session).not.toBe(contents.session)
+      expect(other.options.webPreferences?.session).not.toBe(contents.session)
+      expect(other.options.webPreferences?.session).not.toBe(prefs?.session)
+      const event = { preventDefault: vi.fn() }
+      child.webContents.emit('will-redirect', event, 'https://login.example/signin')
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      child.webContents.emit('will-navigate', event, 'file:///tmp/test')
+      child.webContents.emit('will-redirect', event, 'custom:launch')
+      expect(event.preventDefault).toHaveBeenCalledTimes(2)
+      child.close()
+      expect(prefs?.session?.clearStorageData).toHaveBeenCalledOnce()
+      expect(contents.session.clearStorageData).not.toHaveBeenCalled()
+      contents.setURL('https://enterprise.example/workspace/c/new')
+      open({ url })
+      expect(shell.openExternal).toHaveBeenCalledWith(url)
+      f.change({ connected: false, connectionKey: '' })
+      expect(other.destroy).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
   it.each(['retry', 'crash', 'network retry'])('preserves the hosted document and refreshes its session on Chat %s', async reason => {
     const f = fixture()
     try {

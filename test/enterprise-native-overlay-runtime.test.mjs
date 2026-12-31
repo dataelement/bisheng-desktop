@@ -137,6 +137,7 @@ function renderer() {
   } }
   const bundle = workspaceRequire.resolve('@deepseek-ai/dsh-client-ui-primitives/client')
   window.eval(readFileSync(bundle, 'utf8'))
+  if (typeof primitives.SegmentedTabs !== 'function') throw new Error('Production primitives bundle did not export SegmentedTabs')
   const { HoverCard, HoverCardGroup } = primitives
   const empty = { subscribe: () => () => {}, getSnapshot: () => null }
   document.documentElement.dataset.platform = process.platform

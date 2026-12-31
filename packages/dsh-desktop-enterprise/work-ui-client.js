@@ -1,9 +1,32 @@
 /** Enterprise Chat/Work composition migrated from V1.3.1; public desktop UI remains upstream-owned. */
+export function createFallbackSegmentedTabs(React) {
+  return function FallbackSegmentedTabs({ items, value, onChange, label, className, size = 'md' }) {
+    const selectedIndex = items.findIndex(item => item.value === value)
+    const list = React.useRef(null)
+    const keyDown = event => {
+      let next
+      if (event.key === 'ArrowLeft') next = (selectedIndex + items.length - 1) % items.length
+      else if (event.key === 'ArrowRight') next = (selectedIndex + 1) % items.length
+      else if (event.key === 'Home') next = 0
+      else if (event.key === 'End') next = items.length - 1
+      else return
+      event.preventDefault()
+      const item = items[next]
+      if (!item) return
+      list.current?.querySelectorAll('[role="tab"]').item(next)?.focus()
+      onChange(item.value)
+    }
+    return React.createElement('div', { ref: list, role: 'tablist', 'aria-label': label, className: `dshModesFallbackTabs ${className || ''}`, 'data-size': size, onKeyDown: keyDown },
+      ...items.map(item => React.createElement('button', { key: item.value, id: item.id, type: 'button', role: 'tab', 'aria-selected': value === item.value, 'aria-controls': item.panelId, tabIndex: value === item.value ? 0 : -1, onClick: () => onChange(item.value) }, item.label)))
+  }
+}
+
 export function createWorkUi(React, primitives = {}) {
-  const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, Tooltip, HoverCard, StateDot, relativeTime,
+  const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, SegmentedTabs: PrimitiveSegmentedTabs, Tooltip, HoverCard, StateDot, relativeTime,
     IconCheckOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
     IconFolderOpenRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
     IconTrashOutlineRegular, IconTriangleRightFillRegular, focusWithoutRing } = primitives
+    const SegmentedTabs = PrimitiveSegmentedTabs || createFallbackSegmentedTabs(React)
     // Paths are copied from build/bisheng-logo-mark.svg. Keeping the browser
     // occupant self-contained makes it replayable when Harness loads plugins
     // from an installed Profile rather than the repository.
@@ -2105,7 +2128,6 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const enterChatCases = React.useRef(false)
       const modeIntent = React.useRef(0)
       const [animateWork, setAnimateWork] = React.useState(false)
-      const tabs = React.useRef({})
       React.useLayoutEffect(() => {
         if (mode === 'work' && state.workLanding && !morph && workPanel.current) return observeWorkTriggerMenu(workPanel.current)
       }, [mode, state.workLanding, morph])
@@ -2368,12 +2390,6 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         void measure().then(measured, () => measured())
         return true
       }
-      const keyDown = (event) => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-        event.preventDefault()
-        const next = event.key === 'Home' ? 'chat' : event.key === 'End' ? 'work' : mode === 'chat' ? 'work' : 'chat'
-        if (chooseMode(next)) tabs.current[next]?.focus()
-      }
       return React.createElement('div', { className: 'dshModes' },
         state.signInPromptOpen && React.createElement(Modal, {
           open: true, title: t('signInTitle'), closeLabel: t('close'), onClose: navigation.dismissSignIn,
@@ -2383,11 +2399,15 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         }, React.createElement('p', { className: 'dshChatSignInDescription' }, t('signInDescription'))),
         waitingForContent && React.createElement('div', { className: 'dshChatStatus', role: 'progressbar', 'aria-label': t('loading') }),
         !waitingForContent && showModePicker && React.createElement('header', { className: 'dshModesHeader' },
-          React.createElement('div', { role: 'tablist', 'aria-label': t('label'), className: 'dshModesTabs', onKeyDown: keyDown },
-            ...['chat', 'work'].map((key) => React.createElement('button', { key, id: `dsh-mode-${key}`, type: 'button', role: 'tab', 'aria-selected': mode === key, 'aria-controls': `dsh-panel-${key}`, tabIndex: mode === key ? 0 : -1, ref: (node) => { tabs.current[key] = node }, onClick: () => chooseMode(key) }, t(key))))),
+          React.createElement(SegmentedTabs, {
+            size: 'sm', className: 'dshModesTabs', label: t('label'), value: mode, onChange: chooseMode,
+            items: ['chat', 'work'].map(value => ({
+              value, label: t(value), id: `dsh-mode-${value}`, panelId: `dsh-panel-${value}`
+            }))
+          })),
         React.createElement('div', { className: 'dshModeStage', style: waitingForContent ? { visibility: 'hidden' } : undefined }, React.createElement('section', {
           ref: workPanel, id: 'dsh-panel-work', role: 'tabpanel', 'aria-label': t('work'), hidden: mode !== 'work' && !morph,
-          inert: mode !== 'work' || morph ? '' : undefined, 'aria-hidden': mode !== 'work' || undefined,
+          inert: mode !== 'work' || morph ? '' : undefined, 'aria-hidden': mode !== 'work' || undefined, 'aria-labelledby': showModePicker ? 'dsh-mode-work' : undefined,
           'data-keep-landing-layout': hasWorkLanding(state) ? '' : undefined,
           className: 'dshModeBody dshWorkContent', 'data-reveal-controls': mode === 'work' && animateWork,
           onAnimationEnd: event => {
@@ -2395,7 +2415,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           },
           style: { gridTemplateColumns: columns }
         }, work, resizeHandle),
-        React.createElement('section', { ref: panel, id: 'dsh-panel-chat', 'data-dsh-native-surface': '', role: 'tabpanel', 'aria-label': t('chat'), hidden: mode !== 'chat' || Boolean(morph), className: 'dshModeBody' },
+        React.createElement('section', { ref: panel, id: 'dsh-panel-chat', 'data-dsh-native-surface': '', role: 'tabpanel', 'aria-label': t('chat'), 'aria-labelledby': showModePicker ? 'dsh-mode-chat' : undefined, hidden: mode !== 'chat' || Boolean(morph), className: 'dshModeBody' },
           React.createElement('div', { className: 'dshChatStatus', role: 'status' },
             React.createElement('p', null, state.documentFailed ? t('documentError') : state.phase === 'error' ? t('error') : state.phase === 'ready' ? '' : t('loading')),
             state.connected && (state.documentFailed || state.phase === 'error') && React.createElement('button', { type: 'button', onClick: () => { void window.dshEnterpriseChat.retry().catch(() => {}) } }, t(state.documentFailed ? 'reloadPage' : 'retry'))))))
@@ -2739,14 +2759,12 @@ function installDesktopModes(ctx) {
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
-          .dshModesTabs{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(2,1fr);padding:3px;border-radius:24px;background:var(--dsw-alias-bg-layer-2);-webkit-app-region:no-drag}
-          /* Keep one indicator mounted so it can slide without delaying the mode change. */
-          .dshModesTabs::before{content:'';position:absolute;inset-block:3px;inset-inline-start:3px;width:calc(50% - 3px);z-index:-1;border-radius:20px;background:var(--dsw-alias-interactive-bg-hover-solid);pointer-events:none;transform:translateX(0);transition:transform 200ms cubic-bezier(.35,0,.25,1)}
-          .dshModesTabs:has(>#dsh-mode-work[aria-selected=true])::before{transform:translateX(100%)}
-          .dshModesTabs:dir(rtl):has(>#dsh-mode-work[aria-selected=true])::before{transform:translateX(-100%)}
-          .dshModesTabs button{font:inherit;font-size:13px;min-width:96px;height:30px;padding:0 20px;border:0;border-radius:20px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
-          .dshModesTabs button[aria-selected=true]{color:var(--dsw-alias-label-primary)}
-          .dshModes button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+          .dshModesTabs{box-sizing:border-box;width:fit-content;min-width:min(240px,100%);-webkit-app-region:no-drag}
+          .dshModesFallbackTabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:2px;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-module-platform);-webkit-app-region:no-drag}
+          .dshModesFallbackTabs button{font:inherit;height:30px;padding:0 12px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+          .dshModesFallbackTabs button[aria-selected=true]{background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font-weight:500}
+          .dshModesFallbackTabs button:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          .dshModesTabs button:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
           .dshModeStage{flex:1;min-width:0;min-height:0;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr)}
           .dshModeBody{grid-area:1/1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}.dshModeBody[hidden]{display:none}
           /* Chat is measured and revealed before its DOM panel is unhidden. Keep the grip
@@ -2795,7 +2813,6 @@ function installDesktopModes(ctx) {
             to { opacity: 1; translate: 0 0; clip-path: inset(-8px); }
           }
           @media(prefers-reduced-motion:reduce){
-            .dshModesTabs::before{transition:none}
             .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]){animation:none}
           }
           .dshSharedCollection{min-width:0}
