@@ -911,6 +911,7 @@ window.__ModuleLoader__.load({
     function bindEnterpriseWorkUi(ctx) {
       return ctx.inject?.(['slots', 'locale', 'remote', 'remote.session', 'sessions', 'uiWorkspace', 'layout'], scoped => {
         let disposed = false
+        let stopMobileHome
         // Without a slot owner the sidebar exposes its native plugin-only More
         // menu. The async enterprise navigation would unmount that open menu.
         // Keep its seat inert on both cold startup and reload until the real
@@ -936,6 +937,7 @@ window.__ModuleLoader__.load({
           release()
           if (disposed) return
           const navigation = module.createWorkUi(React, primitives).apply(scoped)
+          stopMobileHome = observeMobileHome(navigation)
           if (window.dshEnterpriseChat && navigation) return import('/api/enterprise.workbenches/work-files-client.js').then(files => {
             if (disposed) return
             files.installWorkFiles(scoped, React, primitives, navigation)
@@ -945,7 +947,7 @@ window.__ModuleLoader__.load({
           release()
           if (!disposed) console.error('[enterprise-work-ui] Client module failed to load', error)
         })
-        return () => { disposed = true; release() }
+        return () => { disposed = true; stopMobileHome?.(); release() }
       })
     }
 
@@ -2136,6 +2138,12 @@ window.__ModuleLoader__.load({
     const DESKTOP_SETTINGS_COPY = {
       zh: {
         accountMenu: '账号菜单', enterpriseAccount: '企业账号', signedOut: '未登录', deviceOnly: '本机模式', signInHint: '登录后可使用企业功能', identityLoading: '正在读取账号…', identityError: '暂时无法读取账号', settings: '设置', approvals: '消息', approvalsPending: '待处理审批', login: '登录企业账号', logout: '退出登录', logoutBody: '退出后需要重新登录企业账号。本机设置、已安装插件和本地数据保留。', logoutFailed: '退出登录未完成，请重试。', cancel: '取消', again: '重试', close: '关闭', loggingOut: '正在退出登录…',
+        mobileTitle: /^BISHENG( Dev)?$/.test(productName) ? '毕昇 AI 手机版' : productName + ' 手机版',
+        mobile: '手机版', mobileAccess: '手机访问', mobileBenefit: '随时提问，查阅企业知识', mobileScan: '扫码下载', mobileDismiss: '关闭手机版下载引导',
+        mobileHint: '点头像，在「手机版」找回下载码', mobileTemporary: '本地存储不可用，仅本次有效',
+        mobileGet: '下载手机版', mobileCamera: '用手机相机扫码下载', mobileLogin: '下载后，登录与电脑端相同的企业账号。',
+        mobileOnline: '保持电脑在线，即可在手机上访问电脑工作区。', mobileIntro: '登录同一企业账号，保持电脑在线，即可在手机上访问电脑工作区。',
+        mobileOther: '其他连接方式', mobileConnected: '手机已连接 · 查看或断开浏览器连接', mobileBrowser: '通过互联网或 WiFi，在手机浏览器访问电脑工作区',
         creditsRemaining: '剩余积分', creditsUnavailable: '积分暂不可用',
         activity: '用量活动', period: '统计范围：{start} — {end}', less: '少', more: '多', totalTokens: '累计 Token', totalMessages: '累计消息',
         tokenWan: '{value}万', tokenYi: '{value}亿', numberLocale: 'zh-CN', modelUsage: '模型用量', tokens: 'Token 用量', messages: '消息数', storage: '个人存储空间', unlimited: '不限', storageValue: '已使用 {used} / {limit}', breakdown: '输入 {input} Token · 输出 {output} Token', missingUsage: '{count} 条记录缺少 Token 用量', usageError: '用量统计加载失败，请重试。', storageError: '存储空间加载失败，请重试。', noUsage: '暂无用量记录', unavailable: '—',
@@ -2143,6 +2151,12 @@ window.__ModuleLoader__.load({
       },
       en: {
         accountMenu: 'Account menu', enterpriseAccount: 'Enterprise account', signedOut: 'Not signed in', deviceOnly: 'Device only', signInHint: 'Sign in to use enterprise features', identityLoading: 'Loading account…', identityError: 'Account unavailable', settings: 'Settings', approvals: 'Messages', approvalsPending: 'Pending approvals', login: 'Sign in', logout: 'Log out', logoutBody: 'You will need to sign in again. Device settings, installed plugins and local data are kept.', logoutFailed: 'Logout did not complete. Try again.', cancel: 'Cancel', again: 'Retry', close: 'Close', loggingOut: 'Logging out…',
+        mobileTitle: productName + ' mobile app',
+        mobile: 'Mobile app', mobileAccess: 'Mobile access', mobileBenefit: 'Ask questions and find company knowledge', mobileScan: 'Scan to download', mobileDismiss: 'Dismiss mobile app guide',
+        mobileHint: 'Open your account menu and select Mobile app to find the QR code.', mobileTemporary: 'Storage unavailable. Dismissed for this session only.',
+        mobileGet: 'Download mobile app', mobileCamera: 'Scan with your phone camera to download', mobileLogin: 'Sign in with the same enterprise account as on your computer.',
+        mobileOnline: 'Keep your computer online to access its workspace from your phone.', mobileIntro: 'Sign in with the same enterprise account and keep your computer online to access its workspace from your phone.',
+        mobileOther: 'Other connection methods', mobileConnected: 'Phone connected · View or disconnect browser', mobileBrowser: 'Use a mobile browser over the internet or WiFi',
         creditsRemaining: 'Credits remaining', creditsUnavailable: 'Credits unavailable',
         activity: 'Usage activity', period: 'Reporting period: {start} — {end}', less: 'Less', more: 'More', totalTokens: 'Total tokens', totalMessages: 'Total messages',
         tokenWan: '{value} ten thousand', tokenYi: '{value} hundred million', numberLocale: 'en-US', modelUsage: 'Model usage', tokens: 'Token usage', messages: 'Messages', storage: 'Personal storage', unlimited: 'Unlimited', storageValue: 'Used {used} / {limit}', breakdown: 'Input {input} tokens · Output {output} tokens', missingUsage: '{count} records are missing token usage', usageError: 'Usage statistics failed to load. Please retry.', storageError: 'Storage failed to load. Please retry.', noUsage: 'No usage recorded', unavailable: '—',
@@ -2675,6 +2689,149 @@ window.__ModuleLoader__.load({
       return pending
     }
 
+    // Navigation and account data are owned by separate slots. Share only the
+    // active scope and download presentation, never credentials or pairing data.
+    const mobileListeners = new Set()
+    let mobileView = {}
+    function updateMobileView(patch) {
+      if (Object.keys(patch).every(key => mobileView[key] === patch[key])) return
+      mobileView = { ...mobileView, ...patch }
+      for (const notify of mobileListeners) notify()
+    }
+    function subscribeMobileView(notify) {
+      mobileListeners.add(notify)
+      return () => mobileListeners.delete(notify)
+    }
+    const mobileSnapshot = () => mobileView
+    function observeMobileHome(navigation) {
+      if (!navigation?.subscribe || !navigation.snapshot) return
+      const refresh = () => {
+        const state = navigation.snapshot()
+        const home = state.connected && state.mode === 'work' && state.workLanding && state.nativeWork
+          && !state.panelOpen && !state.restoring && !state.awaitingRoute
+        updateMobileView({ home: home ? state.projectScope : undefined })
+      }
+      const unsubscribe = navigation.subscribe(refresh)
+      refresh()
+      return () => { unsubscribe(); updateMobileView({ home: undefined }) }
+    }
+
+    function MobileIcon({ size = 18 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true },
+        h('rect', { x: 5, y: 2, width: 14, height: 20, rx: 3 }), h('path', { d: 'M10 18.5h4', strokeLinecap: 'round' }))
+    }
+
+    const dismissedMobileCards = new Set()
+    function MobileGuide({ wide, t }) {
+      const view = useSyncExternalStore(subscribeMobileView, mobileSnapshot)
+      if (!wide || !view.scope) return null
+      // The settings slot can arrive after the launcher. Keep the native entry
+      // until its replacement actually mounts, also on older plugin hosts.
+      return h(React.Fragment, null,
+        view.settingsReady && h('span', { hidden: true, 'data-dsh-mobile-settings-ready': '' }),
+        view.home === view.scope && view.app?.used === false && h(MobileCard, { key: view.scope, view, t }))
+    }
+
+    function MobileCard({ view, t }) {
+      const key = 'dshDesktopEnterprise.mobile.dismissed.v1.' + view.scope
+      const [hidden, setHidden] = useState(() => {
+        if (dismissedMobileCards.has(key)) return true
+        try { return window.localStorage.getItem(key) === '1' } catch { return false }
+      })
+      const [hint, setHint] = useState(null)
+      useEffect(() => {
+        if (!hint) return
+        if (view.menuOpen || view.settingsOpen) { setHint(null); return }
+        const timer = window.setTimeout(() => setHint(null), 3000)
+        return () => window.clearTimeout(timer)
+      }, [hint, view.menuOpen, view.settingsOpen])
+      function dismiss() {
+        dismissedMobileCards.add(key)
+        setHidden(true)
+        try {
+          window.localStorage.setItem(key, '1')
+          setHint('saved')
+        } catch { setHint('temporary') }
+        view.trigger.current?.focus({ preventScroll: true })
+      }
+      if (hidden) return hint && !view.menuOpen && !view.settingsOpen && h('div', { className: 'dshMobileAnchor' },
+        h('div', { role: 'status', className: 'dshMobileHint', 'data-dsh-mobile-hint': '' },
+          t('mobileHint'), hint === 'temporary' && h('div', null, t('mobileTemporary'))))
+      return h('div', { className: 'dshMobileCard', 'data-dsh-mobile-guide': '' },
+        h('button', { type: 'button', className: 'dshMobileLaunch', 'data-dsh-mobile-download': '', onClick: () => view.openDownload(view.scope) },
+          h('span', null, h('strong', null, t('mobileTitle')), h('small', null, t('mobileBenefit')), h('b', null, t('mobileScan'), ' ›')),
+          h('img', { src: view.app.qr, alt: '', draggable: false })),
+        h('button', { type: 'button', className: 'dshMobileDismiss', 'data-dsh-mobile-dismiss': '', 'aria-label': t('mobileDismiss'), onClick: dismiss },
+          h(IconCloseOutlineRegular, { size: 14 })))
+    }
+
+    function MobileDownload({ app, t }) {
+      return h('div', { className: 'dshMobileDownload' },
+        h('img', { src: app.qr, alt: t('mobileScan'), 'data-dsh-mobile-qr': '', draggable: false }),
+        h('strong', null, t('mobileCamera')),
+        h('p', null, t('mobileLogin')), h('p', null, t('mobileOnline')))
+    }
+
+    function MobileDownloadDialog({ app, onClose, t }) {
+      useEffect(() => {
+        const publish = open => window.dispatchEvent(new CustomEvent('dsh-desktop:account-dialog-visibility', { detail: { open } }))
+        publish(true)
+        return () => publish(false)
+      }, [])
+      return h(Modal, { open: true, onClose, title: t('mobileTitle'), closeLabel: t('close'), className: 'dshAccountDialog' },
+        h(MobileDownload, { app, t }))
+    }
+
+    function MobileAccess({ t }) {
+      const { scope, app } = useSyncExternalStore(subscribeMobileView, mobileSnapshot)
+      return h(MobileAccessPanel, { key: scope, app, t })
+    }
+
+    function MobileAccessPanel({ app, t }) {
+      const [download, setDownload] = useState(false)
+      const [connected, setConnected] = useState(false)
+      const [pairing, setPairing] = useState('idle')
+      const back = useRef(null), entry = useRef(null), alive = useRef(false)
+      useEffect(() => {
+        alive.current = true
+        let active = true, received = false
+        const bridge = window.dshDesktop
+        const unsubscribe = bridge.onMobileStatus?.(status => {
+          received = true
+          if (active) setConnected(status.connected === true)
+        })
+        void bridge.getMobileStatus?.().then(status => {
+          if (active && !received) setConnected(status.connected === true)
+        }).catch(() => {})
+        return () => { active = false; alive.current = false; unsubscribe?.() }
+      }, [])
+      useEffect(() => {
+        if (download) back.current?.focus()
+      }, [download])
+      async function pair() {
+        setPairing('opening')
+        try {
+          await window.dshDesktop.openMobilePairing()
+          if (alive.current) setPairing('idle')
+        } catch { if (alive.current) setPairing('error') }
+      }
+      if (download && app) return h('section', { className: 'dshSettingsSection dshMobileAccess' },
+        h('button', { ref: back, type: 'button', className: 'dshMobileBack', onClick: () => {
+          setDownload(false)
+          window.requestAnimationFrame(() => entry.current?.focus())
+        } }, '‹ ', t('mobileAccess')),
+        h('h2', null, t('mobileTitle')), h(MobileDownload, { app, t }))
+      return h('section', { className: 'dshSettingsSection dshMobileAccess', 'data-dsh-mobile-access': '' },
+        h('h2', null, t('mobileAccess')),
+        app && h('div', { className: 'dshMobileIntro' }, h(MobileIcon, { size: 28 }),
+          h('div', null, h('strong', null, t('mobileTitle')), h('p', null, t('mobileIntro')))),
+        app && h('button', { ref: entry, type: 'button', className: 'dshMobileRow', 'data-dsh-mobile-redownload': '', onClick: () => setDownload(true) },
+          h('span', null, t('mobileGet'), h('small', null, t('mobileCamera'))), h('span', { 'aria-hidden': true }, '›')),
+        h('button', { type: 'button', className: 'dshMobileRow', 'data-dsh-mobile-pair': '', disabled: pairing === 'opening', onClick: pair },
+          h('span', null, t('mobileOther'), h('small', null, t(connected ? 'mobileConnected' : 'mobileBrowser'))), h('span', { 'aria-hidden': true }, '›')),
+        pairing === 'error' && h('p', { role: 'alert' }, t('actionError')))
+    }
+
     function LogoutDialog({ open, busy, failed, onCancel, onConfirm, t }) {
       useEffect(() => {
         if (!open) return undefined
@@ -2700,6 +2857,17 @@ window.__ModuleLoader__.load({
       const [logoutFailed, setLogoutFailed] = useState(false)
       const alive = useRef(true)
       const trigger = useRef(null)
+      const [downloadKey, setDownloadKey] = useState(null)
+      const mobileScope = mobileEnabled() && !identity.error && identity.account?.connected && identity.account.mobileApp?.qr
+        ? identity.account.connectionKey : undefined
+      const mobileApp = mobileScope ? identity.account.mobileApp : undefined
+      useEffect(() => {
+        updateMobileView({ scope: mobileScope, app: mobileApp, menuOpen, settingsOpen, trigger, openDownload: setDownloadKey })
+        if (downloadKey && (downloadKey !== mobileScope || settingsOpen || mobileApp?.used !== false)) setDownloadKey(null)
+      }, [mobileScope, mobileApp, menuOpen, settingsOpen, downloadKey])
+      useEffect(() => () => {
+        if (mobileView.trigger === trigger) updateMobileView({ scope: undefined, app: undefined, trigger: undefined, openDownload: undefined })
+      }, [])
       const closeApprovals = useCallback(() => { setApprovalsOpen(false); trigger.current?.focus() }, [])
       const closeLogout = useCallback(() => { setLogoutOpen(false); setLogoutFailed(false); trigger.current?.focus() }, [])
       useEffect(() => {
@@ -2771,6 +2939,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dshAccountMenuIdentity' }, h(AccountAvatar, avatarProps), h('div', null, h('strong', null, label), h('small', null, t(connected ? 'enterpriseAccount' : 'signInHint'))),
             connected && h('div', { className: 'dshAccountMenuCredits', role: 'status' }, h('strong', null, credits ?? '—'), h('small', null, t(credits === null ? 'creditsUnavailable' : 'creditsRemaining')))),
           h(MenuItemButton, { icon: h(IconSettingsOutlineRegular), shortcut: settingsShortcut, disabled: busy, onSelect: () => { setMenuOpen(false); openSettings() } }, t('settings')),
+          mobileApp?.used === false && h(MenuItemButton, { icon: h(MobileIcon), disabled: busy, onSelect: () => {
+            setMenuOpen(false)
+            setDownloadKey(mobileScope)
+          } }, h('span', { className: 'dshAccountMenuRow' }, t('mobile'), h('small', { 'data-dsh-mobile-menu': '' }, t('mobileScan')))),
           Boolean(window.dshEnterpriseChat) && h(MenuItemButton, { icon: h(IconChecklistOutlineRegular), disabled: busy || !connected, onSelect: () => { setMenuOpen(false); setApprovalsOpen(true) } },
             h('span', { className: 'dshAccountMenuRow' }, t('approvals'), badge)),
           connected
@@ -2779,10 +2951,33 @@ window.__ModuleLoader__.load({
           identity.error && h('p', { className: 'dshAccountMenuError', role: 'alert' }, t('identityError')),
           identity.error && h(MenuItemButton, { disabled: busy, onSelect: () => { void identity.refresh() } }, t('again'))),
         Boolean(window.dshEnterpriseChat) && h(ApprovalsDialog, { open: approvalsOpen, onClose: closeApprovals, t }),
+        downloadKey && downloadKey === mobileScope && mobileApp?.used === false && !settingsOpen &&
+          h(MobileDownloadDialog, { app: mobileApp, t, onClose: () => setDownloadKey(null) }),
         h(LogoutDialog, { open: logoutOpen, busy, failed: logoutFailed, onCancel: closeLogout, onConfirm: () => { void confirmLogout() }, t }))
     }
 
+    const mobileEnabled = () => Boolean(window.dshDesktopEnterprise) && typeof window.dshDesktop?.openMobilePairing === 'function'
     const DESKTOP_SETTINGS_CSS = `
+      .dshMobileCard,.dshMobileIntro{border:1px solid var(--dsw-alias-border-l2);background:linear-gradient(115deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-2)),var(--dsw-alias-bg-layer-2));border-radius:14px}
+      .dshMobileCard{position:relative;width:100%;margin:0 0 6px;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+      .dshMobileCard button,.dshMobileAccess button{border:0;background:transparent;cursor:pointer;font:inherit;color:inherit;border-radius:inherit}
+      .dshMobileCard button:hover,.dshMobileAccess button:hover{background:var(--dsw-alias-interactive-bg-hover)}
+      .dshMobileCard button:focus-visible,.dshMobileAccess button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
+      .dshMobileCard .dshMobileLaunch{display:flex;justify-content:space-between;align-items:center;gap:4px;width:100%;padding:13px 20px 12px 10px;text-align:start;font-size:13px;line-height:1.5}
+      .dshMobileLaunch img{width:36%;max-width:82px;aspect-ratio:1;border-radius:6px}
+      .dshMobileLaunch small,.dshMobileRow small,.dshMobileIntro p,.dshMobileDownload p{display:block;margin:4px 0 0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.55;font-weight:400}
+      .dshMobileLaunch small{font-size:11px}.dshMobileLaunch b{display:block;margin-top:7px;font-weight:500;color:var(--dsw-alias-state-business-primary)}
+      .dshMobileCard .dshMobileDismiss{position:absolute;top:0;right:0;width:24px;height:24px;display:grid;place-items:center;padding:0;color:var(--dsw-alias-label-secondary)}
+      .dshMobileAnchor{position:relative;width:100%;height:0;pointer-events:none;z-index:2}
+      .dshMobileHint{position:absolute;bottom:4px;left:0;padding:9px 10px;border-radius:10px;color:var(--dsw-alias-bg-layer-2);background:var(--dsw-alias-label-primary);font-size:12px;line-height:1.5}
+      .dshMobileHint:after{content:'';position:absolute;bottom:-5px;left:18px;transform:rotate(45deg);width:10px;height:10px;background:inherit}
+      .dshMobileDownload{text-align:center;padding:4px 0 16px}.dshMobileDownload img{display:block;width:min(224px,100%);aspect-ratio:1;margin:0 auto 16px;border-radius:12px;border:1px solid var(--dsw-alias-border-l2)}
+      .dshMobileDownload strong{display:block;margin-bottom:10px;font-size:16px}
+      .dshMobileIntro{display:flex;align-items:center;gap:14px;padding:18px;margin-bottom:16px}.dshMobileIntro svg{flex:none;color:var(--dsw-alias-state-business-primary)}
+      .dshMobileAccess .dshMobileRow{display:flex;justify-content:space-between;gap:14px;align-items:center;text-align:start;width:100%;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;margin-bottom:10px;font-size:14px}
+      .dshMobileAccess .dshMobileRow:disabled{opacity:.6;cursor:wait}.dshMobileAccess .dshMobileBack{margin:0 0 14px;padding:5px 8px;border-radius:6px;font-size:14px}
+      .dshAccountMenuRow [data-dsh-mobile-menu]{color:var(--dsw-alias-label-secondary);font-size:12px}
+      body:has([data-dsh-mobile-settings-ready]) [data-dsh-desktop-utilities] [data-dsh-mobile-entry]:not(:has([data-connected])){display:none}
       .dshUsage{min-width:0}.dshUsageStorage{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:14px}.dshUsageStorage>span:last-child,.dshUsage .dshSettingsHint{color:var(--dsw-alias-label-secondary)}.dshUsageProgress{width:100%;height:6px;margin-top:10px;accent-color:var(--dsw-alias-state-business-primary)}
       .dshUsageModel{margin-top:28px}.dshUsageHeader{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px}.dshUsageHeader h3{margin:0;font-size:16px;font-weight:600}.dshUsageCalendarScroll{overflow-x:auto;padding-bottom:4px}.dshUsageMonths{display:grid;min-width:440px;gap:3px;margin-bottom:8px;color:var(--dsw-alias-label-secondary);font-size:12px}.dshUsageMonths span{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:clip}.dshUsageMonths span:last-child{text-align:right}.dshUsageGrid{display:grid;grid-template-rows:repeat(7,1fr);min-width:440px;gap:3px}.dshUsageDay{aspect-ratio:1;border-radius:2px;background:var(--dsw-alias-interactive-bg-hover)}.dshUsageDay[data-level='1']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 25%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='2']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='3']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='4']{background:var(--dsw-alias-state-business-primary)}.dshUsageDay[data-level='unknown']{outline:1px dashed var(--dsw-alias-border-l2);outline-offset:-1px;background:transparent}.dshUsageTotals{margin:26px 0 12px}.dshUsageTotals dt{font-size:14px;color:var(--dsw-alias-label-secondary)}.dshUsageTotals dd{margin:8px 0 0;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}.dshUsage .dshSettingsHint{font-size:12px;line-height:1.6}
       .dshUsageOverview{display:flex;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:14px 0;gap:0}.dshUsageOverview>div{flex:1;min-width:0;text-align:center;padding:0 10px;display:flex;flex-direction:column-reverse;gap:6px}.dshUsageOverview>div+div{border-left:1px solid var(--dsw-alias-border-l2)}.dshUsageOverview dt{font-size:12px;color:var(--dsw-alias-label-secondary)}.dshUsageOverview dd{margin:0;font-size:18px;font-weight:500;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.dshUsagePeriod{margin:10px 0 0}.dshUsageCalendarScroll{display:flex;flex-direction:column}.dshUsageMonths{order:1;margin:8px 0 0}.dshUsageFooter{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin-top:10px}.dshUsageFooter>.dshSettingsHint{margin:0}.dshUsageLegend{display:flex;align-items:center;justify-content:flex-end;flex:none;margin-left:auto;gap:4px;font-size:11px;color:var(--dsw-alias-label-secondary)}.dshUsageLegend .dshUsageDay{width:9px;height:9px}.dshUsageStorage{margin-top:24px;padding-top:20px;border-top:1px solid var(--dsw-alias-border-l2)}
@@ -3173,6 +3368,17 @@ window.__ModuleLoader__.load({
       registerSlot(ctx, 'desktop.account.usage', 'desktop-usage', Usage, { priority: 10 })
       registerSlot(ctx, 'settings.launcher', 'desktop-account-menu', AccountLauncher)
       const hasDesktopSettings = Boolean(desktopSettingsCapability('settingsInfo') || desktopSettingsCapability('settingsAction'))
+      if (mobileEnabled()) {
+        registerSlot(ctx, 'sidebar.footer.action', 'desktop-mobile-guide', MobileGuide)
+        ctx.slots.inject('settings.section', () => {
+          const unregister = ctx.slots.register({
+            name: 'settings.section', id: 'desktop-mobile-access', locale: DESKTOP_SETTINGS_NS,
+            order: 85, label: () => settingsT('mobileAccess'), inject: () => ({ t: settingsT })
+          }, MobileAccess)
+          updateMobileView({ settingsReady: true })
+          return () => { updateMobileView({ settingsReady: false }); unregister() }
+        })
+      }
       if (hasDesktopSettings) registerSlot(ctx, 'settings.section', 'desktop-about', About, {
         order: 90,
         label: () => settingsT('about')
@@ -3184,6 +3390,10 @@ window.__ModuleLoader__.load({
           id: ENTERPRISE_SECTION_ID,
           inject: () => ({})
         }, ({ size }) => h(IconUserOutlineMedium, { size: size || 18 })))
+
+        if (mobileEnabled()) ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+          name: 'settings.section.icon', id: 'desktop-mobile-access', inject: () => ({})
+        }, MobileIcon))
 
         if (hasDesktopSettings) ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
           name: 'settings.section.icon',
