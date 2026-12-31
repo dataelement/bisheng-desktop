@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createEnterpriseAppTokenCache, resolveEnterpriseAppAccess } from 'dsh-desktop-enterprise/auth-apps-host'
 import { EnterpriseAuthError as AppAuthError } from 'dsh-desktop-enterprise/auth'
+import type { MobileAppState } from './mobile-download'
 import { EnterpriseProfileState, type ProfileRefreshReason } from './profile-state'
 import type { MobileAccessAccount } from './shared/mobile-access-account'
 import { parseWorkSkillRequest, readSkillBytes } from './work-skills'
@@ -130,6 +131,7 @@ export interface EnterprisePublicModel {
 }
 
 export interface EnterprisePublicState {
+  mobileApp?: MobileAppState
   connected: boolean
   secureStorageAvailable: boolean
   phase: EnterprisePhase
@@ -243,7 +245,7 @@ const DEFAULT_MODEL_RECHECK_MS = 2 * 60_000
 
 export class EnterpriseService {
   private mutation: Promise<unknown> = Promise.resolve()
-  private readonly profile = new EnterpriseProfileState()
+  private readonly profile: EnterpriseProfileState
   private profileInFlight: Promise<EnterprisePublicState> | undefined
   private profileReadRevision = 0
   private refreshInFlight: { owner: string, promise: Promise<EnterprisePublicState> } | undefined
@@ -319,6 +321,7 @@ export class EnterpriseService {
   private defaultModelAppliedSeq = 0
 
   constructor(private readonly options: EnterpriseServiceOptions) {
+    this.profile = new EnterpriseProfileState(options.productName)
     if (options.signal) {
       const lifetime = options.signal
       this.options = {
@@ -369,6 +372,7 @@ export class EnterpriseService {
         if (current() && readRevision === this.profileReadRevision) {
           const status = error instanceof EnterprisePlatformError ? error.status : undefined
           this.profile.fail(status === 404 || status === 405)
+          this.publishPublicState()
           // A profile fetch/parse failure does not change account phase or model availability.
           // ensureAccess still owns the normal expiry/revocation semantics of the credentials.
           this.note('profile_refresh_failed', { status })
@@ -446,8 +450,10 @@ export class EnterpriseService {
       }
     }
     const connected = this.authState().connected
+    const mobileApp = connected ? this.profile.mobileApp(this.now()) : undefined
     return {
       connected,
+      ...(mobileApp ? { mobileApp } : {}),
       ...(connected && this.auditFields.length ? { audit_context: { fields: [...this.auditFields] } } : {}),
       ...(connected && this.auditTitleAvailable ? { audit_conversation_title: { version: 1 as const }, auditTitleEpoch: this.epoch } : {}),
       ...(connected && this.auditFeedbackAvailable ? { audit_message_feedback: { version: 1 as const }, auditFeedbackEpoch: this.epoch } : {}),
@@ -3502,6 +3508,7 @@ function publicStateSignature(state: EnterprisePublicState): string {
     defaultModelEpoch: state.defaultModelEpoch,
     base: state.base,
     user: state.user,
+    mobileApp: state.mobileApp,
     tenant: state.tenant,
     usage: state.usage,
     modelUsage: state.modelUsage,

@@ -106,7 +106,7 @@ async function runElectron(executable, fixture, environment) {
   }
 }
 
-it.skipIf(!supported)('opens authenticated account settings and keeps repair and phone in the real Electron launcher', async () => {
+it.skipIf(!supported).each([false, true])('opens authenticated settings and preserves Electron launcher actions (mobile download configured: %s)', async mobileConfigured => {
   const executable = createRequire(import.meta.url)('electron')
   if (typeof executable !== 'string') throw new Error('Run this suite in ordinary Node with the native Electron dependency installed')
   const fixture = await realpath(await mkdtemp(join(tmpdir(), 'dsh-enterprise-ui-')))
@@ -129,7 +129,7 @@ it.skipIf(!supported)('opens authenticated account settings and keeps repair and
     const dshHome = join(fixture, 'app-data', DEVELOPMENT_PROFILE, 'harness')
     await mkdir(dshHome, { recursive: true })
     await writeFile(join(dshHome, '.web-import-decision.json'), JSON.stringify({ decision: 'skipped', source: join(fixture, 'empty-web-home'), at: new Date().toISOString() }))
-    await writeFile(join(fixture, 'launcher.cjs'), '(' + electronFixture.toString() + ')()')
+    await writeFile(join(fixture, 'launcher.cjs'), '(' + electronFixture.toString() + ')(' + JSON.stringify(mobileConfigured) + ')')
     const common = { absWorkingDir: projectRoot, bundle: true, packages: 'external', external: ['electron'], platform: 'node', target: 'node22', logLevel: 'silent', loader: { '.svg': 'text' } }
     await build({ ...common, format: 'esm', entryPoints: {
       index: join(projectRoot, 'packages/dsh-desktop-enterprise/desktop/main.ts'),
@@ -170,7 +170,7 @@ it.skipIf(!supported)('opens authenticated account settings and keeps repair and
       signedIn: true, bridge: true, securePreferences: true, hostEndpoint: 200, accountConnected: true,
       accountPhase: 'connected', desktopVersion: version, harnessVersion: expect.any(String), loginForm: false, workModeMounted: true,
       escapeClosed: true, accountRepairEntries: 0, accountPhoneEntries: 0, launcherRepairEntries: 1, launcherPhoneEntries: 1,
-      wideLauncherAligned: true,
+      wideLauncherAligned: true, mobileGuideVerified: mobileConfigured,
       repairDraftOpened: true
     })
     expect(proof.harnessVersion.length).toBeGreaterThan(0)
@@ -292,8 +292,8 @@ async function measureWelcomeDock({ welcome, nativeStyles, ppt }) {
   return measurements
 }
 
-function electronFixture() {
-  const { app, shell, safeStorage } = require('electron')
+function electronFixture(mobileConfigured) {
+  const { app, shell, safeStorage, net } = require('electron')
   const { join } = require('node:path')
   const { pathToFileURL } = require('node:url')
   const root = __dirname
@@ -364,7 +364,7 @@ function electronFixture() {
       try {
         const preferences = window.webContents.getLastWebPreferences()
         if (!preferences.sandbox || !preferences.contextIsolation || preferences.nodeIntegration || !preferences.webSecurity) throw new Error('Application security preferences changed')
-        const result = await window.webContents.executeJavaScript('(' + async function () {
+        const result = await window.webContents.executeJavaScript('(' + async function (hasDownload) {
           const waitFor = (selector, absent = false, timeout = 30_000) => new Promise((resolve, reject) => {
             const check = () => absent ? !document.querySelector(selector) : document.querySelector(selector)
             if (check()) return resolve(check())
@@ -373,7 +373,7 @@ function electronFixture() {
             observer.observe(document.documentElement, { childList: true, attributes: true, subtree: true })
           })
           await waitFor('#dsh-panel-work')
-          const launcher = await waitFor('[data-dsh-account-launcher]')
+          await waitFor('[data-dsh-account-launcher]')
           await waitFor('[data-dsh-account-launcher] button[aria-label*="Alice"]')
           if (typeof window.dshEnterpriseChat?.state !== 'function' || typeof window.dshDesktopEnterprise?.settingsInfo !== 'function') throw new Error('Enterprise preload bridge missing')
           const info = await window.dshDesktopEnterprise.settingsInfo()
@@ -387,26 +387,36 @@ function electronFixture() {
               secureStorageAvailable: typeof account.secureStorageAvailable === 'boolean' ? account.secureStorageAvailable : 'missing'
             }))
           }
-          const trigger = launcher.querySelector('button[aria-haspopup="menu"]')
+          if (hasDownload) {
+            // The loopback platform does not serve Chat. Select its empty native Work session.
+            const work = await waitFor('[data-row-key^="session:"]', false, 6_000)
+            work.click()
+            await waitFor('#dsh-panel-work:not([hidden])', false, 5_000)
+            await waitFor('[data-dsh-mobile-guide]', false, 12_000)
+            await waitFor('[data-dsh-mobile-settings-ready]', false, 5_000)
+          } else if (document.querySelector('[data-dsh-mobile-guide]')) throw new Error('Legacy profile unexpectedly shows a promotion')
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const trigger = await waitFor('[data-dsh-account-launcher] button[aria-haspopup="menu"]')
           if (!trigger || trigger.disabled) throw new Error('Account launcher is unavailable')
           const utilitySelector = '[data-slot="settings.launcher.action"] [data-dsh-desktop-utilities]'
           const wideUtilities = utilitySelector + '[data-wide="true"]'
           const repairButton = await waitFor(wideUtilities + ' button[data-dsh-repair-entry]')
           const phoneButton = await waitFor(wideUtilities + ' button[data-dsh-mobile-entry]')
-          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
           const triggerRect = trigger.getBoundingClientRect()
           const repairRect = repairButton.getBoundingClientRect()
           const phoneRect = phoneButton.getBoundingClientRect()
           const centerY = rect => rect.top + rect.height / 2
           const before = (left, right) => left.right <= right.left + 1
-          const wideLauncherAligned = [triggerRect, repairRect, phoneRect].every(rect => rect.width > 0 && rect.height > 0) &&
-            [repairRect, phoneRect].every(rect => Math.abs(centerY(rect) - centerY(triggerRect)) <= 2) &&
-            before(triggerRect, repairRect) && before(repairRect, phoneRect)
+          const visibleActions = hasDownload ? [repairRect] : [repairRect, phoneRect]
+          const wideLauncherAligned = [triggerRect, ...visibleActions].every(rect => rect.width > 0 && rect.height > 0) &&
+            visibleActions.every(rect => Math.abs(centerY(rect) - centerY(triggerRect)) <= 2) &&
+            before(triggerRect, repairRect) && (hasDownload ? phoneRect.width === 0 : before(repairRect, phoneRect))
           if (!wideLauncherAligned) {
             throw new Error('Wide launcher controls must share one row: ' + JSON.stringify({ account: triggerRect, repair: repairRect, phone: phoneRect }))
           }
           trigger.click()
           const menu = await waitFor('.dshAccountMenu[role="menu"]')
+          if (Boolean(menu.querySelector('[data-dsh-mobile-menu]')) !== hasDownload) throw new Error('Unexpected mobile menu visibility')
           const buttons = Array.from(menu.querySelectorAll('button'))
           // MenuItemButton renders shortcut keycaps inside the button, outside its label.
           const menuLabel = button => {
@@ -464,11 +474,32 @@ function electronFixture() {
           }
           const loginForm = Boolean(document.querySelector('.dshEnterprise input[placeholder="https://bisheng.example.com"]'))
           if (loginForm) throw new Error('Authenticated settings unexpectedly show a login form')
+          let mobileGuideVerified = false
+          if (hasDownload) {
+            const nav = Array.from(document.querySelectorAll('[data-shortcut-modal="settings"] nav button'))
+            const access = nav.find(button => /^(手机访问|Mobile access)$/i.test(button.textContent.trim()))
+            if (!access) throw new Error('Mobile access section missing')
+            access.click()
+            const page = await waitFor('[data-dsh-mobile-access]')
+            const pair = page.querySelector('[data-dsh-mobile-pair]')
+            const redownload = page.querySelector('[data-dsh-mobile-redownload]')
+            if (!pair?.getClientRects().length || !redownload?.getClientRects().length || pair.disabled || redownload.disabled) {
+              throw new Error('Settings must keep both mobile download and browser pairing available')
+            }
+            redownload.click()
+            const qr = await waitFor('[data-dsh-mobile-qr]')
+            const close = qr.closest('.dshMobileAccess')?.querySelector('button.dshMobileBack')
+            if (!close || !qr.getClientRects().length) throw new Error('Download dialog is not visible or dismissible')
+            close.click()
+            await waitFor('[data-dsh-mobile-qr]', true)
+            await waitFor('[data-dsh-mobile-access]')
+            mobileGuideVerified = true
+          }
           return { signedIn: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,
             desktopVersion: info.desktopVersion, harnessVersion: info.harnessVersion, loginForm, workModeMounted: true,
             accountRepairEntries, accountPhoneEntries, launcherRepairEntries: launcherRepair.length, launcherPhoneEntries: launcherPhone.length,
-            wideLauncherAligned }
-        }.toString() + ')()')
+            wideLauncherAligned, mobileGuideVerified }
+        }.toString() + ')(' + JSON.stringify(mobileConfigured) + ')')
         await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         window.webContents.focus()
         window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
@@ -483,6 +514,53 @@ function electronFixture() {
             observer.observe(document.documentElement, { childList: true, subtree: true })
           })
         }.toString() + ')()')
+        if (mobileConfigured) {
+          await window.webContents.executeJavaScript('(' + async function () {
+            const until = async (selector, absent = false) => {
+              const end = Date.now() + 5_000
+              while (Date.now() < end) {
+                const element = document.querySelector(selector)
+                if (absent ? !element : element?.getClientRects().length) return element
+                await new Promise(resolve => setTimeout(resolve, 25))
+              }
+              throw new Error((absent ? 'Unexpected ' : 'Missing ') + selector)
+            }
+            const verifyDownload = async (source, expectedQr) => {
+              source.click()
+              const qr = await until('[data-dsh-mobile-qr]')
+              const image = qr.matches('img') ? qr : qr.querySelector('img')
+              if (!image) throw new Error('Download modal is missing a QR image')
+              await image.decode()
+              if (image.src !== expectedQr || !image.naturalWidth || !image.src.startsWith('data:image/')) throw new Error('Download QR is not locally rendered')
+              qr.closest('[role="dialog"]').querySelector('button[aria-label]').click()
+              await until('[data-dsh-mobile-qr]', true)
+            }
+            const guide = await until('[data-dsh-mobile-guide]')
+            const download = guide.querySelector('[data-dsh-mobile-download]')
+            const dismiss = guide.querySelector('[data-dsh-mobile-dismiss]')
+            if (!download || !dismiss) throw new Error('Missing mobile guide actions')
+            for (const action of [download, dismiss]) {
+              const box = action.getBoundingClientRect()
+              if (!action.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) {
+                throw new Error('Mobile guide action is obscured')
+              }
+            }
+            const smallQr = download.querySelector('img')
+            await smallQr.decode()
+            await verifyDownload(download, smallQr.src)
+            const card = await until('[data-dsh-mobile-guide]')
+            card.querySelector('[data-dsh-mobile-dismiss]').click()
+            await until('[data-dsh-mobile-guide]', true)
+            const hint = await until('[data-dsh-mobile-hint]')
+            const trigger = await until('[data-dsh-account-launcher] button[aria-haspopup="menu"]')
+            if (hint.getBoundingClientRect().bottom > trigger.getBoundingClientRect().top + 1) throw new Error('Mobile hint covers the account trigger')
+            trigger.click()
+            await until('[data-dsh-mobile-hint]', true)
+            const entry = await until('.dshAccountMenu [data-dsh-mobile-menu]')
+            await verifyDownload(entry.closest('button'), smallQr.src)
+            await until('[data-dsh-mobile-guide]', true)
+          }.toString() + ')()')
+        }
         const openRepairFromLauncher = async () => {
           const repairPageLoaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve))
           await window.webContents.executeJavaScript('(' + function () {
@@ -523,6 +601,21 @@ function electronFixture() {
   const mockReady = importModule(pathToFileURL(join(process.env.DSH_ENTERPRISE_UI_PROJECT, 'scripts/mock-bisheng-enterprise.mjs')).href).then(async ({ createMockEnterpriseServer }) => {
     mock = createMockEnterpriseServer({ port: 0 })
     origin = await mock.listen()
+    // The shared loopback mock models a legacy deployment without /profile.
+    // Only supply this one optional response in the configured scenario.
+    if (mobileConfigured) {
+      const originalFetch = net.fetch.bind(net)
+      net.fetch = async (input, init) => {
+        if (input !== origin + '/api/v1/dsh/profile') return originalFetch(input, init)
+        if (init?.method !== 'GET' || !new Headers(init.headers).has('authorization')) return new Response(null, { status: 401 })
+        const user = mock.state.users.get('user-alice')
+        return Response.json({
+          user: { id: user.id, username: user.username, display_name: user.displayName },
+          tenant: user.tenant,
+          mobile_app: { used: false, download_url: 'https://example.com/mobile' }
+        })
+      }
+    }
   })
   app.on('will-quit', () => { void mock?.close() })
   mockReady.then(() => importModule(pathToFileURL(join(root, 'out/main/index.js')).href)).catch(error => finish(error))
