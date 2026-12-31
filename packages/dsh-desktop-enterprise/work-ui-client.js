@@ -2123,7 +2123,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       // native view must start below the band, otherwise it would cover the CSS
       // drag hit area while Chromium is still painting or recovering the page.
       const macLoadingFrame = document.documentElement.dataset.platform === 'darwin' &&
-        (waitingForContent || !state.connected || state.phase !== 'ready' || state.documentFailed) &&
+        mode === 'chat' && (waitingForContent || !state.connected || state.phase !== 'ready' || state.documentFailed) &&
         !settingsOpen && !state.approvalsOpen && !state.accountDialogOpen && !state.signInPromptOpen &&
         !projectDialogOpen && !cloudDeleteOpen && !cloudRenameOpen
       React.useEffect(() => navigation.start(), [navigation])

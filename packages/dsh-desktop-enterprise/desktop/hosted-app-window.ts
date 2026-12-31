@@ -36,11 +36,13 @@ function isLocalOrPrivateHost(hostname: string): boolean {
   if (parts.length !== 4 || parts.some(part => !/^\d+$/u.test(part))) return false
   const first = Number(parts[0])
   const second = Number(parts[1])
+  const third = Number(parts[2])
   return first === 0 || first === 10 || first === 127 || (first === 169 && second === 254) ||
     (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168) ||
-    (first === 100 && second >= 64 && second <= 127) || (first === 192 && second === 0) ||
-    (first === 198 && second >= 18 && second <= 19) || (first === 198 && second === 51) ||
-    (first === 203 && second === 0) || first >= 224
+    (first === 100 && second >= 64 && second <= 127) ||
+    (first === 192 && second === 0 && (third === 0 || third === 2)) ||
+    (first === 198 && second >= 18 && second <= 19) || (first === 198 && second === 51 && third === 100) ||
+    (first === 203 && second === 0 && third === 113) || first >= 224
 }
 
 function isPublicAddress(address: string): boolean {
@@ -249,9 +251,28 @@ export class HostedAppWindows {
         return
       }
       this.windows.add(popup)
-      popup.once('closed', () => this.windows.delete(popup))
-      child.once('closed', () => { if (!popup.isDestroyed()) popup.destroy() })
-      if (owner && owner !== popup) owner.once('closed', () => { if (!popup.isDestroyed()) popup.destroy() })
+      let childClosed: (() => void) | undefined
+      let ownerClosed: (() => void) | undefined
+      const detachCloseListeners = (): void => {
+        if (childClosed) child.off('closed', childClosed)
+        if (owner && ownerClosed) owner.off('closed', ownerClosed)
+      }
+      popup.once('closed', () => {
+        this.windows.delete(popup)
+        detachCloseListeners()
+      })
+      childClosed = () => {
+        if (!popup.isDestroyed()) popup.destroy()
+        detachCloseListeners()
+      }
+      child.once('closed', childClosed)
+      if (owner && owner !== popup) {
+        ownerClosed = () => {
+          if (!popup.isDestroyed()) popup.destroy()
+          detachCloseListeners()
+        }
+        owner.once('closed', ownerClosed)
+      }
       this.configureExternalChild(popup, browserSession, identityKey, appearance, child)
     })
     child.webContents.setWindowOpenHandler(({ url }) => {

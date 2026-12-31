@@ -32,6 +32,7 @@ afterEach(() => {
   document.getElementById('dsh-desktop-update-root')?.remove()
   ipc.handlers.clear()
   document.body.replaceChildren()
+  document.head.querySelectorAll('[data-test-desktop-modes]').forEach(style => style.remove())
   delete document.documentElement.dataset.platform
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -41,6 +42,7 @@ afterEach(() => {
 it('raises Chat/Work tabs above the macOS loading drag strip', () => {
   document.documentElement.dataset.platform = 'darwin'
   const style = document.createElement('style')
+  style.dataset.testDesktopModes = 'true'
   style.textContent = desktopModesCss
   document.head.append(style)
   const f = fixture({ initialState: { phase: 'loading', connected: false, conversationId: 'new', landing: true } })
@@ -66,6 +68,8 @@ it('keeps a macOS drag strip available while the enterprise page is loading or d
   await f.change({ phase: 'error', connected: false })
   expect(modes?.hasAttribute('data-dsh-loading-drag-strip')).toBe(true)
   await f.change({ settingsOpen: true })
+  expect(modes?.hasAttribute('data-dsh-loading-drag-strip')).toBe(false)
+  await f.change({ settingsOpen: false, mode: 'work', phase: 'loading', connected: false, workLanding: true })
   expect(modes?.hasAttribute('data-dsh-loading-drag-strip')).toBe(false)
 })
 function fixture({ capture, palette, initialState = {} } = {}) {
