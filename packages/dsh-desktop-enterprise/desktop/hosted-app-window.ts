@@ -12,6 +12,43 @@ function webTarget(value: string): URL | undefined {
   } catch { return undefined }
 }
 
+function sameOriginFrame(value: string, current: string | undefined): boolean {
+  if (!current || value === 'about:blank') return current !== undefined
+  try {
+    const target = new URL(value)
+    const parent = new URL(current)
+    if (target.protocol === 'blob:') return target.origin === parent.origin
+    if (!['http:', 'https:'].includes(target.protocol)) return false
+    return target.origin === parent.origin
+  } catch { return false }
+}
+
+function isLocalOrPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/gu, '')
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host === '::1' || host === '0.0.0.0') return true
+  if (host.includes(':')) return host === '::1' || host.startsWith('::ffff:') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')
+  const parts = host.split('.')
+  if (parts.length !== 4 || parts.some(part => !/^\d+$/u.test(part))) return false
+  const first = Number(parts[0])
+  const second = Number(parts[1])
+  return first === 10 || first === 127 || (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168)
+}
+
+function externalTarget(value: string): URL | undefined {
+  const target = webTarget(value)
+  return target && !isLocalOrPrivateHost(target.hostname) ? target : undefined
+}
+
+function externalRequestAllowed(value: string): boolean {
+  if (value === 'about:blank' || value.startsWith('data:') || value.startsWith('blob:')) return true
+  if (externalTarget(value) !== undefined) return true
+  try {
+    const target = new URL(value)
+    return (target.protocol === 'ws:' || target.protocol === 'wss:') && !target.username && !target.password && !isLocalOrPrivateHost(target.hostname)
+  } catch { return false }
+}
+
 // The workspace supplies a URL, not a card type. Never grant a cross-origin
 // launch the enterprise session, even if its path resembles a hosted app.
 function appTarget(source: string, target: URL, base: string): 'external' | URL | undefined {
@@ -37,6 +74,23 @@ function externalSession(): Session {
   const isolated = session.fromPartition(`external-app-${randomUUID()}`)
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   isolated.setPermissionCheckHandler(() => false)
+  const optional = isolated as Session & {
+    setDevicePermissionHandler?: (handler: () => boolean) => void
+    setDisplayMediaRequestHandler?: (handler: (request: unknown, callback: (streams: object) => void) => void) => void
+    on?: (event: string, listener: (...args: unknown[]) => void) => Session
+  }
+  optional.setDevicePermissionHandler?.(() => false)
+  optional.setDisplayMediaRequestHandler?.((_request, callback) => callback({}))
+  const webRequest = isolated.webRequest as unknown as {
+    onBeforeRequest?: (listener: (details: { url: string }, callback: (result: { cancel: boolean }) => void) => void) => void
+  }
+  webRequest.onBeforeRequest?.((details, callback) => {
+    callback({ cancel: !externalRequestAllowed(details.url) })
+  })
+  optional.on?.('will-download', (event: unknown) => {
+    const downloadable = event as { preventDefault?: () => void }
+    downloadable.preventDefault?.()
+  })
   return isolated
 }
 
@@ -47,12 +101,20 @@ function resolveLaunch(url: string, account: Session, child: BrowserWindow): Pro
     session: account, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true
   } })
   const contents = relay.webContents
-  let cleanup: () => void
+  let cleanup: () => void = () => {}
   return new Promise<string>((resolve, reject) => {
-    const cancel = (): void => reject(new Error('External app launch interrupted'))
-    const timer = setTimeout(cancel, 20000)
+    let settled = false
+    let graceTimer: NodeJS.Timeout | undefined
+    const finish = (action: () => void): void => {
+      if (settled) return
+      settled = true
+      action()
+    }
+    const cancel = (): void => finish(() => reject(Object.assign(new Error('External app launch interrupted'), { code: 'ERR_EXTERNAL_APP_CANCELLED' })))
+    const timer = setTimeout(() => finish(() => reject(Object.assign(new Error('External app launch timed out'), { code: 'ERR_EXTERNAL_APP_TIMEOUT' }))), 20000)
     const forward = (destination: string): void => {
-      if (webTarget(destination)) resolve(destination)
+      const target = externalTarget(destination)
+      if (target) finish(() => resolve(target.href))
       else cancel()
     }
     const navigate = (event: Electron.Event, destination: string): void => {
@@ -60,8 +122,19 @@ function resolveLaunch(url: string, account: Session, child: BrowserWindow): Pro
       forward(destination)
     }
     contents.on('will-navigate', navigate)
+    contents.on('will-frame-navigate', details => {
+      if (details.isMainFrame) navigate(details, details.url)
+      else if (!sameOriginFrame(details.url, contents.getURL())) details.preventDefault()
+    })
     contents.on('will-redirect', (event, destination, _inPlace, mainFrame) => {
       if (mainFrame) navigate(event, destination)
+      else event.preventDefault()
+    })
+    contents.on('will-attach-webview', event => event.preventDefault())
+    contents.on('did-finish-load', () => {
+      const current = contents.getURL()
+      if (current && current !== url && externalTarget(current)) { forward(current); return }
+      graceTimer = setTimeout(() => finish(() => reject(Object.assign(new Error('External app returned no launch destination'), { code: 'ERR_EXTERNAL_APP_UNEXPECTED_RESPONSE' }))), 250)
     })
     contents.setWindowOpenHandler(({ url }) => {
       forward(url)
@@ -70,9 +143,10 @@ function resolveLaunch(url: string, account: Session, child: BrowserWindow): Pro
     child.once('closed', cancel)
     contents.once('render-process-gone', cancel)
     contents.once('destroyed', cancel)
-    void contents.loadURL(url).catch(cancel)
+    void contents.loadURL(url).catch(() => finish(() => reject(Object.assign(new Error('External app launch failed'), { code: 'ERR_EXTERNAL_APP_LOAD_FAILED' }))))
     cleanup = () => {
       clearTimeout(timer)
+      if (graceTimer) clearTimeout(graceTimer)
       child.off('closed', cancel)
       if (!contents.isDestroyed()) contents.close()
     }
@@ -81,34 +155,71 @@ function resolveLaunch(url: string, account: Session, child: BrowserWindow): Pro
 
 export class HostedAppWindows {
   private readonly windows = new Set<BrowserWindow>()
+  private externalLease?: { identityKey: string; session: Session }
 
   constructor(private readonly note: (line: string) => void) {}
 
   private external(url: string): void {
-    if (webTarget(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
+    if (externalTarget(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
   }
 
-  open(source: string, url: string, base: string, enterpriseSession: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>): void {
-    const target = webTarget(url)
-    if (!target) return
-    const root = appTarget(source, target, base)
-    if (!root) return this.external(url)
+  private externalFor(identityKey: string): Session {
+    if (this.externalLease?.identityKey === identityKey) return this.externalLease.session
+    if (this.externalLease) this.clear()
+    const isolated = externalSession()
+    this.externalLease = { identityKey, session: isolated }
+    return isolated
+  }
 
-    // Do not inherit the workspace preload or an opener reference.
-    const browserSession = root === 'external' ? externalSession() : enterpriseSession
+  private configureExternalChild(child: BrowserWindow, browserSession: Session, identityKey: string, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>): void {
+    const guard = (event: Electron.Event, destination: string, mainFrame = true): void => {
+      if (mainFrame) {
+        if (!externalTarget(destination)) event.preventDefault()
+      } else if (!sameOriginFrame(destination, child.webContents.getURL())) {
+        event.preventDefault()
+      }
+    }
+    child.webContents.on('will-navigate', (event, destination) => guard(event, destination))
+    child.webContents.on('will-frame-navigate', details => guard(details, details.url, details.isMainFrame))
+    child.webContents.on('will-redirect', (event, destination, _inPlace, mainFrame = true) => guard(event, destination, mainFrame))
+    child.webContents.on('will-attach-webview', event => event.preventDefault())
+    child.webContents.on('login', (event, _details, _authInfo, callback) => { event.preventDefault(); callback() })
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      if (externalTarget(url)) this.openExternalPopup(url, child, browserSession, identityKey, appearance)
+      else this.note('[enterprise-chat] external_popup_blocked')
+      return { action: 'deny' }
+    })
+  }
+
+  private openExternalPopup(url: string, owner: BrowserWindow, browserSession: Session, identityKey: string, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>): void {
     const { width, height } = owner.getBounds()
     const child = new BrowserWindow({
       width, height, autoHideMenuBar: true,
       webPreferences: { session: browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true }
     })
     this.windows.add(child)
-    child.once('closed', () => {
-      this.windows.delete(child)
-      if (root === 'external') {
-        void Promise.all([browserSession.clearStorageData(), browserSession.closeAllConnections()])
-          .catch(() => this.note('[enterprise-chat] external_app_cleanup_failed'))
-      }
+    child.once('closed', () => this.windows.delete(child))
+    this.configureExternalChild(child, browserSession, identityKey, appearance)
+    void child.loadURL(url).catch(() => {
+      if (!child.isDestroyed()) this.note('[enterprise-chat] external_popup_load_failed')
     })
+  }
+
+  open(source: string, url: string, base: string, enterpriseSession: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>, identityKey = 'default'): void {
+    const target = webTarget(url)
+    if (!target) return
+    const root = appTarget(source, target, base)
+    if (!root) return this.external(url)
+
+    // Do not inherit the workspace preload or an opener reference.
+    const browserSession = root === 'external' ? this.externalFor(identityKey) : enterpriseSession
+    const { width, height } = owner.getBounds()
+    const child = new BrowserWindow({
+      width, height, autoHideMenuBar: true,
+      webPreferences: { session: browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true }
+    })
+    this.windows.add(child)
+    child.once('closed', () => this.windows.delete(child))
     // The application's Close Page menu command only targets the main workspace.
     const isMac = process.platform === 'darwin'
     child.webContents.on('before-input-event', (event, input) => {
@@ -126,7 +237,9 @@ export class HostedAppWindows {
         // Do not replace a newer navigation with the error page.
         if (child.isDestroyed() || (error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED')) return
         this.note('[enterprise-chat] hosted_app_load_failed')
-        errorPage = hostedAppErrorPage(appearance)
+        const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+        const kind = code === 'ERR_EXTERNAL_APP_TIMEOUT' ? 'timeout' : code === 'ERR_EXTERNAL_APP_UNEXPECTED_RESPONSE' ? 'unexpected' : 'load'
+        errorPage = hostedAppErrorPage(appearance, kind)
         try {
           await child.loadURL(errorPage)
         } catch {
@@ -134,26 +247,23 @@ export class HostedAppWindows {
         }
       }
     }
-    const guard = (event: Electron.Event, destination: string): void => {
-      if (root === 'external') {
-        // Allow web login redirects, but never launch local or custom protocols.
-        if (!webTarget(destination)) event.preventDefault()
+    child.webContents.on('will-navigate', (event, destination) => {
+      if (destination === RETRY_LINK && errorPage && child.webContents.getURL() === errorPage) {
+        event.preventDefault()
+        errorPage = undefined
+        setImmediate(() => { if (!child.isDestroyed()) void load() })
         return
       }
-      try { resolveEnterpriseUrl(destination, root.href) }
-      catch { event.preventDefault() }
+      if (root === 'external') return
+      try { resolveEnterpriseUrl(destination, root.href) } catch { event.preventDefault() }
+    })
+    if (root === 'external') this.configureExternalChild(child, browserSession, identityKey, appearance)
+    else {
+      child.webContents.on('will-redirect', (event, destination) => {
+        try { resolveEnterpriseUrl(destination, root.href) } catch { event.preventDefault() }
+      })
+      child.webContents.setWindowOpenHandler(({ url }) => { this.external(url); return { action: 'deny' } })
     }
-    child.webContents.on('will-navigate', (event, destination) => {
-      if (destination !== RETRY_LINK || !errorPage || child.webContents.getURL() !== errorPage) return guard(event, destination)
-      event.preventDefault()
-      errorPage = undefined
-      setImmediate(() => { if (!child.isDestroyed()) void load() })
-    })
-    child.webContents.on('will-redirect', guard)
-    child.webContents.setWindowOpenHandler(({ url }) => {
-      this.external(url)
-      return { action: 'deny' }
-    })
     void load()
   }
 
@@ -162,5 +272,9 @@ export class HostedAppWindows {
   clear(): void {
     for (const child of this.windows) if (!child.isDestroyed()) child.destroy()
     this.windows.clear()
+    const external = this.externalLease
+    this.externalLease = undefined
+    if (external) void Promise.all([external.session.clearStorageData(), external.session.closeAllConnections()])
+      .catch(() => this.note('[enterprise-chat] external_app_cleanup_failed'))
   }
 }

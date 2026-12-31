@@ -35,6 +35,7 @@ vi.mock('electron', async () => {
         fake.windows.push(this)
       }
       webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+      getBounds = () => ({ x: 0, y: 0, width: 1280, height: 860 })
       loadURL = vi.fn(async (url: string) => {
         if (fake.appFailures && url.startsWith('https:')) {
           fake.appFailures -= 1
@@ -158,7 +159,7 @@ describe('enterprise Chat host boundary', () => {
       expect(relay.session).toBe(contents.session)
       expect(relay.loadURL).toHaveBeenCalledWith(url)
       const redirect = { preventDefault: vi.fn() }
-      const destination = 'http://localhost:4001/workspace/c?view=mine#today'
+      const destination = 'https://external.example/workspace/c?view=mine#today'
       relay.emit('will-navigate', redirect, destination)
       await flush()
       expect(redirect.preventDefault).toHaveBeenCalledOnce()
@@ -171,7 +172,7 @@ describe('enterprise Chat host boundary', () => {
       expect(prefs?.session).toBeDefined()
       expect(prefs?.session).not.toBe(contents.session)
       expect(other.options.webPreferences?.session).not.toBe(contents.session)
-      expect(other.options.webPreferences?.session).not.toBe(prefs?.session)
+      expect(other.options.webPreferences?.session).toBe(prefs?.session)
       const event = { preventDefault: vi.fn() }
       child.webContents.emit('will-redirect', event, 'https://login.example/signin')
       expect(event.preventDefault).not.toHaveBeenCalled()
@@ -179,7 +180,7 @@ describe('enterprise Chat host boundary', () => {
       child.webContents.emit('will-redirect', event, 'custom:launch')
       expect(event.preventDefault).toHaveBeenCalledTimes(2)
       child.close()
-      expect(prefs?.session?.clearStorageData).toHaveBeenCalledOnce()
+      expect(prefs?.session?.clearStorageData).not.toHaveBeenCalled()
       expect(contents.session.clearStorageData).not.toHaveBeenCalled()
       contents.setURL('https://enterprise.example/workspace/c/new')
       open({ url })
@@ -187,6 +188,31 @@ describe('enterprise Chat host boundary', () => {
       f.change({ connected: false, connectionKey: '' })
       expect(other.destroy).toHaveBeenCalledOnce()
     } finally { f.host.dispose() }
+  })
+
+  it('keeps external app popups in the same BiSheng window session and reports a direct launch response', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps?embed=dsh')
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      const launch = 'https://enterprise.example/workspace/external-apps/070a415586db47ef8241445705d223e0/open'
+      open({ url: launch })
+      const child = fake.windows[0]
+      if (!child) throw new Error('Missing external app window')
+      await flush()
+      await vi.advanceTimersByTimeAsync(250)
+      await flush()
+      expect(child.loadURL).toHaveBeenCalledWith(expect.stringContaining('data:text/html'))
+      const popupOpen = (child.webContents as any).setWindowOpenHandler.mock.calls[0][0]
+      popupOpen({ url: 'https://external.example/oauth/authorize' })
+      const popup = fake.windows.at(-1)
+      if (!popup) throw new Error('Missing external popup')
+      expect(popup.options.webPreferences?.session).toBe(child.options.webPreferences?.session)
+    } finally { f.host.dispose(); vi.useRealTimers() }
   })
 
   it.each(['retry', 'crash', 'network retry'])('preserves the hosted document and refreshes its session on Chat %s', async reason => {

@@ -1187,7 +1187,7 @@ export class EnterpriseChatView {
         isolated.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin)
         const view = createWorkspaceView(isolated, credential.base, this.note, (source, url) => {
           if (generation !== this.generation || this.view !== source || !this.owner || this.owner.isDestroyed()) return
-          this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation)
+          this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation, key)
         })
         // Observe successful saves on this identity-owned browser session. Use the
         // server's current profile and permissions rather than request data.
