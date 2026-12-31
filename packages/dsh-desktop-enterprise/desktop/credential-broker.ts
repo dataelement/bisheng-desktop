@@ -33,6 +33,7 @@ const JSON_ROUTES = new Map<string, 'GET' | 'POST'>([
   ['/v1/workbench/verify', 'POST'],
   ['/v1/workbench/materialize', 'POST'],
   ['/v1/workbench/release', 'POST'],
+  ['/v1/work-files', 'POST'],
   ['/v1/work-resources', 'POST'],
   ['/v1/work-skills', 'POST'],
   ['/v1/work-mcp', 'POST']
@@ -48,7 +49,7 @@ export interface EnterpriseCredentialBroker {
 
 export async function startEnterpriseCredentialBroker(
   service: EnterpriseService,
-  options: { allowInsecureLoopback: boolean } = { allowInsecureLoopback: false }
+  options: { allowInsecureLoopback: boolean; onAccountPoll?: () => void } = { allowInsecureLoopback: false }
 ): Promise<EnterpriseCredentialBroker> {
   let capability = createCapability()
   const authBroker = createEnterpriseAuthBroker(service, readJsonBody, sendJson)
@@ -112,7 +113,12 @@ export async function startEnterpriseCredentialBroker(
     }
     try {
       if (path === '/v1/state') {
-        sendJson(response, 200, await service.readState())
+        const state = await service.readState()
+        sendJson(response, 200, state)
+        if (state.connected && request.headers['x-dsh-account-poll'] === '1') {
+          // The snapshot is complete. Renderer lifecycle must not affect the poll.
+          try { options.onAccountPoll?.() } catch { /* Window closed during delivery. */ }
+        }
         return
       }
       if (path === '/v1/audit/policy') {
@@ -188,12 +194,13 @@ export async function startEnterpriseCredentialBroker(
         } finally { request.off('aborted', abort); response.off('close', abort) }
         return
       }
-      if (path === '/v1/work-resources' || path === '/v1/work-mcp') {
+      if (path === '/v1/work-files' || path === '/v1/work-resources' || path === '/v1/work-mcp') {
         const controller = new AbortController()
         const abort = () => { if (!response.writableFinished) controller.abort() }
         request.on('aborted', abort)
         response.on('close', abort)
-        try { sendJson(response, 200, await (path === '/v1/work-mcp'
+        try { sendJson(response, 200, await (path === '/v1/work-files'
+          ? service.workFiles(body, controller.signal) : path === '/v1/work-mcp'
           ? service.workMcp(body, controller.signal) : service.workResources(body, controller.signal))) }
         finally { request.off('aborted', abort); response.off('close', abort) }
         return

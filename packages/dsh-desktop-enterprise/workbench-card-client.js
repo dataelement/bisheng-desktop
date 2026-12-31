@@ -1,7 +1,7 @@
 /** Enterprise rendering with V1.3.1 card geometry; no dependency on host-private DOM. */
 export function createWorkbenchCard(React, t) {
   const h = React.createElement
-  return function WorkbenchCard({ item, kind, accountKey, favorite, busy, installedOnly, onFavorite, description, children }) {
+  return function WorkbenchCard({ item, kind, accountKey, favorite, busy, installedOnly, onFavorite, description, installedControls, children }) {
     const [image, setImage] = React.useState('')
     const [detail, setDetail] = React.useState(false)
     const dialog = React.useRef(null)
@@ -36,13 +36,13 @@ export function createWorkbenchCard(React, t) {
         h('div', { className: 'bishengWorkbenchPreviewCanvas', 'aria-hidden': true }, [t('chat'), item.displayName].map((title, index) => h('div', { key: index }, h('em'), title, h('i'), h('i')))))
     const version = item.currentVersion?.version || item.version
     const author = typeof item.author === 'string' ? item.author : t(kind === 'market' ? 'market' : 'enterprise')
-    return h('article', { className: 'bishengWorkbenchCard' },
+    return h('article', { className: installedControls ? 'bishengWorkbenchCard dshWbCard' : 'bishengWorkbenchCard' },
       h('div', { className: 'bishengWorkbenchMedia' }, h('button', { type: 'button', className: 'bishengWorkbenchMediaOpen', 'aria-label': `${t('details')} · ${item.displayName}`, onClick: () => setDetail(true) }, preview)),
       h('div', { className: 'bishengWorkbenchCardBody' },
-        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), item.source === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloudTag'))),
+        h('div', { className: 'bishengWorkbenchCardTitle' }, h('h2', { title: item.displayName }, item.displayName), item.source === 'cloud' && h('span', { className: 'bishengWorkbenchCategory' }, t('cloudTag')), installedControls?.toggle),
         h('div', { className: 'bishengWorkbenchAuthor' }, author, version && h('span', null, ` · v${version}`)),
         h('p', { className: 'bishengWorkbenchDescription', title: description }, description),
-        h('div', { className: 'bishengWorkbenchActions' },
+        installedControls?.actions ?? h('div', { className: 'bishengWorkbenchActions' },
           !installedOnly && h('button', { type: 'button', className: 'bishengWorkbenchFavorite', disabled: busy, 'aria-label': t(favorite ? 'unfavorite' : 'favorite'), 'aria-pressed': favorite, onClick: onFavorite }, h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: favorite ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true }, h('path', { d: 'M6 3h12v18l-6-4-6 4z' }))), children)),
       detail && h('dialog', { className: 'bishengWorkbenchDetail', ref: dialog, 'aria-label': item.displayName, onCancel: () => setDetail(false), onClick: event => { if (event.target === dialog.current) setDetail(false) } },
         h('button', { type: 'button', onClick: () => setDetail(false) }, t('close')), h('h2', null, item.displayName), image && h('img', { src: image, alt: item.displayName }), h('p', null, description)))
@@ -87,10 +87,11 @@ export const collectionStyles = `
 .bishengWorkbenchActions details{max-width:100%;font-size:12px;position:relative}
 .bishengWorkbenchActions details[open]{position:absolute;inset:16px;z-index:2;overflow:auto;padding:12px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:8px}
 .bishengWorkbenchMedia{position:relative;aspect-ratio:3/1;max-height:120px;flex-shrink:0;margin:16px 16px 0;border-radius:6px;overflow:hidden}
-.bishengWorkbenchTools :is(button,input,select),.bishengWorkbenchCard button,.bishengWorkbenchCollection dialog button{font:inherit;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:inherit}
+/* Installed cards embed the host's run switch. Keep its track and thumb styles intact. */
+.bishengWorkbenchTools :is(button,input,select),.bishengWorkbenchMediaOpen,.bishengWorkbenchActions button,.bishengWorkbenchCollection dialog button{font:inherit;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:inherit}
 .bishengWorkbenchCollection button{cursor:pointer}.bishengWorkbenchCollection button:disabled{opacity:.5;cursor:not-allowed}
 .bishengWorkbenchCollection button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
-.bishengWorkbenchActions button{font-size:12px;line-height:18px;padding:6px 11px}
+.bishengWorkbenchActions button,.bishengWorkbenchCard .dshWbActions .dshWbUninstall{font-size:12px;line-height:18px;padding:6px 11px}
 .bishengWorkbenchCollection .bishengWorkbenchFavorite{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;padding:0;border-radius:50%;color:var(--dsw-alias-label-secondary)}
 .bishengWorkbenchActions .bishengWorkbenchPrimary{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-label-primary-foreground);border-color:var(--dsw-alias-label-primary);border-radius:8px}
 .bishengWorkbenchActions .bishengWorkbenchUninstall{border-radius:999px;border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}

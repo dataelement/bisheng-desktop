@@ -160,6 +160,8 @@ describe('DSH Desktop enterprise package', () => {
     expect(client).not.toContain('.dshAccountLauncher,.dshAccountMenuAnchor{display:block;width:100%;min-width:0}')
     expect(client).toContain("new CustomEvent('dsh-desktop:open-settings-section', { detail: { id: ENTERPRISE_SECTION_ID } })")
     expect(client).toContain('window.dshDesktopEnterprise?.onLoginLink?.(() => openSection(ENTERPRISE_SECTION_ID))')
+    expect(client).toContain("h(MenuItemButton, { icon: h(IconSettingsOutlineRegular), shortcut: settingsShortcut, disabled: busy, onSelect: () => { setMenuOpen(false); openSettings() } }, t('settings'))")
+    expect(client).not.toContain("h(MenuItemButton, { icon: h(AccountMenuIcon, { kind: 'account' }), disabled: busy, onSelect: openAccountSettings }, t('accountSettings'))")
     const launched = await execFileAsync(process.execPath, [join(projectRoot, 'test/enterprise-settings-launcher-smoke.mjs')])
     expect(launched.stdout.trim()).toBe('PASS')
     expect(client).toContain('bridge.consumeLoginLink?.()')

@@ -3,18 +3,75 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
-const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window } }
+import { drawTide } from '../packages/dsh-desktop-enterprise/desktop/login-controls/tidal-geometry'
+const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string) => { window: Window & typeof globalThis } }
+const tidalBundle = createRequire(import.meta.url)('../.build/login-controls/markup.json').tidalLines as string
+class FakeCanvasContext { clearRect = vi.fn(); fillRect = vi.fn(); setTransform = vi.fn(); fillStyle = '' }
+function tideFixture(win: Window & typeof globalThis) {
+  const canvas = win.document.querySelector('canvas.side-wave')
+  if (!canvas) throw new Error('Missing login canvas')
+  const ctx = new FakeCanvasContext()
+  Object.defineProperties(canvas, {
+    clientWidth: { value: 160 }, clientHeight: { value: 520 },
+    getContext: { value: () => ctx }
+  })
+  let hidden = false
+  Object.defineProperty(win.document, 'hidden', { get: () => hidden })
+  const reduced = Object.assign(new win.EventTarget(), { matches: false })
+  const theme = Object.assign(new win.EventTarget(), { matches: false })
+  let resize: () => void = () => { throw new Error('ResizeObserver not registered') }
+  const observe = vi.fn((_target: Element, options?: ResizeObserverOptions) => {
+    if (options?.box === 'device-pixel-content-box') throw new TypeError('unsupported box')
+  })
+  const disconnect = vi.fn()
+  const frames = new Map<number, FrameRequestCallback>()
+  let nextId = 0
+  const cancelAnimationFrame = vi.fn((id: number) => frames.delete(id))
+  const globals = {
+    // JSDOM event targets require an AbortSignal from their own realm.
+    AbortController: win.AbortController, MutationObserver: win.MutationObserver,
+    matchMedia: (query: string) => query.includes('reduced-motion') ? reduced : theme,
+    ResizeObserver: class {
+      constructor(callback: () => void) { resize = callback }
+      observe = observe
+      disconnect = disconnect
+    },
+    requestAnimationFrame(callback: FrameRequestCallback) {
+      frames.set(++nextId, callback)
+      return nextId
+    },
+    cancelAnimationFrame, devicePixelRatio: 2, performance: win.performance,
+    // JSDOM returns the unresolved CSS variable for inherited theme tokens.
+    getComputedStyle: () => ({ color: win.document.body.hasAttribute('data-ds-dark-theme') ? 'white' : 'black' })
+  }
+  return {
+    globals, canvas, ctx, observe, disconnect, frames, cancelAnimationFrame,
+    resize: () => resize(),
+    visibility(value: boolean) {
+      hidden = !value
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+    },
+    motion(value: boolean) {
+      reduced.matches = value
+      reduced.dispatchEvent(new win.Event('change'))
+    },
+    pagehide: () => win.dispatchEvent(new win.Event('pagehide'))
+  }
+}
 class FakeWebContents extends EventEmitter {
   urls: string[] = []; document!: Document; window!: Window; closed = false; destroyed = false
+  tide!: ReturnType<typeof tideFixture>
   async loadURL(url: string) {
     this.urls.push(url); const html = decodeURIComponent(url.slice(url.indexOf(',') + 1)); const dom = new JSDOM(html)
-    const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const scripts = Array.from(dom.window.document.scripts, script => script.textContent)
     const owner = this
     const location = { set href(value: string) { owner.emit('will-navigate', { preventDefault() {} }, value) } }
-    vm.runInNewContext(script, { window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console })
+    this.tide = tideFixture(dom.window)
+    const context = vm.createContext({ window: dom.window, document: dom.window.document, location, URLSearchParams, URL, console, ...this.tide.globals })
+    for (const script of scripts) vm.runInContext(script, context)
     this.document = dom.window.document; this.window = dom.window
   }
-  setWindowOpenHandler() { return { action: 'deny' } }; focus() {} close() { this.closed = true }; isDestroyed() { return this.destroyed }
+  setWindowOpenHandler() { return { action: 'deny' } }; focus = vi.fn(); close() { this.closed = true }; isDestroyed() { return this.destroyed }
   executeJavaScript(source: string) { return Promise.resolve(vm.runInNewContext(source, { window: this.window })) }
 }
 const createdViews: FakeWebContentsView[] = []
@@ -22,6 +79,7 @@ class FakeWebContentsView { webContents = new FakeWebContents(); bounds: unknown
 class FakeWindow extends EventEmitter { contentView = { addChildView: vi.fn(), removeChildView: vi.fn() }; size = [800, 600]; destroyed = false; isDestroyed() { return this.destroyed }; getContentSize() { return this.size } }
 vi.mock('electron', () => ({ BrowserWindow: FakeWindow, WebContentsView: FakeWebContentsView }))
 const { EnterpriseLoginGateView } = await import('../packages/dsh-desktop-enterprise/desktop/login-gate-view')
+const { loginGatePage } = await import('../packages/dsh-desktop-enterprise/desktop/login-gate-page')
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 function setup(chinese = false) {
   const window = new FakeWindow()
@@ -32,6 +90,24 @@ function setup(chinese = false) {
   return { window, gate, actions, view, get document() { return view.webContents.document } }
 }
 describe('EnterpriseLoginGateView', () => {
+  it('keeps six staggered strokes on a fixed pitch as the tide moves and the window grows', () => {
+    const sample = (height: number, phase: number) => {
+      const fillRect = vi.fn<CanvasRenderingContext2D['fillRect']>()
+      drawTide({ fillRect }, 240, height, phase)
+      return fillRect.mock.calls
+    }
+    const short = sample(480, 0)
+    const tall = sample(800, 0)
+    const later = sample(480, 1)
+    expect(short).toHaveLength(6 * 60)
+    expect(tall).toHaveLength(6 * 100)
+    expect(new Set(short.map(row => row[3])).size).toBeGreaterThan(1)
+    expect(new Set(short.filter(row => row[1] < 8).map(row => row[1])).size).toBe(6)
+    const strokes = (rows: typeof short) => rows.map(([, y, , thickness]) => [y, thickness])
+    expect(strokes(tall.filter(row => row[1] < 480))).toEqual(strokes(short))
+    expect(strokes(later)).toEqual(strokes(short))
+    expect(later).not.toEqual(short)
+  })
   const gates: { dispose(): void }[] = []; afterEach(() => { for (const gate of gates.splice(0)) gate.dispose() })
   it('shows a frameless brand instead of the portal and skips the intro on input', async () => {
     const f = setup()
@@ -53,11 +129,61 @@ describe('EnterpriseLoginGateView', () => {
     gates.push(f.gate)
     await flush()
     const wave = f.document.querySelector('.side-wave[aria-hidden="true"][inert]')
-    expect(wave?.children.length).toBe(30)
+    expect(wave?.tagName).toBe('CANVAS')
     f.gate.update({ gateState: 'locked', mode: 'browser' })
     await flush()
     expect(f.document.querySelector('.side-wave')).toBe(wave)
     expect(f.document.activeElement?.id).toBe('server')
+  })
+
+  it('executes the tidal bundle, falls back from device-pixel observation and cleans up on pagehide', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const tide = f.view.webContents.tide
+    expect(f.document.scripts[1]?.textContent).toBe(tidalBundle)
+    expect(tide.observe.mock.calls).toEqual([[tide.canvas, { box: 'device-pixel-content-box' }], [tide.canvas]])
+    tide.resize()
+    expect(tide.ctx.setTransform).toHaveBeenCalledWith(2, 0, 0, 2, 0, 0)
+    expect(tide.ctx.fillRect).toHaveBeenCalled()
+    expect(tide.frames.size).toBe(1)
+    const [pending] = tide.frames.keys()
+    expect(tide.disconnect).not.toHaveBeenCalled()
+    tide.pagehide()
+    expect(tide.disconnect).toHaveBeenCalledOnce()
+    expect(tide.cancelAnimationFrame).toHaveBeenLastCalledWith(pending)
+    expect(tide.frames.size).toBe(0)
+    tide.visibility(true)
+    tide.motion(false)
+    f.document.documentElement.classList.add('theme-change')
+    await flush()
+    expect(tide.frames.size).toBe(0)
+  })
+
+  it('pauses hidden pages and redraws a static tide when motion is reduced', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    const tide = f.view.webContents.tide
+    tide.resize()
+    tide.visibility(false)
+    expect(tide.frames.size).toBe(0)
+    tide.visibility(true)
+    expect(tide.frames.size).toBe(1)
+    tide.ctx.clearRect.mockClear()
+    tide.motion(true)
+    expect(tide.ctx.clearRect).toHaveBeenCalledOnce()
+    expect(tide.frames.size).toBe(0)
+    const light = tide.ctx.fillStyle
+    f.document.body.toggleAttribute('data-ds-dark-theme', true)
+    await flush()
+    expect(tide.ctx.fillStyle).not.toBe(light)
+    f.document.body.toggleAttribute('data-ds-dark-theme', false)
+    await flush()
+    expect(tide.ctx.fillStyle).toBe(light)
+    expect(tide.frames.size).toBe(0)
+    tide.motion(false)
+    expect(tide.frames.size).toBe(1)
   })
 
   it('keeps labels and keyboard focus on the native inputs inside the DSH wrappers', async () => {
@@ -132,6 +258,23 @@ describe('EnterpriseLoginGateView', () => {
     f.gate.update({ gateState: 'locked', phase: 'degraded', canRetry: true, error: 'network_error' })
     expect(f.document.getElementById('error')?.textContent).toContain(expected)
     expect(f.document.getElementById('error')?.textContent).not.toContain(fallback)
+  })
+
+  it.each([
+    { error: 'authorization_expired', zh: '登录授权已过期，请重新登录。', en: 'This sign-in authorization has expired. Sign in again.' },
+    { error: 'access_denied', zh: '本次登录授权被拒绝。', en: 'Sign-in authorization was denied.' },
+    { error: 'authorization_failed', zh: '本次登录授权失败，请重新发起登录。', en: 'This sign-in authorization failed. Start sign-in again.' },
+    { error: 'login_action_failed', zh: '登录操作执行失败。', en: 'The sign-in action failed.' }
+  ])('shows the specific Chinese and English messages for $error', async ({ error, zh, en }) => {
+    for (const chinese of [true, false]) {
+      const f = setup(chinese)
+      gates.push(f.gate)
+      await flush()
+      f.gate.update({ gateState: 'locked', phase: 'idle', mode: 'browser', error })
+      const message = f.document.getElementById('error')?.textContent
+      expect(message).toBe(chinese ? zh : en)
+      expect(message).not.toContain(chinese ? '操作未完成' : 'action could not')
+    }
   })
 
   it('hides retry without a saved session and renders verification feedback', async () => {
@@ -300,7 +443,34 @@ describe('EnterpriseLoginGateView', () => {
   it('covers authorizing actions, retry error, and unknown action rejection', async () => {
     const f = setup(); gates.push(f.gate); await flush(); const d = f.document; f.gate.update({ gateState: 'locked', phase: 'authorizing', error: 'failed' }); await flush(); expect((d.getElementById('reopen') as HTMLButtonElement).hidden).toBe(false); expect((d.getElementById('manualGroup') as HTMLElement).hidden).toBe(false); expect(d.getElementById('error')!.textContent).toContain('action could not'); (d.getElementById('reopen') as HTMLButtonElement).click(); (d.getElementById('cancel') as HTMLButtonElement).click(); const code = d.getElementById('code') as HTMLInputElement; code.value = 'ticket-1'; (d.getElementById('manual') as HTMLButtonElement).click(); f.gate.update({ gateState: 'locked', phase: 'degraded', canRetry: true, error: 'failed' }); await flush(); (d.getElementById('retry') as HTMLButtonElement).click(); expect(f.actions).toEqual(expect.arrayContaining([expect.objectContaining({ action: 'reopen' }), expect.objectContaining({ action: 'cancel' }), { action: 'manual', payload: { identityTicket: 'ticket-1' } }, expect.objectContaining({ action: 'retry' })])); f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=wat'); expect(f.actions).toHaveLength(4)
   })
+  it('adds a Windows caption with About and Check for Updates only when requested', () => {
+    const caption = loginGatePage('nonce', true, true)
+    expect(caption).toContain('login-caption')
+    expect(caption).toContain('right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)))')
+    expect(caption).toContain('id="about"')
+    expect(caption).toContain('id="checkForUpdates"')
+    expect(caption).toContain('关于')
+    expect(caption).toContain('检查更新')
+    expect(caption).not.toContain('login-caption[hidden]')
+    expect(loginGatePage('nonce', true, false)).not.toContain('id="loginCaption"')
+  })
+
+  it('accepts About and update actions and does not restack on ordinary locked refreshes', async () => {
+    const f = setup()
+    gates.push(f.gate)
+    await flush()
+    f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=about')
+    f.view.webContents.emit('will-navigate', { preventDefault() {} }, 'login-gate://action?action=checkForUpdates')
+    expect(f.actions).toEqual([{ action: 'about' }, { action: 'checkForUpdates' }])
+    const attaches = f.window.contentView.addChildView.mock.calls.length
+    const focuses = f.view.webContents.focus.mock.calls.length
+    f.gate.update({ gateState: 'locked', phase: 'refreshing' })
+    f.gate.update({ gateState: 'checking' })
+    expect(f.window.contentView.addChildView.mock.calls.length).toBe(attaches)
+    expect(f.view.webContents.focus.mock.calls.length).toBe(focuses)
+  })
+
   it('covers attachment, resize, dispose and renderer crash recovery', async () => {
-    const f = setup(); gates.push(f.gate); await flush(); expect(f.window.contentView.addChildView).toHaveBeenCalled(); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 }); f.gate.update({ gateState: 'open' }); expect(f.window.contentView.removeChildView).toHaveBeenCalled(); f.gate.update({ gateState: 'locked' }); f.window.size = [1024, 768]; f.window.emit('resize'); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 1024, height: 768 }); f.view.webContents.emit('render-process-gone'); await flush(); expect((f.document.getElementById('status') as HTMLElement).textContent).toContain('Sign in'); f.view.webContents.destroyed = true; expect(() => f.gate.dispose()).not.toThrow(); expect(f.view.webContents.closed).toBe(false)
+    const f = setup(); gates.push(f.gate); await flush(); expect(f.window.contentView.addChildView).toHaveBeenCalled(); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 }); f.gate.update({ gateState: 'open' }); expect(f.window.contentView.removeChildView).toHaveBeenCalled(); f.gate.update({ gateState: 'locked' }); f.window.size = [1024, 768]; f.window.emit('resize'); expect(f.view.bounds).toEqual({ x: 0, y: 0, width: 1024, height: 768 }); const focuses = f.view.webContents.focus.mock.calls.length; f.view.webContents.emit('render-process-gone'); await flush(); expect(f.view.webContents.focus.mock.calls.length).toBeGreaterThan(focuses); expect((f.document.getElementById('status') as HTMLElement).textContent).toContain('Sign in'); f.view.webContents.destroyed = true; expect(() => f.gate.dispose()).not.toThrow(); expect(f.view.webContents.closed).toBe(false)
   })
 })

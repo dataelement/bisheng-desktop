@@ -20,6 +20,8 @@ import {
 import brandMark from '../../build/brand-mark.svg?raw'
 import { watchWorkbenchNoticePriority } from './workbench-notice-priority'
 const t = (key: Parameters<typeof updateText>[1], values: Readonly<Record<string, string | number>> = {}) => updateText(locale, key, { app: preloadProductName(process.argv), ...values })
+export type DesktopUpdateUiSurface = 'legacy' | 'notice' | 'dialog'
+let surface: DesktopUpdateUiSurface = 'legacy'
 const ROOT_ID = 'dsh-desktop-update-root'
 let locale: UpdateLocale = 'en'
 let detailOpen = false
@@ -32,6 +34,8 @@ let dismissedPresentationId: number | undefined
 let dismissedTransientPhase: UpdateStatus['phase'] | null = null
 let installing = false
 let accepting = false
+let pickerGeneration = 0
+let updateGeneration = 0
 let versionPickerOpen = false
 let versionPickerLoading = false
 let versionPickerError = false
@@ -48,6 +52,9 @@ let aboutHost: HTMLElement | null = null
 let aboutShadow: ShadowRoot | null = null
 let aboutOpen = false
 let aboutInfo: AboutInfo | null = null
+let dialogAttached = false
+let dialogSessionVisible = false
+let dialogSessionActive = false
 let receivedStatusEvent = false
 let themeObserver: MutationObserver | undefined
 let workbenchNoticeActive = false
@@ -102,7 +109,7 @@ function applyStatus(status: UpdateStatus, delivery: 'event' | 'snapshot' = 'eve
     dismissedPresentationId = undefined
     dismissedVersion = null
     dismissedTransientPhase = null
-    detailOpen = true
+    if (surface !== 'notice') detailOpen = true
     closeAbout()
   }
   const failedActiveUpdate = delivery === 'event' && status.phase === 'error' &&
@@ -113,10 +120,25 @@ function applyStatus(status: UpdateStatus, delivery: 'event' | 'snapshot' = 'eve
     dismissedPresentationId = undefined
     dismissedVersion = null
     dismissedTransientPhase = null
-    detailOpen = true
+    if (surface === 'notice') ipcRenderer.send('desktop:open-update-dialog')
+    else detailOpen = true
     closeAbout()
   }
-  if (status.phase === 'idle') detailOpen = false
+  if (status.phase === 'idle') {
+    updateGeneration++
+    detailOpen = false
+    installing = false
+    accepting = false
+    installingVersion = null
+    dismissedPresentationId = undefined
+    dismissedTransientPhase = null
+    dismissedVersion = null
+    clearVersionPicker()
+    renderAbout()
+  }
+  if (surface === 'dialog' && dialogSessionActive && shouldShowUpdate(status, true) && !isUpdateDismissed(status, dismissedVersion, dismissedTransientPhase)) {
+    detailOpen = true
+  }
   currentStatus = status
   if (host) {
     host.dataset.updatePhase = status.phase
@@ -133,6 +155,14 @@ function applyStatus(status: UpdateStatus, delivery: 'event' | 'snapshot' = 'eve
 function render(): void {
   if (!host || !content || !currentStatus) return
 
+  if (surface === 'dialog' && !dialogSessionActive) {
+    host.style.display = 'none'
+    host.removeAttribute('data-dsh-update-corner-visible')
+    content.replaceChildren()
+    syncDialogSurface()
+    return
+  }
+
   if (
     // Defer only passive release offers. Manual checks, active downloads and
     // actionable update errors must remain available while a workbench is broken.
@@ -144,11 +174,12 @@ function render(): void {
     host.style.display = 'none'
     host.removeAttribute('data-dsh-update-corner-visible')
     content.replaceChildren()
+    syncDialogSurface()
     return
   }
 
   host.style.display = 'block'
-  const centered = detailOpen
+  const centered = surface === 'dialog' ? true : surface === 'notice' ? false : detailOpen
   // The centered check dialog closes on accept before download progress arrives.
   // Show that gap as a corner download so the release offer does not return.
   const status = !centered && accepting && currentStatus.phase === 'available'
@@ -200,7 +231,14 @@ function render(): void {
   }
   if (!centered && status.phase === 'available') {
     const details = button(t('details'), 'details')
-    details.addEventListener('click', () => { detailOpen = true; render() })
+    details.addEventListener('click', () => {
+      if (surface === 'notice') {
+        ipcRenderer.send('desktop:open-update-dialog')
+        return
+      }
+      detailOpen = true
+      render()
+    })
     body.appendChild(details)
   }
   if (status.phase === 'downloading') {
@@ -221,14 +259,28 @@ function render(): void {
     accept.disabled = accepting
     accept.addEventListener('click', () => {
       accepting = true
+      const generation = updateGeneration
       if (detailOpen) {
-        detailOpen = false
         const restore = previousFocus
         previousFocus = null
         restore?.focus()
+        if (surface === 'dialog') {
+          void ipcRenderer.invoke('desktop:notice-ready').then((ready: unknown) => {
+            if (generation !== updateGeneration || currentStatus?.presentationId !== status.presentationId || aboutOpen) return
+            if (ready === true) {
+              detailOpen = false
+              dialogAttached = false
+              ipcRenderer.send('desktop:dialog-dismissed')
+            }
+            render()
+          }).catch(() => { render() })
+        } else {
+          detailOpen = false
+        }
       }
       render()
-      void ipcRenderer.invoke('updates:download').catch((error: unknown) => {
+      void ipcRenderer.invoke('updates:download', status.presentationId, status.availableVersion).catch((error: unknown) => {
+        if (generation !== updateGeneration) return
         accepting = false
         showActionError(error)
         console.error('[updater] unable to download update', error)
@@ -247,11 +299,13 @@ function render(): void {
       t(installing ? 'restarting' : 'install'),
       'primary'
     )
-    install.disabled = installing
+    install.disabled = installing || currentStatus.installReady === false
     install.addEventListener('click', () => {
       installing = true
       render()
-      void ipcRenderer.invoke('updates:install').catch((error: unknown) => {
+      const generation = updateGeneration
+      void ipcRenderer.invoke('updates:install', status.presentationId, status.availableVersion).catch((error: unknown) => {
+        if (generation !== updateGeneration) return
         installing = false
         showActionError(error)
         console.error('[updater] unable to install update', error)
@@ -295,6 +349,7 @@ function render(): void {
     if (!wasVisible) previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     focusDialog(card)
   }
+  syncDialogSurface()
 }
 
 /** Remember ignored releases; manual checks may offer them again. */
@@ -311,21 +366,34 @@ function skipButton(status: UpdateStatus): HTMLButtonElement {
   return skip
 }
 
+function clearVersionPicker(): void {
+  pickerGeneration++
+  installingVersion = null
+  versionPickerOpen = false
+  versionPickerLoading = false
+  versionPickerError = false
+  versionPickerList = null
+}
+
 function loadVersionList(onDone?: () => void): void {
+  const generation = ++pickerGeneration
   versionPickerLoading = true
   versionPickerError = false
   if (onDone) onDone()
   void ipcRenderer
     .invoke('updates:list-versions')
     .then((releases: AvailableRelease[]) => {
+      if (generation !== pickerGeneration) return
       versionPickerList = Array.isArray(releases) ? releases : []
     })
     .catch((error: unknown) => {
+      if (generation !== pickerGeneration) return
       console.error('[updater] unable to list versions', error)
       versionPickerError = true
       versionPickerList = null
     })
     .finally(() => {
+      if (generation !== pickerGeneration) return
       versionPickerLoading = false
       if (onDone) onDone()
     })
@@ -359,7 +427,7 @@ function mountAbout(): void {
 
 function renderAbout(): void {
   if (!aboutHost || !aboutShadow) return
-  if (!aboutOpen || !aboutInfo) {
+  if (!aboutOpen || !aboutInfo || (surface === 'dialog' && !dialogSessionActive)) {
     aboutHost.style.display = 'none'
     const existing = aboutShadow.querySelector('.about-overlay')
     if (existing) existing.remove()
@@ -375,11 +443,7 @@ function renderAbout(): void {
   if (!overlay) {
     overlay = element('div', 'about-overlay')
     overlay.addEventListener('click', (event) => {
-      if (event.target === overlay) {
-        aboutOpen = false
-        versionPickerOpen = false
-        renderAbout()
-      }
+      if (event.target === overlay) closeAbout()
     })
     aboutShadow.appendChild(overlay)
   }
@@ -464,6 +528,7 @@ function renderAbout(): void {
   // Initial focus enters the panel without drawing a button focus ring; Tab
   // still reaches its controls and preserves their keyboard-visible outline.
   if (firstOpen) card.focus()
+  syncDialogSurface()
 }
 
 function appendAboutVersionGroup(
@@ -495,13 +560,22 @@ function appendAboutVersionGroup(
 function selectVersionFromAbout(release: AvailableRelease, currentVersion: string, selectedLocale: UpdateLocale): void {
   if (comparePreloadVersions(release.version, currentVersion) >= 0) return
   const message = updateText(selectedLocale, 'downgradeConfirm', { version: release.version, current: currentVersion })
-  if (!window.confirm(message)) return
+  if (!versionPickerList?.includes(release) || !window.confirm(message) || !versionPickerList?.includes(release)) return
 
-  installingVersion = release.version
   aboutOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
+  installingVersion = release.version
   renderAbout()
-  void ipcRenderer.invoke('updates:install-version', release.version).catch((error: unknown) => {
+  const generation = updateGeneration
+  const picker = pickerGeneration
+  void ipcRenderer.invoke('updates:install-version', release.version, release.selectionId).then(() => {
+    // A busy updater returns the existing status without emitting a transition.
+    // Release the empty About surface, but never detach a newer presentation.
+    if (generation !== updateGeneration || picker !== pickerGeneration) return
+    installingVersion = null
+    notifyDialogIdle()
+  }).catch((error: unknown) => {
+    if (generation !== updateGeneration || picker !== pickerGeneration) return
     installingVersion = null
     showActionError(error)
     console.error('[updater] unable to install version', error)
@@ -519,6 +593,7 @@ function dismissCurrent(): void {
     dismissedTransientPhase = currentStatus.phase
   }
   render()
+  notifyDialogIdle()
 }
 
 function showActionError(error: unknown): void {
@@ -660,13 +735,37 @@ function onUpdateStatus(_event: Electron.IpcRendererEvent, status: UpdateStatus)
 }
 
 function onShowAbout(_event: Electron.IpcRendererEvent, info: AboutInfo): void {
+  if (surface === 'notice') return
   locale = desktopLocale(info.locale) ?? locale
-  if (detailOpen) dismissCurrent()
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   aboutInfo = { ...info, locale }
   aboutOpen = true
-  versionPickerOpen = false
+  dialogAttached = true
+  dialogSessionActive = true
+  clearVersionPicker()
+  // Switching from an open update dialog must keep the shell view attached.
+  // dismissCurrent() would mark the release dismissed and notifyDialogIdle().
+  if (detailOpen) {
+    detailOpen = false
+    render()
+  }
   renderAbout()
+}
+
+function onDialogPresent(_event: Electron.IpcRendererEvent, payload: unknown): void {
+  if (surface !== 'dialog') return
+  if (payload === null || typeof payload !== 'object' || !('kind' in payload) || payload.kind !== 'update') return
+  dismissedPresentationId = undefined
+  dismissedVersion = null
+  dismissedTransientPhase = null
+  detailOpen = true
+  dialogAttached = true
+  dialogSessionActive = true
+  aboutOpen = false
+  clearVersionPicker()
+  renderAbout()
+  if (currentStatus) applyStatus(currentStatus, 'event')
+  else render()
 }
 
 function onUiLocale(_event: Electron.IpcRendererEvent, next: unknown): void {
@@ -681,12 +780,53 @@ function onUiLocale(_event: Electron.IpcRendererEvent, next: unknown): void {
 ipcRenderer.on('updates:status-changed', onUpdateStatus)
 ipcRenderer.on('desktop:show-about', onShowAbout)
 ipcRenderer.on('desktop:ui-locale', onUiLocale)
+ipcRenderer.on('desktop:dialog-present', onDialogPresent)
+ipcRenderer.on('desktop:dialog-detached', onDialogDetached)
 
 function closeAbout(): void {
   aboutOpen = false
-  versionPickerOpen = false
+  clearVersionPicker()
   renderAbout()
   previousFocus?.focus()
+  notifyDialogIdle()
+}
+
+function notifyDialogIdle(): void {
+  syncDialogSurface()
+}
+
+function dialogContentVisible(): boolean {
+  if (aboutOpen) return true
+  return detailOpen && host?.style.display !== 'none'
+}
+
+function onDialogDetached(): void {
+  if (surface !== 'dialog') return
+  dialogAttached = false
+  dialogSessionVisible = false
+  dialogSessionActive = false
+  aboutOpen = false
+  detailOpen = false
+  clearVersionPicker()
+  renderAbout()
+  render()
+}
+
+function syncDialogSurface(): void {
+  if (surface !== 'dialog') return
+  if (dialogContentVisible()) {
+    dialogSessionVisible = true
+    if (dialogAttached || !dialogSessionActive) return
+    dialogAttached = true
+    ipcRenderer.send('desktop:dialog-reveal')
+    return
+  }
+  // Keep the view attached across the first present/status gap. Detach only
+  // after this session has actually shown About or update content.
+  if (!dialogAttached || !dialogSessionVisible) return
+  dialogAttached = false
+  dialogSessionVisible = false
+  ipcRenderer.send('desktop:dialog-dismissed')
 }
 
 function onOutsidePointer(event: PointerEvent): void {
@@ -711,7 +851,10 @@ function themeHosts(): HTMLElement[] {
 
 function syncDesktopTheme(): void {
   const body = document.body
-  const theme = body?.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light'
+  const schemeDark = document.defaultView?.matchMedia?.('(prefers-color-scheme: dark)').matches === true
+  const theme = surface === 'dialog'
+    ? (schemeDark ? 'dark' : 'light')
+    : body?.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light'
   const view = document.defaultView
   const computed = body && view ? view.getComputedStyle(body) : null
   // Alias tokens on body point at --dsw-static-* on the same element. The host
@@ -769,6 +912,8 @@ window.addEventListener('unload', () => {
   ipcRenderer.removeListener('updates:status-changed', onUpdateStatus)
   ipcRenderer.removeListener('desktop:show-about', onShowAbout)
   ipcRenderer.removeListener('desktop:ui-locale', onUiLocale)
+  ipcRenderer.removeListener('desktop:dialog-present', onDialogPresent)
+  ipcRenderer.removeListener('desktop:dialog-detached', onDialogDetached)
 }, { once: true })
 
 void ipcRenderer
@@ -779,13 +924,19 @@ void ipcRenderer
   .catch((error: unknown) => console.warn('[updater] unable to read update status', error))
 
 
-export function mountDesktopUpdateUi(): void {
+export function mountDesktopUpdateUi(options: { surface?: DesktopUpdateUiSurface } = {}): void {
+  surface = options.surface ?? 'legacy'
   mount()
-  mountAbout()
+  if (surface !== 'notice') mountAbout()
   watchDesktopTheme()
+  if (surface === 'dialog') {
+    document.defaultView?.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => syncDesktopTheme())
+  }
   stopNoticePriorityWatch?.()
-  stopNoticePriorityWatch = watchWorkbenchNoticePriority(document, active => {
-    workbenchNoticeActive = active
-    render()
-  })
+  if (surface !== 'dialog') {
+    stopNoticePriorityWatch = watchWorkbenchNoticePriority(document, active => {
+      workbenchNoticeActive = active
+      render()
+    })
+  }
 }

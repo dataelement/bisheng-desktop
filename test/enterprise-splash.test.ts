@@ -55,3 +55,23 @@ it.each([
   document.querySelector('[data-dsh-boot]')?.remove()
   expect(status.isConnected).toBe(false)
 })
+
+it('keeps the Harness boot retry visible after the branded spinner is hidden', async () => {
+  const { window } = new JSDOM('<div id="root"></div>', { url: 'dsh-app://app/' })
+  const { document } = window
+  installHarnessSplash(document, 'en-US')
+  document.body.innerHTML = `<div data-dsh-boot><div id="card">HARNESS<div data-dsh-boot-spinner></div><div>Loading plugins…</div></div></div>`
+  await Promise.resolve()
+  const status = document.querySelector('[data-bisheng-startup]')
+  const card = document.getElementById('card')
+  const spinner = document.querySelector('[data-dsh-boot-spinner]')
+  if (!status || !card || !spinner) throw new Error('Missing Harness startup elements')
+  spinner.toggleAttribute('hidden', true)
+  const retry = document.createElement('div')
+  retry.id = 'dsh-boot-retry'
+  retry.innerHTML = '<button type="button">Retry</button>'
+  card.append(retry)
+  expect(window.getComputedStyle(card).display).not.toBe('none')
+  expect(window.getComputedStyle(status).display).toBe('none')
+  expect(window.getComputedStyle(retry).display).not.toBe('none')
+})

@@ -1,4 +1,5 @@
-import { mkdtemp } from 'node:fs/promises'
+import { mobileAccessStorePath, writeMobileAccessRecord } from '../packages/dsh-desktop-enterprise/desktop/mobile/mobile-access-store'
+import { mkdtemp, readFile, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerResponse } from 'node:http'
@@ -31,7 +32,7 @@ function memorySafeStorage(): SafeStorageCryptoAdapter {
 
 async function createService(
   fetchImpl: EnterpriseFetch = createEnterpriseFetch(globalThis.fetch),
-  options: Pick<EnterpriseServiceOptions, 'desktopVersion' | 'productName' | 'activateDesktop' | 'now' | 'startCallback'> = {}
+  options: Pick<EnterpriseServiceOptions, 'userDataPath' | 'desktopVersion' | 'productName' | 'activateDesktop' | 'pickLibraryDestination' | 'now' | 'startCallback'> = {}
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'enterprise-service-'))
   const vault = new SecureEnterpriseCredentialVault(join(directory, ENTERPRISE_VAULT_FILENAME), memorySafeStorage())
@@ -94,8 +95,14 @@ it('reads only the signed-in user audit mode through the broker without leaking 
     }
     return fetch(input, init)
   }))
-  const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
+  const onAccountPoll = vi.fn()
+  const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true, onAccountPoll })
   cleanups.push(() => broker.stop())
+  const poll = (scheduled: boolean) => fetch(broker.url + '/v1/state', {
+    headers: { authorization: 'Bearer ' + broker.capability, ...(scheduled ? { 'x-dsh-account-poll': '1' } : {}) }
+  }).then(response => response.json())
+  expect(await poll(true)).toMatchObject({ connected: false })
+  expect(onAccountPoll).not.toHaveBeenCalled()
   const url = broker.url + '/v1/audit/policy'
   const read = () => fetch(url, { headers: { authorization: 'Bearer ' + broker.capability } })
   expect((await fetch(url)).status).toBe(401)
@@ -104,6 +111,12 @@ it('reads only the signed-in user audit mode through the broker without leaking 
   await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
   await waitFor(() => service.snapshot().modelsAvailable)
   const connectionKey = service.snapshot().connectionKey
+  expect(await poll(false)).toMatchObject({ connected: true, connectionKey })
+  expect(onAccountPoll).not.toHaveBeenCalled()
+  onAccountPoll.mockImplementationOnce(() => { throw new Error('window closed') })
+  expect(await poll(true)).toMatchObject({ connected: true, connectionKey })
+  expect(onAccountPoll).toHaveBeenCalledExactlyOnceWith()
+  expect(requests).toHaveLength(0)
   for (mode of ['CONTENT', 'METADATA', 'OFF']) {
     expect(await (await read()).json()).toEqual({ connected: true, connectionKey, effective_mode: mode })
   }
@@ -941,6 +954,8 @@ describe('enterprise mobile access authorization', () => {
     expect(session?.session_expires_at).toBeTruthy()
     const validNow = now
     now = Date.parse(session?.session_expires_at ?? '') + 1
+    expect(service.snapshot().connected).toBe(false)
+    expect(service.snapshot().connectionKey).toBeUndefined()
     expect(service.authState().connected).toBe(false)
     expect(service.readMobileAccessAccount()).toEqual({})
     const expiredEvents: Array<ReturnType<EnterpriseService['readMobileAccessAccount']>> = []
@@ -952,9 +967,14 @@ describe('enterprise mobile access authorization', () => {
     const logout = service.logout()
     // Local revocation is synchronous; it must not depend on the logout server.
     expect(service.readMobileAccessAccount()).toEqual({})
-    await waitFor(() => finishLogout !== undefined)
-    finishLogout?.()
-    await logout
+    try {
+      await waitFor(() => finishLogout !== undefined)
+      expect(service.snapshot()).toMatchObject({ connected: false, modelsAvailable: false })
+      expect((await service.readState()).connectionKey).toBeUndefined()
+    } finally {
+      finishLogout?.()
+      await logout
+    }
     expect(service.readMobileAccessAccount()).toEqual({})
   })
 })
@@ -1262,6 +1282,176 @@ describe('enterprise market credential boundary', () => {
 })
 
 describe('enterprise browser session handoff', () => {
+  it('scopes conversation file navigation to the authenticated web session and clears it at logout', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items') {
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        expect(url.searchParams.get('source')).toBe('chat')
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: 'c_' + 'a'.repeat(32), revision: 'f'.repeat(32), name: 'A.png', source: 'chat',
+          modified_at: '2026-12-20T10:00:00Z', actions: ['open_conversation'], conversation_id: 'old-chat',
+          conversation_kind: 'chat'
+        }] } })
+      }
+      return fetch(input, init)
+    }))
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const query = { operation: 'chatList', connectionKey: service.snapshot().connectionKey }
+    await service.workFiles(query, new AbortController().signal)
+    expect(service.libraryRoute('old-chat')).toBe('/workspace/c/old-chat')
+    await service.logout()
+    expect(service.libraryRoute('old-chat')).toBeUndefined()
+    await expect(service.workFiles(query, new AbortController().signal)).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('rejects queued library mutations after same-account login, even after listing the same revision again', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const entryId = 'c_' + 'a'.repeat(32), revision = 'f'.repeat(32)
+    const mutations: string[] = []
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const path = new URL(input).pathname
+      if (path === '/api/v1/dsh/web-session') return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      if (path === '/api/v1/workstation/library/items') {
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: entryId, revision, name: 'A.png', source: 'chat', actions: ['hide', 'copy'],
+          modified_at: '2026-12-20T10:00:00Z', conversation_id: 'old-chat', conversation_kind: 'chat'
+        }] } })
+      }
+      if (path.startsWith('/api/v1/workstation/library/items/')) {
+        mutations.push(path)
+        expect(new Headers(init?.headers).get('cookie')).toContain('host-only')
+        return Response.json({ status_code: 200, data: path.endsWith('/copies') ? { status: 'approving' } : { removed_at: '1' } })
+      }
+      return fetch(input, init)
+    }))
+    const login = async () => {
+      const attempt = await service.startLogin(origin)
+      await completeBrowserLogin(origin, attempt.authorizationUrl)
+      await waitFor(() => service.snapshot().connected)
+      return service.authState().sessionVersion
+    }
+    const previous = await login()
+    const connectionKey = service.snapshot().connectionKey
+    const signal = new AbortController().signal
+    const list = () => service.workFiles({ operation: 'chatList', connectionKey }, signal)
+    const base = { entryId, revision, connectionKey, confirmed: true, requestId: 'req' }
+    const copy = { ...base, operation: 'chatCopy', spaceId: 7, parentId: null }
+    const hide = { ...base, operation: 'chatHide' }
+    await list()
+    await service.logout()
+    const current = await login()
+    expect(current).not.toBe(previous)
+    expect(service.snapshot().connectionKey).toBe(connectionKey)
+    await expect(service.workFiles({ ...copy, sessionVersion: current }, signal)).rejects.toMatchObject({ status: 409 })
+    await list()
+    for (const body of [copy, hide]) {
+      await expect(service.workFiles({ ...body, sessionVersion: previous }, signal)).rejects.toMatchObject({ status: 409 })
+    }
+    expect(mutations).toEqual([])
+    await expect(service.workFiles({ ...copy, sessionVersion: current }, signal)).resolves.toEqual({ status: 'approving' })
+    await expect(service.workFiles({ ...hide, sessionVersion: current }, signal)).resolves.toEqual({ removed_at: '1' })
+    expect(mutations).toEqual(['/api/v1/workstation/library/items/' + entryId + '/copies', '/api/v1/workstation/library/items/' + entryId])
+  })
+
+  it('authorizes the selected chat revision in the web session, dropping credentials before the signed download', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const dir = await mkdtemp(join(tmpdir(), 'library-download-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'save.png')
+    const pick = vi.fn(async () => path)
+    const entryId = 'c_' + 'a'.repeat(32)
+    const revision = 'f'.repeat(32)
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items') {
+        return Response.json({ status_code: 200, data: { next_cursor: null, history_state: 'complete', items: [{
+          entry_id: entryId, revision, name: '图.png', source: 'chat', size_bytes: 4,
+          modified_at: '2026-12-20T10:00:00Z', actions: ['download'], conversation_id: 'old-chat', conversation_kind: 'chat'
+        }] } })
+      }
+      if (url.pathname === '/api/v1/workstation/library/items/' + entryId + '/download-url') {
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        expect(init?.method).toBe('POST')
+        expect(JSON.parse(String(init?.body))).toEqual({ revision })
+        return Response.json({ status_code: 200, data: { url: '/object/store/item?X-Amz-Signature=test' } })
+      }
+      if (url.pathname === '/object/store/item') {
+        expect(url.origin).toBe(origin)
+        expect(new Headers(init?.headers).has('cookie')).toBe(false)
+        expect(new Headers(init?.headers).has('authorization')).toBe(false)
+        expect(init?.credentials).toBe('omit')
+        return new Response('file')
+      }
+      return fetch(input, init)
+    }), { pickLibraryDestination: pick })
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const connectionKey = service.snapshot().connectionKey
+    const signal = new AbortController().signal
+    await service.workFiles({ operation: 'chatList', connectionKey }, signal)
+    const command = { operation: 'chatDownload', entryId, revision, connectionKey }
+    await expect(service.workFiles(command, signal)).resolves.toEqual({ ok: true })
+    expect(pick).toHaveBeenCalledWith('图.png')
+    expect(await readFile(path, 'utf8')).toBe('file')
+    await service.logout()
+    await expect(service.workFiles(command, signal)).rejects.toMatchObject({ status: 401 })
+    expect(pick).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('requires the current session’s HTTP confirmation for work files (confirmed=%s)', async confirmed => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const base = 'http://10.0.0.8'
+    const calls: string[] = []
+    const { service } = await createService(createEnterpriseFetch(async (input, init) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/v1/dsh/web-session') {
+        return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
+      }
+      if (url.pathname === '/api/v1/dsh/work-files') {
+        calls.push(url.origin)
+        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
+        return Response.json({ status_code: 200, data: { items: [] } })
+      }
+      const response = await fetch(new URL(url.pathname + url.search, origin), init)
+      if (!confirmed || !url.pathname.endsWith('/authorizations')) return response
+      const body = await response.json()
+      const authorize = new URL(body.authorize_url)
+      return Response.json({ ...body, authorize_url: base + authorize.pathname + authorize.search })
+    }))
+    const login = await service.startLogin(confirmed ? base : origin, { confirmInsecurePrivateHttp: confirmed })
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const request = { operation: 'list', connectionKey: service.snapshot().connectionKey }
+    if (!confirmed) {
+      // A credential alone must not grant permission to use a different HTTP origin.
+      const session = await service.webSession(request.connectionKey!)
+      vi.spyOn(service, 'webSession').mockResolvedValue({ ...session, base })
+    }
+    const result = service.workFiles(request, new AbortController().signal)
+    if (confirmed) await expect(result).resolves.toEqual({ items: [] })
+    else await expect(result).rejects.toThrow('HTTP addresses require explicit confirmation.')
+    expect(calls).toEqual(confirmed ? [base] : [])
+  })
+
   it('checks effective space visibility across picker groups and rejects incomplete permission results', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()
@@ -1294,6 +1484,33 @@ describe('enterprise browser session handoff', () => {
     expect(checks).toEqual([7, 9, 11].map(id => ({ resource_type: 'knowledge_space', resource_id: String(id), action: 'visible' })))
     malformed = true
     await expect(service.workResources(request)).rejects.toThrow('permission response is invalid')
+  })
+  it('describes eight local files without waiting on web credentials and still checks device and login', async () => {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'mobile-describe-')))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const { service } = await createService(undefined, { userDataPath: root })
+    const login = await service.startLogin(origin)
+    await completeBrowserLogin(origin, login.authorizationUrl)
+    await waitFor(() => service.snapshot().connected)
+    const credentials = vi.spyOn(service, 'webSession').mockImplementation(() => new Promise(() => {}))
+    const connectionKey = service.snapshot().connectionKey
+    const describe = (index: number) => service.workFiles({ operation: 'describe', root, connectionKey,
+      path: join(root, index + '.xlsx'), sessionId: 'session', sourceId: 'source' + index }, new AbortController().signal)
+    await expect(describe(0)).rejects.toMatchObject({ status: 503 })
+    expect(writeMobileAccessRecord(mobileAccessStorePath(root), { desktopId: 'd'.repeat(36) })).toBe(true)
+    const size = 1024 * 1024
+    for (let i = 0; i < 8; i++) {
+      const path = join(root, i + '.xlsx')
+      await writeFile(path, '')
+      await truncate(path, size)
+      expect(await describe(i)).toMatchObject({ size, sourceVersion: expect.any(String), filename: i + '.xlsx' })
+    }
+    expect(credentials).not.toHaveBeenCalled()
+    await service.logout()
+    await expect(describe(0)).rejects.toMatchObject({ status: 401 })
   })
   it('exchanges only host credentials, refreshes rejected access once, and rejects requests after logout', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
@@ -1365,4 +1582,28 @@ describe('enterprise Work MCP single sign-on', () => {
     await expect(service.workMcp(request)).rejects.toThrow('account changed')
     expect(calls).toBe(1)
   })
+})
+
+it('reads only the current login’s selectable skill metadata through the desktop broker', async () => {
+  const platform = createMockEnterpriseServer({ port: 0 })
+  const origin = await platform.listen()
+  cleanups.push(async () => platform.close())
+  const fetchImpl: EnterpriseFetch = async (input, init) => {
+    if (input.endsWith('/api/v1/dsh/web-session')) return Response.json({ cookie: 'skill-test-host-owned-cookie', expires_in: 300 })
+    if (input === origin + '/api/v1/linsight/skill/selectable') {
+      expect(new Headers(init?.headers).get('cookie')).toBe('access_token_cookie=skill-test-host-owned-cookie')
+      return Response.json({ status_code: 200, data: [{ id: 7, enabled: true }] })
+    }
+    return globalThis.fetch(input, init)
+  }
+  const { service } = await createService(createEnterpriseFetch(fetchImpl))
+  const login = await service.startLogin(origin)
+  await completeBrowserLogin(origin, login.authorizationUrl)
+  await waitFor(() => service.snapshot().connected)
+  const request = { operation: 'selectable', connectionKey: service.snapshot().connectionKey }
+  const result = await service.workSkills(request)
+  expect(JSON.parse(result.bytes.toString())).toEqual([{ id: 7, enabled: true }])
+  await expect(service.workSkills({ ...request, id: 7 })).rejects.toThrow('Invalid skill')
+  await service.logout()
+  await expect(service.workSkills(request)).rejects.toThrow('account changed')
 })

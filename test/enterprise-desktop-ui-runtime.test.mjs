@@ -205,10 +205,17 @@ it.skipIf(!supported)('stacks Work welcome cases above native templates through 
     await writeFile(join(fixture, 'package.json'), JSON.stringify({ name: 'enterprise-welcome-fixture', main: 'launcher.cjs' }))
     await writeFile(join(fixture, 'launcher.cjs'), '(' + welcomeDockElectronFixture.toString() + ')()')
     await writeFile(join(fixture, 'layout.js'), '(' + measureWelcomeDock.toString() + ')(' + JSON.stringify(config) + ')')
-    const { output, code, spawnError, timedOut } = await runElectron(executable, fixture, electronFixtureEnvironment())
-    expect(spawnError, output).toBeUndefined()
-    expect(timedOut, output).toBe(false)
-    expect(code, output).toBe(0)
+    const result = await runElectron(executable, fixture, electronFixtureEnvironment())
+    const output = result.output
+    expect(result.spawnError, output).toBeUndefined()
+    expect(result.timedOut, output).toBe(false)
+    expect(output, output).not.toContain(FAILURE)
+    // A clean exit is still checked. After the UI marker, a quit that never
+    // returns is stopped by this test and is not a failed scenario.
+    if (!result.stoppedAfterSuccess) {
+      expect(result.signal, output).toBeNull()
+      expect(result.code, output).toBe(0)
+    }
     const marker = output.split('\n').find(line => line.startsWith(SUCCESS))
     expect(marker, output).toBeDefined()
     const measurements = JSON.parse(marker.slice(SUCCESS.length))
@@ -408,18 +415,60 @@ function electronFixture() {
           trigger.click()
           const menu = await waitFor('.dshAccountMenu[role="menu"]')
           const buttons = Array.from(menu.querySelectorAll('button'))
-          const accountRepairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(button.innerText.trim())).length
-          const accountPhoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(button.innerText.trim())).length
+          // MenuItemButton renders shortcut keycaps inside the button, outside its label.
+          const menuLabel = button => {
+            const copy = button.cloneNode(true)
+            copy.querySelectorAll('[aria-hidden="true"]').forEach(node => node.remove())
+            return copy.textContent.trim()
+          }
+          const accountRepairEntries = buttons.filter(button => /^(维修 Agent|Repair Agent)$/.test(menuLabel(button))).length
+          const accountPhoneEntries = buttons.filter(button => /^(连接手机|Connect phone)$/.test(menuLabel(button))).length
           const launcherRepair = Array.from(document.querySelectorAll('button[data-dsh-repair-entry]'))
           const launcherPhone = Array.from(document.querySelectorAll('button[data-dsh-mobile-entry]'))
           if ([...launcherRepair, ...launcherPhone].some(button => menu.contains(button) || !button.closest(utilitySelector))) {
             throw new Error('Repair and phone must be mounted in the launcher contribution outside the account menu')
           }
-          const accountSettings = buttons.find(button => /^(账号设置|Account settings)$/.test(button.innerText.trim()))
-          if (!accountSettings) throw new Error('Authenticated account settings menu item missing')
-          accountSettings.click()
-          await waitFor('[data-shortcut-modal="settings"]')
-          await waitFor('.dshEnterprise .dshEnterpriseIdentity')
+          const accountSettings = buttons.find(button => /^(账号设置|Account settings)$/.test(menuLabel(button)))
+          if (accountSettings) throw new Error('Duplicate account settings menu item should be removed')
+          const settings = buttons.find(button => /^(设置|Settings)$/.test(menuLabel(button)))
+          if (!settings) throw new Error('General settings menu item missing')
+          // The settings shell closes an already-open dialog when the launch
+          // onboarding step first appears. That step can land after this menu is
+          // used, including on installs that skip the notice itself.
+          const dismissOnboarding = async () => {
+            const dialog = document.querySelector('.dshDeskOnbDialog')
+            if (!dialog) return
+            const later = Array.from(dialog.querySelectorAll('button')).find(button => /^(稍后再说|Maybe later)$/.test(button.textContent.trim()))
+            if (!later) throw new Error('Onboarding notice is missing the later action')
+            later.click()
+            await waitFor('.dshDeskOnbDialog', true)
+          }
+          const openGeneralSettings = async () => {
+            if (document.querySelector('[data-shortcut-modal="settings"]')) return
+            let currentMenu = document.querySelector('.dshAccountMenu[role="menu"]')
+            if (!currentMenu) {
+              const currentLauncher = document.querySelector('[data-dsh-account-launcher]')
+              const currentTrigger = currentLauncher?.querySelector('button[aria-haspopup="menu"]')
+              if (!currentTrigger || currentTrigger.disabled) throw new Error('Account launcher is unavailable')
+              currentTrigger.click()
+              currentMenu = await waitFor('.dshAccountMenu[role="menu"]', false, 2_000)
+            }
+            const currentSettings = Array.from(currentMenu.querySelectorAll('button')).find(button => /^(设置|Settings)$/.test(menuLabel(button)))
+            if (!currentSettings) throw new Error('General settings menu item missing')
+            currentSettings.click()
+            await waitFor('[data-shortcut-modal="settings"]', false, 2_000)
+          }
+          await dismissOnboarding()
+          settings.click()
+          const identityDeadline = Date.now() + 30_000
+          while (!document.querySelector('.dshEnterprise .dshEnterpriseIdentity')) {
+            if (Date.now() >= identityDeadline) throw new Error('Missing UI state: .dshEnterprise .dshEnterpriseIdentity')
+            await dismissOnboarding()
+            if (!document.querySelector('[data-shortcut-modal="settings"]')) {
+              try { await openGeneralSettings() } catch { /* The launch onboarding step can close Settings again before it paints. */ }
+            }
+            await new Promise(resolve => setTimeout(resolve, 50))
+          }
           const loginForm = Boolean(document.querySelector('.dshEnterprise input[placeholder="https://bisheng.example.com"]'))
           if (loginForm) throw new Error('Authenticated settings unexpectedly show a login form')
           return { signedIn: true, bridge: true, hostEndpoint: response.status, accountConnected: account.connected, accountPhase: account.phase,

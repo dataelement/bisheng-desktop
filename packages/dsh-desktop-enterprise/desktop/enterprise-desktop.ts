@@ -1,3 +1,4 @@
+import { bindUpdateSession } from './enterprise-updates'
 import type { MobileAccessAccount } from './mobile/mobile-access-protocol'
 import type { EnterpriseWebSession } from './web-session'
 import type { PublishProgress } from './cloud-publish'
@@ -38,6 +39,7 @@ export interface EnterpriseDesktopRuntime {
   refreshIfExpiring(): Promise<EnterprisePublicState>
   submitManualTicket(ticket: string): Promise<EnterprisePublicState>
   cancelLogin(): Promise<EnterprisePublicState>
+  libraryRoute?(id: string): string | undefined
   webSession(connectionKey: string): Promise<EnterpriseWebSession>
   subscribe(listener: (state: EnterprisePublicState) => void): () => void
   readThirdPartyPolicy(): Promise<{ allowThirdPartyPlugins: boolean, allowThirdPartyWorkbenches: boolean }>
@@ -96,10 +98,13 @@ export function createEnterpriseDesktopAuthGate(refresh: () => Promise<AuthGateR
 }
 
 export async function startEnterpriseDesktop(options: {
+  updateAppPath?: string
   signal?: AbortSignal
   desktopVersion?: string
   productName?: string
+  pickLibraryDestination?: (name: string) => Promise<string | undefined>
   activateDesktop?: () => Promise<void> | void
+  onAccountPoll?: () => void
   userDataPath: string
   safeStorage: SafeStorageCryptoAdapter
   fetchImpl: EnterpriseFetch
@@ -131,6 +136,7 @@ export async function startEnterpriseDesktop(options: {
     return { connected: service.authState().connected && state.connected, phase: state.phase }
   })
   const service = new EnterpriseService({
+    userDataPath: options.userDataPath,
     onStateChange: (state) => {
       authGate.onStateChange({ ...state, connected: state.connected && service.authState().connected })
       for (const listener of listeners) {
@@ -141,6 +147,7 @@ export async function startEnterpriseDesktop(options: {
     desktopVersion: options.desktopVersion,
     productName: options.productName,
     activateDesktop: options.activateDesktop,
+    pickLibraryDestination: options.pickLibraryDestination,
     vault,
     fetchImpl: options.fetchImpl,
     signal: lifetime.signal,
@@ -170,6 +177,7 @@ export async function startEnterpriseDesktop(options: {
       options.note?.(parts.join(' '))
     }
   })
+  let updates: ReturnType<typeof bindUpdateSession> | undefined
   let broker: EnterpriseCredentialBroker | undefined
   options.signal?.addEventListener('abort', abort, { once: true })
   if (options.signal?.aborted) abort()
@@ -179,6 +187,7 @@ export async function startEnterpriseDesktop(options: {
     lifetime.signal.throwIfAborted()
     try {
       broker = await startEnterpriseCredentialBroker(service, {
+        onAccountPoll: options.onAccountPoll,
         allowInsecureLoopback: options.allowInsecureLoopback
       })
     } catch {
@@ -186,6 +195,9 @@ export async function startEnterpriseDesktop(options: {
       options.note?.('[enterprise] broker_start_failed')
     }
     lifetime.signal.throwIfAborted()
+    if (options.updateAppPath && options.desktopVersion) {
+      updates = bindUpdateSession(service, options.fetchImpl, options.desktopVersion, options.updateAppPath, options.userDataPath)
+    }
   } catch (error) {
     lifetime.abort(error)
     options.signal?.removeEventListener('abort', abort)
@@ -199,6 +211,7 @@ export async function startEnterpriseDesktop(options: {
   // Session expiry does not necessarily publish a service state change.
   const authExpiryTimer = setInterval(() => {
     if (authGate.snapshot() === 'open' && !service.authState().connected) {
+      updates?.signedOut()
       authGate.onStateChange({ connected: false, phase: 'idle' })
     }
   }, 1000)
@@ -240,6 +253,7 @@ export async function startEnterpriseDesktop(options: {
       authGate.onStateChange({ connected: false, phase: 'idle' })
       return service.cancelLogin()
     },
+    libraryRoute: id => service.libraryRoute(id),
     webSession: (key) => service.webSession(key),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async readThirdPartyPolicy() {
@@ -262,6 +276,7 @@ export async function startEnterpriseDesktop(options: {
       broker?.rotateCapability()
     },
     async stop() {
+      updates?.dispose()
       lifetime.abort()
       options.signal?.removeEventListener('abort', abort)
       clearInterval(authExpiryTimer)

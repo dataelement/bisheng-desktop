@@ -13,7 +13,9 @@ import { CONTENT_SAFETY_ERROR_COPY } from './error-copy.js'
 import { createContentSafetyLocaleScope } from './content-safety-locale.js'
 import { completionProjection } from './completion-projection.js'
 import { applyEnterpriseSkills } from './work-skills.js'
+import { applyWorkFiles } from './work-files.js'
 import { applyWorkResources } from './work-resources.js'
+import { installMacChromePolicy } from './mac-chrome.js'
 import { applyEnterpriseSearchPolicy } from './search-policy.js'
 import { applyWorkCapabilities } from './work-capabilities.js'
 import { enterpriseImageRequestTarget } from './request-images.js'
@@ -201,7 +203,7 @@ function unavailable() {
   throw Object.assign(new Error('Enterprise login is not available yet.'), { status: 503 })
 }
 
-async function requestBrokerJson(broker, path, body, signal) {
+async function requestBrokerJson(broker, path, body, signal, { accountPoll = false } = {}) {
   if (!broker) unavailable()
   let response
   try {
@@ -211,6 +213,7 @@ async function requestBrokerJson(broker, path, body, signal) {
       redirect: 'error',
       headers: {
         authorization: `Bearer ${broker.capability}`,
+        ...(accountPoll ? { 'x-dsh-account-poll': '1' } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' })
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
@@ -311,7 +314,10 @@ function loadSessionFromDisk() {
 }
 
 export function apply(ctx, config) {
-  if (typeof ctx.inject === 'function') ctx.inject(['loader'], applyEnterpriseSearchPolicy)
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['loader'], applyEnterpriseSearchPolicy)
+    installMacChromePolicy(ctx)
+  }
   const broker = brokerConfig(ctx, config)
   const brokerJson = (path, body, signal) => requestBrokerJson(broker, path, body, signal)
   const connection = Reflect.get(ctx, 'connection')
@@ -834,6 +840,14 @@ export function apply(ctx, config) {
   if (typeof ctx.inject === 'function') ctx.inject(['sessionProjections'], scoped => {
     scoped.sessionProjections?.register(completionProjection)
   })
+  if (broker && typeof ctx.inject === 'function') ctx.inject(['connection', 'sessionQuery', 'workspaceFiles', 'fs', 'desktopFiles'], scoped => {
+    applyWorkFiles(scoped, {
+      root: join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'enterprise-work-files'),
+      state: () => account, refreshState: readBrokerState,
+      readSession: signal => brokerJson('/v1/state', undefined, signal),
+      request: (body, signal) => requestBrokerJson(broker, '/v1/work-files', body, signal)
+    })
+  })
   if (typeof ctx.inject === 'function') ctx.inject(['tools', 'sessions', 'systemPrompt'], scoped => { workResources = applyWorkResources(scoped, {
     state: () => account, refreshState: readBrokerState,
     request: (body, signal) => enterpriseClient.handleWorkResources(body, signal)
@@ -960,7 +974,7 @@ export function apply(ctx, config) {
     auth,
     authorizationAvailable: Boolean(broker || sessionAuth || process.env.DSH_WEB_RUNTIME === '1')
   })
-  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
+  for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['work-files-client.js', 'text/javascript'], ['library-artwork.svg', 'image/svg+xml'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
     connection.fetch.register({ path: `/api/enterprise.workbenches/${name}`, methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL(`./${name}`, import.meta.url)), { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' } }) })
   }
   connection.fetch.register({ path: '/api/enterprise.workbenches/workbench-favorites-client.js', methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL('./workbench-favorites-client.js', import.meta.url)), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }) })
@@ -1823,12 +1837,15 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     observePolledState(state)
     ingest(state)
   }
-  const poll = async () => {
+  const connectedPollMs = 30_000
+  const poll = async (accountPoll = false) => {
     if (stopped || !broker) return
     let state
     let stateRead = false
     try {
-      state = await requestBrokerJson(broker, '/v1/state')
+      // Only the regular signed-in catalog poll signals the desktop. Startup,
+      // telemetry, submission-related rereads and fast auth retries do not.
+      state = await requestBrokerJson(broker, '/v1/state', undefined, undefined, { accountPoll })
       stateRead = true
     } catch (error) {
       // Keep the last published catalog until the next local snapshot.
@@ -1842,9 +1859,9 @@ function startEnterpriseLlm(ctx, llm, broker, getSessionAuth, observePolledState
     const delay = ['authorizing', 'refreshing'].includes(latest.phase)
       ? 1_000
       : latest.connected
-        ? 30_000
+        ? connectedPollMs
         : 60_000
-    timer = setTimeout(() => { void poll() }, delay)
+    timer = setTimeout(() => { void poll(delay === connectedPollMs) }, delay)
     timer.unref?.()
   }
   if (broker) void poll()

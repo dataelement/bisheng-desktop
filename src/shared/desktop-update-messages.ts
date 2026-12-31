@@ -26,6 +26,11 @@ const en = {
   noOlder: 'No older versions available to roll back to',
   downgradeConfirm: 'This downgrades to {version} (currently {current}). A downgrade does not migrate data written by newer versions and may be config-incompatible. Continue?',
   actionFailed: 'The update action failed. Please try again.',
+  unconfigured: 'No update source configured',
+  unmatched: 'No matching release',
+  signedOut: 'Sign in to check for updates',
+  changed: 'The update changed. Check again.',
+  installationFailed: 'Installation failed. Current version: {version}. Retry or reinstall.',
   serviceUnavailable: 'Desktop update service is unavailable',
   unknown: 'Unknown',
   desktopVersion: '{app} version: {version}',
@@ -56,7 +61,8 @@ const en = {
   starting: 'Starting {app}',
   firstLaunch: 'First launch may take a moment.',
   stalled: 'Startup is taking longer than usual',
-  stillLoading: 'Still loading. You can keep waiting; the app continues on its own once ready.'
+  stillLoading: 'Still loading. You can keep waiting; the app continues on its own once ready.',
+  updateDialogUnavailable: 'Unable to open the update dialog.'
 } as const
 export type UpdateMessageKey = keyof typeof en
 type Messages = Record<UpdateMessageKey, string>
@@ -89,6 +95,11 @@ const messages: Record<DesktopLocale, Messages> = {
     noOlder: '暂无可回退的历史版本',
     downgradeConfirm: '将降级到 {version}（当前 {current}）。降级不会迁移新版本写入的数据，可能导致配置不兼容。确定继续？',
     actionFailed: '操作失败，请重试。',
+    unconfigured: '未配置更新来源',
+    unmatched: '暂无匹配版本',
+    signedOut: '请先登录再检查更新',
+    changed: '更新目标已变化，请重新检查',
+    installationFailed: '安装未完成，当前版本为 {version}。请重试或从原入口重新安装。',
     serviceUnavailable: '桌面更新服务不可用。',
     unknown: '未知',
     desktopVersion: '{app} 版本：{version}',
@@ -119,7 +130,8 @@ const messages: Record<DesktopLocale, Messages> = {
     starting: '正在启动 {app}',
     firstLaunch: '首次启动可能需要一点时间。',
     stalled: '启动时间较长',
-    stillLoading: '仍在加载，可以继续等待；准备就绪后会自动进入。'
+    stillLoading: '仍在加载，可以继续等待；准备就绪后会自动进入。',
+    updateDialogUnavailable: '无法打开更新对话框。'
   },
   ja: {
     checkForUpdates: '更新を確認…',
@@ -147,6 +159,11 @@ const messages: Record<DesktopLocale, Messages> = {
     noOlder: '戻せる以前のバージョンはありません',
     downgradeConfirm: '{version} にダウングレードします（現在 {current}）。新しいバージョンで保存したデータは移行されず、設定に互換性がない場合があります。続行しますか？',
     actionFailed: '更新操作に失敗しました。再試行してください。',
+    unconfigured: '更新元が未設定です',
+    unmatched: '対応するバージョンがありません',
+    signedOut: 'ログインしてください',
+    changed: '更新内容が変わりました。再確認してください',
+    installationFailed: 'インストールに失敗しました。現在は {version} です。再試行してください。',
     serviceUnavailable: 'デスクトップ更新サービスを利用できません',
     unknown: '不明',
     desktopVersion: '{app} バージョン：{version}',
@@ -177,7 +194,8 @@ const messages: Record<DesktopLocale, Messages> = {
     starting: '{app} を起動中',
     firstLaunch: '初回起動には時間がかかる場合があります。',
     stalled: '起動に通常より時間がかかっています',
-    stillLoading: '読み込み中です。そのままお待ちください。準備ができると自動的に進みます。'
+    stillLoading: '読み込み中です。そのままお待ちください。準備ができると自動的に進みます。',
+    updateDialogUnavailable: '更新ダイアログを開けません。'
   },
   es: {
     checkForUpdates: 'Buscar actualizaciones…',
@@ -205,6 +223,11 @@ const messages: Record<DesktopLocale, Messages> = {
     noOlder: 'No hay versiones anteriores disponibles',
     downgradeConfirm: 'Se instalará {version} (actual: {current}). La versión anterior no migra los datos guardados por versiones nuevas y puede ser incompatible con la configuración. ¿Continuar?',
     actionFailed: 'La operación de actualización falló. Inténtalo de nuevo.',
+    unconfigured: 'No hay origen configurado',
+    unmatched: 'Sin versión compatible',
+    signedOut: 'Inicia sesión',
+    changed: 'Ha cambiado la actualización. Comprueba de nuevo.',
+    installationFailed: 'Instalación fallida. Versión actual {version}. Vuelve a intentarlo.',
     serviceUnavailable: 'El servicio de actualización no está disponible',
     unknown: 'Desconocida',
     desktopVersion: 'Versión de {app}: {version}',
@@ -235,7 +258,8 @@ const messages: Record<DesktopLocale, Messages> = {
     starting: 'Iniciando {app}',
     firstLaunch: 'El primer inicio puede tardar un momento.',
     stalled: 'El inicio está tardando más de lo habitual',
-    stillLoading: 'Sigue cargando. Puedes esperar; la aplicación continuará automáticamente cuando esté lista.'
+    stillLoading: 'Sigue cargando. Puedes esperar; la aplicación continuará automáticamente cuando esté lista.',
+    updateDialogUnavailable: 'No se pudo abrir el diálogo de actualización.'
   },
   fr: {
     checkForUpdates: 'Rechercher des mises à jour…',
@@ -263,6 +287,11 @@ const messages: Record<DesktopLocale, Messages> = {
     noOlder: 'Aucune version précédente disponible',
     downgradeConfirm: 'Passer à {version} (version actuelle : {current}). Le retour ne migre pas les données des versions plus récentes et peut être incompatible avec la configuration. Continuer ?',
     actionFailed: 'La mise à jour a échoué. Réessayez.',
+    unconfigured: 'Aucune source configurée',
+    unmatched: 'Aucune version compatible',
+    signedOut: 'Connectez-vous',
+    changed: 'La mise à jour a changé. Vérifiez à nouveau.',
+    installationFailed: 'Échec de l’installation. Version actuelle {version}. Réessayez.',
     serviceUnavailable: 'Le service de mise à jour est indisponible',
     unknown: 'Inconnue',
     desktopVersion: 'Version de {app} : {version}',
@@ -293,7 +322,8 @@ const messages: Record<DesktopLocale, Messages> = {
     starting: 'Démarrage de {app}',
     firstLaunch: 'Le premier lancement peut prendre un moment.',
     stalled: 'Le démarrage prend plus de temps que prévu',
-    stillLoading: 'Chargement en cours. Vous pouvez patienter ; l’application continuera automatiquement une fois prête.'
+    stillLoading: 'Chargement en cours. Vous pouvez patienter ; l’application continuera automatiquement une fois prête.',
+    updateDialogUnavailable: 'Impossible d’ouvrir la boîte de dialogue de mise à jour.'
   },
   de: {
     checkForUpdates: 'Nach Updates suchen…',
@@ -321,6 +351,11 @@ const messages: Record<DesktopLocale, Messages> = {
     noOlder: 'Keine älteren Versionen verfügbar',
     downgradeConfirm: 'Auf {version} zurücksetzen (aktuell {current}). Daten neuerer Versionen werden nicht migriert; die Konfiguration kann inkompatibel sein. Fortfahren?',
     actionFailed: 'Die Aktualisierung ist fehlgeschlagen. Bitte erneut versuchen.',
+    unconfigured: 'Keine Updatequelle eingerichtet',
+    unmatched: 'Keine passende Version',
+    signedOut: 'Bitte anmelden',
+    changed: 'Update geändert. Erneut prüfen.',
+    installationFailed: 'Installation fehlgeschlagen. Aktuell {version}. Erneut versuchen.',
     serviceUnavailable: 'Der Update-Dienst ist nicht verfügbar',
     unknown: 'Unbekannt',
     desktopVersion: '{app}-Version: {version}',
@@ -351,7 +386,8 @@ const messages: Record<DesktopLocale, Messages> = {
     starting: '{app} wird gestartet',
     firstLaunch: 'Der erste Start kann etwas dauern.',
     stalled: 'Der Start dauert länger als gewöhnlich',
-    stillLoading: 'Wird noch geladen. Du kannst warten; die Anwendung fährt automatisch fort, sobald sie bereit ist.'
+    stillLoading: 'Wird noch geladen. Du kannst warten; die Anwendung fährt automatisch fort, sobald sie bereit ist.',
+    updateDialogUnavailable: 'Das Update-Dialogfeld konnte nicht geöffnet werden.'
   },
   ru: {
     checkForUpdates: 'Проверить обновления…',
@@ -379,6 +415,11 @@ const messages: Record<DesktopLocale, Messages> = {
     noOlder: 'Предыдущие версии недоступны',
     downgradeConfirm: 'Будет установлена {version} (сейчас {current}). Данные новых версий не преобразуются, настройки могут оказаться несовместимыми. Продолжить?',
     actionFailed: 'Не удалось выполнить обновление. Повторите попытку.',
+    unconfigured: 'Источник обновлений не задан',
+    unmatched: 'Нет подходящей версии',
+    signedOut: 'Войдите в систему',
+    changed: 'Обновление изменилось. Проверьте снова.',
+    installationFailed: 'Ошибка установки. Текущая версия {version}. Повторите попытку.',
     serviceUnavailable: 'Служба обновления недоступна',
     unknown: 'Неизвестно',
     desktopVersion: 'Версия {app}: {version}',
@@ -409,7 +450,8 @@ const messages: Record<DesktopLocale, Messages> = {
     starting: 'Запуск {app}',
     firstLaunch: 'Первый запуск может занять некоторое время.',
     stalled: 'Запуск занимает больше времени, чем обычно',
-    stillLoading: 'Загрузка продолжается. Можно подождать: приложение откроется автоматически, когда будет готово.'
+    stillLoading: 'Загрузка продолжается. Можно подождать: приложение откроется автоматически, когда будет готово.',
+    updateDialogUnavailable: 'Не удалось открыть диалог обновления.'
   },
   pt: {
     checkForUpdates: 'Verificar atualizações…',
@@ -437,6 +479,11 @@ const messages: Record<DesktopLocale, Messages> = {
     noOlder: 'Não há versões anteriores disponíveis',
     downgradeConfirm: 'Será instalada a versão {version} (atual: {current}). A versão anterior não migra dados de versões mais recentes e pode ser incompatível com as configurações. Continuar?',
     actionFailed: 'A atualização falhou. Tente novamente.',
+    unconfigured: 'Nenhuma fonte configurada',
+    unmatched: 'Nenhuma versão compatível',
+    signedOut: 'Inicie sessão',
+    changed: 'A atualização mudou. Verifique de novo.',
+    installationFailed: 'Falha na instalação. Versão atual {version}. Tente novamente.',
     serviceUnavailable: 'O serviço de atualização está indisponível',
     unknown: 'Desconhecida',
     desktopVersion: 'Versão do {app}: {version}',
@@ -467,7 +514,8 @@ const messages: Record<DesktopLocale, Messages> = {
     starting: 'Iniciando {app}',
     firstLaunch: 'A primeira inicialização pode levar um momento.',
     stalled: 'A inicialização está demorando mais que o normal',
-    stillLoading: 'Ainda carregando. Você pode aguardar; o aplicativo continuará automaticamente quando estiver pronto.'
+    stillLoading: 'Ainda carregando. Você pode aguardar; o aplicativo continuará automaticamente quando estiver pronto.',
+    updateDialogUnavailable: 'Não foi possível abrir o diálogo de atualização.'
   }
 }
 

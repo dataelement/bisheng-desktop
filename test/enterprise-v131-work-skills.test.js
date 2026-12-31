@@ -12,7 +12,7 @@ async function setup(resolveToolName = async () => 'mcp__bisheng__customer_query
   let files = { 'SKILL.md': Buffer.from('---\nname: office\ndescription: office\n---\nEnterprise instructions'), 'scripts/run.py': Buffer.from('print(42)'), 'templates/file.bin': Buffer.from([0, 255, 42]) }
   const version = () => skillContentHash(new Map(Object.entries(files).map(([key, data]) => [key, { data }])))
   let enabled = true
-  const request = vi.fn(async body => body.operation === 'dependencies' ? [7] : body.operation === 'list' ? (enabled ? [{ id: 7, name: 'office', display_name: 'Office', description: 'Create documents', content_hash: version() }] : []) : Buffer.from(zipSync(files)))
+  const request = vi.fn(async body => body.operation === 'dependencies' ? [7] : body.operation === 'list' ? (enabled ? [{ id: 7, name: 'office', display_name: 'Office', description: 'Create documents', auto_enabled: false, content_hash: version() }] : []) : Buffer.from(zipSync(files)))
   const skills = createEnterpriseSkills({ state: () => state, request, resolveToolName, home })
   return { skills, request, setState: value => { state = value }, state, disable: () => { enabled = false }, update: () => { files = { ...files, 'SKILL.md': Buffer.from('Updated instructions') } } }
 }

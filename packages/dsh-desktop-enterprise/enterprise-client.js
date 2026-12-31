@@ -280,6 +280,12 @@ export class EnterpriseClient {
       return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
     }
 
+    if (body?.operation === 'selectable') {
+      const res = await this.requestJson('/api/v1/linsight/skill/selectable', { signal })
+      if (Array.isArray(res)) return res
+      if (res?.status_code !== 200 || !Array.isArray(res.data)) throw new Error('Skill selection unavailable.')
+      return res.data
+    }
     const res = await this.requestJson('/api/v1/linsight/skill/runtime/catalog', { signal })
     return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
   }

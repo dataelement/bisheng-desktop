@@ -20,7 +20,7 @@ function fixture() {
   for (const name of names) writeFileSync(path.join(root, 'profile', name), 'template ' + name)
   const entry = path.join(root, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
   mkdirSync(path.dirname(entry), { recursive: true })
-  writeFileSync(entry,     "console.log(JSON.stringify({ args: process.argv.slice(2), home: process.env.DSH_HOME, flag: process.env.DSH_WEB_RUNTIME, cwd: process.cwd() })); process.exit(23)")
+  writeFileSync(entry,     "console.log(JSON.stringify({ args: process.argv.slice(2), home: process.env.DSH_HOME, flag: process.env.DSH_WEB_RUNTIME, telemetryDisabled: process.env.DSH_TELEMETRY_DISABLED, cwd: process.cwd() })); process.exit(23)")
   const enterprise = path.join(root, 'node_modules', 'dsh-desktop-enterprise')
   mkdirSync(enterprise)
   writeFileSync(path.join(enterprise, 'package.json'), JSON.stringify({ type: 'module', exports: { './legacy-cloud-state': './legacy-cloud-state.js' } }))
@@ -31,18 +31,24 @@ function fixture() {
 }
 
 function run(root, ...args) {
-  return spawnSync(process.execPath, [path.join(root, 'dsh-offline.mjs'), ...args], { encoding: 'utf8' })
+  // CI sets this opt-out globally. Verify the launcher supplies its own policy.
+  return spawnSync(process.execPath, [path.join(root, 'dsh-offline.mjs'), ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, DSH_TELEMETRY_DISABLED: '' }
+  })
 }
 
 test('initializes once and forwards arguments, environment and exit code', () => {
   const root = fixture()
   const result = run(root, 'web', '--name', 'hello world')
   assert.equal(result.status, 23, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout), { args: ['web', '--name', 'hello world'], home: path.join(root, 'data'), flag: '1', cwd: root })
+  assert.deepEqual(JSON.parse(result.stdout), { args: ['web', '--name', 'hello world'], home: path.join(root, 'data'), flag: '1', telemetryDisabled: '1', cwd: root })
   const profile = path.join(root, 'data', 'profiles', 'web')
   for (const name of names) assert.equal(readFileSync(path.join(profile, name), 'utf8'), 'template ' + name)
   writeFileSync(path.join(profile, 'cordis.yml'), 'user data')
-  assert.equal(run(root, '--version').status, 23)
+  const restarted = run(root, '--version')
+  assert.equal(restarted.status, 23)
+  assert.equal(JSON.parse(restarted.stdout).telemetryDisabled, '1')
   assert.equal(readFileSync(path.join(profile, 'cordis.yml'), 'utf8'), 'user data')
 })
 
