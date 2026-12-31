@@ -17,18 +17,50 @@ function publicFeed(feed: ManagedFeed) {
   return feed.edition === undefined && feed.authorization === undefined
 }
 
+function publicIndexUrl(input: string) {
+  const url = URL.parse(input)
+  if (!url || url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid public update URL')
+  return url.href
+}
+
+// Electron cancels a manual net.fetch redirect before it exposes the Location header.
+// ClientRequest lets us validate each target synchronously before Chromium follows it.
 async function publicIndex(input: string, signal: AbortSignal) {
-  let url = new URL(input)
-  for (let hop = 0; hop <= 10; hop++) {
-    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid public update URL')
-    const response = await net.fetch(url.href, { signal, redirect: 'manual', credentials: 'omit', cache: 'no-store' })
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response
-    await response.body?.cancel()
-    const location = response.headers.get('location')
-    if (!location) throw new Error('Missing public update redirect')
-    url = new URL(location, url)
-  }
-  throw new Error('Too many public update redirects')
+  signal.throwIfAborted()
+  const request = net.request({ url: publicIndexUrl(input), redirect: 'manual', credentials: 'omit', cache: 'no-store' })
+  let hops = 0
+  let cancel: () => void
+  const result = new Promise<Response>((resolve, reject) => {
+    const fail = (error: unknown) => {
+      reject(error)
+      request.abort()
+    }
+    cancel = () => fail(signal.reason)
+    signal.addEventListener('abort', cancel, { once: true })
+    request.once('error', reject)
+    request.on('redirect', (status, _method, target) => {
+      try {
+        if (++hops > 10) throw new Error('Too many public update redirects')
+        if (![301, 302, 303, 307, 308].includes(status)) throw new Error('Invalid public update redirect')
+        publicIndexUrl(target)
+        request.followRedirect()
+      } catch (error) {
+        fail(error)
+      }
+    })
+    request.once('response', response => {
+      response.once('error', reject)
+      response.once('aborted', () => reject(new Error('Version index response aborted')))
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return fail(new Error(`Version index request failed: ${response.statusCode}`))
+      }
+      const chunks: Buffer[] = []
+      response.once('end', () => resolve(new Response(Buffer.concat(chunks))))
+      response.on('data', chunk => chunks.push(chunk))
+    })
+    request.end()
+  })
+  return result.finally(() => signal.removeEventListener('abort', cancel))
 }
 
 function config(feed: ManagedFeed) {

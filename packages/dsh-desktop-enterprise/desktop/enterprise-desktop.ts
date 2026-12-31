@@ -39,6 +39,7 @@ export interface EnterpriseDesktopRuntime {
   refreshIfExpiring(): Promise<EnterprisePublicState>
   submitManualTicket(ticket: string): Promise<EnterprisePublicState>
   cancelLogin(): Promise<EnterprisePublicState>
+  libraryRoute?(id: string): string | undefined
   webSession(connectionKey: string): Promise<EnterpriseWebSession>
   subscribe(listener: (state: EnterprisePublicState) => void): () => void
   readThirdPartyPolicy(): Promise<{ allowThirdPartyPlugins: boolean, allowThirdPartyWorkbenches: boolean }>
@@ -101,6 +102,7 @@ export async function startEnterpriseDesktop(options: {
   signal?: AbortSignal
   desktopVersion?: string
   productName?: string
+  pickLibraryDestination?: (name: string) => Promise<string | undefined>
   activateDesktop?: () => Promise<void> | void
   onAccountPoll?: () => void
   userDataPath: string
@@ -145,6 +147,7 @@ export async function startEnterpriseDesktop(options: {
     desktopVersion: options.desktopVersion,
     productName: options.productName,
     activateDesktop: options.activateDesktop,
+    pickLibraryDestination: options.pickLibraryDestination,
     vault,
     fetchImpl: options.fetchImpl,
     signal: lifetime.signal,
@@ -250,6 +253,7 @@ export async function startEnterpriseDesktop(options: {
       authGate.onStateChange({ connected: false, phase: 'idle' })
       return service.cancelLogin()
     },
+    libraryRoute: id => service.libraryRoute(id),
     webSession: (key) => service.webSession(key),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async readThirdPartyPolicy() {

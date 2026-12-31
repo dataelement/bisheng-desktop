@@ -7,6 +7,8 @@ import { z } from 'zod'
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)
 const positive = z.number().int().positive()
 const local = { sourceId: id, sessionId: id, root: z.string().min(1), path: z.string().min(1) }
+const chatFile = { entryId: z.string().regex(/^c_[0-9a-f]{32}$/), revision: z.string().regex(/^[0-9a-f]{32}$/),
+  requestId: id, confirmed: z.literal(true), sessionVersion: z.string().min(1) }
 const cloud = { fileId: id, versionId: id, requestId: id, confirmed: z.literal(true) }
 export const workFileRequest = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('compare'), ...local, sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
@@ -14,6 +16,13 @@ export const workFileRequest = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('mobileUpload'), ...local, sourceVersion: id, requestId: id,
     grant: id, expectedVersion: id.nullable(), confirmed: z.literal(true) }),
   z.strictObject({ operation: z.literal('list') }),
+  z.strictObject({ operation: z.literal('chatList'), cursor: z.string().min(1).max(512).optional(),
+    q: z.string().max(1024).optional(), order: z.enum(['asc', 'desc']).optional() }),
+  z.strictObject({ operation: z.literal('chatDownload'), entryId: chatFile.entryId, revision: chatFile.revision }),
+  z.strictObject({ operation: z.literal('workDownload'), fileId: cloud.fileId, versionId: cloud.versionId }),
+  z.strictObject({ operation: z.literal('chatHide'), ...chatFile }),
+  z.strictObject({ operation: z.literal('chatCopy'), ...chatFile, spaceId: z.number().int().positive(),
+    parentId: z.number().int().positive().nullable() }),
   z.strictObject({ operation: z.literal('prepare'), ...local }),
   z.strictObject({ operation: z.literal('upload'), ...local, confirmed: z.literal(true), ticket: id }),
   z.strictObject({ operation: z.literal('remove'), ...cloud }),
@@ -22,9 +31,21 @@ export const workFileRequest = z.discriminatedUnion('operation', [
 ])
 const file = z.object({
   source_id: id, file_id: id, version_id: id, session_id: id.optional(), filename: z.string(), size: positive,
-  sha256: z.string().regex(/^[0-9a-f]{64}$/), expires_at: z.string()
+  sha256: z.string().regex(/^[0-9a-f]{64}$/), expires_at: z.string(), modified_at_ms: z.number().int().nonnegative().optional(),
+  supports_knowledge_copy: z.boolean().optional()
 })
 const cursor = z.string().min(1).max(2048).nullish()
+const library = '/api/v1/workstation/library/items'
+const chatPage = z.object({
+  items: z.array(z.object({
+    entry_id: chatFile.entryId, revision: chatFile.revision, name: z.string().min(1),
+    source: z.literal('chat'), size_bytes: z.number().int().nonnegative().nullish(), modified_at: z.string().datetime(), actions: z.array(z.string()),
+    conversation_id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u),
+    conversation_kind: z.enum(['chat', 'linsight'])
+  })).max(20),
+  history_state: z.enum(['complete', 'partial', 'syncing']),
+  next_cursor: z.string().min(1).max(512).nullable()
+})
 const prefix = '/api/v1/dsh/work-files'
 type Call = (path: string, method?: string, body?: object, headers?: Record<string, string>) => Promise<unknown>
 type Context = {
@@ -33,6 +54,7 @@ type Context = {
   enterprise: string
   check: () => void
   call: Call
+  save?: (download: { work?: true, url: string, filename: string, size?: number | null, sha256?: string }) => Promise<{ ok: boolean, cancelled?: boolean }>
   track?: (transfer: Promise<unknown>) => void
 }
 function fail(status: number): never {
@@ -62,7 +84,7 @@ async function directory(call: Call) {
 // refuses further reads if the underlying file changes after openAsBlob.
 async function snapshot(input: Local, check: () => void, deniedPathStatus: 403 | 404 = 403) {
   const { root, path } = input
-  if (!isAbsolute(root) || !isAbsolute(path) || !/\.(docx|xlsx|pptx)$/i.test(path)) fail(deniedPathStatus)
+  if (!isAbsolute(root) || !isAbsolute(path)) fail(deniedPathStatus)
   const canonical = await realpath(path)
   const within = relative(await realpath(root), canonical)
   if (canonical !== path || !within || within === '..' || within.startsWith('..' + sep) || isAbsolute(within)) fail(deniedPathStatus)
@@ -136,6 +158,32 @@ async function destinations(call: Call, spaceId?: number, parentId?: number) {
 }
 
 export class WorkFiles {
+  // Only the host's latest list may grant actions. Keep paged results together,
+  // and discard in-flight pages when the login, query or list membership changes.
+  private readonly libraryRows = new Map<string, z.infer<typeof chatPage>['items'][number]>()
+  private libraryOwner?: string
+  private libraryGeneration = 0
+
+  clearLibrary() {
+    this.libraryGeneration++
+    this.libraryOwner = undefined
+    this.libraryRows.clear()
+  }
+
+  libraryRoute(id: string, account: string) {
+    if (this.libraryOwner !== account) return
+    for (const row of this.libraryRows.values()) {
+      if (row.conversation_id !== id || !row.actions.includes('open_conversation')) continue
+      return '/workspace/' + (row.conversation_kind === 'linsight' ? 'linsight' : 'c') + '/' + id
+    }
+  }
+
+  private verifyLibraryAction(account: string, entryId: string, revision: string, action: 'download' | 'hide' | 'copy') {
+    const row = this.libraryRows.get(entryId)
+    if (this.libraryOwner !== account || row?.revision !== revision || !row.actions.includes(action)) fail(409)
+    return row
+  }
+
   private readonly tickets = new Map<string, Ticket>()
 
   // Advisory comparison only. Confirmation and transfer always take a fresh,
@@ -165,7 +213,71 @@ export class WorkFiles {
       if (ticket.account !== account || ticket.expires <= Date.now()) this.tickets.delete(key)
     }
     if (input.operation === 'compare') return this.compare(input, check)
-    if (input.operation === 'list') return { items: await directory(call) }
+    if (input.operation === 'list') {
+      try { return { items: await directory(call) } }
+      catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'work_storage_disabled' &&
+            'status' in error && error.status === 503) return { items: [], disabled: true }
+        throw error
+      }
+    }
+    if (input.operation === 'chatList') {
+      const query = new URLSearchParams({ source: 'chat', order: input.order ?? 'desc', limit: '20' })
+      if (input.q) query.set('q', input.q)
+      if (input.cursor) query.set('cursor', input.cursor)
+      if (!input.cursor || this.libraryOwner !== account) this.clearLibrary()
+      const generation = ++this.libraryGeneration
+      const page = chatPage.parse(await call(library + '?' + query).catch(error => {
+        if (generation === this.libraryGeneration && [400, 401, 403, 409].includes(error?.status)) this.clearLibrary()
+        throw error
+      }))
+      check()
+      if (generation !== this.libraryGeneration) fail(409)
+      this.libraryOwner = account
+      for (const item of page.items) {
+        this.libraryRows.set(item.entry_id, { ...item, actions: [...item.actions] })
+      }
+      return page
+    }
+    if (input.operation === 'chatDownload') {
+      if (!ctx.save) fail(409)
+      const row = this.verifyLibraryAction(account, input.entryId, input.revision, 'download')
+      const { url } = z.object({ url: z.string().min(1) }).parse(
+        await call(library + '/' + input.entryId + '/download-url', 'POST', { revision: input.revision }))
+      check()
+      this.verifyLibraryAction(account, input.entryId, input.revision, 'download')
+      return ctx.save({ url, filename: row.name, size: row.size_bytes })
+    }
+    if (input.operation === 'workDownload') {
+      if (!ctx.save) fail(409)
+      const result = file.extend({ url: z.string().min(1) }).parse(
+        await call(prefix + '/' + input.fileId + '/download-url', 'POST', { version_id: input.versionId }))
+      check()
+      if (result.file_id !== input.fileId || result.version_id !== input.versionId) fail(409)
+      return ctx.save({ work: true, url: result.url, filename: result.filename, size: result.size, sha256: result.sha256 })
+    }
+    if (input.operation === 'chatHide') {
+      this.verifyLibraryAction(account, input.entryId, input.revision, 'hide')
+      const result = z.object({ removed_at: z.string() }).parse(await call(library + '/' + input.entryId, 'DELETE', undefined,
+        { 'If-Match': input.revision, 'Idempotency-Key': input.requestId }))
+      check()
+      this.libraryGeneration++
+      if (this.libraryOwner === account && this.libraryRows.get(input.entryId)?.revision === input.revision) {
+        this.libraryRows.delete(input.entryId)
+      }
+      return result
+    }
+    if (input.operation === 'chatCopy') {
+      this.verifyLibraryAction(account, input.entryId, input.revision, 'copy')
+      const result = z.object({
+        status: z.enum(['copying', 'approving', 'committed', 'failed', 'rejected']),
+        processing_status: z.number().int().nullish()
+      }).parse(await call(library + '/' + input.entryId + '/copies', 'POST', {
+        request_id: input.requestId, revision: input.revision, space_id: input.spaceId, parent_id: input.parentId
+      }))
+      check()
+      return result
+    }
     if (input.operation === 'destinations') return destinations(call, input.spaceId, input.parentId)
     if (input.operation === 'remove') {
       return z.object({ removed_at: z.string() }).parse(await call(prefix + '/' + input.fileId, 'DELETE', undefined,

@@ -45,14 +45,14 @@
 | `@deepseek-ai+dsh-system-prompt+0.3.0-rc.4.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-web-frontend+0.3.0-rc.4.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `@deepseek-ai+dsh-workspace+0.3.0-rc.4.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
-| `@deepseek-ai+libreoffice-kit+0.2.5.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
+| `@deepseek-ai+libreoffice-kit+0.2.5.patch` | `upstream/V0.14.1` | 未同步 dsh #1037，保持 V1.7.0 字节；blob `d2c403b29489326981e3b8e3f51158d4d122a86e` |
 | `@deepseek-ai+node-addon-system+0.1.2.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `node-pty+1.2.0-beta.15.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `pnpm+10.34.5.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `sherpa-onnx-node+1.13.8.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 | `undici+8.12.4.patch` | `upstream/V0.14.1` | 字节一致，按同步补丁处理 |
 
-共 47 个 patch，当前相对 `upstream/V0.14.1` 的 patch 文件差异为 0。
+共 47 个 patch。除未同步的 dsh #1037 LibreOffice 补丁外，其余相对当前上游基准 `f7110ffb`（投影为 `upstream/V0.14.1`）的 patch 文件差异为 0。`@deepseek-ai+dsh-client-ui-workspace+0.3.0-rc.4.patch` 已同步 dsh #1059。
 
 本地开发功能不依赖修改这些 patch 文件。公共源码覆盖登记在 `scripts/downstream-public-overrides.mjs`，门禁按 blob hash 精确校验，未登记的底座改动仍会失败。
 

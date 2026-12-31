@@ -10,6 +10,10 @@ const official = 'https://dshdesktop.com/work/updates/'
 // The platform and signed archive still use this wire identifier.
 const edition = 'standard'
 
+// A bare token is sufficient only for HTTPS. HTTP permission belongs to the
+// current login, including its deployment prefix, never to a feed or redirect.
+type UpdateAccess = string | Awaited<ReturnType<EnterpriseService['updateAccess']>>
+
 async function readStandardConfig(appPath: string, signal: AbortSignal) {
   const metadata = JSON.parse(await readFile(join(appPath, 'package.json'), { encoding: 'utf8', signal }))
   const config = metadata.dshDesktopUpdates
@@ -41,10 +45,10 @@ export function createUpdateResolver(base: string, appPath: string, userDataPath
   const marker = join(userDataPath, 'update-settings-' + id + '.seen')
   let supported = false
 
-  return async (fetchImpl: EnterpriseFetch, token: string, signal: AbortSignal, version: string): Promise<ManagedPolicy> => {
+  return async (fetchImpl: EnterpriseFetch, access: UpdateAccess, signal: AbortSignal, version: string): Promise<ManagedPolicy> => {
     const packaged = await readStandardConfig(appPath, signal)
     signal.throwIfAborted()
-    const policy = await enterprisePolicy(fetchImpl, base, token, signal, version)
+    const policy = await enterprisePolicy(fetchImpl, base, access, signal, version)
     signal.throwIfAborted()
     if (policy === 'legacy') {
       if (supported) return 'unmatched'
@@ -66,19 +70,20 @@ export function createUpdateResolver(base: string, appPath: string, userDataPath
   }
 }
 
-export async function enterprisePolicy(fetchImpl: EnterpriseFetch, base: string, token: string, signal: AbortSignal,
+export async function enterprisePolicy(fetchImpl: EnterpriseFetch, base: string, access: UpdateAccess, signal: AbortSignal,
   version: string, platform = process.platform, arch = process.arch): Promise<ManagedPolicy | 'legacy'> {
   const target = platform === 'darwin' && ['arm64', 'x64'].includes(arch) ? 'macos'
     : platform === 'win32' && arch === 'x64' ? 'windows' : undefined
   if (!target) return 'unmatched'
   const service = new URL(base)
-  if (service.protocol !== 'https:' || service.username || service.password || service.search || service.hash) {
+  const confirmedHttp = service.protocol === 'http:' && typeof access !== 'string' && access.confirmedHttpBase === base
+  if ((!confirmedHttp && service.protocol !== 'https:') || service.username || service.password || service.search || service.hash) {
     throw new Error('Invalid update service')
   }
   if (!service.pathname.endsWith('/')) service.pathname += '/'
   const url = new URL('api/v1/dsh/update-settings', service)
   url.search = new URLSearchParams({ edition, version, platform: target, arch }).toString()
-  const authorization = 'Bearer ' + token
+  const authorization = 'Bearer ' + (typeof access === 'string' ? access : access.token)
   const response = await fetchImpl(url.href, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]), redirect: 'error',
     credentials: 'omit', cache: 'no-store', headers: { authorization }
@@ -96,6 +101,7 @@ export async function enterprisePolicy(fetchImpl: EnterpriseFetch, base: string,
   if (data.source === null || data.source === 'official') return { root: official, auto: data.auto_check }
   const path = 'api/v1/dsh/updates/feed/' + target + '/' + arch + '/'
   if (data.source !== 'local' || data.feed_path !== path) throw new Error('Invalid update feed')
+  if (service.protocol !== 'https:') return 'unmatched'
   return { root: new URL(path, service).href, authorization, auto: data.auto_check, edition }
 }
 
@@ -136,9 +142,9 @@ export function bindUpdateSession(service: EnterpriseService, fetchImpl: Enterpr
     publish({
       scope: service.snapshot().connectionKey ?? next,
       async resolve(signal) {
-        const token = await service.updateAccess(next)
+        const access = await service.updateAccess(next, base)
         signal.throwIfAborted()
-        return resolveUpdate(fetchImpl, token, signal, version)
+        return resolveUpdate(fetchImpl, access, signal, version)
       }
     })
   })

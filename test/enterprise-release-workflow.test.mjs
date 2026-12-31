@@ -148,6 +148,12 @@ describe('private desktop release YAML contracts', () => {
     }
     for (const job of ['macos', 'sign-windows']) {
       const pack = named(job, 'Assemble signed enterprise delivery ZIP')
+      expect(pack.env).not.toHaveProperty('BISHENG_UPDATE_SIGNING_KEY')
+      const signing = jobs[job].steps.findIndex(step => step.name?.startsWith(
+        job === 'macos' ? 'Verify signed and notarized' : 'Sign Windows installer'
+      ))
+      expect(signing).toBeGreaterThanOrEqual(0)
+      expect(jobs[job].steps.indexOf(pack)).toBeGreaterThan(signing)
       const artifact = uploads(job).find(step => step.with.path === 'enterprise-delivery/*.zip')
       expect(evaluate(pack.if, customer)).toBe(true)
       expect(evaluate(artifact.if, customer)).toBe(true)

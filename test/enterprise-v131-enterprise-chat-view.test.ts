@@ -895,6 +895,19 @@ it('carries host language on first load and updates a hidden document without re
   } finally { f.host.dispose() }
 })
 
+it('opens older library conversations without granting rename or deletion rights', async () => {
+  const f = fixture()
+  try {
+    Object.assign(f.enterprise, { libraryRoute: (id: string) => id === 'past' ? '/workspace/linsight/past' : undefined })
+    f.host.present(f.owner, presentation)
+    await flush()
+    await f.host.open('past')
+    expect(fake.views[0].webContents.loadURL).toHaveBeenLastCalledWith(expect.stringContaining('/workspace/linsight/past?'))
+    await expect(f.host.remove('past', f.host.snapshot().epoch)).rejects.toThrow('current Chat history')
+    await expect(f.host.open('unknown')).rejects.toThrow('current Chat history')
+  } finally { f.host.dispose() }
+})
+
 it('reads cloud history through a fixed host endpoint and validates selection against that identity', async () => {
   const f = fixture()
   try {
