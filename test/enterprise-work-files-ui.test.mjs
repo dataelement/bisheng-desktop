@@ -257,21 +257,23 @@ it('offers one shared confirmation from the card and the library, with a separat
   expect(calls.filter(c => c.confirmed)).toHaveLength(writeCount)
 })
 
-it('shows indexed outputs on cold chat mount and subsequent turns without present, focus or library navigation', async ({ onTestFinished }) => {
+function setupOutputCards(onTestFinished) {
   vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const rootNode = document.createElement('div')
   const root = createRoot(rootNode)
   const cleanup = [], slots = {}
-  let local = [], messages, notifyAccount
+  let messages, notifyAccount
+  const local = []
   let account = { connected: true, epoch: 1 }
   const calls = []
-  vi.stubGlobal('fetch', async (_, init) => {
+  const fetchList = vi.fn(async (_, init) => {
     const body = JSON.parse(init.body)
     calls.push(body)
     if (body.operation === 'open') return Response.json({}, { status: 404 })
     return Response.json({ local, cloud: { items: [] } })
   })
+  vi.stubGlobal('fetch', fetchList)
   onTestFinished(() => {
     act(() => root.unmount())
     cleanup.forEach(stop => stop?.())
@@ -293,9 +295,58 @@ it('shows indexed outputs on cold chat mount and subsequent turns without presen
     })))))
   const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(300) })
   const buttons = () => [...rootNode.querySelectorAll('.bsOutputCard .bsUpload')].map(b => b.getAttribute('aria-label'))
-  await flush()
   const word = { filename: '你好.docx', sessionId: 's', sourceId: 'word', seq: 6, index: 0, size: 200, output: true, outputEnd: 7 }
-  local = [word]
+  const logout = () => act(async () => {
+    account = { connected: false, epoch: 2 }
+    notifyAccount()
+  })
+  return { rootNode, calls, local, render, flush, buttons, word, logout, fetchList }
+}
+
+it('retries a failed output scan on remount and deduplicates successful and empty turns', async ({ onTestFinished }) => {
+  const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+  local.push(word)
+  fetchList.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  await render(8)
+  await flush()
+  expect(buttons()).toEqual([])
+  expect(fetchList).toHaveBeenCalledTimes(1)
+  await render(0)
+  await render(8)
+  await flush()
+  expect(buttons()).toEqual(['上传 你好.docx'])
+  expect(fetchList).toHaveBeenCalledTimes(2)
+  await render(0)
+  await render(8)
+  await flush()
+  expect(fetchList).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a newer turn queued across a failed scan without rescanning earlier successful turns', async ({ onTestFinished }) => {
+  const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+  await render(4)
+  await flush()
+  let finish
+  fetchList.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await render(6)
+  await flush()
+  await render(8)
+  await flush()
+  expect(fetchList).toHaveBeenCalledTimes(2)
+  local.push(word)
+  await act(async () => finish(Response.json({}, { status: 503 })))
+  await flush()
+  expect(buttons()).toEqual(['上传 你好.docx'])
+  await render(0)
+  await render(8)
+  await flush()
+  expect(fetchList).toHaveBeenCalledTimes(3)
+})
+
+it('shows indexed outputs on cold chat mount and subsequent turns without present, focus or library navigation', async ({ onTestFinished }) => {
+  const { rootNode, calls, local, render, flush, buttons, word, logout } = setupOutputCards(onTestFinished)
+  await flush()
+  local.push(word)
   await render(8)
   await flush()
   expect(buttons()).toEqual(['上传 你好.docx'])
@@ -318,10 +369,7 @@ it('shows indexed outputs on cold chat mount and subsequent turns without presen
   expect(rootNode.querySelector('[role=alert]')?.textContent).toContain('源文件不可用')
   expect(buttons()).toEqual(['上传 README', '上传 附件.zip'])
   expect(calls.slice(3).map(c => c.operation)).toEqual(['open', 'list'])
-  await act(async () => {
-    account = { connected: false, epoch: 2 }
-    notifyAccount()
-  })
+  await logout()
   expect(rootNode.querySelector('.bsOutputCard')).toBeNull()
 })
 

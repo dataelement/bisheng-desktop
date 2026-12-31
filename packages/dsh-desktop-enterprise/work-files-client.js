@@ -212,6 +212,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   // Many historical turns can be mounted together. Index once per list
   // snapshot instead of scanning the library in every turn component.
   const outputs = new Map()
+  // A scheduled scan only suppresses concurrent mounts. A successful list
+  // also covers empty turns, which have no output row to deduplicate against.
+  const pendingTails = new Map()
   const latestTail = new Map()
   const publish = patch => {
     if (patch.rows && patch.rows !== state.rows) {
@@ -249,6 +252,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     scanning = true
     const signal = lifetime.signal
     const previousRows = state.rows
+    const tails = new Map(pendingTails)
     const batch = pendingCards
     pendingCards = new Set()
     publish({ loading: !state.rows.length, error: null })
@@ -266,6 +270,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
         if (misses.size >= 512) break
         if (!found.has(url)) misses.set(url, now + 2000)
       }
+      for (const [id, end] of tails) latestTail.set(id, end)
       publish({ rows, loading: false, error: result.cloud.unavailable ? 'unavailable' : null })
     } catch (error) {
       if (signal.aborted) return
@@ -275,6 +280,10 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       publish({ loading: false, error: errorKey(error) })
     } finally {
       if (!signal.aborted) {
+        // Do not retire a newer turn that arrived while this scan was in flight.
+        for (const [id, end] of tails) {
+          if (pendingTails.get(id) === end) pendingTails.delete(id)
+        }
         scanning = false
         if (followUp) {
           followUp = false
@@ -319,6 +328,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     cancelRefresh()
     scanning = followUp = false
     pendingCards.clear()
+    pendingTails.clear()
     latestTail.clear()
     misses.clear()
     lifetime.abort()
@@ -679,9 +689,10 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     React.useEffect(() => {
       // A newly completed turn can render before its session-list projection.
       // Coalesce simultaneous mounts and ignore virtualized re-mounts.
-      if (!sessionId || !Number.isSafeInteger(end) || end <= (latestTail.get(sessionId) ?? -1)) return
-      latestTail.set(sessionId, end)
-      if (!rows) scheduleRefresh()
+      if (rows || !sessionId || !Number.isSafeInteger(end)) return
+      if (end <= (pendingTails.get(sessionId) ?? latestTail.get(sessionId) ?? -1)) return
+      pendingTails.set(sessionId, end)
+      scheduleRefresh()
     }, [sessionId, end, rows])
     return rows ? h(OutputList, { rows }) : null
   }
