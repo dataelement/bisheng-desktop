@@ -3378,13 +3378,18 @@ function installWorkResources(ctx) {
             if (!result.ok) throw new Error(result.error.message)
             // Within "provided", published skills come before the client's bundled ones;
             // each keeps the registry's order.
-            const options = result.value.skills.map(skill => ({
-              rank: uploaded.has(skill.name) ? 0 : labels.has(skill.name) ? 1 : skill.source === 'bundled' ? 2 : 3,
-              id: JSON.stringify({ name: skill.name, label: labels.get(skill.name) || skill.name, enterprise: labels.has(skill.name) }),
-              label: labels.get(skill.name) || skill.name,
-              badgeIcon: labels.has(skill.name) ? props => React.createElement(ResourceIcon, { ...props, id: 'skills', size: 12 }) : undefined,
-              detail: skill.description
-            }))
+            const options = result.value.skills.map(skill => {
+              // Other session providers can supply a display name without belonging to the enterprise catalog.
+              const enterprise = labels.has(skill.name)
+              const label = labels.get(skill.name) || skill.displayName || skill.name
+              return {
+                rank: uploaded.has(skill.name) ? 0 : enterprise ? 1 : skill.source === 'bundled' ? 2 : 3,
+                id: JSON.stringify({ name: skill.name, label, enterprise }),
+                label,
+                badgeIcon: enterprise ? props => React.createElement(ResourceIcon, { ...props, id: 'skills', size: 12 }) : undefined,
+                detail: skill.description
+              }
+            })
             const groupOf = rank => SKILL_GROUPS[[0, 1, 1, 2][rank]]
             // The popup keeps groups in first-occurrence order, so emit them in display order.
             return options.sort((a, b) => a.rank - b.rank).map(({ rank, ...option }) => {
