@@ -51,6 +51,12 @@ export interface EnterpriseDefaultModelView {
 export interface EnterpriseDefaultModel {
   ingest(state: unknown): void
   resolve(last: ModelSelectionLike | undefined): { source: DefaultModelSource; selection: ModelSelectionLike } | undefined
+  canUseSession(sessionId?: string): boolean
+  trackSchedules(tasks: Iterable<{
+    status: string; record: { id: string }; target: { kind: string; sessionId?: string }
+    pendingDelivery?: { targetSessionId: string }
+  }>, created?: boolean): void
+  admitSchedule(sessionId: string): boolean
   forgetAccountSelection(): void
   useLastModel(service: unknown): () => void
   useAgents(service: unknown): () => void
@@ -68,6 +74,7 @@ export interface EnterpriseDefaultModel {
 }
 
 export declare function createEnterpriseDefaultModel(options?: {
+  enterpriseOnly?: boolean
   storePath?: string
   isModelInCatalog?: (provider: string, model: string) => Promise<boolean> | boolean
   checkTimeoutMs?: number

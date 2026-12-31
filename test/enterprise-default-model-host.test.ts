@@ -529,12 +529,18 @@ it('never combines a slow desktop settings read with the model view of a newer b
   const poll = new Promise<void>(resolve => { deliverPoll = resolve })
   let reads = 0
   let release!: () => void
-  const check = vi.fn(() => new Promise<boolean>(resolve => { release = () => resolve(true) }))
+  const check = vi.fn(async () => true)
+  const refresh = new Promise<void>(resolve => { release = resolve })
+  const started = vi.fn()
   const host = mountHost({
     capability: true,
     isModelInCatalog: check,
     brokerReply: async path => {
-      if (path === '/v1/models/refresh') return Response.json(alice)
+      if (path === '/v1/models/refresh') {
+        started()
+        await refresh
+        return Response.json(alice)
+      }
       if (path !== '/v1/state') return new Response('{}', { status: 404 })
       // Market startup reads the initial account before the background polls begin.
       if (++reads === 1) return Response.json(alice)
@@ -544,11 +550,12 @@ it('never combines a slow desktop settings read with the model view of a newer b
   })
   await host.service.saveSelection({ provider: 'local', model: 'mine' })
   const reading = host.call('/api/enterprise.models.refresh', {})
-  await vi.waitFor(() => expect(check).toHaveBeenCalled())
+  await vi.waitFor(() => expect(started).toHaveBeenCalled())
   deliverPoll()
   await new Promise<void>(resolve => setImmediate(resolve))
   release()
   const result = await reading
+  expect(check).not.toHaveBeenCalled()
   expect(result.body.connectionKey).toBe('a')
   expect(result.body.defaultModelView).toBeUndefined()
   expect(await host.newSession()).toEqual([{ provider: 'bisheng-enterprise', model: 'bisheng:12' }])

@@ -35,7 +35,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function mount(initial, { save, refresh, modelDirectories } = {}) {
+async function mount(initial, { save, refresh, modelDirectories, blocks } = {}) {
   const dom = new JSDOM('<html lang="zh-CN"><div id="root"></div><div id="picker"></div></html>', { url: 'http://localhost/' })
   vi.stubGlobal('window', dom.window)
   vi.stubGlobal('document', dom.window.document)
@@ -99,6 +99,9 @@ async function mount(initial, { save, refresh, modelDirectories } = {}) {
       locale,
       inject: (deps, callback) => {
         if (deps.join() === 'sessions') return callback({ sessions })
+        if (blocks && deps.join() === 'sessions,conversation') {
+          return callback({ sessions, conversation: { blocks }, effect: setup => setup() })
+        }
         if (modelDirectories && deps.join() === 'sessions,modelDirectories') {
           return callback({ sessions, modelDirectories, effect: setup => setup() })
         }
@@ -550,4 +553,31 @@ it('does not report success when the save was overtaken by a newer setting from 
   expect(page.text()).not.toContain('已设为默认模型，新会话生效')
   expect(page.page.querySelector('.dshEnterpriseDefaultModelError').textContent).toBe('设置已在别处更新，已显示最新设置')
   expect(page.value()).toBe('bisheng:1')
+})
+
+it('blocks only the viewed Work composer for an empty catalog and releases it after reauthorization', async () => {
+  const entries = new Map()
+  const blocks = {
+    storeFor: id => ({ getSnapshot: () => entries.get(id) }),
+    set: (id, block) => { if (block) entries.set(id, block); else entries.delete(id) }
+  }
+  const ui = await mount(account(), { blocks })
+  const empty = { ...account(), revision: 3, models: [], modelsAvailable: false }
+  await ui.view('old', false)
+  await ui.deliver({ ...empty, revision: 2, phase: 'degraded' })
+  expect(entries.size).toBe(0)
+  await ui.deliver(empty)
+  expect(entries.get('old')?.reason).toBe('暂无可用模型，请联系管理员授权。')
+  await ui.deliver(account())
+  expect(entries.has('old')).toBe(true)
+  await ui.view('new')
+  expect(entries.has('old')).toBe(false)
+  expect(entries.has('new')).toBe(true)
+  await ui.deliver({ ...account(), revision: 4 })
+  expect(entries.size).toBe(0)
+  const other = { reason: 'Read only' }
+  blocks.set('new', other)
+  await ui.deliver({ ...empty, revision: 5 })
+  await ui.deliver({ ...account(), revision: 6 })
+  expect(entries.get('new')).toBe(other)
 })

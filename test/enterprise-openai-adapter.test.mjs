@@ -905,3 +905,13 @@ describe('BiSheng OpenAI adapter', () => {
     expect(result.error.failure.message).not.toContain('<')
   })
 })
+
+it('uses the portable output limit for titles without changing other request purposes', () => {
+  const input = { model: model.id, messages: [], maxTokens: 4096 }
+  const title = serializeEnterpriseRequest({ ...input, purpose: 'session-title' }, model)
+  expect(title.max_tokens).toBe(4096)
+  expect(title).not.toHaveProperty('max_completion_tokens')
+  expect(serializeEnterpriseRequest({ ...input, purpose: 'chat' }, model).max_completion_tokens).toBe(4096)
+  expect(serializeEnterpriseRequest({ ...input, purpose: 'session-title', maxTokens: undefined }, model))
+    .not.toHaveProperty('max_tokens')
+})

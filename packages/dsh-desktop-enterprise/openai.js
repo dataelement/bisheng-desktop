@@ -295,7 +295,11 @@ export function serializeEnterpriseRequest(options, model, images = new Map(), o
     ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }),
     ...(tools && tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
-    ...(options.maxTokens === undefined ? {} : { max_completion_tokens: options.maxTokens }),
+    // Titles always carry an output limit. The platform accepts max_tokens even
+    // for adapters that do not implement the OpenAI-specific completion field.
+    ...(options.maxTokens === undefined ? {} : options.purpose === 'session-title'
+      ? { max_tokens: options.maxTokens }
+      : { max_completion_tokens: options.maxTokens }),
     ...(options.stop === undefined ? {} : { stop: options.stop }),
     n: 1
   }
@@ -792,8 +796,9 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
       // Optional live-session metadata must not interrupt a model call.
       session = undefined
     }
+    // Pin the identity before asynchronous image preparation for both protocols.
+    const connectionKey = this.options.connectionKey?.(options.sessionId)
     if (model.capabilities.responses === true) {
-      const connectionKey = this.options.connectionKey?.()
       const { streamEnterpriseResponses } = await import('./responses.js')
       yield* streamEnterpriseResponses(options, model, this.options, connectionKey, session, diagnostic, operationId, context)
       return
@@ -833,7 +838,8 @@ export class EnterpriseLlmAdapter extends LlmAdapter {
     const response = await this.options.request(
       request,
       options.signal,
-      headers
+      headers,
+      connectionKey
     )
     recordModelResponse(response, diagnostic, context)
     if (!response.ok) throw await responseFailure(response, localizeContentSafety)

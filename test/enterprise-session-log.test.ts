@@ -42,9 +42,13 @@ it.each(['desktop', 'safe'] as const)('disables both session exporters but prese
       await writeFile(join(profile, 'cordis.patch.yml'), '[]\n')
     }
     const host = new DesktopHostProcess({
-      node: require('electron'), entry: hostBundle, runtimeDir: resolve(import.meta.dirname, '..'),
+      node: process.execPath, entry: hostBundle, runtimeDir: resolve(import.meta.dirname, '..'),
       projectDir: profile, dshHome: home, profile: profileName,
-      environment: { DSH_DESKTOP_PATCH_FILE: await writeDesktopProductPatch(home, mode, metadata) },
+      environment: {
+        HOME: home, DSH_DESKTOP_PATCH_FILE: await writeDesktopProductPatch(home, mode, metadata),
+        DSH_DESKTOP_ENTERPRISE_BROKER_URL: 'http://127.0.0.1:1',
+        DSH_DESKTOP_ENTERPRISE_BROKER_CAPABILITY: 'fixture-capability'
+      },
       primaryRuntime: join(home, 'unused-runtime')
     })
     try {

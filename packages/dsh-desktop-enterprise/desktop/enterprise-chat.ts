@@ -19,6 +19,7 @@ export const CHAT_REQUEST_KEYS = Object.freeze([
   'tool_choice',
   'temperature',
   'reasoning_effort',
+  'max_tokens',
   'max_completion_tokens',
   'stop',
   'n',
@@ -63,6 +64,7 @@ export function desktopChatAbortError(reason: unknown): Error | undefined {
 }
 
 export interface ParsedEnterpriseChat {
+  connectionKey?: string
   request: Record<string, unknown>
   attribution: Record<string, string>
   model: string
@@ -104,7 +106,10 @@ export function parseEnterpriseChatPayload(value: unknown, trustedAuditFields: r
   if (!isPlainObject(value) || !isPlainObject(value.request)) {
     throw Object.assign(new Error('Chat request is required.'), { status: 400 })
   }
-  const extra = Object.keys(value).filter((key) => key !== 'request' && key !== 'attribution')
+  if (value.connectionKey !== undefined && (typeof value.connectionKey !== 'string' || !/^[a-f0-9]{16}$/.test(value.connectionKey))) {
+    throw Object.assign(new Error('Invalid enterprise connection.'), { status: 400 })
+  }
+  const extra = Object.keys(value).filter((key) => key !== 'request' && key !== 'attribution' && key !== 'connectionKey')
   if (extra.length > 0) {
     throw Object.assign(new Error('Chat request includes unsupported fields.'), { status: 400 })
   }
@@ -126,6 +131,12 @@ export function parseEnterpriseChatPayload(value: unknown, trustedAuditFields: r
   )) {
     throw Object.assign(new Error('Chat reasoning effort is invalid.'), { status: 400 })
   }
+  if (request.max_tokens !== undefined && (
+    !Number.isSafeInteger(request.max_tokens) || Number(request.max_tokens) <= 0 ||
+    request.max_completion_tokens !== undefined
+  )) {
+    throw Object.assign(new Error('Invalid chat output limit.'), { status: 400 })
+  }
   if (request.stream !== true) {
     throw Object.assign(new Error('Enterprise chat requires streaming.'), { status: 400 })
   }
@@ -144,6 +155,7 @@ export function parseEnterpriseChatPayload(value: unknown, trustedAuditFields: r
   const auditContext = normalizeAuditContext(rawContext, trustedAuditFields, request.messages.length)
   return {
     request: { ...businessRequest, ...(auditContext ? { audit_context: auditContext } : {}) },
+    ...(value.connectionKey === undefined ? {} : { connectionKey: value.connectionKey }),
     attribution: pickAttributionHeaders(value.attribution),
     model: request.model
   }

@@ -11,7 +11,7 @@ import { EnterpriseService, type EnterpriseServiceNote } from '../packages/dsh-d
 import { SecureEnterpriseCredentialVault } from '../packages/dsh-desktop-enterprise/desktop/secure-credential-vault'
 import { startEnterpriseCredentialBroker } from '../packages/dsh-desktop-enterprise/desktop/credential-broker'
 import { createEnterpriseFetch } from '../packages/dsh-desktop-enterprise/desktop/platform-fetch'
-import { pickAttributionHeaders } from '../packages/dsh-desktop-enterprise/desktop/enterprise-chat'
+import { parseEnterpriseChatPayload, pickAttributionHeaders } from '../packages/dsh-desktop-enterprise/desktop/enterprise-chat'
 import { requestEnterpriseStream } from '../packages/dsh-desktop-enterprise/desktop/enterprise-request'
 import { createMockEnterpriseServer } from '../scripts/mock-bisheng-enterprise.mjs'
 
@@ -98,9 +98,9 @@ async function fixture(options: {
   const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
   cleanups.push(async () => { await service.stop(); await broker.stop() })
   const traceId = randomUUID()
-  const post = (signal?: AbortSignal, attribution: Record<string, string> = { 'x-trace-id': traceId }, request?: Record<string, unknown>) => fetch(broker.url + '/v1/chat', {
+  const post = (signal?: AbortSignal, attribution: Record<string, string> = { 'x-trace-id': traceId }, request?: Record<string, unknown>, connectionKey?: string) => fetch(broker.url + '/v1/chat', {
     method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json' }, signal,
-    body: JSON.stringify({ request: request ?? { model: service.snapshot().models[0]?.id, messages: [], stream: true, stream_options: { include_usage: true } }, attribution })
+    body: JSON.stringify({ connectionKey, request: request ?? { model: service.snapshot().models[0]?.id, messages: [], stream: true, stream_options: { include_usage: true } }, attribution })
   })
   return { service, entries, requests, traceId, post, upstream: () => {
     if (!upstream) throw new Error('Upstream has not started.')
@@ -356,4 +356,30 @@ it('preserves broker trace and backend request identity through the real Chat ad
   } finally {
     sink.mockRestore()
   }
+})
+
+it('forwards a single positive title output limit and rejects conflicting or invalid limits', () => {
+  const request = {
+    model: 'bisheng:7', messages: [], stream: true, stream_options: { include_usage: true }, max_tokens: 4096
+  }
+  expect(parseEnterpriseChatPayload({ request }).request.max_tokens).toBe(4096)
+  for (const limit of [0, -1, 1.5, '512', null, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() => parseEnterpriseChatPayload({ request: { ...request, max_tokens: limit } })).toThrow('output limit')
+  }
+  expect(() => parseEnterpriseChatPayload({ request: { ...request, max_completion_tokens: 128 } }))
+    .toThrow('output limit')
+})
+
+it('EM05 rejects a stale Chat identity at the broker before sending the same model to a different account', async () => {
+  const { post, requests, service } = await fixture()
+  const current = service.snapshot().connectionKey
+  expect(current).toMatch(/^[a-f0-9]{16}$/)
+  const stale = current === 'aaaaaaaaaaaaaaaa' ? 'bbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaa'
+  expect((await post(undefined, {}, undefined, stale)).status).toBe(409)
+  expect((await post(undefined, {}, undefined, 'invalid')).status).toBe(400)
+  expect(requests).toHaveLength(0)
+  const response = await post(undefined, {}, undefined, current)
+  expect(response.status).toBe(200)
+  await response.body?.cancel()
+  expect(requests).toHaveLength(1)
 })

@@ -6,6 +6,7 @@ import { LoginGateController } from './login-gate-controller'
 import { EnterpriseLoginGateView } from './login-gate-view'
 import { PublishTracker, type TrackerEvent } from './publish-tracker'
 import { startEnterpriseDesktop } from './enterprise-desktop'
+import { prepareEnterpriseModels } from './enterprise-model-policy'
 import { EnterpriseChatView } from './chat-view'
 import { createElectronEnterpriseFetch } from './platform-fetch'
 import { createEnterpriseDiagnosticLog } from './enterprise-diagnostic-log'
@@ -353,6 +354,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       signal?.throwIfAborted()
       context.signal?.throwIfAborted()
       if (disposed || enterpriseDesktop.authGateState() !== 'open') throw new Error('Enterprise login required.')
+      await prepareEnterpriseModels(context.dshHome, context.safeMode)
       if (!context.safeMode) adoptLegacyCloudState(join(context.dshHome, 'desktop-workbenches'))
     },
     waitForAccess: (signal?: AbortSignal) => {

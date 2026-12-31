@@ -172,6 +172,7 @@ describe('enterprise desktop product runtime', () => {
     await writeFile(path, original)
     try {
       mocks.publishGate('locked')
+      await writeFile(join(root, 'desktop-product.patch.yml'), '- id: ui-settings-account\n  disabled: true\n')
       const runtime = await startRuntime({ dshHome: root })
       expect(await readFile(path, 'utf8')).toBe(original)
       expect(await readdir(directory)).toEqual(['state.json'])
@@ -194,6 +195,7 @@ describe('enterprise desktop product runtime', () => {
     await writeFile(path, original)
     try {
       mocks.publishGate('locked')
+      await writeFile(join(root, 'desktop-product.patch.yml'), '- id: ui-settings-account\n  disabled: true\n')
       const runtime = await startRuntime({ dshHome: root, safeMode })
       expect(await readFile(path, 'utf8')).toBe(original)
       expect(await readdir(directory)).toEqual(['state.json'])
