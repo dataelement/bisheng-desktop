@@ -212,10 +212,9 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   // Many historical turns can be mounted together. Index once per list
   // snapshot instead of scanning the library in every turn component.
   const outputs = new Map()
-  // A scheduled scan only suppresses concurrent mounts. A successful list
-  // also covers empty turns, which have no output row to deduplicate against.
+  // A 200 list is a snapshot, not a guarantee that a completed turn is indexed.
   const pendingTails = new Map()
-  const latestTail = new Map()
+  const recentTails = new Map()
   const publish = patch => {
     if (patch.rows && patch.rows !== state.rows) {
       outputs.clear()
@@ -270,8 +269,13 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
         if (misses.size >= 512) break
         if (!found.has(url)) misses.set(url, now + 2000)
       }
-      for (const [id, end] of tails) latestTail.set(id, end)
       publish({ rows, loading: false, error: result.cloud.unavailable ? 'unavailable' : null })
+      // Coalesce older virtualized siblings briefly only after the requested
+      // output is visible. Never suppress a missing target on the next mount.
+      for (const [id, tail] of recentTails) if (tail.until <= now) recentTails.delete(id)
+      for (const [id, end] of tails) {
+        if (outputs.has(id + ':' + end)) recentTails.set(id, { end, until: now + 2000 })
+      }
     } catch (error) {
       if (signal.aborted) return
       // A changed owner also returns 409. Never retain prior identity data.
@@ -329,7 +333,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     scanning = followUp = false
     pendingCards.clear()
     pendingTails.clear()
-    latestTail.clear()
+    recentTails.clear()
     misses.clear()
     lifetime.abort()
     lifetime = new AbortController()
@@ -690,9 +694,19 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       // A newly completed turn can render before its session-list projection.
       // Coalesce simultaneous mounts and ignore virtualized re-mounts.
       if (rows || !sessionId || !Number.isSafeInteger(end)) return
-      if (end <= (pendingTails.get(sessionId) ?? latestTail.get(sessionId) ?? -1)) return
-      pendingTails.set(sessionId, end)
-      scheduleRefresh()
+      const signal = lifetime.signal
+      const enqueue = () => {
+        if (signal.aborted || outputs.has(sessionId + ':' + end)) return
+        if (end <= (pendingTails.get(sessionId) ?? -1)) return
+        pendingTails.set(sessionId, end)
+        scheduleRefresh()
+      }
+      const recent = recentTails.get(sessionId)
+      const delay = recent && end < recent.end ? recent.until - Date.now() : 0
+      if (delay <= 0) return enqueue()
+      // A newer output does not prove that a still-mounted older turn is empty.
+      const timer = setTimeout(enqueue, delay)
+      return () => clearTimeout(timer)
     }, [sessionId, end, rows])
     return rows ? h(OutputList, { rows }) : null
   }

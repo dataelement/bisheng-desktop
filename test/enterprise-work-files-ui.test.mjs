@@ -322,6 +322,42 @@ it('retries a failed output scan on remount and deduplicates successful and empt
   expect(fetchList).toHaveBeenCalledTimes(2)
 })
 
+it.for(['empty', 'other session', 'other turn', 'unavailable'])(
+  'recovers late outputs after a 200 snapshot (%s) on remount without focus', async (scenario, { onTestFinished }) => {
+    const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+    if (scenario === 'other session') local.push({ ...word, sessionId: 'elsewhere' })
+    if (scenario === 'other turn') local.push({ ...word, outputEnd: 9 })
+    if (scenario === 'unavailable') local.push({ ...word, unavailable: true })
+    await render(8)
+    await flush()
+    expect(buttons()).toEqual([])
+    expect(fetchList).toHaveBeenCalledTimes(1)
+    local.splice(0, local.length, word)
+    await render(0)
+    await render(8)
+    await flush()
+    expect(buttons()).toEqual(['上传 你好.docx'])
+    await render(0)
+    await render(8)
+    await flush()
+    expect(fetchList).toHaveBeenCalledTimes(2)
+  }
+)
+
+it('rechecks an older mounted turn once when a newer output was already indexed', async ({ onTestFinished }) => {
+  const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+  local.push({ ...word, sourceId: 'newer', outputEnd: 9, filename: '新文件.docx' })
+  await render(10)
+  await flush()
+  expect(buttons()).toEqual(['上传 新文件.docx'])
+  local.push(word)
+  await render(0)
+  await render(8)
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(buttons()).toEqual(['上传 你好.docx'])
+  expect(fetchList).toHaveBeenCalledTimes(2)
+})
+
 it('keeps a newer turn queued across a failed scan without rescanning earlier successful turns', async ({ onTestFinished }) => {
   const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
   await render(4)
