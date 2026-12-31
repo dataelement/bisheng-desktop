@@ -2123,7 +2123,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       // native view must start below the band, otherwise it would cover the CSS
       // drag hit area while Chromium is still painting or recovering the page.
       const macLoadingFrame = document.documentElement.dataset.platform === 'darwin' &&
-        mode === 'chat' && (waitingForContent || !state.connected || state.phase !== 'ready' || state.documentFailed) &&
+        (waitingForContent || !state.connected || state.phase !== 'ready' || state.documentFailed) &&
         !settingsOpen && !state.approvalsOpen && !state.accountDialogOpen && !state.signInPromptOpen &&
         !projectDialogOpen && !cloudDeleteOpen && !cloudRenameOpen
       React.useEffect(() => navigation.start(), [navigation])
@@ -2367,6 +2367,9 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
       // loading (or has failed). Keep a host-owned macOS drag strip in that gap;
       // once the page is ready, the module, Chat header, or Work panel owns it.
       const showLoadingDragStrip = macLoadingFrame
+      const showTopDragStrip = document.documentElement.dataset.platform === 'darwin' &&
+        (showLoadingDragStrip || mode === 'work') && !settingsOpen && !state.approvalsOpen && !state.accountDialogOpen &&
+        !state.signInPromptOpen && !projectDialogOpen && !cloudDeleteOpen && !cloudRenameOpen
       const chooseMode = (next) => {
         const before = navigation.snapshot()
         const request = ++modeIntent.current
@@ -2404,7 +2407,8 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         void measure().then(measured, () => measured())
         return true
       }
-      return React.createElement('div', { className: 'dshModes', 'data-dsh-loading-drag-strip': showLoadingDragStrip ? '' : undefined },
+      return React.createElement('div', { className: 'dshModes', 'data-dsh-loading-drag-strip': showLoadingDragStrip ? '' : undefined, 'data-dsh-top-drag-strip': showTopDragStrip ? '' : undefined },
+        showTopDragStrip && React.createElement('div', { className: 'dshLoadingDragStrip', 'aria-hidden': 'true' }),
         state.signInPromptOpen && React.createElement(Modal, {
           open: true, title: t('signInTitle'), closeLabel: t('close'), onClose: navigation.dismissSignIn,
           footer: React.createElement('div', { className: 'dshChatSignInActions' },
@@ -2772,8 +2776,10 @@ function installDesktopModes(ctx) {
           }
           .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;position:relative;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
           /* Before the embedded BiSheng page paints, the host still owns the titlebar. */
-          html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip]::before{content:'';position:absolute;inset:0 0 auto;height:48px;z-index:100;-webkit-app-region:drag}
+          html[data-platform=darwin] .dshLoadingDragStrip{position:fixed;inset:0 0 auto;height:48px;z-index:100;-webkit-app-region:drag}
           html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip] :is(button,a[href],input,textarea,select,[role=button],[role=link],[tabindex],[contenteditable]){-webkit-app-region:no-drag}
+          html[data-platform=darwin] .dshModes[data-dsh-top-drag-strip] .dshWorkContent{position:relative;z-index:101;pointer-events:none}
+          html[data-platform=darwin] .dshModes[data-dsh-top-drag-strip] .dshWorkContent :is(button,a[href],input,textarea,select,[role=button],[role=link],[tabindex],[contenteditable]){pointer-events:auto;-webkit-app-region:no-drag}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
           /* The loading strip is a positioned drag surface. Raise the mode switcher

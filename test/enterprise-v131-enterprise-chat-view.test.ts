@@ -951,7 +951,10 @@ it('requests a fresh project conversation even when the same draft URL is alread
     const view = fake.views[0]
     const loads = view.webContents.loadURL.mock.calls.length
     view.webContents.executeJavaScript.mockClear()
-    view.webContents.executeJavaScript.mockResolvedValue(true)
+    view.webContents.executeJavaScript.mockImplementation(async (code: string) => {
+      if (code.includes('dsh:navigate')) view.webContents.setURL('https://enterprise.example/workspace/c/new?projectId=' + projectId)
+      return true
+    })
     await f.host.open('new', projectId)
     expect(view.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(`path: "/c/new?projectId=${projectId}"`))
     expect(view.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('resetDraft: true'))
@@ -966,7 +969,10 @@ it('uses in-document conversation navigation and preserves view geometry while W
     await flush()
     await f.host.history(1)
     const view = fake.views[0]
-    view.webContents.executeJavaScript.mockResolvedValue(true)
+    view.webContents.executeJavaScript.mockImplementation(async (code: string) => {
+      if (code.includes('dsh:navigate')) view.webContents.setURL('https://enterprise.example/workspace/c/cloud-a')
+      return true
+    })
     view.setBounds.mockClear()
     view.setBackgroundColor.mockClear()
     f.host.present(f.owner, { ...presentation, visible: false, theme: 'light', bounds: { x: 0, y: 48, width: 0, height: 0 } })
