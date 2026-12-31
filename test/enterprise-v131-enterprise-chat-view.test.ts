@@ -134,10 +134,13 @@ describe('enterprise Chat host boundary', () => {
       expect(event.preventDefault).not.toHaveBeenCalled()
       child.webContents.emit('will-redirect', event, base + '/apps/app-d3509cc2-other/')
       expect(event.preventDefault).toHaveBeenCalledOnce()
-      for (const link of ['https://other.example/team/apps/demo/', 'https://enterprise.example/apps/demo/', base + '/workspace/chat', 'https://10.0.0.8/help', 'https://intranet.local/docs']) {
+      for (const link of ['https://other.example/team/apps/demo/', 'https://enterprise.example/apps/demo/', base + '/workspace/chat']) {
         open({ url: link })
         expect(shell.openExternal).toHaveBeenCalledWith(link)
       }
+      const externalCalls = vi.mocked(shell.openExternal).mock.calls.length
+      for (const link of ['https://10.0.0.8/help', 'https://intranet.local/docs', 'http://127.0.0.1:51568/']) open({ url: link })
+      expect(shell.openExternal).toHaveBeenCalledTimes(externalCalls)
       contents.setURL(base + '/workspace/c/new')
       open({ url })
       expect(shell.openExternal).toHaveBeenCalledWith(url)

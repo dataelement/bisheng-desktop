@@ -214,7 +214,7 @@ export class HostedAppWindows {
   constructor(private readonly note: (line: string) => void) {}
 
   private external(url: string): void {
-    if (webTarget(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
+    if (externalTarget(url)) void shell.openExternal(url).catch(() => this.note('[enterprise-chat] external_link_failed'))
   }
 
   private externalFor(identityKey: string): Session {
