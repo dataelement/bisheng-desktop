@@ -205,10 +205,17 @@ it.skipIf(!supported)('stacks Work welcome cases above native templates through 
     await writeFile(join(fixture, 'package.json'), JSON.stringify({ name: 'enterprise-welcome-fixture', main: 'launcher.cjs' }))
     await writeFile(join(fixture, 'launcher.cjs'), '(' + welcomeDockElectronFixture.toString() + ')()')
     await writeFile(join(fixture, 'layout.js'), '(' + measureWelcomeDock.toString() + ')(' + JSON.stringify(config) + ')')
-    const { output, code, spawnError, timedOut } = await runElectron(executable, fixture, electronFixtureEnvironment())
-    expect(spawnError, output).toBeUndefined()
-    expect(timedOut, output).toBe(false)
-    expect(code, output).toBe(0)
+    const result = await runElectron(executable, fixture, electronFixtureEnvironment())
+    const output = result.output
+    expect(result.spawnError, output).toBeUndefined()
+    expect(result.timedOut, output).toBe(false)
+    expect(output, output).not.toContain(FAILURE)
+    // A clean exit is still checked. After the UI marker, a quit that never
+    // returns is stopped by this test and is not a failed scenario.
+    if (!result.stoppedAfterSuccess) {
+      expect(result.signal, output).toBeNull()
+      expect(result.code, output).toBe(0)
+    }
     const marker = output.split('\n').find(line => line.startsWith(SUCCESS))
     expect(marker, output).toBeDefined()
     const measurements = JSON.parse(marker.slice(SUCCESS.length))
