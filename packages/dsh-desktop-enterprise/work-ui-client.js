@@ -4,9 +4,12 @@ export function createFallbackSegmentedTabs(React) {
     const selectedIndex = items.findIndex(item => item.value === value)
     const list = React.useRef(null)
     const keyDown = event => {
+      const tabs = list.current?.querySelectorAll('[role="tab"]')
+      const focusedIndex = tabs ? Array.from(tabs).indexOf(document.activeElement) : -1
+      const currentIndex = focusedIndex >= 0 ? focusedIndex : selectedIndex
       let next
-      if (event.key === 'ArrowLeft') next = (selectedIndex + items.length - 1) % items.length
-      else if (event.key === 'ArrowRight') next = (selectedIndex + 1) % items.length
+      if (event.key === 'ArrowLeft') next = (currentIndex + items.length - 1) % items.length
+      else if (event.key === 'ArrowRight') next = (currentIndex + 1) % items.length
       else if (event.key === 'Home') next = 0
       else if (event.key === 'End') next = items.length - 1
       else return
@@ -2773,6 +2776,9 @@ function installDesktopModes(ctx) {
           html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip] :is(button,a[href],input,textarea,select,[role=button],[role=link],[tabindex],[contenteditable]){-webkit-app-region:no-drag}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
+          /* The loading strip is a positioned drag surface. Raise the mode switcher
+             above it so its no-drag buttons keep receiving clicks during failures. */
+          html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip] .dshModesHeader{position:relative;z-index:101}
           .dshModesTabs{box-sizing:border-box;width:fit-content;min-width:min(240px,100%);-webkit-app-region:no-drag}
           .dshModesFallbackTabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:2px;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-module-platform);-webkit-app-region:no-drag}
           .dshModesFallbackTabs button{font:inherit;height:30px;padding:0 12px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}

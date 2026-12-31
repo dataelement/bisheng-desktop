@@ -14,6 +14,11 @@ vi.mock('electron', () => ({ ipcRenderer: {
   removeListener: channel => ipc.handlers.delete(channel), invoke: ipc.invoke
 } }))
 const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
+const desktopModesCss = (() => {
+  const install = source.indexOf('function installDesktopModes(')
+  const start = source.indexOf('style.textContent = `', install) + 'style.textContent = `'.length
+  return source.slice(start, source.indexOf('`', start))
+})()
 let root
 const visibilityDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'checkVisibility')
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -33,6 +38,24 @@ afterEach(() => {
   delete window.dshEnterpriseChat
   vi.useRealTimers()
 })
+it('raises Chat/Work tabs above the macOS loading drag strip', () => {
+  document.documentElement.dataset.platform = 'darwin'
+  const style = document.createElement('style')
+  style.textContent = desktopModesCss
+  document.head.append(style)
+  const f = fixture({ initialState: { phase: 'loading', connected: false, conversationId: 'new', landing: true } })
+  const header = document.querySelector('.dshModesHeader')
+  const tab = document.querySelector('.dshModesTabs [role=tab]')
+  expect(header).not.toBeNull()
+  expect(tab).not.toBeNull()
+  expect(getComputedStyle(header).zIndex).toBe('101')
+  expect(desktopModesCss).toContain('.dshModesTabs{')
+  expect(desktopModesCss).toContain('-webkit-app-region:no-drag')
+  const work = document.getElementById('dsh-mode-work')
+  act(() => work.click())
+  expect(f.choose).toHaveBeenCalledWith('work', undefined)
+})
+
 it('keeps a macOS drag strip available while the enterprise page is loading or disconnected', async () => {
   document.documentElement.dataset.platform = 'darwin'
   const f = fixture({ initialState: { phase: 'loading', connected: false } })
