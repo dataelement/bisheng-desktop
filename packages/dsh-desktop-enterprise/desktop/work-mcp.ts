@@ -1,7 +1,7 @@
 /** Narrow, host-owned MCP transport. Platform credentials never leave the host. */
 import { createEnterpriseFetch, type EnterpriseFetch } from './platform-fetch'
 import { resolveEnterpriseEndpoint } from './enterprise-request'
-import type { EnterpriseWebSession } from './web-session'
+import { businessHeaders, type EnterpriseWebSession } from './web-session'
 
 const METHODS = new Set(['initialize', 'notifications/initialized', 'ping', 'tools/list', 'tools/call', 'resources/list', 'resources/read'])
 const MAX_RESPONSE = 24 * 1024 * 1024
@@ -52,7 +52,7 @@ export async function sendWorkMcp(options: {
   }
   const response = await createEnterpriseFetch(options.fetchImpl)(endpoint.toString(), {
     method: 'POST', signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
-    headers: { cookie: `${credential.cookieName}=${credential.cookie}`, 'content-type': 'application/json',
+    credentials: 'omit', headers: { ...businessHeaders(credential), 'content-type': 'application/json',
       accept: 'application/json, text/event-stream', ...(request.protocolVersion ? { 'mcp-protocol-version': request.protocolVersion } : {}) },
     body: JSON.stringify(request.message)
   }).catch(rethrowTransportError)

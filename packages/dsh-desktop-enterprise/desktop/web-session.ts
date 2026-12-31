@@ -4,6 +4,25 @@ export interface EnterpriseWebSession {
   cookieName: string
   expiresAt: number
   connectionKey: string
+  /** Main process only. Never include this session in a public snapshot or IPC payload. */
+  native?: {
+    sid: string
+    userId: string
+    tenantId: string
+    current(): boolean
+    loggedOut(): Promise<void>
+  }
+}
+
+export function businessHeaders(session: EnterpriseWebSession): Record<string, string> {
+  if (!session.native) return { cookie: session.cookieName + '=' + session.cookie }
+  if (!session.native.current()) throw Object.assign(new Error('Enterprise account changed.'), { status: 409 })
+  return { authorization: 'Bearer ' + session.cookie }
+}
+
+export function hostedCookie(session: EnterpriseWebSession): string {
+  if (session.native && !session.native.current()) throw new Error('Enterprise session changed.')
+  return session.cookieName + '=' + session.cookie + (session.native ? '; platform_session_hint=' + session.native.sid : '')
 }
 
 /** The platform declares its ingress cookie; the host fixes its origin and flags. */

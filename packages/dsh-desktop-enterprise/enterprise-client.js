@@ -1,3 +1,4 @@
+import { NativeSessionProbe, isPlatformCookie } from './native-session.js'
 import { URL } from 'node:url'
 import { resolveEnterpriseUrl } from './deep-link.js'
 
@@ -11,12 +12,32 @@ export class EnterpriseHttpError extends Error {
   }
 }
 
+export function sameEnterpriseSession(a, b) {
+  if (!a?.base || !b?.base || a.base.replace(/\/+$/, '') !== b.base.replace(/\/+$/, '')) return false
+  for (const [left, right] of [[a.user?.id, b.user?.id], [a.tenant?.id, b.tenant?.id], [a.tokens?.session_id, b.tokens?.session_id]]) {
+    if ((left != null || right != null) && left !== right) return false
+  }
+  return true
+}
+
+const sessionChanged = () => new EnterpriseHttpError('Enterprise session changed.', { status: 409, code: 'SESSION_CHANGED' })
+
 export class EnterpriseClient {
-  constructor({ getSessionAuth, refreshSessionTokens, refreshAfter401, getBroker = () => undefined }) {
+  constructor({ getSessionAuth, currentAuth = getSessionAuth, refreshSessionTokens, refreshAfter401, getBroker = () => undefined }) {
     this._getSessionAuth = getSessionAuth
+    this._currentAuth = currentAuth
     this._refreshSessionTokens = refreshSessionTokens
     this._refreshAfter401 = refreshAfter401
     this._getBroker = getBroker
+    this.invalidate()
+  }
+
+  get loginSignal() { return this._login.signal }
+
+  invalidate() {
+    this._login?.abort(sessionChanged())
+    this._login = new AbortController()
+    this._probe = new NativeSessionProbe()
     this._cachedWebCookie = null
     this._cachedExpiresAt = 0
     this._webCookiePromise = null
@@ -24,16 +45,10 @@ export class EnterpriseClient {
     this._refreshPromise = null
   }
 
-  _sameSession(a, b) {
-    if (!a?.base || !b?.base || a.base.replace(/\/+$/, '') !== b.base.replace(/\/+$/, '')) return false
-    for (const [left, right] of [[a.user?.id, b.user?.id], [a.tenant?.id, b.tenant?.id], [a.tokens?.session_id, b.tokens?.session_id]]) {
-      if ((left != null || right != null) && left !== right) return false
-    }
-    return true
-  }
-
   async getWebSessionCookie(forceFresh = false, sessionAuth) {
+    const login = this.loginSignal
     const auth = sessionAuth || await this._getSessionAuth()
+    login.throwIfAborted()
     if (!auth?.base || !auth?.tokens?.access_token) return null
     const key = JSON.stringify([auth.base, auth.user?.id, auth.tenant?.id, auth.tokens?.session_id, auth.tokens.access_token])
     if (!forceFresh && this._webCookieKey === key && this._cachedWebCookie && Date.now() < this._cachedExpiresAt - 30_000) return this._cachedWebCookie
@@ -42,7 +57,7 @@ export class EnterpriseClient {
     const promise = (async () => {
       try {
         const res = await fetch(`${auth.base.replace(/\/+$/, '')}/api/v1/dsh/web-session`, {
-          method: 'POST',
+          method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.any([login, AbortSignal.timeout(15_000)]),
           headers: { authorization: `Bearer ${auth.tokens.access_token}`, 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ redirect_to: '/workspace/c/new' })
         })
@@ -53,7 +68,7 @@ export class EnterpriseClient {
         }
         const data = await res.json().catch(() => null)
         const current = await this._getSessionAuth()
-        if (!this._sameSession(auth, current) || current.tokens?.access_token !== auth.tokens.access_token) return null
+        if (login.aborted || !sameEnterpriseSession(auth, current) || current.tokens?.access_token !== auth.tokens.access_token) return null
         if (data?.cookie) {
           this._webCookieKey = key
           this._cachedWebCookie = data.cookie
@@ -62,7 +77,7 @@ export class EnterpriseClient {
         }
         return null
       } catch (err) {
-        console.warn('[enterprise-client] error during web session exchange', err)
+        console.warn('[enterprise-client] error during web session exchange')
         return null
       }
     })()
@@ -75,10 +90,10 @@ export class EnterpriseClient {
   async refreshAfter401(auth) {
     const token = auth?.tokens?.access_token
     const current = await this._getSessionAuth()
-    if (!token || !this._sameSession(auth, current) || !current.tokens?.access_token) return null
+    if (!token || !sameEnterpriseSession(auth, current) || !current.tokens?.access_token) return null
     if (current.tokens.access_token !== token) return current
     if (typeof this._refreshAfter401 !== 'function' && typeof this._refreshSessionTokens !== 'function') return null
-    if (!this._refreshPromise || !this._sameSession(this._refreshPromise.auth, auth) || this._refreshPromise.token !== token) {
+    if (!this._refreshPromise || !sameEnterpriseSession(this._refreshPromise.auth, auth) || this._refreshPromise.token !== token) {
       const promise = (async () => {
         if (typeof this._refreshAfter401 === 'function') await this._refreshAfter401(token)
         else await this._refreshSessionTokens()
@@ -90,11 +105,13 @@ export class EnterpriseClient {
       }).catch(() => {})
     }
     const fresh = await this._refreshPromise.promise
-    return this._sameSession(auth, fresh) && fresh?.tokens?.access_token && fresh.tokens.access_token !== token ? fresh : null
+    return sameEnterpriseSession(auth, fresh) && fresh?.tokens?.access_token && fresh.tokens.access_token !== token ? fresh : null
   }
 
   async request(path, options = {}) {
+    const login = this.loginSignal
     const auth = await this._getSessionAuth()
+    login.throwIfAborted()
     if (!auth?.base || !auth?.tokens?.access_token) {
       throw new EnterpriseHttpError('Enterprise session not available or expired.', { status: 401, code: 'UNAUTHORIZED' })
     }
@@ -108,63 +125,64 @@ export class EnterpriseClient {
       timeoutMs = 60_000
     } = options
 
+    const assertCurrent = async response => {
+      const current = await this._currentAuth()
+      if (login.aborted || !sameEnterpriseSession(auth, current)) {
+        if (response && !response.bodyUsed) await response.body?.cancel().catch(() => {})
+        throw sessionChanged()
+      }
+    }
     const execute = async (sessionAuth, isRetry = false, failedCredential = null) => {
+      login.throwIfAborted()
       let targetUrl
       try { targetUrl = resolveEnterpriseUrl(path, sessionAuth.base) } catch (cause) {
         throw new EnterpriseHttpError('Enterprise request origin is invalid.', { status: 400, cause })
       }
 
-      // Get web session cookie (double guarantee)
-      const webCookie = await this.getWebSessionCookie(isRetry, sessionAuth)
+      const platform = resolveEnterpriseUrl('/api/v1/', sessionAuth.base)
+      const native = targetUrl.pathname.startsWith(platform.pathname) &&
+        await this._probe.check({ ...sessionAuth.tokens, base: sessionAuth.base, user: sessionAuth.user, tenant: sessionAuth.tenant }, fetch)
+      login.throwIfAborted()
+      const webCookie = native ? null : await this.getWebSessionCookie(isRetry, sessionAuth)
       const current = await this._getSessionAuth()
-      if (!this._sameSession(sessionAuth, current) || current?.tokens?.access_token !== sessionAuth.tokens.access_token) {
-        throw new EnterpriseHttpError('Enterprise session changed.', { status: 409, code: 'SESSION_CHANGED' })
-      }
+      if (login.aborted || !sameEnterpriseSession(sessionAuth, current) ||
+          current?.tokens?.access_token !== sessionAuth.tokens.access_token) throw sessionChanged()
       const activeToken = (isRetry && webCookie === failedCredential ? null : webCookie) || sessionAuth.tokens.access_token
       if (isRetry && activeToken === failedCredential) {
         throw new EnterpriseHttpError('Enterprise session refresh failed.', { status: 401, code: 'UNAUTHORIZED' })
       }
 
-      const reqHeaders = { ...headers }
-      // Merge cookies
-      const existingCookie = reqHeaders.cookie || reqHeaders.Cookie || ''
-      const parts = existingCookie
-        .split(';')
-        .map(p => p.trim())
-        .filter(p => p && !p.startsWith('access_token_cookie='))
-      parts.push(`access_token_cookie=${activeToken}`)
-      reqHeaders.cookie = parts.join('; ')
-
-      // Replace caller credentials on replay so the failed token is never reused.
-      if (isRetry) {
-        delete reqHeaders.authorization
-        delete reqHeaders.Authorization
+      const reqHeaders = Object.fromEntries(Object.entries(headers).filter(([key]) => !/^(cookie|authorization)$/i.test(key)))
+      if (webCookie && activeToken === webCookie && activeToken !== sessionAuth.tokens.access_token) {
+        const parts = (headers.cookie || headers.Cookie || '').split(';').map(part => part.trim()).filter(part => part && !isPlatformCookie(part))
+        parts.push(`access_token_cookie=${webCookie}`)
+        reqHeaders.cookie = parts.join('; ')
       }
-      if (!reqHeaders.authorization && !reqHeaders.Authorization) {
-        reqHeaders.authorization = `Bearer ${activeToken}`
-      }
+      reqHeaders.authorization = `Bearer ${activeToken}`
 
-      const timeoutSignal = AbortSignal.timeout(timeoutMs)
-      const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+      const combinedSignal = AbortSignal.any([login, AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
 
       let response
       try {
         response = await fetch(targetUrl.href, {
           method,
-          headers: reqHeaders,
+          credentials: 'omit', redirect: 'error', headers: reqHeaders,
           ...(body === undefined ? {} : { body: typeof body === 'object' && !(body instanceof Buffer) ? JSON.stringify(body) : body }),
           signal: combinedSignal
         })
       } catch (err) {
+        login.throwIfAborted()
         if (signal?.aborted) throw err
         throw new EnterpriseHttpError(`Enterprise request failed: ${err.message}`, { status: 502, code: 'NETWORK_ERROR', cause: err })
       }
 
+      await assertCurrent(response)
       // Some JSON endpoints report 401 in a successful HTTP response. Use the same single
       // retry and the credential actually sent, even if another request has since renewed it.
-      const canRetry = !isRetry && options.retryUnauthorized !== false
+      const canRetry = !isRetry && options.retryUnauthorized !== false && (!native || method === 'GET' || method === 'HEAD')
       const envelope401 = canRetry && options.retryEnvelope401 === true && response.ok &&
         (await response.clone().json().catch(() => null))?.status_code === 401
+      login.throwIfAborted()
       if (canRetry && (response.status === 401 || envelope401) && !signal?.aborted) {
         let freshAuth
         try {
@@ -181,27 +199,31 @@ export class EnterpriseClient {
 
       if (!response.ok) {
         const errorBody = await response.json().catch(() => ({}))
+        login.throwIfAborted()
         const message = errorBody?.detail || errorBody?.error?.message || errorBody?.error || `Enterprise request failed (${response.status})`
         const code = errorBody?.errorCode || errorBody?.code || (response.status === 401 ? 'UNAUTHORIZED' : response.status === 403 ? 'FORBIDDEN' : 'API_ERROR')
         throw new EnterpriseHttpError(message, { status: response.status, code })
       }
 
-      return binary ? Buffer.from(await response.arrayBuffer()) : response
+      if (!binary && !options.json) return response
+      const result = binary ? Buffer.from(await response.arrayBuffer()) : await response.json().catch(() => ({}))
+      await assertCurrent()
+      return result
     }
 
     return execute(auth)
   }
 
   async requestJson(path, options = {}) {
-    const response = await this.request(path, {
+    return this.request(path, {
       ...options,
+      json: true,
       headers: {
         accept: 'application/json',
         ...(options.body !== undefined && typeof options.body === 'object' ? { 'content-type': 'application/json' } : {}),
         ...options.headers
       }
     })
-    return response.json().catch(() => ({}))
   }
 
   // Fallback for work resources (Knowledge Spaces) in Web mode
@@ -228,6 +250,7 @@ export class EnterpriseClient {
     }
 
     // Catalog query: aggregate department, mine, joined
+    const login = this.loginSignal
     const spaces = []
     const seen = new Set()
     for (const group of ['department', 'mine', 'joined']) {
@@ -247,8 +270,10 @@ export class EnterpriseClient {
           })
         }
       } catch (err) {
+        if (err?.code === 'SESSION_CHANGED') throw err
         console.warn(`[enterprise-client] failed to list knowledge spaces for group: ${group}`, err.message)
       }
+      login.throwIfAborted()
     }
     return { spaces }
   }

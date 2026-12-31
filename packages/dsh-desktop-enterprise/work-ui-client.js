@@ -3090,7 +3090,7 @@ const KNOWLEDGE_ICON_MASK = 'data:image/svg+xml,' + encodeURIComponent(
     )
 
 function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyRevoked }) {
-      const used = new WeakSet()
+      const submitted = new WeakSet()
       const decode = ref => {
         const space = JSON.parse(ref)
         if (!Number.isSafeInteger(space.id) || space.id <= 0 || typeof space.name !== 'string') throw new Error('Invalid knowledge reference.')
@@ -3120,7 +3120,6 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyR
           if (!input.insertReference({ source: KNOWLEDGE_REFERENCE_SOURCE, appearance: 'folder', ref, label: space.name, clipboardText: `@${space.name}` }, captureInsertion())) throw new Error('Knowledge selection changed. Please try again.')
           present.add(space.id)
         }
-        used.add(inputFor(sessionId).input)
       }
       const source = {
         trigger: '@', name: KNOWLEDGE_REFERENCE_SOURCE,
@@ -3130,17 +3129,11 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyR
         openReference: () => false,
         codec: { clipboardText: ref => `@${decode(ref).name}`, serialize: async ref => `@${decode(ref).name}` },
       }
-      const catalogFor = async (sessionId, signal) => {
+      const refresh = async (sessionId, signal) => {
         const { input } = inputFor(sessionId)
-        const catalog = await request('catalog', sessionId, undefined, signal)
+        const { spaces } = await request('catalog', sessionId, undefined, signal)
         signal?.throwIfAborted()
         if (inputFor(sessionId).input !== input) throw new Error('Work task changed.')
-        return catalog.spaces
-      }
-      const refresh = async (sessionId, signal) => {
-        if (read(sessionId).length === 0) return
-        const spaces = await catalogFor(sessionId, signal)
-        const { input } = inputFor(sessionId)
         if (['plain', 'claimed'].includes(input.state.getSnapshot().phase)) {
           const allowed = new Set(spaces.map(space => space.id))
           const current = read(sessionId)
@@ -3150,9 +3143,9 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyR
             notifyRevoked?.(input)
           }
         }
+        return spaces
       }
       const setSelected = (sessionId, space, selected, captureInsertion) => {
-        // The picker displays the authorized catalog. Refresh reconciles draft access, and prepare rechecks on send.
         const { id } = space
         const current = read(sessionId)
         if (!selected) {
@@ -3173,10 +3166,12 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyR
         if (command && (command.name !== 'goal' || !command.args.trim() || /^(?:clear|pause|resume|edit)$/i.test(command.args.trim()))) return
         signal.throwIfAborted()
         const ids = [...new Set(references.filter(item => item.source === KNOWLEDGE_REFERENCE_SOURCE).map(item => decode(item.ref).id))]
-        if (!ids.length && !used.has(inputFor(sessionId).input)) return
+        const { input } = inputFor(sessionId)
+        if (!ids.length && !submitted.has(input)) return
         await ensureSession(sessionId, signal)
+        if (ids.length) submitted.add(input)
         await request('select', sessionId, ids, signal)
-        used.add(inputFor(sessionId).input)
+        if (!ids.length) submitted.delete(input)
       }
       return { read, update, source, prepare, refresh, setSelected, state: sessionId => inputFor(sessionId).input.state }
     }
@@ -3184,35 +3179,16 @@ function createWorkKnowledgeComposer({ inputFor, ensureSession, request, notifyR
 function WorkKnowledgeAccess({ sessionId, knowledge }) {
       const [accessError, setAccessError] = React.useState('')
       React.useEffect(() => {
-        let pending
-        let signature
-        const refresh = () => {
-          pending?.abort()
-          const abort = new AbortController()
-          pending = abort
-          knowledge.refresh(sessionId, abort.signal)
-            .then(() => { if (!abort.signal.aborted) setAccessError('') })
-            .catch(reason => { if (!abort.signal.aborted) setAccessError(reason.message) })
-        }
-        const changed = () => {
-          const state = knowledge.state(sessionId).getSnapshot()
-          const next = JSON.stringify([state.phase, knowledge.read(sessionId)])
-          if (next === signature) return
-          signature = next
-          if (['plain', 'claimed'].includes(state.phase)) refresh()
-        }
-        const visible = () => { if (document.visibilityState === 'visible') refresh() }
-        const unsubscribe = knowledge.state(sessionId).subscribe(changed)
-        changed()
-        window.addEventListener('focus', refresh)
-        document.addEventListener('visibilitychange', visible)
-        const timer = setInterval(visible, 30_000)
-        return () => {
-          pending?.abort(); unsubscribe(); clearInterval(timer)
-          window.removeEventListener('focus', refresh)
-          document.removeEventListener('visibilitychange', visible)
-        }
+        setAccessError('')
+        if (!knowledge.read(sessionId).length) return
+        const abort = new AbortController()
+        knowledge.refresh(sessionId, abort.signal)
+          .catch(reason => { if (!abort.signal.aborted) setAccessError(reason.message) })
+        return () => abort.abort()
       }, [sessionId, knowledge])
+      React.useEffect(() => {
+        if (accessError) return knowledge.state(sessionId).subscribe(() => setAccessError(''))
+      }, [sessionId, knowledge, accessError])
       return accessError && React.createElement('div', { role: 'alert', className: 'dshWorkResourceError' }, accessError)
     }
 
@@ -3250,8 +3226,8 @@ function WorkKnowledgePicker({ sessionId, controls, t, inputActions, knowledge, 
         if (!open) return
         const abort = new AbortController()
         setLoading(true); setLoadError('')
-        workResourceRequest('catalog', sessionId, undefined, abort.signal)
-          .then(catalog => { if (!abort.signal.aborted) setSpaces(catalog.spaces) })
+        knowledge.refresh(sessionId, abort.signal)
+          .then(spaces => { if (!abort.signal.aborted) setSpaces(spaces) })
           .catch(reason => { if (!abort.signal.aborted) setLoadError(reason.message) })
           .finally(() => { if (!abort.signal.aborted) setLoading(false) })
         return () => abort.abort()
@@ -3280,7 +3256,7 @@ function WorkKnowledgePicker({ sessionId, controls, t, inputActions, knowledge, 
         const bIsEn = bn.length > 0 && bn.charCodeAt(0) < 128
         return aIsEn !== bIsEn ? (aIsEn ? -1 : 1) : an.localeCompare(bn, aIsEn ? 'en' : 'zh-Hans-u-co-pinyin', { sensitivity: 'base' })
       })
-      const rows = ['department', 'mine', 'joined'].flatMap(group => visible.filter(space => space.group === group))
+      const rows = ['visible', 'department', 'mine', 'joined'].flatMap(group => visible.filter(space => space.group === group))
       const selected = new Set(selectedIds)
       return React.createElement(MenuSurface, {
         ref: panelRef, className: 'dshWorkKnowledgePanel', 'data-dsh-work-knowledge-picker': '', style: { maxHeight },

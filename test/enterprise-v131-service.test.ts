@@ -183,6 +183,154 @@ it('logs the same client request ID sent to the backend when a caller aborts bef
   expect(entries).toContainEqual(expect.objectContaining({ event: 'chat_caller_aborted', code: 'response_headers', clientRequestId: sentId, conversationId: 'conversation-123', purpose: 'chat' }))
 })
 
+describe('model request renewal and usage', () => {
+  async function signedIn(intercept: (url: URL, headers: Headers) => Promise<Response | undefined>, now = Date.now) {
+    const platform = createMockEnterpriseServer({ port: 0 })
+    const origin = await platform.listen()
+    cleanups.push(() => platform.close())
+    let ready = false
+    const { service, vault } = await createService(createEnterpriseFetch(async (input, init) => {
+      if (ready) {
+        const response = await intercept(new URL(input), new Headers(init?.headers))
+        if (response) return response
+        if (new URL(input).pathname.endsWith('/chat/completions')) {
+          return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+        }
+      }
+      return fetch(input, init)
+    }), { now })
+    await completeBrowserLogin(origin, (await service.startLogin(origin)).authorizationUrl)
+    await waitFor(() => service.snapshot().phase === 'connected' && service.snapshot().modelsAvailable)
+    const broker = await startEnterpriseCredentialBroker(service, { allowInsecureLoopback: true })
+    cleanups.push(() => broker.stop())
+    ready = true
+    const send = async (model = 'bisheng:42') => {
+      const response = await fetch(broker.url + '/v1/chat', {
+        method: 'POST', headers: { authorization: 'Bearer ' + broker.capability, 'content-type': 'application/json', connection: 'close' },
+        body: JSON.stringify({ request: { model, messages: [], stream: true, stream_options: { include_usage: true } } })
+      })
+      await response.text()
+      return response.status
+    }
+    return { service, vault, send }
+  }
+
+  it('sends with persisted credentials before the background catalog returns', async () => {
+    let now = Date.now()
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    let reading = false
+    const tokens: Array<string | null> = []
+    const { service, vault, send } = await signedIn(async (url, headers) => {
+      if (url.pathname.endsWith('/config')) { reading = true; await held }
+      if (url.pathname.endsWith('/chat/completions')) tokens.push(headers.get('authorization'))
+      return undefined
+    }, () => now)
+    const before = (await vault.read()).session?.access_token
+    now += 275_000
+    const pending = send()
+    try {
+      await waitFor(() => reading)
+      await waitFor(() => tokens.length > 0, 1000)
+      const saved = (await vault.read()).session?.access_token
+      expect(saved).not.toBe(before)
+      expect(tokens).toEqual(['Bearer ' + saved])
+      expect(service.snapshot().phase).toBe('connected')
+    } finally {
+      release()
+      await pending
+    }
+  })
+
+  it('retries staggered model 401s with one rotation for the rejected credential', async () => {
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    let rotations = 0
+    const tokens: Array<string | null> = []
+    const { send } = await signedIn(async (url, headers) => {
+      if (url.pathname.endsWith('/token')) rotations++
+      if (!url.pathname.endsWith('/chat/completions')) return
+      tokens.push(headers.get('authorization'))
+      if (tokens.length === 1) await held
+      if (headers.get('authorization') === tokens[0]) return new Response(null, { status: 401 })
+    })
+    const first = send()
+    try {
+      await waitFor(() => tokens.length === 1)
+      expect(await send()).toBe(200)
+    } finally { release() }
+    expect(await first).toBe(200)
+    expect(rotations).toBe(1)
+    expect(tokens).toEqual([tokens[0], tokens[0], tokens[2], tokens[2]])
+    expect(tokens[0]).not.toBe(tokens[2])
+  })
+
+  it('combines concurrent successful and quota-limited completions into one read per scope', async () => {
+    const reads: (string | null)[] = []
+    let chats = 0
+    const { service, send } = await signedIn(async url => {
+      if (url.pathname.endsWith('/chat/completions') && ++chats % 2 === 0) return Response.json({}, { status: 429 })
+      if (url.pathname.endsWith('/usage')) {
+        reads.push(url.searchParams.get('model'))
+        return Response.json({ used: 71, limit: 100 })
+      }
+    })
+    const ids = ['bisheng:42', 'openai:gpt-4.1']
+    const statuses = await Promise.all(Array.from({ length: 10 }, (_, i) => send(ids[i % 2])))
+    expect(statuses.filter(status => status === 200)).toHaveLength(5)
+    expect(statuses.filter(status => status === 429)).toHaveLength(5)
+    await waitFor(() => ids.every(id => service.snapshot().modelUsage?.[id]?.used === 71))
+    expect(service.snapshot().usage?.used).toBe(71)
+    expect(reads.sort()).toEqual([null, ...ids].sort())
+  })
+
+  it('reads each scope once more when a burst finishes after a slow usage read began', async () => {
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    const reads: (string | null)[] = []
+    const { service, send } = await signedIn(async url => {
+      if (!url.pathname.endsWith('/usage')) return
+      reads.push(url.searchParams.get('model'))
+      const old = reads.length <= 2
+      if (old) await held
+      return Response.json({ used: old ? 1 : 11, limit: 100 })
+    })
+    await send()
+    try {
+      await waitFor(() => reads.length === 2)
+      await Promise.all(Array.from({ length: 10 }, () => send()))
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(reads).toHaveLength(2)
+    } finally { release() }
+    await waitFor(() => service.snapshot().usage?.used === 11 && service.snapshot().modelUsage?.['bisheng:42']?.used === 11, 1500)
+    expect(reads.sort()).toEqual(['bisheng:42', 'bisheng:42', null, null])
+  })
+
+  it('shares pending usage reads and ignores their results after logout', async () => {
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    const reads: (string | null)[] = []
+    const { service } = await signedIn(async url => {
+      if (!url.pathname.endsWith('/usage')) return
+      reads.push(url.searchParams.get('model'))
+      await held
+      return Response.json({ used: 71, limit: 100 })
+    })
+    const scopes = [null, ...service.snapshot().models.map(model => model.id)]
+    const pending = Promise.all([service.refreshModels(true), service.refreshModels(true)])
+    try {
+      await waitFor(() => reads.length >= scopes.length)
+      expect(reads.sort()).toEqual(scopes.sort())
+      await service.logout()
+    } finally {
+      release()
+      await pending
+    }
+    expect(service.snapshot().usage).toBeUndefined()
+    expect(service.snapshot().modelUsage).toBeUndefined()
+  })
+})
+
 describe('enterprise service login loop', () => {
   it('does not poll after login or retry in the background after failure, but recovers on demand', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
@@ -1319,26 +1467,29 @@ describe('enterprise browser session handoff', () => {
     expect(calls).toEqual(confirmed ? [base] : [])
   })
 
-  it('checks effective space visibility across picker groups and rejects incomplete permission results', async () => {
+  it('lists twenty visible spaces in one request, follows cursors and rejects invalid pagination', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
     const origin = await platform.listen()
     cleanups.push(async () => platform.close())
-    const checks: unknown[] = []
-    let malformed = false
+    const reads: string[] = []
+    let checks = 0
+    const spaces = Array.from({ length: 20 }, (_, index) => ({ id: index + 1, name: 'Space ' + index }))
+    let mode: 'single' | 'paged' | 'missing' | 'repeated' = 'single'
     const fetchImpl: EnterpriseFetch = async (input, init) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/v1/dsh/web-session') return Response.json({ cookie: 'signed-browser-cookie-for-host-only', expires_in: 300 })
       if (path.startsWith('/api/v1/knowledge/space/')) {
-        const rows = path.endsWith('/department') ? [{ id: 7, name: 'Revoked department' }] :
-          path.endsWith('/mine') ? [{ id: 9, name: 'Owned space' }] :
-          [{ id: 7, name: 'Duplicate revoked' }, { id: 11, name: 'Authorized group space', user_role: null }]
-        return Response.json({ status_code: 200, data: rows })
+        const url = new URL(input)
+        reads.push(path + url.search)
+        const more = mode !== 'single' && (mode !== 'paged' || !url.searchParams.has('cursor'))
+        return Response.json({ status_code: 200, data: {
+          data: more ? [] : [...spaces, { id: 1, name: 'Duplicate' }], has_more: more,
+          next_cursor: more && mode !== 'missing' ? '+' : null
+        } })
       }
       if (path === '/api/v1/permissions/check') {
-        expect(new Headers(init?.headers).get('cookie')).toContain('signed-browser-cookie-for-host-only')
-        const body = JSON.parse(String(init?.body))
-        checks.push(body)
-        return Response.json({ status_code: 200, data: malformed ? {} : { allowed: body.resource_id !== '7' } })
+        checks++
+        return Response.json({ status_code: 200, data: { allowed: true } })
       }
       return globalThis.fetch(input, init)
     }
@@ -1347,10 +1498,18 @@ describe('enterprise browser session handoff', () => {
     await completeBrowserLogin(origin, login.authorizationUrl)
     await waitFor(() => service.snapshot().connected)
     const request = { operation: 'list', connectionKey: service.snapshot().connectionKey }
-    expect(await service.workResources(request)).toMatchObject({ spaces: [{ id: 9 }, { id: 11 }] })
-    expect(checks).toEqual([7, 9, 11].map(id => ({ resource_type: 'knowledge_space', resource_id: String(id), action: 'visible' })))
-    malformed = true
-    await expect(service.workResources(request)).rejects.toThrow('permission response is invalid')
+    const expected = { spaces: spaces.map(space => ({ ...space, group: 'visible' })) }
+    expect(await service.workResources(request)).toMatchObject(expected)
+    const first = '/api/v1/knowledge/space/list?page_size=200'
+    expect(reads).toEqual([first])
+    mode = 'paged'
+    expect(await service.workResources(request)).toMatchObject(expected)
+    expect(reads.slice(1)).toEqual([first, first + '&cursor=%2B'])
+    mode = 'missing'
+    await expect(service.workResources(request)).rejects.toThrow('Knowledge space list is invalid')
+    mode = 'repeated'
+    await expect(service.workResources(request)).rejects.toThrow('Knowledge space list is invalid')
+    expect(checks).toBe(0)
   })
   it('describes eight local files without waiting on web credentials and still checks device and login', async () => {
     const platform = createMockEnterpriseServer({ port: 0 })
@@ -1473,4 +1632,215 @@ it('reads only the current login’s selectable skill metadata through the deskt
   await expect(service.workSkills({ ...request, id: 7 })).rejects.toThrow('Invalid skill')
   await service.logout()
   await expect(service.workSkills(request)).rejects.toThrow('account changed')
+})
+
+describe('Desktop native session reuse', () => {
+  const sid = 'a'.repeat(32)
+  const metadata = { session_id: sid, user: { id: '7' }, tenant: { id: '8' }, refresh_mode: 'native', delivery_state: 'BOUND' }
+  const identity = { ...metadata, client_id: 'bisheng-desktop', native_cookie_v1: true }
+  const accepted = () => Response.json({ status_code: 200, data: identity })
+  const legacyServer = () => Response.json({ status_code: 200, data: metadata })
+  function expiredOnRecheck(status = 401) {
+    let probes = 0
+    return () => ++probes === 2 ? Response.json({ status_code: 10651 }, { status }) : accepted()
+  }
+  async function login(probe = accepted, access = 'host-token', rejectReads = false, base = 'https://enterprise.example/tenant', failColdSave = false) {
+    const api = new URL(base).pathname.replace(/\/$/, '') + '/api/v1/'
+    const calls: { path: string, headers: Headers, credentials?: string }[] = []
+    const { service, vault } = await createService(async (url, init) => {
+      const path = new URL(url).pathname.replace(api, '')
+      calls.push({ path, headers: new Headers(init?.headers), credentials: init?.credentials })
+      if (path === 'auth/session') return probe()
+      if (path === 'knowledge/space/list') return Response.json({ status_code: 200, data: { data: [], has_more: false, next_cursor: null } })
+      if (path === 'dsh/market/workbenches') {
+        const board = { id: '1'.repeat(32), package_name: '@acme/board', display_name: 'Board', source: 'cloud', disabled: false,
+          current_version: { id: '2'.repeat(32), version: '1.0.0' }, cloud: { app_id: '3'.repeat(32), slug: 'board', state: 'online' } }
+        return Response.json({ status_code: 200, data: { data: [board], total: 1 } })
+      }
+      if (path === '/tenant/apps/board/api/write') return Response.json({}, { status: 401 })
+      if (rejectReads && path === 'linsight/skill/selectable' && new Headers(init?.headers).get('authorization') === 'Bearer host-token') {
+        return Response.json({}, { status: 401 })
+      }
+      if (path === 'dsh/web-session') return Response.json({ cookie: 'legacy-cookie-in-host-only', expires_in: 300 })
+      if (path === 'dsh/work/mcp') return Response.json({}, { status: 401 })
+      if (path === 'dsh/token') return Response.json({
+        token_type: 'Bearer', access_token: 'host-new', refresh_token: 'next', session_id: sid,
+        expires_in: 3600, refresh_expires_in: 7200, session_expires_at: new Date(Date.now() + 7200_000).toISOString(),
+        user: { id: '7', username: 'test', display_name: 'Tester' }, tenant: { id: '8', name: 'Example' }
+      })
+      return Response.json({ status_code: 200, data: [] })
+    })
+    const expiry = new Date(Date.now() + 3600_000).toISOString()
+    await vault.replace((await vault.read()).generation, { base, user: identity.user, tenant: identity.tenant,
+      access_token: access, refresh_token: 'host-refresh', session_id: sid,
+      access_expires_at: failColdSave ? new Date(Date.now() + 10_000).toISOString() : expiry, refresh_expires_at: expiry })
+    if (failColdSave) vi.spyOn(vault, 'replace').mockRejectedValue(new Error('storage unavailable'))
+    await service.restore()
+    const key = service.snapshot().connectionKey!
+    return { service, calls, key, vault }
+  }
+
+  it('uses one verified access for Work, skills, MCP and Chat, without replaying a tool', async () => {
+    const { service, calls, key } = await login(expiredOnRecheck())
+    const [credential] = await Promise.all([service.webSession(key), service.workSkills({ connectionKey: key, operation: 'selectable' }),
+      service.workResources({ connectionKey: key, operation: 'list' }), service.workFiles({ connectionKey: key, operation: 'destinations' }, new AbortController().signal)])
+    await expect(service.workMcp({ connectionKey: key, message: { jsonrpc: '2.0', id: 1, method: 'tools/call' } })).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === 'dsh/work/mcp')).toHaveLength(1)
+    expect(calls.filter(c => c.path === 'auth/session')).toHaveLength(1)
+    expect(calls.find(c => c.path === 'auth/session')!.headers.get('x-bisheng-native-cookie')).toBe('1')
+    expect(calls.filter(c => c.path.endsWith('/web-session'))).toHaveLength(0)
+    for (const call of calls.filter(c => /^(auth\/session|knowledge|linsight|dsh\/work)/.test(c.path))) {
+      expect(call.headers.get('authorization')).toBe('Bearer host-token')
+      expect(call.headers.has('cookie')).toBe(false)
+      expect(call.credentials).toBe('omit')
+    }
+    expect(credential).toMatchObject({ cookieName: 'platform_access_' + sid, cookie: 'host-token' })
+    expect(JSON.stringify(service.snapshot())).not.toContain('host-token')
+    await Promise.all(Array.from({ length: 20 }, () => service.webSession(key, credential)))
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect((await service.webSession(key, credential)).cookie).toBe('host-new')
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    await service.logout()
+    await expect(service.webSession(key)).rejects.toThrow()
+  })
+
+  it('only uses the compatibility session for an unmodified SPA served behind a prefix', async () => {
+    const { service, calls, key } = await login()
+    expect((await service.webSession(key, undefined, 'workspace')).native).toBeUndefined()
+    expect((await service.webSession(key)).native?.sid).toBe(sid)
+    expect(calls.filter(c => c.path === 'dsh/web-session')).toHaveLength(1)
+  })
+
+  it('does not rotate or replay a denied read when the same native credential still verifies', async () => {
+    const { service, calls, key } = await login(accepted, 'host-token', true)
+    await service.webSession(key)
+    await expect(service.workSkills({ connectionKey: key, operation: 'selectable' })).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === 'auth/session')).toHaveLength(2)
+    expect(calls.filter(c => c.path === 'linsight/skill/selectable')).toHaveLength(1)
+    expect(calls.some(c => c.path === 'dsh/token')).toBe(false)
+  })
+
+  it('does not consume the refresh token on a bare 401 from the session probe', async () => {
+    let server = accepted
+    const { service, calls, key } = await login(() => server())
+    const session = await service.webSession(key)
+    server = () => Response.json({}, { status: 401 })
+    await expect(service.webSession(key, session)).rejects.toMatchObject({ status: 401 })
+    expect(calls.some(c => c.path === 'dsh/token' || c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('permits one rotation after a wake probe returns 10651, with no second rotation or compatibility downgrade', async () => {
+    let phase = 'ok'
+    const { service, calls, key } = await login(() => phase === 'ok' ? accepted() : Response.json({ status_code: 10651 }, { status: 401 }))
+    await service.webSession(key)
+    phase = 'denied'
+    await expect(service.webSession(key, undefined, 'recheck')).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('never crosses into a legacy session after a refused access credential', async () => {
+    let server = accepted
+    const { service, calls, key } = await login(() => server())
+    const session = await service.webSession(key)
+    server = legacyServer
+    await expect(service.webSession(key, session)).rejects.toThrow()
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('clears locally once a browser logout has already revoked the session', async () => {
+    const { service, calls, key } = await login()
+    const session = await service.webSession(key)
+    await session.native!.loggedOut()
+    expect(service.snapshot().connected).toBe(false)
+    expect(calls.some(c => c.path.endsWith('logout'))).toBe(false)
+  })
+
+  it('discards the cached legacy workbench ticket when a rebuilt workspace negotiates native mode', async () => {
+    let server = legacyServer
+    const { service, calls, key } = await login(() => server())
+    const input = { packageName: '@acme/board', connectionKey: key, method: 'GET', path: '/api/read' }
+    const signal = new AbortController().signal
+    await (await service.workbenchCloud(input, signal)).body?.cancel()
+    server = accepted
+    await service.webSession(key, undefined, 'recheck')
+    await (await service.workbenchCloud(input, signal)).body?.cancel()
+    const req = calls.filter(c => c.path === '/tenant/apps/board/api/read').at(-1)!
+    expect(req.headers.get('cookie')).toBe('platform_access_' + sid + '=host-token; platform_session_hint=' + sid)
+    expect(req.headers.has('authorization')).toBe(false)
+    await expect(service.workbenchCloud({ ...input, method: 'POST', path: '/api/write' }, signal)).rejects.toMatchObject({ status: 401 })
+    expect(calls.filter(c => c.path === '/tenant/apps/board/api/write')).toHaveLength(1)
+    expect(calls.filter(c => c.path === 'dsh/web-session')).toHaveLength(1)
+  })
+
+  it('rotates once on concurrent expired Work reads and ignores the previous page credential', async () => {
+    const { service, calls, key } = await login(expiredOnRecheck(200), 'host-token', true)
+    const page = await service.webSession(key)
+    await Promise.all(Array.from({ length: 10 }, () => service.workSkills({ connectionKey: key, operation: 'selectable' })))
+    expect((await service.webSession(key, page)).cookie).toBe('host-new')
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect(calls.filter(c => c.path === 'linsight/skill/selectable' && c.headers.get('authorization') === 'Bearer host-new')).toHaveLength(10)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('retains a rotated pair when storage fails during cold restore before any native probe', async () => {
+    const { service, calls, key, vault } = await login(accepted, 'host-token', false, 'https://enterprise.example', true)
+    await service.refreshModels()
+    expect(service.snapshot()).toMatchObject({ connected: true, phase: 'degraded', errorCode: 'storage_failed' })
+    expect(calls.some(c => c.path === 'auth/session' || c.path === 'dsh/models')).toBe(false)
+    expect((await vault.read()).session?.access_token).toBe('host-token')
+    vi.mocked(vault.replace).mockRestore()
+    expect((await service.webSession(key)).cookie).toBe('host-new')
+    expect((await vault.read()).session).toMatchObject({ access_token: 'host-new', refresh_token: 'next' })
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+  })
+
+  it('does not clear a newer saved login when the refresh detects a stale vault generation', async () => {
+    const { service, vault } = await login()
+    const saved = await vault.read()
+    const newer = await vault.replace(saved.generation, { ...saved.session!, access_token: 'newer-login', session_id: 'b'.repeat(32) })
+    expect((await service.refresh()).connected).toBe(false)
+    expect(await vault.read()).toEqual(newer)
+  })
+
+  it('pauses a native workspace after a transient vault error and saves the rotated pair without consuming a second refresh', async () => {
+    const { service, calls, key, vault } = await login(expiredOnRecheck())
+    const credential = await service.webSession(key)
+    vi.spyOn(vault, 'replace').mockRejectedValueOnce(new Error('storage unavailable'))
+    await expect(service.webSession(key, credential)).rejects.toThrow()
+    expect(service.snapshot()).toMatchObject({ connected: true, phase: 'degraded' })
+    expect(credential.native?.current()).toBe(false)
+    expect((await vault.read()).session?.access_token).toBe('host-token')
+    expect((await service.webSession(key)).cookie).toBe('host-new')
+    expect((await vault.read()).session).toMatchObject({ access_token: 'host-new', refresh_token: 'next' })
+    expect(calls.filter(c => c.path === 'dsh/token')).toHaveLength(1)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it.each([401, 403, 503, 'account', 'client', 'mode', 'missing', 'transport'])('fails closed on %s', async condition => {
+    const { service, calls, key } = await login(() => {
+      if (condition === 'transport') throw new Error('offline')
+      if (typeof condition === 'number') return Response.json({}, { status: condition })
+      const conflict = condition === 'account' ? { user: { id: '9' } } : condition === 'client' ? { client_id: 'bisheng-mobile' }
+        : condition === 'mode' ? { refresh_mode: 'host' } : { session_id: undefined }
+      return Response.json({ status_code: 200, data: { ...identity, ...conflict } })
+    })
+    await expect(service.webSession(key)).rejects.toThrow()
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it('automatically uses the desktop login when the HTTPS server advertises support', async () => {
+    const { service, calls, key } = await login(accepted, undefined, false, 'https://enterprise.example')
+    expect((await service.webSession(key, undefined, 'workspace')).native?.sid).toBe(sid)
+    expect(calls.some(c => c.path.endsWith('/web-session'))).toBe(false)
+  })
+
+  it.each(['older metadata', 'legacy', 404, 405])('keeps the installed workspace protocol for %s', async condition => {
+    const legacy = Buffer.from(JSON.stringify({ typ: 'bisheng-dsh-access+jwt' })).toString('base64url') + '.payload.sig'
+    const { service, calls, key } = await login(() => typeof condition === 'number' ? new Response('', { status: condition })
+      : legacyServer(), condition === 'legacy' ? legacy : undefined, false, 'https://enterprise.example')
+    expect((await service.webSession(key, undefined, 'workspace')).cookieName).toBe('access_token_cookie')
+    expect(calls.some(c => c.path === 'auth/session')).toBe(condition !== 'legacy')
+    expect(calls.filter(c => c.path === 'dsh/web-session')).toHaveLength(1)
+  })
 })

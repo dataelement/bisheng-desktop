@@ -34,6 +34,7 @@ beforeEach(async () => {
   const desktop = {
     snapshot: vi.fn(() => ({ connected: true, phase: 'connected', connectionKey: 'account' })),
     authGateState: vi.fn(() => 'open'),
+    refreshIfExpiring: vi.fn(async () => desktop.snapshot()),
     subscribeAuthGateState: vi.fn(listener => { gateListeners.add(listener); return () => gateListeners.delete(listener) }),
     startLogin: vi.fn(async base => ({ authorizationUrl: `${base}/authorize`, base, expiresIn: 300 })),
     cancelLogin: vi.fn(async () => desktop.snapshot()),
@@ -63,6 +64,7 @@ beforeEach(async () => {
   class Chat {
     constructor(...args) { this.args = args; views.push(this) }
     publishAccount = vi.fn()
+    resumeNativeSession = vi.fn()
     snapshot = vi.fn(() => ({ phase: 'ready', connected: true, epoch: 3 }))
     present = vi.fn((_window, presentation) => ({ phase: 'ready', presentation }))
     capture = vi.fn(async () => ({ dataURL: 'fixture-frame' }))
@@ -134,6 +136,19 @@ function attach(runtime, window = fakeWindow()) {
 }
 
 describe('enterprise desktop product runtime', () => {
+  it('runs the same expiry check and workspace recovery on focus and wake', async () => {
+    const runtime = await startRuntime()
+    const { window } = attach(runtime)
+    const { powerMonitor } = await import('electron')
+    window.emit('focus')
+    await tick()
+    expect(mocks.views[0].resumeNativeSession).toHaveBeenCalledOnce()
+    powerMonitor.on.mock.calls.find(([event]) => event === 'resume')[1]()
+    await tick()
+    expect(mocks.views[0].resumeNativeSession).toHaveBeenCalledTimes(2)
+    expect(mocks.desktop.refreshIfExpiring).toHaveBeenCalledTimes(2)
+  })
+
   it('notifies only the active authenticated desktop document on account polls', async () => {
     const runtime = await startRuntime()
     const { onAccountPoll } = mocks.start.mock.calls[0][0]

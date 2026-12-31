@@ -39,7 +39,7 @@ export interface EnterpriseDesktopRuntime {
   refreshIfExpiring(): Promise<EnterprisePublicState>
   submitManualTicket(ticket: string): Promise<EnterprisePublicState>
   cancelLogin(): Promise<EnterprisePublicState>
-  webSession(connectionKey: string): Promise<EnterpriseWebSession>
+  webSession(connectionKey: string, rejected?: EnterpriseWebSession): Promise<EnterpriseWebSession>
   subscribe(listener: (state: EnterprisePublicState) => void): () => void
   readThirdPartyPolicy(): Promise<{ allowThirdPartyPlugins: boolean, allowThirdPartyWorkbenches: boolean }>
   harnessEnvironment(): NodeJS.ProcessEnv
@@ -250,7 +250,7 @@ export async function startEnterpriseDesktop(options: {
       authGate.onStateChange({ connected: false, phase: 'idle' })
       return service.cancelLogin()
     },
-    webSession: (key) => service.webSession(key),
+    webSession: (key, rejected) => service.webSession(key, rejected, 'workspace'),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async readThirdPartyPolicy() {
       const closed = { allowThirdPartyPlugins: false, allowThirdPartyWorkbenches: false }

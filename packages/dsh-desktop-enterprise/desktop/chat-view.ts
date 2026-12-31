@@ -8,6 +8,7 @@ import { app, session, shell, WebContentsView, type BrowserWindow, type Session,
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseWebSession } from './web-session'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
+import { NativeWorkspace } from './native-workspace'
 import { HostedAppWindows } from './hosted-app-window'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
@@ -178,6 +179,7 @@ export class EnterpriseChatView {
   // This belongs to the document, independently of the signed-in session.
   private documentFailed = false
   private isolated?: Session
+  private native?: NativeWorkspace
   private readonly hostedApps = new HostedAppWindows(line => this.note(line))
   private owner?: BrowserWindow
   private ownerContents?: WebContents
@@ -240,7 +242,10 @@ export class EnterpriseChatView {
         profile?.display_name !== nextProfile?.display_name || profile?.avatar !== nextProfile?.avatar
       profile = nextProfile
       if (!state.connected || (this.key !== undefined && state.connectionKey !== this.key)) this.clear()
-      else if (profileChanged && nextProfile) this.notifyWorkspaceProfileChanged()
+      else {
+        if (profileChanged && nextProfile) this.notifyWorkspaceProfileChanged()
+        if (this.native && !this.native.refreshing && !this.native.credential.native?.current() && state.phase !== 'refreshing') void this.connect()
+      }
       this.notify()
       if (state.connected && !this.view && this.state.phase !== 'error' && this.presentation?.visible && this.owner && !this.owner.isDestroyed()) {
         void this.connect()
@@ -513,7 +518,7 @@ export class EnterpriseChatView {
       if (response.status === 401) {
         await response.body?.cancel()
         assertCurrent()
-        renewal ??= this.connect()
+        renewal ??= this.connect(false, true)
         await renewal
         assertCurrent()
         response = await request()
@@ -753,6 +758,7 @@ export class EnterpriseChatView {
     const key = this.key, isolated = this.isolated
     if (!key || !isolated) throw new Error('Enterprise login required.')
     const credential = await this.enterprise.webSession(key)
+    if (credential.native) throw new Error('Enterprise workspace requires a new partition.')
     if (this.isolated !== isolated || this.key !== key) return
     await this.setSessionCookie(isolated, credential)
     if (this.isolated === isolated && this.key === key && this.onWorkspace()) {
@@ -778,6 +784,7 @@ export class EnterpriseChatView {
       this.notify()
       return
     }
+    if (this.native && (!this.view || !this.native.admitted(this.view.webContents))) return
     const owner = this.owner, base = this.base
     if (!owner || owner.isDestroyed() || !base || !this.isolated || !this.onWorkspace() || !this.enterprise.snapshot().connected) { this.closeSettings(); return }
     if (!previous || !this.settingsView || !liveWebContents(this.settingsView)) this.closeSettings()
@@ -822,6 +829,7 @@ export class EnterpriseChatView {
     const view = spare && liveWebContents(spare) ? spare : createWorkspaceView(this.isolated, base, this.note)
     this.settingsView = view
     const contents = view.webContents
+    this.native?.attach(contents)
     const current = () => this.settingsView === view && !owner.isDestroyed() && !contents.isDestroyed()
     const matches = () => {
       const url = this.pageURL(contents.getURL() || 'about:blank')
@@ -855,7 +863,7 @@ export class EnterpriseChatView {
       const url = this.pageURL(contents.getURL() || 'about:blank')
       const login = url.origin === this.origin && (url.pathname === '/login' ||
         (url.pathname === '/' && url.searchParams.has('return_to')))
-      if (!login || !this.settingsSection) { fail('unexpected_path'); return }
+      if (this.native || !login || !this.settingsSection) { fail('unexpected_path'); return }
       if (renewalRequest !== this.settingsRequest) {
         renewalRequest = this.settingsRequest
         renewal = undefined
@@ -889,7 +897,7 @@ export class EnterpriseChatView {
       }
     }
     contents.on('ipc-message', (event, channel, input: unknown) => {
-      if (!current() || event.senderFrame !== contents.mainFrame || !input || typeof input !== 'object') return
+      if ((this.native && !this.native.admitted(contents)) || !current() || event.senderFrame !== contents.mainFrame || !input || typeof input !== 'object') return
       const report = input as Record<string, unknown>
       const section = this.settingsSection
       if (!section || report.path !== `/workspace/settings/${section}` || !matches()) return
@@ -1148,7 +1156,12 @@ export class EnterpriseChatView {
     void view.webContents.executeJavaScript(chatLocaleScript(locale)).catch(() => this.note('[enterprise-chat] locale_delivery_failed'))
   }
 
-  private connect(explicitRetry = false): Promise<void> {
+  resumeNativeSession(): void {
+    if (this.state.phase === 'ready' && this.view && this.native?.admitted(this.view.webContents)) return
+    if (this.native && !this.native.refreshing && !this.pending) void this.connect(true)
+  }
+
+  private connect(explicitRetry = false, refused = false): Promise<void> {
     // Sidebar/history reads retain the failure. User and scheduled retries may
     // leave it; logout and account changes discard the old connection entirely.
     if (this.backoffScheduled) return this.pending ?? Promise.resolve()
@@ -1165,17 +1178,24 @@ export class EnterpriseChatView {
     if (!this.view || this.state.phase === 'error') this.state = { phase: 'loading' }
     this.layout()
     this.notify()
-    const operation = this.exchange(key, generation)
+    const operation = this.exchange(key, generation, refused)
     this.pending = operation
     void operation.finally(() => { if (this.pending === operation) this.pending = undefined })
     return operation
   }
 
-  private async exchange(key: string, generation: number): Promise<void> {
+  private async exchange(key: string, generation: number, refused: boolean): Promise<void> {
     let stage: ExchangeStage = 'session'
     try {
-      const credential = await this.enterprise.webSession(key)
+      const credential = refused && this.native ? await this.enterprise.webSession(key, this.native.credential) : await this.enterprise.webSession(key)
       if (generation !== this.generation || this.key !== key || !this.owner || this.owner.isDestroyed()) return
+      if (this.view && !!this.native !== !!credential.native) {
+        // Never mix native and legacy credentials inside the same partition on a rollout/rollback.
+        this.clear()
+        this.key = key
+        this.state = { phase: 'loading' }
+        return this.connect()
+      }
       if (!this.view) {
         const origin = new URL(credential.base).origin
         this.origin = origin
@@ -1187,8 +1207,23 @@ export class EnterpriseChatView {
         isolated.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin)
         const view = createWorkspaceView(isolated, credential.base, this.note, (source, url) => {
           if (generation !== this.generation || this.view !== source || !this.owner || this.owner.isDestroyed()) return
-          this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation)
+          const workspace = this.native
+          if (workspace && !workspace.ownsDocument(source.webContents)) return
+          this.hostedApps.open(source.webContents.getURL(), url, credential.base, isolated, this.owner, this.presentation,
+            workspace ? () => this.native === workspace ? workspace.forHostedApp(source.webContents) : undefined : undefined)
         })
+        if (credential.native) {
+          this.native = new NativeWorkspace(isolated, credential, async rejected => {
+            if (generation !== this.generation) return
+            if (this.pending) {
+              await this.pending
+              if (!rejected) return
+            }
+            if (generation !== this.generation || !this.native || (rejected && rejected.cookie !== this.native.credential.cookie)) return
+            await this.connect(true, !!rejected)
+          })
+          this.native.attach(view.webContents)
+        }
         // Observe successful saves on this identity-owned browser session. Use the
         // server's current profile and permissions rather than request data.
         isolated.webRequest.onCompleted({ urls: [
@@ -1209,7 +1244,8 @@ export class EnterpriseChatView {
         })
         view.setBackgroundColor(this.presentation?.theme === 'dark' ? '#141416' : '#ffffff')
         view.webContents.on('ipc-message', (event, channel, input: unknown) => {
-          if (generation !== this.generation || this.view !== view || event.senderFrame !== view.webContents.mainFrame) return
+          if (generation !== this.generation || this.view !== view || event.senderFrame !== view.webContents.mainFrame ||
+              (this.native && !this.native.admitted(view.webContents))) return
           const url = this.pageURL(view.webContents.getURL())
           if (url.origin !== origin || !url.pathname.startsWith('/workspace/')) return
           if (!input || typeof input !== 'object') return
@@ -1325,7 +1361,8 @@ export class EnterpriseChatView {
         let serverError = false
         view.webContents.on('did-navigate', (_event, url, status) => {
           if (generation !== this.generation || this.view !== view) return
-          serverError = status >= 500 && status < 600 && /^\/workspace(?:\/|$)/u.test(this.pageURL(url).pathname)
+          serverError = ((!!this.native && status === 401) || (status >= 500 && status < 600)) &&
+            /^\/workspace(?:\/|$)/u.test(this.pageURL(url).pathname)
           if (!serverError) return
           this.documentFailed = true
           this.resetModalPresentation()
@@ -1340,7 +1377,10 @@ export class EnterpriseChatView {
             // Host-owned module styles live in this document until the next full load replaces it.
             if (!serverError) void view.webContents.insertCSS(`${MODULE_THEME_CSS}\n${chatLayoutCss(process.platform)}`).catch(() => this.note('[enterprise-chat] module_style_failed'))
             this.dialogViewport = undefined
-            this.state = { phase: 'ready' }; this.syncSettings(); this.layout(); this.notify()
+            if (!this.native || this.native.admitted(view.webContents)) {
+              this.state = { phase: 'ready' }
+              this.syncSettings(); this.layout(); this.notify()
+            }
           } else {
             this.noteDocumentLeftWorkspace()
           }
@@ -1353,7 +1393,8 @@ export class EnterpriseChatView {
       const view = this.view
       if (!view) throw new Error('Enterprise page unavailable.')
       stage = 'cookie'
-      await this.setSessionCookie(view.webContents.session, credential)
+      if (this.native) await this.native.synchronize(credential)
+      else await this.setSessionCookie(view.webContents.session, credential)
       if (generation !== this.generation) return
       if (!this.projects && this.isolated && this.origin) {
         const isolated = this.isolated, origin = this.origin
@@ -1364,7 +1405,7 @@ export class EnterpriseChatView {
             if (generation !== this.generation || isolated !== this.isolated || !this.enterprise.snapshot().connected) throw new Error('Project identity changed.')
             return isolated.fetch(resolveEnterpriseUrl(path, this.base ?? origin).href, init)
           },
-          renew: () => this.connect(), note: this.note,
+          renew: () => this.connect(false, true), note: this.note,
           changed: state => {
             if (generation !== this.generation) return
             const owner = this.notificationWindow?.() ?? this.owner
@@ -1408,7 +1449,10 @@ export class EnterpriseChatView {
         return
       }
       if (!recovering) this.offWorkspaceAttempt = 0
-      this.armTimer(Math.max(1000, credential.expiresAt - Date.now() - 30_000), key, false)
+      const remaining = (this.native?.credential.expiresAt ?? credential.expiresAt) - Date.now()
+      // ensureAccess rotates inside 60 seconds. Short lifetimes still need room between renewals.
+      const margin = this.native ? Math.min(30_000, remaining / 4) : 30_000
+      this.armTimer(Math.max(1000, remaining - margin), key, false)
       this.note('[enterprise-chat] session_ready')
     } catch (error) {
       if (generation !== this.generation) return
@@ -1441,7 +1485,7 @@ export class EnterpriseChatView {
       const state = this.enterprise.snapshot()
       if (!state.connected || state.connectionKey !== key) return
       void this.connect(true)
-    }, delayMs)
+    }, Math.min(delayMs, 2_147_483_647)) // Node turns longer delays into 1 ms. Recheck on each segment.
   }
 
   private failExchange(key: string, error: unknown, stage: ExchangeStage): void {
@@ -1499,7 +1543,7 @@ export class EnterpriseChatView {
     const key = this.key
     const state = this.enterprise.snapshot()
     const sameAccount = Boolean(key) && state.connected && state.connectionKey === key
-    const canRecover = this.renewalMode && sameAccount && !!this.view && !this.view.webContents.isDestroyed()
+    const canRecover = !this.native && this.renewalMode && sameAccount && !!this.view && !this.view.webContents.isDestroyed()
     if (canRecover && (this.backoffScheduled || this.offWorkspaceRecovery)) {
       this.renewalMode = true
       this.state = { phase: 'loading' }
@@ -1551,7 +1595,10 @@ export class EnterpriseChatView {
     // Hosted documents share the cookie jar. Keep its identity key while Chat is
     // down so an account change still invalidates the partition before reconnect.
     const account = this.enterprise.snapshot()
-    const retainSession = scope === 'chat' && this.hostedApps.hasOpenWindows &&
+    const native = this.native
+    this.native = undefined
+    if (native) void native.dispose().catch(() => this.note('[enterprise-chat] session_cleanup_failed'))
+    const retainSession = !native && scope === 'chat' && this.hostedApps.hasOpenWindows &&
       account.connected && !!this.key && account.connectionKey === this.key
     this.releaseSpare()
     this.documentFailed = false
@@ -1602,7 +1649,7 @@ export class EnterpriseChatView {
       liveWebContents(view)?.close()
     }
     isolated?.webRequest.onCompleted(null)
-    if (isolated && !retainSession) {
+    if (isolated && !native && !retainSession) {
       void isolated.clearStorageData().then(() => isolated.closeAllConnections()).catch(() => this.note('[enterprise-chat] session_cleanup_failed'))
     }
     this.state = { phase: 'idle' }

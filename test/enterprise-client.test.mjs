@@ -175,6 +175,30 @@ describe('Enterprise Unified Client', () => {
 describe('Enterprise client 401 refresh', () => {
   const session = (token, user = 'one') => ({ base: 'https://enterprise.test', user: { id: user }, tenant: { id: 'tenant' }, tokens: { access_token: token, session_id: 'session' } })
 
+  it.each(['headers', 'json', 'binary'])('discards direct responses if the login changes while reading %s', async stage => {
+    let auth = session('old')
+    auth.tokens.session_id = 'a'.repeat(32)
+    const client = new EnterpriseClient({ getSessionAuth: async () => auth })
+    vi.stubGlobal('fetch', async url => {
+      if (url.endsWith('/auth/session')) return Response.json({ status_code: 200, data: {
+        native_cookie_v1: true, client_id: 'bisheng-desktop', refresh_mode: 'native',
+        session_id: auth.tokens.session_id, user: auth.user, tenant: auth.tenant
+      } })
+      const response = Response.json({ data: [{ name: 'old chat' }] })
+      if (stage === 'headers') auth = session('other', 'two')
+      else vi.spyOn(response, stage === 'json' ? 'json' : 'arrayBuffer').mockImplementation(async () => {
+        auth = session('other', 'two')
+        return stage === 'json' ? { data: [{ name: 'old chat' }] } : new ArrayBuffer(1)
+      })
+      return response
+    })
+    try {
+      const path = '/api/v1/chat/list'
+      const reply = stage === 'json' ? client.requestJson(path) : client.request(path, { binary: stage === 'binary' })
+      await expect(reply).rejects.toMatchObject({ status: 409, code: 'SESSION_CHANGED' })
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('replays a POST once using new credentials and releases the first response', async () => {
     let auth = session('old')
     let cancelled = false
@@ -277,4 +301,24 @@ it('uses the authenticated selectable endpoint for legacy Work skill menus in We
   expect(request).toHaveBeenCalledWith('/api/v1/linsight/skill/selectable', { signal: undefined })
   request.mockResolvedValueOnce({ status_code: 403, data: [] })
   await expect(client.handleWorkSkills({ operation: 'selectable' })).rejects.toThrow('unavailable')
+})
+
+it('uses the negotiated platform bearer on first-party routes and never replays a native write', async () => {
+  const session_id = 'a'.repeat(32)
+  const auth = { base: 'https://enterprise.example/team', user: { id: '5' }, tenant: { id: '6' }, tokens: { session_id, access_token: 'native' } }
+  const calls = []
+  vi.stubGlobal('fetch', async (url, init) => {
+    calls.push([url, new Headers(init.headers)])
+    if (url.endsWith('/auth/session')) return Response.json({ status_code: 200, data: {
+      native_cookie_v1: true, client_id: 'bisheng-desktop', refresh_mode: 'native', session_id, user: auth.user, tenant: auth.tenant
+    } })
+    return Response.json({}, { status: 401 })
+  })
+  try {
+    const client = new EnterpriseClient({ getSessionAuth: async () => auth })
+    await expect(client.request('/api/v1/test', { method: 'POST', headers: { cookie: 'caller=a', Authorization: 'caller' } })).rejects.toMatchObject({ status: 401 })
+    expect(calls.map(([url]) => url)).toEqual([auth.base + '/api/v1/auth/session', auth.base + '/api/v1/test'])
+    expect(calls[1][1].get('authorization')).toBe('Bearer native')
+    expect(calls[1][1].has('cookie')).toBe(false)
+  } finally { vi.unstubAllGlobals() }
 })

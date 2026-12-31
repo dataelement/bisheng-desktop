@@ -24,7 +24,10 @@ vi.mock('electron', async () => {
     // chat-view re-reads projects on browser-window-focus.
     app: Object.assign(new EventEmitter(), { getAppPath: () => process.cwd() }),
     session: { fromPartition: () => {
-      const isolated = { webRequest: { onCompleted: vi.fn() }, fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })), cookies: { set: vi.fn(async () => {}) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
+      const records = new Map<string, Electron.Cookie>()
+      const isolated = { webRequest: { onCompleted: vi.fn(), onErrorOccurred: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn() }, fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })), cookies: { set: vi.fn(async (value: Electron.CookiesSetDetails) => {
+        records.set(value.name!, { ...value, name: value.name!, value: value.value!, sameSite: value.sameSite ?? 'unspecified', domain: new URL(value.url).hostname, hostOnly: true, session: false, httpOnly: !!value.httpOnly, secure: !!value.secure })
+      }), get: vi.fn(async () => [...records.values()]) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
       fake.sessions.push(isolated)
       return isolated
     } },
@@ -3065,6 +3068,338 @@ describe('workspace document HTTP errors', () => {
       expect(f.wc.loadURL.mock.lastCall[0]).toContain('/workspace/' + id)
       expect(f.wc.executeJavaScript.mock.calls.some(([s]: [string]) => s.includes('dsh:navigate'))).toBe(false)
       expect(f.host.snapshot()).toMatchObject({ documentFailed: false, path: '/' + id })
+    } finally { f.host.dispose() }
+  })
+})
+
+describe('native desktop workspace', () => {
+  const sid = 'a'.repeat(32)
+  const base = 'https://enterprise.example'
+  const metadata = { session_id: sid, user: { id: 7 }, tenant: { id: '8' }, auth_source: 'platform', refresh_mode: 'host', delivery_state: 'BOUND' }
+  async function settle() { await flush(); await flush(); await flush() }
+  async function setup(fault?: string, ttl = 300_000) {
+    const f = fixture()
+    const loggedOut = vi.fn(async () => {})
+    const credential = { base, connectionKey: 'tenant-a', cookieName: 'platform_access_' + sid, cookie: 'desktop-AT',
+      expiresAt: Date.now() + ttl, native: { sid, userId: '7', tenantId: '8', current: () => true, loggedOut } }
+    f.enterprise.webSession.mockResolvedValue(credential)
+    f.host.present(f.owner, presentation)
+    await Promise.resolve()
+    const wc = fake.views[0].webContents
+    const jar = wc.session
+    if (fault === 'readback') jar.cookies.get.mockResolvedValue([])
+    jar.fetch.mockImplementation(async () => Response.json({ status_code: 200, data: { ...metadata,
+      ...(fault === 'tenant' ? { tenant: { id: 9 } } : fault === 'mode' ? { refresh_mode: 'native' } : {}) } }))
+    await settle()
+    const hooks = (session: typeof jar, hook: string, details: object) => {
+      const capture = vi.fn()
+      session.webRequest[hook].mock.calls[0].at(-1)(details, capture)
+      return capture.mock.calls[0]?.[0] ?? capture
+    }
+    const send = (path: string, id: number, details: object = {}, session = jar) =>
+      hooks(session, 'onBeforeSendHeaders', { url: base + path, webContentsId: wc.id, id, method: 'GET',
+        resourceType: 'xhr', requestHeaders: { Cookie: 'app=ok; platform_session_hint=browser', Authorization: 'App own' }, ...details })
+    const response = (path: string, id: number, statusCode: number, method = 'GET') =>
+      hooks(jar, 'onHeadersReceived', { url: base + path, webContentsId: wc.id, id, statusCode, method, resourceType: 'xhr',
+        responseHeaders: { 'set-cookie': ['platform_access_bad=evil', 'platform_refresh_bad=evil', 'app=ok'] } })
+    const rotate = (cookie: string, expiresAt = credential.expiresAt) => {
+      credential.native.current = () => false
+      const replacement = { ...credential, cookie, expiresAt, native: { ...credential.native, current: () => true } }
+      f.enterprise.webSession.mockResolvedValue(replacement)
+    }
+    return { ...f, wc, jar, credential, loggedOut, send, response, rotate }
+  }
+
+  it('verifies an isolated cookie jar and the host-owned session before opening the original page', async () => {
+    const f = await setup()
+    try {
+      expect(f.host.snapshot().phase).toBe('ready')
+      expect(f.jar.cookies.set.mock.calls.map(([cookie]: [Electron.CookiesSetDetails]) => cookie.name)).toEqual(['platform_access_' + sid, 'platform_session_hint'])
+      expect(f.jar.cookies.set.mock.calls[0][0]).toMatchObject({ value: 'desktop-AT', secure: true, httpOnly: true, sameSite: 'lax', path: '/' })
+      expect(f.jar.cookies.get.mock.invocationCallOrder[0]).toBeLessThan(f.jar.fetch.mock.invocationCallOrder[0])
+      expect(f.jar.fetch).toHaveBeenCalledWith(base + '/api/v1/auth/session', expect.objectContaining({ credentials: 'include', redirect: 'error' }))
+      expect(f.jar.fetch.mock.invocationCallOrder[0]).toBeLessThan(f.wc.loadURL.mock.invocationCallOrder[0])
+      expect([...new URL(f.wc.getURL()).searchParams.keys()]).toEqual(['embed', 'dshTheme'])
+      expect(f.send('/workspace/api/v1/chat/list', 1).requestHeaders.Cookie).toContain('platform_access_' + sid + '=desktop-AT')
+      expect(f.response('/workspace/api/v1/chat/list', 1, 200).responseHeaders['set-cookie']).toEqual(['app=ok'])
+    } finally { f.host.dispose() }
+  })
+
+  it.each(['readback', 'tenant', 'mode'])('does not open an unverified workspace on %s failure', async fault => {
+    const f = await setup(fault)
+    try {
+      expect(f.host.snapshot().phase).toBe('error')
+      expect(f.wc.loadURL).not.toHaveBeenCalled()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(1)
+      expect(f.loggedOut).not.toHaveBeenCalled()
+    } finally { f.host.dispose() }
+  })
+
+  it('reuses a verified workspace on focus and wake until the native credential changes', async () => {
+    const f = await setup()
+    try {
+      for (let i = 0; i < 10; i++) {
+        f.host.resumeNativeSession()
+        await settle()
+      }
+      expect(f.enterprise.webSession).toHaveBeenCalledOnce()
+      expect(f.jar.cookies.set).toHaveBeenCalledTimes(2)
+      expect(f.jar.fetch).toHaveBeenCalledOnce()
+      expect(f.send('/workspace/api/v1/chat/list', 1).requestHeaders.Cookie).toContain('platform_access_' + sid + '=desktop-AT')
+      f.rotate('new')
+      f.host.resumeNativeSession()
+      await settle()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.jar.fetch).toHaveBeenCalledTimes(2)
+      expect(f.jar.cookies.set.mock.calls.at(-2)[0].value).toBe('new')
+    } finally { f.host.dispose() }
+  })
+
+  it('renews ahead of expiry and picks up a rotation during sleep without reloading', async () => {
+    vi.useFakeTimers()
+    const f = await setup()
+    try {
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'rotated-AT', expiresAt: Date.now() + 700_000 })
+      await elapse(271_000)
+      expect(f.jar.cookies.set.mock.calls[2][0].value).toBe('rotated-AT')
+      f.rotate('after-wake', Date.now() + 800_000)
+      f.host.resumeNativeSession()
+      await settle()
+      expect(f.jar.cookies.set.mock.calls[4][0].value).toBe('after-wake')
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+    } finally { f.host.dispose(); vi.useRealTimers() }
+  })
+
+  it('splits a thirty-day lifetime into safe Node delays and still renews ahead of expiry', async () => {
+    vi.useFakeTimers()
+    const ttl = 30 * 86_400_000
+    const f = await setup(undefined, ttl)
+    try {
+      await elapse(100)
+      expect(f.enterprise.webSession).toHaveBeenCalledOnce()
+      await elapse(2_147_483_647 - 100)
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'long-lived', expiresAt: Date.now() + ttl })
+      await elapse(ttl - 2_147_483_647 - 30_000)
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(3)
+      expect(f.jar.cookies.set.mock.calls.at(-2)[0].value).toBe('long-lived')
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+    } finally { f.host.dispose(); vi.useRealTimers() }
+  })
+
+  it('does not constantly rewrite a short-lived credential', async () => {
+    vi.useFakeTimers()
+    const f = await setup(undefined, 20_000)
+    try {
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'short-lived', expiresAt: Date.now() + 300_000 })
+      await elapse(5_000)
+      expect(f.enterprise.webSession).toHaveBeenCalledOnce()
+      await elapse(11_000)
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+    } finally { f.host.dispose(); vi.useRealTimers() }
+  })
+
+  it('preserves the open document and retries a transient cookie synchronization failure', async () => {
+    vi.useFakeTimers()
+    const f = await setup()
+    try {
+      f.jar.cookies.set.mockRejectedValueOnce(new Error('temporary store failure'))
+      f.rotate('renewed')
+      f.host.resumeNativeSession()
+      await settle()
+      expect(f.wc.close).not.toHaveBeenCalled()
+      await elapse(3_000)
+      expect(f.jar.cookies.set.mock.calls.at(-2)[0].value).toBe('renewed')
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+      expect(f.loggedOut).not.toHaveBeenCalled()
+    } finally { f.host.dispose(); vi.useRealTimers() }
+  })
+
+  it('holds the first requests after sleep until the verified replacement is in the jar', async () => {
+    const f = await setup()
+    try {
+      f.rotate('awake-AT')
+      const queued = Array.from({ length: 6 }, (_, i) => f.send('/workspace/api/v1/chat/list', i))
+      for (const complete of queued) expect(complete).not.toHaveBeenCalled()
+      await settle()
+      for (const complete of queued) {
+        expect(complete).toHaveBeenCalledOnce()
+        expect(complete.mock.calls[0][0].requestHeaders.Cookie).toContain('platform_access_' + sid + '=awake-AT')
+      }
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it('waits for the cookie write for main documents and hosted apps, dropping superseded navigation', async () => {
+    const f = await setup()
+    try {
+      const path = '/apps/preview/abc12345/'
+      f.wc.setURL(base + '/workspace/apps?embed=dsh')
+      let release!: () => void
+      const write = f.jar.cookies.set.getMockImplementation()!
+      f.jar.cookies.set.mockImplementationOnce(async (cookie: Electron.CookiesSetDetails) => {
+        await new Promise<void>(resolve => { release = resolve })
+        await write(cookie)
+      })
+      f.rotate('awake-AT')
+      f.host.resumeNativeSession()
+      await settle()
+      const old = f.send('/workspace/apps', 1, { resourceType: 'mainFrame' })
+      const page = f.send('/workspace/chat', 2, { resourceType: 'mainFrame' })
+      f.wc.setWindowOpenHandler.mock.calls[0][0]({ url: base + path })
+      const hosted = fake.windows[0]!.options.webPreferences!.session!
+      const app = f.send(path, 3, {}, hosted)
+      for (const complete of [old, page, app]) expect(complete).not.toHaveBeenCalled()
+      release()
+      await settle()
+      expect(old).toHaveBeenCalledWith({ cancel: true })
+      for (const complete of [page, app]) {
+        expect(complete).toHaveBeenCalledOnce()
+        expect(complete.mock.calls[0][0].requestHeaders.Cookie).toContain('platform_access_' + sid + '=awake-AT')
+      }
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+    } finally { f.host.dispose() }
+  })
+
+  it('drops old responses after an account change even when a cookie write is pending', async () => {
+    const f = await setup()
+    try {
+      let release!: () => void
+      f.jar.cookies.set.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+      const logout = '/api/v1/auth/logout'
+      f.send(logout, 41, { method: 'POST', requestHeaders: { 'X-Platform-Session': sid, 'X-CSRF-Token': 'proof' } })
+      f.rotate('stale')
+      f.host.resumeNativeSession()
+      await settle()
+      f.change({ connected: false, connectionKey: 'tenant-a' })
+      f.response(logout, 41, 200, 'POST')
+      release()
+      await settle()
+      expect(f.jar.clearStorageData).toHaveBeenCalledOnce()
+      expect(f.jar.closeAllConnections).toHaveBeenCalledOnce()
+      expect(f.loggedOut).not.toHaveBeenCalled()
+      expect(f.jar.cookies.set).toHaveBeenCalledTimes(3)
+    } finally { f.host.dispose() }
+  })
+
+  it('reopens only a committed top-level GET 401 once after installing its successor', async () => {
+    const f = await setup()
+    try {
+      const url = f.wc.getURL()
+      const path = url.slice(base.length)
+      const commit = (status: number, method = 'GET') => {
+        f.send(path, 1, { resourceType: 'mainFrame', method })
+        f.wc.emit('did-navigate', {}, url, status, '')
+        f.wc.emit('did-finish-load')
+      }
+      f.wc.emit('did-frame-navigate', {}, url, 401, '', false)
+      f.send(path, 2, { resourceType: 'image' })
+      f.response(path, 2, 401)
+      commit(401, 'POST')
+      commit(403)
+      await settle()
+      expect(f.enterprise.webSession).toHaveBeenCalledOnce()
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'renewed' })
+      commit(401)
+      await settle()
+      expect(f.jar.cookies.set.mock.calls.at(-2)[0].value).toBe('renewed')
+      expect(f.wc.loadURL).toHaveBeenCalledTimes(2)
+      expect(f.wc.loadURL).toHaveBeenLastCalledWith(url)
+      commit(401)
+      await settle()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.wc.loadURL).toHaveBeenCalledTimes(2)
+      commit(200)
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'again' })
+      commit(401)
+      await settle()
+      expect(f.wc.loadURL).toHaveBeenCalledTimes(3)
+    } finally { f.host.dispose() }
+  })
+
+  it.each(['navigation', 'logout', 'failed verification'])('abandons document recovery on %s', async reason => {
+    const f = await setup()
+    try {
+      const url = f.wc.getURL()
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'renewed' })
+      if (reason === 'failed verification') f.jar.cookies.get.mockResolvedValue([])
+      f.send(url.slice(base.length), 1, { resourceType: 'mainFrame' })
+      f.wc.emit('did-navigate', {}, url, 401, '')
+      f.wc.emit('did-finish-load')
+      if (reason === 'navigation') f.wc.emit('did-start-navigation', { isMainFrame: true }, url, false, true)
+      if (reason === 'logout') f.change({ connected: false, connectionKey: 'tenant-a' })
+      await settle()
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it('deduplicates concurrent 401s, ignores late failures, never replays a write and blocks web refresh', async () => {
+    const f = await setup()
+    try {
+      const api = '/workspace/api/v1/chat/send'
+      for (const id of [1, 2, 3]) f.send(api, id, { method: 'POST' })
+      f.enterprise.webSession.mockResolvedValue({ ...f.credential, cookie: 'rotated-AT' })
+      f.response(api, 1, 401, 'POST')
+      f.response(api, 2, 401, 'POST')
+      await settle()
+      f.response(api, 3, 401, 'POST')
+      await settle()
+      expect(f.enterprise.webSession).toHaveBeenCalledTimes(2)
+      expect(f.enterprise.webSession).toHaveBeenLastCalledWith('tenant-a', f.credential)
+      expect(f.jar.cookies.set.mock.calls[2][0].value).toBe('rotated-AT')
+      expect(f.wc.loadURL).toHaveBeenCalledOnce()
+      expect(f.jar.fetch.mock.calls.every(([url]: [string]) => url.endsWith('/auth/session'))).toBe(true)
+      expect(f.send('/api/v1/auth/refresh', 4, { method: 'POST' }).cancel).toBe(true)
+    } finally { f.host.dispose() }
+  })
+
+  it.each(['logout', 'logout-all'])('honors the original page %s after it removes the hint, only on successful revocation', async action => {
+    const f = await setup()
+    try {
+      const path = '/api/v1/auth/' + action
+      const options = { method: 'POST', requestHeaders: { 'X-Platform-Session': sid, 'X-CSRF-Token': 'proof' } }
+      expect(f.send(path, 0, { ...options, requestHeaders: { 'X-Platform-Session': 'other' } }).cancel).toBe(true)
+      expect(f.send(path, 1, options).requestHeaders.Cookie).toContain('platform_session_hint=' + sid)
+      f.response(path, 1, 403, 'POST')
+      expect(f.loggedOut).not.toHaveBeenCalled()
+      f.send(path, 2, options)
+      f.response(path, 2, 200, 'POST')
+      await settle()
+      expect(f.loggedOut).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it('scopes requests to first-party documents and keeps hosted preview credentials out of the application jar', async () => {
+    const f = await setup()
+    try {
+      expect(f.send('/api/v1/chat/list', 1, { url: base + ':4433/api/v1/chat/list' }).cancel).toBe(true)
+      expect(f.send('/apps/foo/', 2).cancel).toBe(true)
+      expect(f.send('/api/v1/chat/list', 3, { webContentsId: 777 }).cancel).toBe(true)
+      expect(f.send('/workspace/bisheng/signed', 4).requestHeaders).toEqual({})
+      expect(f.send('/workspace/assets/app.js', 5, { resourceType: 'script' }).requestHeaders).toEqual({})
+      expect(f.send('/workspace/apps', 6, { resourceType: 'mainFrame' }).requestHeaders).toEqual({
+        Cookie: 'platform_access_' + sid + '=desktop-AT; platform_session_hint=' + sid
+      })
+      expect(f.send('/workspace/assets/app.js', 11, { resourceType: 'mainFrame' }).cancel).toBe(true)
+      expect(f.send('/workspace/apps', 12, { resourceType: 'subFrame' }).cancel).toBe(true)
+      expect(f.send('/workspace/apps', 13, { resourceType: 'mainFrame', method: 'POST' }).requestHeaders).toEqual({})
+      const path = '/apps/preview/abc12345/'
+      f.wc.setURL(base + '/workspace/apps?embed=dsh')
+      f.wc.setWindowOpenHandler.mock.calls[0][0]({ url: base + path })
+      const hosted = fake.windows[0]!.options.webPreferences!.session!
+      expect(hosted).not.toBe(f.jar)
+      expect(hosted.cookies.set).not.toHaveBeenCalled()
+      const headers = f.send(path, 7, {}, hosted).requestHeaders
+      expect(headers.Cookie).toContain('platform_access_' + sid + '=desktop-AT')
+      expect(headers.Cookie).toContain('app=ok')
+      expect(headers.Authorization).toBe('App own')
+      expect(f.send('/apps/preview/other123/', 8, {}, hosted).cancel).toBe(true)
+      f.change({ connected: false, connectionKey: 'tenant-a' })
+      expect(f.send('/api/v1/chat/list', 9).cancel).toBe(true)
+      expect(f.send(path, 10, {}, hosted).cancel).toBe(true)
     } finally { f.host.dispose() }
   })
 })

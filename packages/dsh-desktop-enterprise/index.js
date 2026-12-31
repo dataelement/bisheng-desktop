@@ -455,6 +455,7 @@ export function apply(ctx, config) {
   // newer request of the current generation may change it: a late reply of an earlier login cannot.
   const capabilityAnswers = new Map()
   const advanceLoginGeneration = () => {
+    enterpriseClient.invalidate()
     cancelPendingLogin()
     refreshPromise = null
     platformConfigs.clear()
@@ -552,6 +553,7 @@ export function apply(ctx, config) {
         return
       }
       account = state
+      enterpriseClient.invalidate()
       webAuth?.invalidate()
       ingestEnterpriseState(account)
     }
@@ -623,6 +625,7 @@ export function apply(ctx, config) {
     const connectionKey = account.connectionKey
     const expiresAt = sessionAuth.tokens.session_expires_at
     if (expiresAt !== undefined && !(Date.parse(expiresAt) > Date.now())) {
+      enterpriseClient.invalidate()
       webAuth?.invalidate()
       account = { ...account, connected: false, phase: 'reauthRequired' }
       ingestEnterpriseState(account)
@@ -643,18 +646,19 @@ export function apply(ctx, config) {
     return sessionAuth
   }
   const webAuth = broker ? null : createWebEnterpriseAuth({ getAccount: () => account, getSessionAuth: ensureValidSessionAuth, refreshSession: refreshWebSession })
-  ctx.effect(() => () => {
-    disposed = true
-    cancelPendingLogin()
-    webAuth?.invalidate()
-  }, 'dsh-desktop-enterprise: Web authorization')
-
   const enterpriseClient = new EnterpriseClient({
     getSessionAuth: ensureValidSessionAuth,
+    currentAuth: () => account.connected && !sessionPending && !disposed ? sessionAuth : null,
     refreshSessionTokens,
     refreshAfter401: token => refreshWebSession(token, account.connectionKey),
     getBroker: () => broker
   })
+  ctx.effect(() => () => {
+    disposed = true
+    enterpriseClient.invalidate()
+    cancelPendingLogin()
+    webAuth?.invalidate()
+  }, 'dsh-desktop-enterprise: Web authorization')
 
   const refreshSessionState = async () => {
     expirePendingLogin()
@@ -1491,7 +1495,9 @@ export function apply(ctx, config) {
     const url = new URL(request.url, 'http://127.0.0.1')
     const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1)
     if (!broker) {
+      const login = loginGeneration
       const result = await enterpriseClient.requestJson(`/api/v1/chat/list?page=${page}&limit=40`)
+      if (login !== loginGeneration || disposed || !account.connected) throw sessionChanged()
       const rawItems = Array.isArray(result?.data) ? result.data : []
       const items = rawItems.map(row => ({
         id: String(row.chat_id || ''),
