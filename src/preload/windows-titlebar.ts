@@ -58,9 +58,12 @@ export function mountWindowsTitlebarLayout(options: TitlebarLayoutMountOptions):
   const standalone = document.location.protocol === 'file:'
   document.body.toggleAttribute('data-dsh-standalone-titlebar', standalone)
   installLayout(document)
-  if (document.location.protocol === 'file:') installDragRegion(document)
+  if (standalone) installDragRegion(document)
   trackModals(document)
   mountWindowsMenuBar({ document, ipcRenderer })
+
+  // The native theme IPC is authorized only for the Harness application page.
+  if (standalone) return
 
   syncTheme(document, ipcRenderer)
   const themeObserver = new MutationObserver(() => syncTheme(document, ipcRenderer))
