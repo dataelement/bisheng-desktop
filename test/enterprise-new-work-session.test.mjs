@@ -1000,3 +1000,17 @@ it.each(['chat', 'plugins', 'knowledge'])('ignores only the automatic market reo
     expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'work', activePanelId: 'desktop-workbenches' })
   } finally { ctx.dispose() }
 })
+
+it('reveals a home application page without waiting for a new chat that the user cannot start', async () => {
+  vi.useFakeTimers()
+  const ctx = retainedChannel()
+  const navigation = { entries: [], v2: { homeAccess: 'apply' } }
+  try {
+    ctx.state({ ...account, phase: 'ready', path: '/channel', navigation })
+    await ctx.navigation.open('new')
+    expect(ctx.navigation.snapshot().awaitingRoute).toBe(true)
+    ctx.state({ ...account, phase: 'ready', path: '/menu-unavailable', navigation })
+    vi.advanceTimersByTime(50)
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', awaitingRoute: false, items: [] })
+  } finally { ctx.dispose(); vi.useRealTimers() }
+})

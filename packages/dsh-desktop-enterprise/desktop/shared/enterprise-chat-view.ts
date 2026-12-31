@@ -182,6 +182,12 @@ export function parseRunningConversations(value: unknown): string[] {
 }
 
 export interface EnterpriseNavigationEntry {
+  kind?: 'builtin' | 'hosted' | 'external'
+  layoutKey?: string
+  applicationId?: string
+  icon?: string
+  apply?: boolean
+  pending?: boolean
   id: string
   label: string
   path: string
@@ -193,6 +199,7 @@ export interface WorkbenchBranding {
   assistantIcon: { enabled: boolean; image: string }
 }
 export interface EnterpriseNavigation {
+  v2?: { tenantId: string; userId: string; revision: string; inlineEditor?: boolean; homeAccess: 'granted' | 'apply' | 'hidden'; homePending?: boolean; state: 'ready' | 'loading' | 'error' }
   entries: EnterpriseNavigationEntry[]
   homeLabel: string
   settings?: { aiAccess: boolean }
@@ -256,5 +263,46 @@ export function parseEnterpriseNavigation(value: unknown): EnterpriseNavigation 
     throw new Error('Invalid enterprise settings capabilities.')
   }
   const approvals = parseEnterpriseApprovals(input.approvals)
-  return { ...(approvals ? { approvals } : {}), entries, homeLabel: typeof input.homeLabel === 'string' ? input.homeLabel.slice(0, 80) : '', ...(input.branding === undefined ? {} : { branding: parseWorkbenchBranding(input.branding) }), ...(settings && typeof settings === 'object' && 'aiAccess' in settings ? { settings: { aiAccess: settings.aiAccess === true } } : {}) }
+  const modules = input.navigationV2 === undefined ? { entries } : parseNavigationV2(input.navigationV2)
+  return { ...(approvals ? { approvals } : {}), ...modules, homeLabel: typeof input.homeLabel === 'string' ? input.homeLabel.slice(0, 80) : '', ...(input.branding === undefined ? {} : { branding: parseWorkbenchBranding(input.branding) }), ...(settings && typeof settings === 'object' && 'aiAccess' in settings ? { settings: { aiAccess: settings.aiAccess === true } } : {}) }
+}
+
+const builtinRoutes = new Map<string, readonly [string, string]>([
+  ['knowledge_space', ['knowledge', '/knowledge']],
+  ['subscription', ['channel', '/channel']],
+  ['apps', ['apps', '/apps']],
+  ['capabilities', ['capabilities', '/capabilities']],
+  ['square', ['square', '/square']]
+] as const)
+
+function parseNavigationV2(raw: unknown): Pick<EnterpriseNavigation, 'entries' | 'v2'> {
+  const invalid = new Error('Invalid navigation v2.')
+  if (!raw || typeof raw !== 'object') throw invalid
+  const { version, userId, tenantId, revision, entries, state, homeAccess, homePending, inlineEditor } = raw as Record<string, unknown>
+  if (version !== 2 || typeof userId !== 'string' || typeof tenantId !== 'string' ||
+      typeof revision !== 'string' || !Array.isArray(entries) ||
+      (state !== 'loading' && state !== 'ready' && state !== 'error') ||
+      (homeAccess !== 'apply' && homeAccess !== 'granted' && homeAccess !== 'hidden')) throw invalid
+  if (state !== 'ready') return { entries: [], v2: { userId, tenantId, revision, state, homeAccess: 'hidden' } }
+  if (!userId || !tenantId) throw invalid
+  const seen = new Set<string>()
+  return { v2: { userId, tenantId, revision, state, homeAccess, ...(inlineEditor === 'groups' && { inlineEditor: true }), ...(homeAccess === 'apply' && homePending === true ? { homePending: true } : {}) }, entries: entries.map((item: unknown): EnterpriseNavigationEntry => {
+    if (!item || typeof item !== 'object') throw invalid
+    const { kind, id, icon, label, active, group, access, pending } = item as Record<string, unknown>
+    if (typeof id !== 'string' || typeof label !== 'string' || !label.trim() || typeof active !== 'boolean' ||
+        (group !== 'sidebar' && group !== 'more') || (access !== 'granted' && access !== 'apply') ||
+        (kind !== 'builtin' && kind !== 'hosted' && kind !== 'external')) throw invalid
+    const presentation = { ...(inlineEditor === 'groups' && { layoutKey: kind + ':' + id }), label, active, primary: group === 'sidebar', icon: typeof icon === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(icon) ? icon : '' }
+    const identity = kind + '_' + id
+    if (seen.has(identity)) throw invalid
+    seen.add(identity)
+    if (kind === 'builtin') {
+      const route = builtinRoutes.get(id)
+      if (!route) throw invalid
+      const apply = access === 'apply'
+      return { ...presentation, kind, id: route[0], apply, ...(apply && pending === true ? { pending: true } : {}), path: apply ? '/menu-unavailable?plugin=' + id : route[1] }
+    }
+    if (access !== 'granted') throw invalid
+    return { ...presentation, kind, id: parseChatId(identity), applicationId: parseChatId(id), path: '' }
+  }) }
 }

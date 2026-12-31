@@ -205,6 +205,7 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
       'enterprise-chat:remove',
       'enterprise-chat:rename',
       'enterprise-chat:open-page',
+      'enterprise-chat:edit-sidebar',
       'enterprise-chat:prepare-settings',
       'enterprise-chat:focus-settings',
       'enterprise-chat:projects-state',
@@ -268,6 +269,10 @@ export async function createEnterpriseProductRuntime(context: EnterpriseProductC
     ipcMain.handle('enterprise-chat:history', (event, page: unknown) => {
       assertTrustedMainWindowEvent(event)
       return requireChat().history(page)
+    })
+    ipcMain.handle('enterprise-chat:edit-sidebar', (event, edit: unknown) => {
+      assertTrustedMainWindowEvent(event)
+      return requireChat().editSidebar(edit)
     })
     ipcMain.handle('enterprise-chat:open-page', (event, id: unknown) => {
       assertTrustedMainWindowEvent(event)

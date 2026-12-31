@@ -1,5 +1,6 @@
 import { BrowserWindow, shell, type Session } from 'electron'
 import { resolveEnterpriseUrl } from 'dsh-desktop-enterprise/deep-link'
+import { externalSession, resolveExternalTarget, webTarget } from './sidebar-workspace'
 import { hostedAppErrorPage, RETRY_LINK } from './hosted-app-error'
 import type { EnterpriseChatPresentation } from './shared/enterprise-chat-view'
 
@@ -20,6 +21,19 @@ function appRoot(source: string, target: string, base: string): URL | undefined 
   }
 }
 
+// The app center opens an authenticated resolver path, never an external URL supplied by the renderer.
+function externalAppId(source: string, url: string, base: string): string | undefined {
+  try {
+    const apps = resolveEnterpriseUrl('/workspace/apps', base)
+    const page = resolveEnterpriseUrl(source, base)
+    if (page.pathname !== apps.pathname && !page.pathname.startsWith(apps.pathname + '/')) return
+    const target = resolveEnterpriseUrl(url, base)
+    const prefix = resolveEnterpriseUrl('/workspace/external-apps/', base)
+    if (target.search || target.hash || !target.pathname.startsWith(prefix.pathname)) return
+    return /^([a-zA-Z0-9_-]+)\/open$/u.exec(target.pathname.slice(prefix.pathname.length))?.[1]
+  } catch { return undefined }
+}
+
 export class HostedAppWindows {
   private readonly windows = new Set<BrowserWindow>()
 
@@ -31,16 +45,21 @@ export class HostedAppWindows {
 
   open(source: string, url: string, base: string, session: Session, owner: BrowserWindow, appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>): void {
     const root = appRoot(source, url, base)
-    if (!root) return this.external(url)
+    const externalId = root ? undefined : externalAppId(source, url, base)
+    if (!root && !externalId) return this.external(url)
 
     // Do not inherit the workspace preload or an opener reference.
     const { width, height } = owner.getBounds()
     const child = new BrowserWindow({
       width, height, autoHideMenuBar: true,
-      webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true }
+      webPreferences: { session: externalId ? externalSession() : session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true }
     })
     this.windows.add(child)
-    child.once('closed', () => this.windows.delete(child))
+    const controller = new AbortController()
+    child.once('closed', () => {
+      controller.abort()
+      this.windows.delete(child)
+    })
     // The application's Close Page menu command only targets the main workspace.
     const isMac = process.platform === 'darwin'
     child.webContents.on('before-input-event', (event, input) => {
@@ -52,7 +71,10 @@ export class HostedAppWindows {
     let errorPage: string | undefined
     const load = async (): Promise<void> => {
       try {
-        await child.loadURL(url)
+        const target = externalId
+          ? (await resolveExternalTarget(session, base, externalId, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))).href
+          : url
+        if (!controller.signal.aborted && !child.isDestroyed()) await child.loadURL(target)
       } catch (error) {
         // Do not replace a newer navigation with the error page.
         if (child.isDestroyed() || (error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED')) return
@@ -66,7 +88,10 @@ export class HostedAppWindows {
       }
     }
     const guard = (event: Electron.Event, destination: string): void => {
-      try { resolveEnterpriseUrl(destination, root.href) }
+      try {
+        if (root) resolveEnterpriseUrl(destination, root.href)
+        else webTarget(destination)
+      }
       catch { event.preventDefault() }
     }
     child.webContents.on('will-navigate', (event, destination) => {
@@ -77,7 +102,7 @@ export class HostedAppWindows {
     })
     child.webContents.on('will-redirect', guard)
     child.webContents.setWindowOpenHandler(({ url }) => {
-      this.external(url)
+      if (root) this.external(url)
       return { action: 'deny' }
     })
     void load()

@@ -29,12 +29,12 @@ afterEach(() => {
   delete document.documentElement.dataset.platform
   window.localStorage.removeItem(NAVIGATION_UNPINNED_KEY)
 })
-function mount({ workFiles = false, panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, activePanelId = 'tools', primitives = {}, t = key => key } = {}) {
+function mount({ v2, workFiles = false, panels = [], entries = [{ id: 'knowledge', label: 'Knowledge' }], connected = true, wide = true, activePanelId = 'tools', primitives = {}, t = key => key } = {}) {
   if (root) act(() => root.unmount())
   root = undefined
   host?.remove()
-  const state = { mode: 'work', workFiles, connected, epoch: 1, activePanelId, navigation: { entries } }
-  const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), openPage: vi.fn() }
+  const state = { mode: 'work', workFiles, connected, epoch: 1, activePanelId, navigation: { entries, v2 } }
+  const navigation = { snapshot: () => state, subscribe: () => () => {}, select: vi.fn(), open: vi.fn(), openPage: vi.fn() }
   const selectPanel = vi.fn(), expandSidebar = vi.fn()
   const context = vm.createContext({ React, window, document, CustomEvent,
     Tooltip: ({ children }) => children,
@@ -393,4 +393,133 @@ it.each([true,false])('does not invent a missing Knowledge grant, connected=%s',
   mount({ workFiles: true, connected, entries: [], wide: false })
   expect(!!host.querySelector('[data-navigation-id="library"]')).toBe(connected)
   expect(host.querySelector('[data-navigation-id="knowledge"]')).toBeNull()
+})
+it('uses the V2 order and delegates customization even when More is empty', () => {
+  const { navigation, open, select } = mount({ workFiles: true, v2: { state: 'ready' },
+    entries: [{ id: 'external_x', primary: true, label: '订单跟踪', icon: 'globe' }, { id: 'knowledge', primary: true, label: '空间' }] })
+  act(() => primary('external_x').click())
+  expect(navigation.openPage).toHaveBeenCalledWith('external_x')
+  expect(host.querySelectorAll('[data-navigation-id="knowledge"]')).toHaveLength(1)
+  open()
+  expect(host.querySelectorAll('[role=menuitem]')).toHaveLength(1)
+  select('web:customizeSidebar')
+  expect(navigation.openPage).toHaveBeenLastCalledWith('customizeSidebar')
+})
+it('shows the application route for an ungranted square in More', () => {
+  const { navigation, open, select } = mount({ v2: { state: 'ready' }, entries: [{ id: 'square', primary: false, apply: true, label: '广场' }] })
+  open()
+  expect(host.querySelector('[data-id="web:square"]').textContent).toContain('applyNavigation')
+  select('web:square')
+  expect(navigation.openPage).toHaveBeenCalledWith('square')
+})
+
+
+it('distinguishes applications in progress from requests while preserving the platform routes', () => {
+  const { open, select, navigation } = mount({ v2: { state: 'ready', homeAccess: 'apply', homePending: true }, entries: [
+    { id: 'square', primary: true, label: '发现广场', apply: true, pending: true },
+    { id: 'channel', primary: false, label: '订阅', apply: true },
+    { id: 'apps', primary: true, label: '应用' }
+  ] })
+  expect(primary('homeRequest').querySelector('.dshNavigationBadge').textContent).toBe('pendingNavigation')
+  act(() => primary('homeRequest').click())
+  expect(navigation.open).toHaveBeenCalledWith('new')
+  expect(primary('square').querySelector('.dshNavigationBadge').textContent).toBe('pendingNavigation')
+  expect(primary('apps').querySelector('.dshNavigationBadge')).toBeNull()
+  open()
+  expect(host.querySelector('.dshNavigationMenuHeading').textContent).toBe('moreEntries')
+  expect(host.querySelector('[data-id="web:channel"] .dshNavigationBadge').textContent).toBe('applyNavigation')
+  expect(host.querySelector('.dshNavigationMenuEmpty')).toBeNull()
+  select('web:channel')
+  expect(navigation.openPage).toHaveBeenCalledWith('channel')
+})
+
+it('keeps customization last with the real menu when no entries remain in More', async () => {
+  const { open } = mount({ v2: { state: 'ready', homeAccess: 'hidden' }, entries: [], primitives: await loadNativeMenuPrimitives() })
+  expect(primary('homeRequest')).toBeNull()
+  open()
+  const list = document.querySelector('.dshNavigationMenuList')
+  expect(list.querySelector('.dshNavigationMenuEmpty').textContent).toBe('noMoreEntries')
+  expect(list.querySelectorAll('[role="menuitem"]')).toHaveLength(1)
+  expect(list.querySelector('.dshNavigationCustomize button').dataset.id).toBe('web:customizeSidebar')
+})
+
+it('uses distinct packaged app artwork unless a navigation icon was selected', () => {
+  mount({ v2: { state: 'ready' }, entries: [
+    { id: 'external_order', kind: 'external', primary: true, label: 'Order' },
+    { id: 'hosted_buy', kind: 'hosted', primary: true, label: 'Buy' },
+    { id: 'external_custom', kind: 'external', primary: true, label: 'Custom', icon: 'chart' }
+  ] })
+  const external = primary('external_order').querySelector('img').src
+  const hosted = primary('hosted_buy').querySelector('img').src
+  expect(external).toMatch(/^data:image\/svg\+xml/)
+  expect(hosted).toMatch(/^data:image\/svg\+xml/)
+  expect(hosted).not.toBe(external)
+  expect(primary('external_custom').querySelector('svg')).not.toBeNull()
+  expect(primary('external_custom').querySelector('img')).toBeNull()
+})
+
+it('edits inline without leaving the active app, handles retry and requires confirmation for reset', async () => {
+  const editSidebar = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  window.dshEnterpriseChat = { editSidebar }
+  const scope = { tenantId: '4', userId: '51', revision: 'r' }
+  try {
+    const { open, select, navigation } = mount({ v2: { ...scope, state: 'ready', inlineEditor: true },
+      entries: [{ id: 'apps', label: 'Apps', primary: true }, { id: 'square', label: 'Square', primary: false }] })
+    open()
+    select('web:customizeSidebar')
+    expect(navigation.openPage).not.toHaveBeenCalled()
+    const panel = host.querySelector('[role=dialog]')
+    expect(panel.querySelector('[role=checkbox]')).toBeNull()
+    expect(panel.querySelector('[role=separator]').textContent).toBe('moreNavigation')
+    const arrow = (id, key) => act(async () => panel.querySelector('[data-entry="' + id + '"]').dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true })))
+    await arrow('apps', 'ArrowDown')
+    expect(editSidebar).toHaveBeenCalledWith({ ...scope, action: 'move', id: 'apps', group: 'more', index: 0 })
+    await act(async () => panel.querySelector('[role=alert] button').click())
+    expect(panel.querySelector('[role=alert]')).toBeNull()
+    await arrow('square', 'ArrowUp')
+    expect(editSidebar).toHaveBeenLastCalledWith({ ...scope, action: 'move', id: 'square', group: 'sidebar', index: 1 })
+    act(() => panel.querySelector('footer button').click())
+    expect(editSidebar).toHaveBeenCalledTimes(3)
+    await act(async () => panel.querySelector('footer button:last-child').click())
+    expect(editSidebar).toHaveBeenLastCalledWith({ ...scope, action: 'reset' })
+    act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
+    expect(host.querySelector('[role=dialog]')).toBeNull()
+  } finally {
+    delete window.dshEnterpriseChat
+    vi.unstubAllGlobals()
+  }
+})
+
+it('drops an entire row across More and permits dropping into an empty group', async () => {
+  const editSidebar = vi.fn().mockResolvedValue(true)
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  window.dshEnterpriseChat = { editSidebar }
+  const scope = { tenantId: '4', userId: '51', revision: 'r' }
+  try {
+    const { open, select } = mount({ v2: { ...scope, state: 'ready', inlineEditor: true },
+      entries: [{ id: 'apps', label: 'Apps', primary: true }, { id: 'square', label: 'Square', primary: true }] })
+    open()
+    select('web:customizeSidebar')
+    const source = host.querySelector('[data-entry=apps]')
+    expect(source.draggable).toBe(true)
+    const transfer = { setData: vi.fn() }
+    const fireDrag = (el, type) => act(async () => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: 10 })
+      Object.defineProperty(event, 'dataTransfer', { value: transfer })
+      el.dispatchEvent(event)
+    })
+    for (const [selector, group, index] of [['[data-empty=more]', 'more', 0], ['[data-entry=square]', 'sidebar', 1]]) {
+      const target = host.querySelector(selector)
+      await fireDrag(source, 'dragstart')
+      await fireDrag(target, 'dragover')
+      expect(target.hasAttribute('data-drop')).toBe(true)
+      await fireDrag(target, 'drop')
+      expect(editSidebar).toHaveBeenLastCalledWith({ ...scope, action: 'move', id: 'apps', group, index })
+    }
+  } finally {
+    delete window.dshEnterpriseChat
+    vi.unstubAllGlobals()
+  }
 })
