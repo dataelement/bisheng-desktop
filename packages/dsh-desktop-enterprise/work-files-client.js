@@ -159,7 +159,7 @@ function combine({ local, cloud }, previous) {
   return rows
 }
 
-export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, Toast }, navigation) {
+export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, Toast, FileTypeIcon }, navigation) {
   const h = React.createElement
   const paths = {
     lock: 'M5 11h14q2 0 2 2v7q0 2-2 2H5q-2 0-2-2v-7q0-2 2-2M7 11V7a5 5 0 0 1 10 0v4M12 16v1',
@@ -209,7 +209,22 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   let scanning = false, followUp = false
   let pendingCards = new Set()
   const misses = new Map()
+  // Many historical turns can be mounted together. Index once per list
+  // snapshot instead of scanning the library in every turn component.
+  const outputs = new Map()
+  // A 200 list is a snapshot, not a guarantee that a completed turn is indexed.
+  const pendingTails = new Map()
+  const recentTails = new Map()
   const publish = patch => {
+    if (patch.rows && patch.rows !== state.rows) {
+      outputs.clear()
+      for (const row of patch.rows) {
+        if (!row.output || row.unavailable || !Number.isSafeInteger(row.outputEnd)) continue
+        const key = row.sessionId + ':' + row.outputEnd
+        if (!outputs.has(key)) outputs.set(key, [])
+        outputs.get(key).push(row)
+      }
+    }
     state = { ...state, ...patch }
     for (const notify of subscribers) notify()
   }
@@ -236,6 +251,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     scanning = true
     const signal = lifetime.signal
     const previousRows = state.rows
+    const tails = new Map(pendingTails)
     const batch = pendingCards
     pendingCards = new Set()
     publish({ loading: !state.rows.length, error: null })
@@ -254,6 +270,12 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
         if (!found.has(url)) misses.set(url, now + 2000)
       }
       publish({ rows, loading: false, error: result.cloud.unavailable ? 'unavailable' : null })
+      // Coalesce older virtualized siblings briefly only after the requested
+      // output is visible. Never suppress a missing target on the next mount.
+      for (const [id, tail] of recentTails) if (tail.until <= now) recentTails.delete(id)
+      for (const [id, end] of tails) {
+        if (outputs.has(id + ':' + end)) recentTails.set(id, { end, until: now + 2000 })
+      }
     } catch (error) {
       if (signal.aborted) return
       // A changed owner also returns 409. Never retain prior identity data.
@@ -262,6 +284,10 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       publish({ loading: false, error: errorKey(error) })
     } finally {
       if (!signal.aborted) {
+        // Do not retire a newer turn that arrived while this scan was in flight.
+        for (const [id, end] of tails) {
+          if (pendingTails.get(id) === end) pendingTails.delete(id)
+        }
         scanning = false
         if (followUp) {
           followUp = false
@@ -306,6 +332,8 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
     cancelRefresh()
     scanning = followUp = false
     pendingCards.clear()
+    pendingTails.clear()
+    recentTails.clear()
     misses.clear()
     lifetime.abort()
     lifetime = new AbortController()
@@ -440,11 +468,17 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
           onChange: consent => publish({ dialog: { ...dialog, consent } })
         }))))
   }
-  async function open(row, action) {
+  async function open(row, action, fromCard = false) {
     const signal = lifetime.signal
     try {
       await request({ operation: action, sourceId: row.sourceId }, signal)
-    } catch { if (!signal.aborted) publish({ error: 'missing' }) }
+    } catch (error) {
+      if (signal.aborted) return
+      if (!fromCard) return publish({ error: 'missing' })
+      const reason = errorKey(error)
+      publish({ message: reason === 'missing' ? 'unavailableFile' : reason })
+      if (reason === 'missing') void refresh()
+    }
   }
   function fileStatus(row, dialog, failed) {
     if (dialog?.kind === 'upload' && dialog.busy && dialog.preview && dialog.row.sourceId === row.sourceId) return 'uploading'
@@ -642,14 +676,51 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       pendingCards.add(actionUrl)
       scheduleRefresh()
     }, [actionUrl])
-    if (!row) return null
+    return row ? h(Delivery, { row, dialog, failed }) : null
+  }
+  function Delivery({ row, dialog, failed }) {
     const status = row.unavailable ? [t('unavailableFile'), row.cloudUnknown ? t('cloudUnknown') : row.remote && t('synced')].filter(Boolean).join(' · ')
       : t(fileStatus(row, dialog, failed) || (row.remote ? 'synced' : 'localFile'))
-    const meta = [extension(row), row.size != null && formatSize(row.size)].filter(Boolean).join(' · ') + ' · '
+    const meta = [extension(row), row.size != null && formatSize(row.size)].filter(Boolean).join(' · ')
     return h('span', { className: 'bsDelivery' },
       h('span', { className: 'bsDeliveryState', role: 'status', title: meta + status },
-        h('span', null, meta), status),
+        meta && h('span', null, meta + ' · '), status),
       uploadAction(row, dialog, failed))
+  }
+  function OutputCards({ sessionId, turn }) {
+    const end = turn?.end?.data?.reason?.kind === 'completed' ? turn.end.seq : undefined
+    const rows = React.useSyncExternalStore(subscribe, () => outputs.get(sessionId + ':' + end))
+    React.useEffect(() => {
+      // A newly completed turn can render before its session-list projection.
+      // Coalesce simultaneous mounts and ignore virtualized re-mounts.
+      if (rows || !sessionId || !Number.isSafeInteger(end)) return
+      const signal = lifetime.signal
+      const enqueue = () => {
+        if (signal.aborted || outputs.has(sessionId + ':' + end)) return
+        if (end <= (pendingTails.get(sessionId) ?? -1)) return
+        pendingTails.set(sessionId, end)
+        scheduleRefresh()
+      }
+      const recent = recentTails.get(sessionId)
+      const delay = recent && end < recent.end ? recent.until - Date.now() : 0
+      if (delay <= 0) return enqueue()
+      // A newer output does not prove that a still-mounted older turn is empty.
+      const timer = setTimeout(enqueue, delay)
+      return () => clearTimeout(timer)
+    }, [sessionId, end, rows])
+    return rows ? h(OutputList, { rows }) : null
+  }
+  function OutputList({ rows }) {
+    const { dialog, failed } = useFiles()
+    return h('div', { className: 'bsOutputs' }, rows.map(row =>
+      h('div', { className: 'bsOutputCard', key: row.sourceId },
+        h('button', { type: 'button', className: 'bsOutputName', title: row.filename,
+          'aria-label': t(row.revealOnly ? 'reveal' : 'open') + ' ' + row.filename,
+          onClick: () => open(row, row.revealOnly ? 'reveal' : 'open', true) },
+          h('span', { className: 'bsOutputIcon' }, FileTypeIcon
+            ? h(FileTypeIcon, { path: row.filename, size: 20 }) : artwork(fileIcons[extension(row)] || 'Txt', 20)),
+          h('span', { className: 'bsOutputTitle' }, row.filename)),
+        h(Delivery, { row, dialog, failed }))))
   }
   ctx.effect(() => {
     let previous = navigation.snapshot()
@@ -752,6 +823,14 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       .bsLibrary .bsScroll>p button{margin-left:8px}
       @container(max-width:740px){.bsLibrary .bsSize{display:none}.bsLibrary th:nth-child(4){width:148px}}
       @container(max-width:540px){.bsLibrary :is(td,th){padding-inline:2px}.bsLibrary th:nth-child(4){width:96px}.bsLibrary th:nth-child(2){width:58px}.bsLibrary th:last-child{width:68px}.bsLibrary .bsName>svg{display:none}.bsLibrary .bsName{display:block}.bsLibrary .bsEmpty>svg{width:80px;height:80px}.bsLibrary .bsUsage{gap:4px}.bsLibrary footer{margin-inline:0}}
+      .bsOutputs{display:grid;gap:8px;min-width:0;margin-top:4px;container-type:inline-size}
+      .bsOutputCard{position:relative;display:flex;align-items:center;gap:10px;min-width:0;height:60px;box-sizing:border-box;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-card-fill);color:var(--dsw-alias-label-primary)}
+      .bsOutputCard:hover{background:var(--dsw-alias-card-fill-hover)}
+      .bsOutputCard .bsOutputName{display:flex;flex:1;min-width:0;align-items:center;gap:10px;cursor:pointer;background:none;color:inherit;border:0;padding:0;text-align:start}
+      .bsOutputIcon{flex:none;display:grid;place-items:center;width:40px;height:40px;box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-card-tile-fill)}
+      .bsOutputTitle{align-self:flex-start;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 13px/20px var(--dsw-font-family,sans-serif)}
+      .bsOutputCard .bsDeliveryState{position:absolute;inset-inline:60px 122px;bottom:12px;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+      @container(max-width:390px){.bsOutputCard .bsDeliveryState{inset-inline-end:50px}}
       .bsDelivery{display:inline-flex;align-items:center;gap:6px;min-width:0}
       .bsDeliveryState{font:11px/16px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--dsw-alias-state-business-primary);white-space:nowrap}
       .bsDeliveryState>span{color:var(--dsw-alias-label-secondary)}
@@ -796,5 +875,6 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
   })
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: NS }, Library))
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: NS }, Dialog))
+  ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({ name: 'conversation.chat.turnTail', id: NS }, OutputCards))
   ctx.slots.inject('deliverables.file.actions', () => ctx.slots.register({ name: 'deliverables.file.actions', id: NS }, Card))
 }

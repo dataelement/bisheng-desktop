@@ -367,6 +367,8 @@ it('collects only this completed output batch, preserves explicit cards and rech
   const [auto] = (await rows()).filter(r => r.filename === 'README')
   expect(auto.unavailable).toBeFalsy()
   expect(auto.output).toBe(true)
+  expect(auto.outputEnd).toBe(2)
+  expect(result.filter(row => row.outputEnd != null).map(row => row.filename)).toEqual(['README'])
   const { ticket } = await (await post({ operation: 'prepare', sourceId: auto.sourceId })).json()
   expect((await post({ operation: 'upload', sourceId: auto.sourceId, confirmed: true, ticket })).ok).toBe(true)
   expect(uploads).toEqual([['alice', 'final']])
@@ -385,7 +387,7 @@ it('accepts successful output writes without present, not unrelated writes, read
     a.send('tool/result', { message: { role: 'tool', toolCallId: 'w', isError }, meta: { operation, path } })
   }
   a.finish()
-  expect((await rows()).map(r => r.filename)).toEqual(['成品.md'])
+  expect(await rows()).toMatchObject([{ filename: '成品.md', output: true, outputEnd: 5 }])
 })
 
 it('does not adopt a redirected output directory or a turn completed under another account', async () => {

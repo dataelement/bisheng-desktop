@@ -55,7 +55,11 @@ it('offers one shared confirmation from the card and the library, with a separat
       open && items.filter(item => !item.type).map(item => h('button', { key: item.id, onClick: () => onSelect(item.id) }, item.label)))
   }, { snapshot: () => account, subscribe: callback => { changeAccount = callback; return () => {} } })
   const click = text => act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === text).click())
+  const tail = (sessionId, end, kind = 'completed') => h(slots['conversation.chat.turnTail'], {
+    sessionId, seq: 3, turn: { end: { seq: end, data: { reason: { kind } } } }
+  })
   await act(async () => root.render(h(React.Fragment, null, h(slots.main),
+    tail('session', 7), tail('elsewhere', 7), tail('session', 9), tail('session', 7, 'cancelled'),
     h(slots['deliverables.file.actions'], { actionUrl: 'api/present.open?sessionId=session&seq=2&index=0' }),
     h(slots['shell.overlay']))))
   const more = () => act(async () => host.querySelector('tbody [aria-haspopup=menu]').click())
@@ -77,7 +81,21 @@ it('offers one shared confirmation from the card and the library, with a separat
   ])
   const card = () => host.querySelector('.bsDelivery')
   expect(card().textContent).toContain('DOCX · 4.7 KB · 本机文件')
+  expect(host.querySelector('.bsOutputCard')).toBeNull()
   const original = local[0]
+  // No present event. The completion sequence is distinct from the closing text's seq.
+  local[0] = { ...original, output: true, outputEnd: 7, filename: '你好.docx' }
+  await act(async () => window.dispatchEvent(new Event('focus')))
+  expect(host.querySelectorAll('.bsOutputCard')).toHaveLength(1)
+  expect(host.querySelectorAll('.bsDelivery')).toHaveLength(1)
+  const auto = host.querySelector('.bsOutputCard')
+  expect(auto.textContent).toContain('你好.docx')
+  await act(async () => auto.querySelector('.bsOutputName').click())
+  expect(calls.at(-1)).toEqual({ operation: 'open', sourceId: 'src' })
+  await act(async () => auto.querySelector('.bsUpload').click())
+  expect(calls.at(-1)).toEqual({ operation: 'prepare', sourceId: 'src' })
+  await click('取消')
+  expect(calls.some(body => body.operation === 'upload')).toBe(false)
   local[0] = { ...original, filename: 'job.command', revealOnly: true }
   await act(async () => window.dispatchEvent(new Event('focus')))
   await act(async () => host.querySelector('.bsName').click())
@@ -237,6 +255,158 @@ it('offers one shared confirmation from the card and the library, with a separat
   expect(host.querySelector('[role=dialog], .bsDelivery, tbody tr')).toBeNull()
   expect(host.textContent).not.toContain('Weekly.docx')
   expect(calls.filter(c => c.confirmed)).toHaveLength(writeCount)
+})
+
+function setupOutputCards(onTestFinished) {
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const rootNode = document.createElement('div')
+  const root = createRoot(rootNode)
+  const cleanup = [], slots = {}
+  let messages, notifyAccount
+  const local = []
+  let account = { connected: true, epoch: 1 }
+  const calls = []
+  const fetchList = vi.fn(async (_, init) => {
+    const body = JSON.parse(init.body)
+    calls.push(body)
+    if (body.operation === 'open') return Response.json({}, { status: 404 })
+    return Response.json({ local, cloud: { items: [] } })
+  })
+  vi.stubGlobal('fetch', fetchList)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    cleanup.forEach(stop => stop?.())
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  installWorkFiles({
+    slots: { inject: (_, fn) => fn(), register: ({ name }, view) => { slots[name] = view } },
+    locale: { bind: () => key => messages[key], register: (_, dict) => { messages = dict.zh } },
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ projectionsBySession: {} }) } },
+    effect: fn => cleanup.push(fn())
+  }, React, {
+    Toast: ({ text }) => React.createElement('div', { role: 'alert' }, text)
+  }, { snapshot: () => account, subscribe: fn => { notifyAccount = fn; return () => {} } })
+  const render = count => act(async () => root.render(React.createElement(React.StrictMode, null,
+    React.createElement(slots['shell.overlay']),
+    ...Array.from({ length: count }, (_, seq) => React.createElement(slots['conversation.chat.turnTail'], {
+      key: seq, sessionId: 's', seq: seq - 1, turn: { end: { seq, data: { reason: { kind: 'completed' } } } }
+    })))))
+  const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  const buttons = () => [...rootNode.querySelectorAll('.bsOutputCard .bsUpload')].map(b => b.getAttribute('aria-label'))
+  const word = { filename: '你好.docx', sessionId: 's', sourceId: 'word', seq: 6, index: 0, size: 200, output: true, outputEnd: 7 }
+  const logout = () => act(async () => {
+    account = { connected: false, epoch: 2 }
+    notifyAccount()
+  })
+  return { rootNode, calls, local, render, flush, buttons, word, logout, fetchList }
+}
+
+it('retries a failed output scan on remount and deduplicates successful and empty turns', async ({ onTestFinished }) => {
+  const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+  local.push(word)
+  fetchList.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  await render(8)
+  await flush()
+  expect(buttons()).toEqual([])
+  expect(fetchList).toHaveBeenCalledTimes(1)
+  await render(0)
+  await render(8)
+  await flush()
+  expect(buttons()).toEqual(['上传 你好.docx'])
+  expect(fetchList).toHaveBeenCalledTimes(2)
+  await render(0)
+  await render(8)
+  await flush()
+  expect(fetchList).toHaveBeenCalledTimes(2)
+})
+
+it.for(['empty', 'other session', 'other turn', 'unavailable'])(
+  'recovers late outputs after a 200 snapshot (%s) on remount without focus', async (scenario, { onTestFinished }) => {
+    const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+    if (scenario === 'other session') local.push({ ...word, sessionId: 'elsewhere' })
+    if (scenario === 'other turn') local.push({ ...word, outputEnd: 9 })
+    if (scenario === 'unavailable') local.push({ ...word, unavailable: true })
+    await render(8)
+    await flush()
+    expect(buttons()).toEqual([])
+    expect(fetchList).toHaveBeenCalledTimes(1)
+    local.splice(0, local.length, word)
+    await render(0)
+    await render(8)
+    await flush()
+    expect(buttons()).toEqual(['上传 你好.docx'])
+    await render(0)
+    await render(8)
+    await flush()
+    expect(fetchList).toHaveBeenCalledTimes(2)
+  }
+)
+
+it('rechecks an older mounted turn once when a newer output was already indexed', async ({ onTestFinished }) => {
+  const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+  local.push({ ...word, sourceId: 'newer', outputEnd: 9, filename: '新文件.docx' })
+  await render(10)
+  await flush()
+  expect(buttons()).toEqual(['上传 新文件.docx'])
+  local.push(word)
+  await render(0)
+  await render(8)
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(buttons()).toEqual(['上传 你好.docx'])
+  expect(fetchList).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a newer turn queued across a failed scan without rescanning earlier successful turns', async ({ onTestFinished }) => {
+  const { fetchList, local, word, render, flush, buttons } = setupOutputCards(onTestFinished)
+  await render(4)
+  await flush()
+  let finish
+  fetchList.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await render(6)
+  await flush()
+  await render(8)
+  await flush()
+  expect(fetchList).toHaveBeenCalledTimes(2)
+  local.push(word)
+  await act(async () => finish(Response.json({}, { status: 503 })))
+  await flush()
+  expect(buttons()).toEqual(['上传 你好.docx'])
+  await render(0)
+  await render(8)
+  await flush()
+  expect(fetchList).toHaveBeenCalledTimes(3)
+})
+
+it('shows indexed outputs on cold chat mount and subsequent turns without present, focus or library navigation', async ({ onTestFinished }) => {
+  const { rootNode, calls, local, render, flush, buttons, word, logout } = setupOutputCards(onTestFinished)
+  await flush()
+  local.push(word)
+  await render(8)
+  await flush()
+  expect(buttons()).toEqual(['上传 你好.docx'])
+  const next = { ...word, seq: 9, outputEnd: 10, filename: 'README', sourceId: 'readme', revealOnly: true }
+  local.push(next, { ...next, index: 1, filename: '附件.zip', sourceId: 'zip' },
+    { ...next, index: 2, filename: 'missing.txt', sourceId: 'missing', unavailable: true },
+    { ...next, index: 3, filename: 'explicit.docx', sourceId: 'explicit', output: false })
+  await render(11)
+  await flush()
+  expect(buttons()).toEqual(['上传 你好.docx', '上传 README', '上传 附件.zip'])
+  await render(0)
+  await render(11)
+  await flush()
+  expect(calls.map(c => c.operation)).toEqual(['list', 'list', 'list'])
+  // The user moved the Word file after rendering. The chat must explain the failure
+  // and retire the stale card even though the library page is not mounted.
+  local.shift()
+  await act(async () => rootNode.querySelector('.bsOutputName').click())
+  await flush()
+  expect(rootNode.querySelector('[role=alert]')?.textContent).toContain('源文件不可用')
+  expect(buttons()).toEqual(['上传 README', '上传 附件.zip'])
+  expect(calls.slice(3).map(c => c.operation)).toEqual(['open', 'list'])
+  await logout()
+  expect(rootNode.querySelector('.bsOutputCard')).toBeNull()
 })
 
 it('refreshes newly mounted delivery actions as one batch without opening the library', async ({ onTestFinished }) => {
