@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 import { afterEach, expect, it, vi } from 'vitest'
+import { chatDialogViewportScript } from '../packages/dsh-desktop-enterprise/desktop/chat-dialog-viewport.ts'
 
 const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
 const implementation = source.slice(source.indexOf('function createChatNavigation('), source.indexOf('function useHistoryTitleMarquee('))
@@ -869,6 +870,67 @@ it('leaves the Work sidebar expanded when Chat requires sign-in', () => {
     expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'work', signInPromptOpen: true })
     expect(sidebarRight.toggleExpanded).not.toHaveBeenCalled()
   } finally { ctx.dispose() }
+})
+
+it('collapses the right sidebar when entering Chat via sidebar conversation or enterprise page', async () => {
+  let expanded = false
+  const sidebarRight = { isExpanded: () => expanded, toggleExpanded: () => { expanded = !expanded } }
+  const ctx = navigationWith({ sidebarRight })
+  window.dshEnterpriseChat.openPage = vi.fn(async () => {})
+  try {
+    ctx.signIn({
+      conversationId: 'new',
+      navigation: { entries: [{ id: 'knowledge', label: 'Knowledge', path: '/workspace/knowledge', active: false }] }
+    })
+    ctx.navigation.choose('work')
+    sidebarRight.toggleExpanded()
+    expect(expanded).toBe(true)
+
+    await ctx.navigation.open('conv-1')
+    expect(ctx.navigation.snapshot().mode).toBe('chat')
+    expect(expanded).toBe(false)
+
+    ctx.navigation.choose('work')
+    sidebarRight.toggleExpanded()
+    expect(expanded).toBe(true)
+
+    await ctx.navigation.openPage('knowledge')
+    expect(ctx.navigation.snapshot()).toMatchObject({ mode: 'chat', pageId: 'knowledge' })
+    expect(expanded).toBe(false)
+  } finally { ctx.dispose() }
+})
+
+it('resolves saved Work content width for Chat when Work is not on its landing', () => {
+  const helper = source.slice(source.indexOf('function savedWorkComposerGeometry('), source.indexOf('function sameLandingHorizontalGeometry('))
+  const context = vm.createContext({ window })
+  vm.runInContext(helper, context)
+
+  expect(context.savedWorkComposerGeometry(1200)).toBeUndefined()
+  window.localStorage.setItem('dsh.conversation.contentWidth', '900')
+  expect(context.savedWorkComposerGeometry(1200)).toEqual({ landingComposerWidth: 932 })
+  // Clamps to columnWidth - 176 when the column is narrower than the saved preference.
+  expect(context.savedWorkComposerGeometry(900)).toEqual({ landingComposerWidth: 756 })
+  // Floors at 640px content width (+32px composer padding).
+  window.localStorage.setItem('dsh.conversation.contentWidth', '400')
+  expect(context.savedWorkComposerGeometry(1200)).toEqual({ landingComposerWidth: 672 })
+})
+
+it('applies synced Work composer width to both Chat landing and active conversation surfaces', () => {
+  const script = chatDialogViewportScript({
+    x: 260, y: 0, width: 1000, height: 800, windowWidth: 1260, windowHeight: 800,
+    background: '#ffffff', landingComposerWidth: 932
+  })
+  expect(script).toContain('--dsh-welcome-max-width: 964px;')
+  expect(script).toContain('.dsh-chat-surface .dsh-chat-content')
+  expect(script).toContain('max-width: min(100%, 932px);')
+  expect(script).toContain('.dsh-chat-surface .dsh-chat-composer-seat')
+  expect(script).toContain('max-width: min(100%, 964px);')
+})
+
+it('extends the Work rightbar across the mode header band and pins the collapsed expand button', () => {
+  expect(source).toContain('.dshModes:has(>.dshModesHeader) .dshWorkContent>[data-rightbar-col]{margin-top:-56px;height:calc(100% + 56px)}')
+  expect(source).toContain('.dshModes:has(>.dshModesHeader) .dshWorkContent>[data-side="rightbar"]{top:-56px}')
+  expect(source).toContain('.dshModes:has(>.dshModesHeader) .dshWorkContent:not([hidden]) [data-sidebar-right-expand]{position:fixed;top:calc(var(--dsh-windows-titlebar-height,0px) + 11px);right:12px;z-index:15;-webkit-app-region:no-drag}')
 })
 
 it('waits for a new conversation when switching from Work with a retained subscription', () => {

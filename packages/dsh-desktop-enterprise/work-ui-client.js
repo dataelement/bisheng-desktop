@@ -704,6 +704,12 @@ function createChatNavigation(ctx) {
       let committedDraftProjectId
       const matchesConversation = (route, target) => route.conversationId === target.id &&
         (target.id !== 'new' || (route.draftProjectId || undefined) === target.projectId)
+      const collapseWorkRightbar = () => {
+        if (value.mode !== 'work') return
+        // Work stays mounted under Chat, so collapse its session's dock before either route hides it.
+        const sidebarRight = ctx.get?.('sidebarRight')
+        if (sidebarRight?.isExpanded()) sidebarRight.toggleExpanded()
+      }
       const select = (mode, landingMorph, target) => {
         if (mode === 'chat' && !value.connected) {
           publish({ signInPromptOpen: true })
@@ -715,7 +721,10 @@ function createChatNavigation(ctx) {
         openRequest++
         if (target) waitForRoute(next => matchesConversation(next, target), target)
         else cancelReveal()
-        if (mode === 'chat') leavePanelForChat()
+        if (mode === 'chat') {
+          leavePanelForChat()
+          collapseWorkRightbar()
+        }
         publish({ mode, awaitingRoute: Boolean(reveal), restoring: false, pageId: undefined, signInPromptOpen: false, landingMorph })
         return true
       }
@@ -976,6 +985,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           restoringChat = false
           landedOnChat = false
           ctx.layout.selectPanel(null)
+          collapseWorkRightbar()
           const path = entry.path?.split('?')[0]
           if (path && value.path !== path && (value.mode !== 'chat' || reveal)) {
             const previous = value.path
@@ -993,13 +1003,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           }
         },
         choose(mode, landingMorph) {
-          const enteringChat = mode === 'chat' && value.connected
-          if (enteringChat && value.mode === 'work') {
-            // Work stays mounted under Chat, so collapse its session's dock before either route hides it.
-            const sidebarRight = ctx.get('sidebarRight')
-            if (sidebarRight?.isExpanded()) sidebarRight.toggleExpanded()
-          }
-          if (enteringChat && value.conversationId !== 'new') {
+          if (mode === 'chat' && value.connected && value.conversationId !== 'new') {
             // open() selects Chat and arms the route guard in the same update.
             void open('new')
             return true
