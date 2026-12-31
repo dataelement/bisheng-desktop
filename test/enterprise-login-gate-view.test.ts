@@ -453,6 +453,9 @@ describe('EnterpriseLoginGateView', () => {
     expect(caption).toContain('检查更新')
     expect(caption).not.toContain('login-caption[hidden]')
     expect(loginGatePage('nonce', true, false)).not.toContain('id="loginCaption"')
+    const macosCaption = loginGatePage('nonce', true, false, true)
+    expect(macosCaption).toContain('login-caption macos-caption')
+    expect(macosCaption).toContain('-webkit-app-region: drag')
   })
 
   it('accepts About and update actions and does not restack on ordinary locked refreshes', async () => {

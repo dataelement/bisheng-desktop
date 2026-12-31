@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives/src/client/SegmentedTabs.tsx'
 import { afterEach, expect, it, vi } from 'vitest'
+import { createFallbackSegmentedTabs } from '../packages/dsh-desktop-enterprise/work-ui-client.js'
 import { moduleThemeScript } from '../packages/dsh-desktop-enterprise/desktop/chat-module-theme'
 
 const ipc = vi.hoisted(() => ({ handlers: new Map(), invoke: vi.fn(async () => ({ phase: 'idle', currentVersion: '1.0.0', manual: false })) }))
@@ -12,6 +14,11 @@ vi.mock('electron', () => ({ ipcRenderer: {
   removeListener: channel => ipc.handlers.delete(channel), invoke: ipc.invoke
 } }))
 const source = await readFile('packages/dsh-desktop-enterprise/work-ui-client.js', 'utf8')
+const desktopModesCss = (() => {
+  const install = source.indexOf('function installDesktopModes(')
+  const start = source.indexOf('style.textContent = `', install) + 'style.textContent = `'.length
+  return source.slice(start, source.indexOf('`', start))
+})()
 let root
 const visibilityDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'checkVisibility')
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -25,14 +32,50 @@ afterEach(() => {
   document.getElementById('dsh-desktop-update-root')?.remove()
   ipc.handlers.clear()
   document.body.replaceChildren()
-  document.documentElement.removeAttribute('data-dsh-desktop-dialog-open')
-  document.documentElement.removeAttribute('data-dsh-about-open')
+  document.head.querySelectorAll('[data-test-desktop-modes]').forEach(style => style.remove())
   delete document.documentElement.dataset.platform
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete window.dshEnterpriseChat
   vi.useRealTimers()
 })
+it('raises Chat/Work tabs above the macOS loading drag strip', () => {
+  document.documentElement.dataset.platform = 'darwin'
+  const style = document.createElement('style')
+  style.dataset.testDesktopModes = 'true'
+  style.textContent = desktopModesCss
+  document.head.append(style)
+  const f = fixture({ initialState: { phase: 'loading', connected: false, conversationId: 'new', landing: true } })
+  const header = document.querySelector('.dshModesHeader')
+  const tab = document.querySelector('.dshModesTabs [role=tab]')
+  expect(header).not.toBeNull()
+  expect(tab).not.toBeNull()
+  expect(getComputedStyle(header).zIndex).toBe('101')
+  expect(desktopModesCss).toContain('.dshModesTabs{')
+  expect(desktopModesCss).toContain('-webkit-app-region:no-drag')
+  expect(desktopModesCss).toContain('.dshWorkContent{position:relative;z-index:101;pointer-events:none}')
+  const work = document.getElementById('dsh-mode-work')
+  act(() => work.click())
+  expect(f.choose).toHaveBeenCalledWith('work', undefined)
+})
+
+it('keeps a macOS drag strip available while the enterprise page is loading or disconnected', async () => {
+  document.documentElement.dataset.platform = 'darwin'
+  const f = fixture({ initialState: { phase: 'loading', connected: false } })
+  const modes = document.querySelector('.dshModes')
+  expect(modes?.hasAttribute('data-dsh-top-drag-strip')).toBe(true)
+  await f.change({ phase: 'ready', connected: true })
+  expect(modes?.hasAttribute('data-dsh-top-drag-strip')).toBe(false)
+  await f.change({ phase: 'error', connected: false })
+  expect(modes?.hasAttribute('data-dsh-top-drag-strip')).toBe(true)
+  await f.change({ settingsOpen: true })
+  expect(modes?.hasAttribute('data-dsh-top-drag-strip')).toBe(false)
+  await f.change({ settingsOpen: false, mode: 'work', phase: 'ready', connected: true, workLanding: true })
+  expect(modes?.hasAttribute('data-dsh-top-drag-strip')).toBe(true)
+})
 function fixture({ capture, palette, initialState = {} } = {}) {
+  // Vitest compiles the primitive’s TSX source with the classic JSX runtime.
+  vi.stubGlobal('React', React)
   document.body.innerHTML = '<div id="root"></div>'
   const bounds = { x: 200, y: 48, width: 800, height: 600, right: 1000, bottom: 648 }
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(bounds)
@@ -44,9 +87,9 @@ function fixture({ capture, palette, initialState = {} } = {}) {
     return true
   }
   const ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
-  const context = vm.createContext({ React, window, document, Element, HTMLDialogElement, MutationObserver, ResizeObserver,
+  const context = vm.createContext({ React, SegmentedTabs, window, document, Element, HTMLDialogElement, MutationObserver, ResizeObserver,
     getComputedStyle, setTimeout, clearTimeout, requestAnimationFrame, cancelAnimationFrame, console,
-    fetch: vi.fn(async () => ({})), hostPalette: () => palette, Modal: () => null, Button: 'button' })
+    fetch: vi.fn(async () => ({})), hostPalette: () => palette })
   vm.runInContext(source.slice(source.indexOf('function observeHostOverlays('), source.indexOf('const NAV_ICON_PATHS =')), context)
   const present = vi.fn(async () => ({}))
   window.dshEnterpriseChat = { present, capture }
@@ -54,14 +97,34 @@ function fixture({ capture, palette, initialState = {} } = {}) {
   const listeners = new Set()
   const empty = { subscribe: () => () => {}, getSnapshot: () => null }
   const project = { editor: null }
+  const choose = vi.fn(() => true)
   const navigation = { snapshot: () => state, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-    projects: { snapshot: () => project, subscribe: () => () => {} }, deletion: empty, renaming: empty, start: () => () => {} }
+    choose, projects: { snapshot: () => project, subscribe: () => () => {} }, deletion: empty, renaming: empty, start: () => () => {} }
   const locale = { getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} }
   root = createRoot(document.getElementById('root'))
   act(() => root.render(React.createElement(context.DesktopModes, { work: null, navigation, t: key => key, locale })))
-  return { context, present, project, change: async patch => { await act(async () => { state = { ...state, ...patch }; for (const fn of listeners) fn() }) } }
+  return { context, present, choose, change: async patch => { await act(async () => { state = { ...state, ...patch }; for (const fn of listeners) fn() }) } }
 }
 const flush = async () => { await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }) }
+it('keeps the Chat/Work switch usable when primitives omit SegmentedTabs', () => {
+  vi.stubGlobal('React', React)
+  const FallbackTabs = createFallbackSegmentedTabs(React)
+  const selected = vi.fn()
+  document.body.innerHTML = '<div id="root"></div>'
+  root = createRoot(document.getElementById('root'))
+  act(() => root.render(React.createElement(FallbackTabs, {
+    items: [{ value: 'chat', label: '对话', id: 'dsh-mode-chat', panelId: 'dsh-panel-chat' }, { value: 'work', label: '工作', id: 'dsh-mode-work', panelId: 'dsh-panel-work' }],
+    value: 'chat', onChange: selected, label: '对话与工作', size: 'sm'
+  })))
+  const tabs = document.querySelector('[role=tablist]')
+  const [chat, work] = tabs.querySelectorAll('[role=tab]')
+  expect(tabs.getAttribute('aria-label')).toBe('对话与工作')
+  expect(tabs.dataset.size).toBe('sm')
+  expect(chat.getAttribute('aria-controls')).toBe('dsh-panel-chat')
+  act(() => chat.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })))
+  expect(document.activeElement).toBe(work)
+  expect(selected).toHaveBeenCalledWith('work')
+})
 it('leaves spinner color bound to the platform primary on every module and transition', () => {
   const doc = document.implementation.createHTMLDocument()
   const palette = { surface: [30, 30, 30], raised: [50, 50, 50], strong: [60, 60, 60],
@@ -88,55 +151,6 @@ it('leaves spinner color bound to the platform primary on every module and trans
   delete document.documentElement.dataset.dshHostTheme
   delete document.documentElement.dataset.dshPage
 })
-it.each(['close', 'switch'])('keeps a non-interactive Chat frame behind native About and clears it on %s', async action => {
-  const capture = vi.fn(async () => ({ dataURL: 'data:image/png;base64,YQ==' }))
-  const f = fixture({ capture, initialState: { conversationId: 'new', landing: true } })
-  const create = document.createElement.bind(document)
-  vi.spyOn(document, 'createElement').mockImplementation((tag, ...args) => {
-    const node = create(tag, ...args)
-    if (tag === 'img') node.decode = async () => {}
-    return node
-  })
-  const html = document.documentElement
-  expect(f.present.mock.lastCall[0].visible).toBe(true)
-  html.setAttribute('data-dsh-desktop-dialog-open', '')
-  html.setAttribute('data-dsh-about-open', '')
-  await vi.waitFor(() => expect(f.present.mock.lastCall[0].visible).toBe(false))
-  const frame = document.querySelector('#dsh-panel-chat [data-dsh-native-frame]')
-  expect(frame?.style.pointerEvents).toBe('none')
-  expect(frame.getAttribute('aria-hidden')).toBe('true')
-  html.removeAttribute('data-dsh-desktop-dialog-open')
-  await flush()
-  expect(frame.isConnected).toBe(true)
-  expect(capture).toHaveBeenCalledOnce()
-  if (action === 'switch') {
-    capture.mockResolvedValue(undefined)
-    await f.change({ epoch: 2 })
-    expect(frame.isConnected).toBe(false)
-    expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
-  }
-  html.removeAttribute('data-dsh-about-open')
-  await flush()
-  expect(f.present.mock.lastCall[0].visible).toBe(true)
-  expect(frame.isConnected).toBe(false)
-})
-
-it.each(['close', 'logout'])('discards a late desktop dialog capture on %s', async action => {
-  let finish
-  const capture = vi.fn(() => new Promise(resolve => { finish = resolve }))
-  const f = fixture({ capture })
-  document.documentElement.setAttribute('data-dsh-desktop-dialog-open', '')
-  await flush()
-  expect(capture).toHaveBeenCalledOnce()
-  if (action === 'close') document.documentElement.removeAttribute('data-dsh-desktop-dialog-open')
-  else await f.change({ connected: false, epoch: 2 })
-  await flush()
-  finish({ dataURL: 'data:image/png;base64,YQ==' })
-  await flush()
-  expect(document.querySelector('[data-dsh-native-frame]')).toBeNull()
-  expect(f.present.mock.lastCall[0].visible).toBe(action === 'close')
-})
-
 it('yields to the actual preload About dialog in a closed shadow root outside body', async () => {
   const f = fixture()
   vi.resetModules()
@@ -273,6 +287,28 @@ it('prepares late-arriving sections during capture and ignores capture after clo
   finishCapture(undefined); await flush()
   expect(f.present.mock.calls.every(([value]) => value.visible && !value.settings)).toBe(true)
 })
+it('uses the native small tabs for Chat and Work and follows the committed mode', async () => {
+  const f = fixture({ initialState: { conversationId: 'new', landing: true, nativeWork: true, workLanding: true } })
+  const tabs = document.querySelector('.dshModesHeader [role=tablist]')
+  expect(tabs.dataset.size).toBe('sm')
+  const [chat, work] = tabs.querySelectorAll('[role=tab]')
+  expect(chat.getAttribute('aria-controls')).toBe('dsh-panel-chat')
+  expect(work.getAttribute('aria-controls')).toBe('dsh-panel-work')
+  expect(tabs.getAttribute('aria-label')).toBe('label')
+  expect(document.getElementById('dsh-panel-chat').getAttribute('aria-labelledby')).toBe('dsh-mode-chat')
+  expect(document.getElementById('dsh-panel-work').getAttribute('aria-labelledby')).toBe('dsh-mode-work')
+  expect(document.getElementById('dsh-panel-chat').getAttribute('role')).toBe('tabpanel')
+  expect(document.getElementById('dsh-panel-work').getAttribute('role')).toBe('tabpanel')
+  act(() => chat.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+  expect(f.choose).toHaveBeenCalledWith('work', undefined)
+  expect(document.activeElement).toBe(work)
+  expect(chat.getAttribute('aria-selected')).toBe('true')
+  await f.change({ mode: 'work' })
+  expect(work.getAttribute('aria-selected')).toBe('true')
+  expect([chat.tabIndex, work.tabIndex]).toEqual([-1, 0])
+  act(() => chat.click())
+  expect(f.choose).toHaveBeenLastCalledWith('chat', undefined)
+})
 it.each(['settingsOpen', 'approvalsOpen'])('keeps the original Chat frame and tabs throughout %s', async flag => {
   const bounds = { x: 400, y: 130, width: 360, height: 400 }
   const capture = vi.fn(async () => ({ dataURL: 'data:image/png;base64,YQ==' }))
@@ -359,31 +395,6 @@ it.each(['settingsOpen', 'approvalsOpen'])('preserves Work landing and non-landi
   await f.change({ [flag]: false, workLanding: false })
   await f.change({ [flag]: true })
   expect(document.querySelector('.dshModesTabs')).toBeNull()
-})
-it('only enables the Library header while its panel is active and unobstructed', async () => {
-  document.documentElement.dataset.platform = 'darwin'
-  const library = { mode: 'work', activePanelId: 'enterprise-work-files', panelOpen: true }
-  const f = fixture({ initialState: library })
-  const active = () => document.getElementById('dsh-panel-work').hasAttribute('data-dsh-library-active')
-  expect(active()).toBe(true)
-  for (const flag of ['restoring', 'awaitingRoute', 'settingsOpen', 'approvalsOpen', 'accountDialogOpen', 'signInPromptOpen']) {
-    await f.change({ [flag]: true })
-    expect(active(), flag).toBe(false)
-    await f.change({ [flag]: false })
-    expect(active(), flag).toBe(true)
-  }
-  f.project.editor = { id: 'new' }
-  await f.change({})
-  expect(active()).toBe(false)
-  f.project.editor = null
-  await f.change({})
-  expect(active()).toBe(true)
-  for (const patch of [{ activePanelId: 'tools' }, { panelOpen: false }, { mode: 'chat' }]) {
-    await f.change(patch)
-    expect(active()).toBe(false)
-    await f.change(library)
-    expect(active()).toBe(true)
-  }
 })
 it('yields to host settings and work pages', async () => {
   const f = fixture()

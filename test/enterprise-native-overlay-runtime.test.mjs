@@ -145,6 +145,7 @@ function renderer() {
   } }
   const bundle = workspaceRequire.resolve('@deepseek-ai/dsh-client-ui-primitives/client')
   window.eval(readFileSync(bundle, 'utf8'))
+  if (typeof primitives.SegmentedTabs !== 'function') throw new Error('Production primitives bundle did not export SegmentedTabs')
   const { HoverCard, HoverCardGroup } = primitives
   const empty = { subscribe: () => () => {}, getSnapshot: () => null }
   document.documentElement.dataset.platform = process.platform
@@ -227,6 +228,12 @@ function renderer() {
     document.querySelector('.dshModes').hidden = true; await waitFor('host seat hides', visible(false))
     document.querySelector('.dshModes').hidden = false; await waitFor('host seat restores', visible(true))
     if (process.platform === 'darwin') {
+      state = { ...state, phase: 'loading', connected: false }
+      for (const notify of listeners) notify()
+      await waitFor('loading hides native Chat below host drag strip', async () => (await ipcRenderer.invoke('overlay:visible')) === false && (await ipcRenderer.invoke('overlay:bounds')).y === 48)
+      state = { ...state, phase: 'ready', connected: true }
+      for (const notify of listeners) notify()
+      await waitFor('ready restores native Chat after loading', visible(true))
       state = { ...state, path: '/knowledge' }
       for (const notify of listeners) notify()
       await waitFor('module below macOS drag strip', async () => (await ipcRenderer.invoke('overlay:bounds')).y === 48)

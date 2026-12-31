@@ -1,9 +1,35 @@
 /** Enterprise Chat/Work composition migrated from V1.3.1; public desktop UI remains upstream-owned. */
+export function createFallbackSegmentedTabs(React) {
+  return function FallbackSegmentedTabs({ items, value, onChange, label, className, size = 'md' }) {
+    const selectedIndex = items.findIndex(item => item.value === value)
+    const list = React.useRef(null)
+    const keyDown = event => {
+      const tabs = list.current?.querySelectorAll('[role="tab"]')
+      const focusedIndex = tabs ? Array.from(tabs).indexOf(document.activeElement) : -1
+      const currentIndex = focusedIndex >= 0 ? focusedIndex : selectedIndex
+      let next
+      if (event.key === 'ArrowLeft') next = (currentIndex + items.length - 1) % items.length
+      else if (event.key === 'ArrowRight') next = (currentIndex + 1) % items.length
+      else if (event.key === 'Home') next = 0
+      else if (event.key === 'End') next = items.length - 1
+      else return
+      event.preventDefault()
+      const item = items[next]
+      if (!item) return
+      list.current?.querySelectorAll('[role="tab"]').item(next)?.focus()
+      onChange(item.value)
+    }
+    return React.createElement('div', { ref: list, role: 'tablist', 'aria-label': label, className: `dshModesFallbackTabs ${className || ''}`, 'data-size': size, onKeyDown: keyDown },
+      ...items.map(item => React.createElement('button', { key: item.value, id: item.id, type: 'button', role: 'tab', 'aria-selected': value === item.value, 'aria-controls': item.panelId, tabIndex: value === item.value ? 0 : -1, onClick: () => onChange(item.value) }, item.label)))
+  }
+}
+
 export function createWorkUi(React, primitives = {}) {
-  const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, Tooltip, HoverCard, StateDot, relativeTime,
+  const { Menu, MenuItemButton, MenuSurface, useAnchoredMaxHeight, Modal, Button, SegmentedTabs: PrimitiveSegmentedTabs, Tooltip, HoverCard, StateDot, relativeTime,
     IconCheckOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular,
     IconFolderOpenRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular,
     IconTrashOutlineRegular, IconTriangleRightFillRegular, focusWithoutRing } = primitives
+    const SegmentedTabs = PrimitiveSegmentedTabs || createFallbackSegmentedTabs(React)
     // Paths are copied from build/bisheng-logo-mark.svg. Keeping the browser
     // occupant self-contained makes it replayable when Harness loads plugins
     // from an installed Profile rather than the repository.
@@ -2095,6 +2121,13 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
         !projectDialogOpen && !cloudDeleteOpen ? candidate : undefined
       const squarePage = /^\/square\/?$/u.test(state.path ?? '')
       const usesModuleFrame = squarePage || /^\/(?:knowledge|channel)(?:\/|$)|^\/(?:apps|skills|capabilities)\/?$/u.test(state.path ?? '')
+      // Keep a host-owned top band even before the remote document is ready. The
+      // native view must start below the band, otherwise it would cover the CSS
+      // drag hit area while Chromium is still painting or recovering the page.
+      const macLoadingFrame = document.documentElement.dataset.platform === 'darwin' &&
+        (waitingForContent || !state.connected || state.phase !== 'ready' || state.documentFailed) &&
+        !settingsOpen && !state.approvalsOpen && !state.accountDialogOpen && !state.signInPromptOpen &&
+        !projectDialogOpen && !cloudDeleteOpen && !cloudRenameOpen
       React.useEffect(() => navigation.start(), [navigation])
       const panel = React.useRef(null)
       const workPanel = React.useRef(null)
@@ -2107,7 +2140,6 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
       const enterChatCases = React.useRef(false)
       const modeIntent = React.useRef(0)
       const [animateWork, setAnimateWork] = React.useState(false)
-      const tabs = React.useRef({})
       React.useLayoutEffect(() => {
         if (mode === 'work' && state.workLanding && !morph && workPanel.current) return observeWorkTriggerMenu(workPanel.current)
       }, [mode, state.workLanding, morph])
@@ -2194,7 +2226,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
         const bridge = window.dshEnterpriseChat
         if (!bridge) return
         const appRoot = document.getElementById('root')
-        const macModuleFrame = usesModuleFrame && document.documentElement.dataset.platform === 'darwin'
+        const macModuleFrame = (usesModuleFrame || macLoadingFrame) && document.documentElement.dataset.platform === 'darwin'
         let observedLeading, observedComposer, observedScrollport, observedSeat
         const presenter = surfacePresenter.current || (surfacePresenter.current = createNativeSurfacePresenter(bridge, value => value.settings
           ? document.querySelector(`[data-dsh-native-surface="${value.settings}"]`) : panel.current))
@@ -2239,14 +2271,13 @@ const surface = remote ? document.querySelector(`[data-dsh-native-surface="${rem
 // Project dialogs have an explicit lifecycle; yield the native sibling as they open.
 const desktopDialogOpen = document.documentElement.hasAttribute('data-dsh-desktop-dialog-open') || document.documentElement.hasAttribute('data-dsh-about-open')
 const hostModalOpen = projectDialogOpen || cloudDeleteOpen || cloudRenameOpen || overlays.isModal(surface) || appRoot?.inert || desktopDialogOpen
-// Only the Library's own header gap can drag. Yield to host overlays before they receive input.
 workPanel.current?.toggleAttribute('data-dsh-library-active', Boolean(libraryActive && !surfaceOpen &&
   !hostModalOpen && !safeModePageOpen && !overlays.intersects(rect, workPanel.current)))
 const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.right - x), height: Math.max(0, rect.y + rect.height - y) })
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
 const keepChatUntilWorkPaints = morph?.to === 'work' && yieldedWorkMorph.current !== morph
-const chatVisible = !state.documentFailed && !waitingForContent && ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
+ const chatVisible = !state.documentFailed && state.connected && state.phase === 'ready' && !waitingForContent && ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
 // Native siblings do not inherit a hidden DOM page. Ignore opacity during landing
 // animation, but require a connected, laid out host seat before revealing the view.
 const seat = remote ? surface : panel.current?.hidden ? workPanel.current : panel.current
@@ -2278,8 +2309,7 @@ const presentation = { ...(palette ? { palette } : {}), ...composerGeometry, the
 // The modal may mount before its visibility event, and a remote section may
 // arrive before capture finishes. Treat both as one uninterrupted occlusion.
 if (bridge.capture && !state.documentFailed && mode === 'chat' && state.connected && !safeModePageOpen &&
-    (surfaceOpen || overlays.isModal(panel.current) || (desktopDialogOpen && seatVisible && chatVisible)) &&
-    !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
+    (surfaceOpen || overlays.isModal(panel.current) || (desktopDialogOpen && seatVisible && chatVisible)) && !panel.current.hidden && chatBounds.width > 0 && chatBounds.height > 0) {
   const foreground = remote ? { ...presentation, settings: remote.section, bounds, visible } : undefined
   return presenter.present({ ...presentation, visible: true, bounds: chatBounds }, true, () => overlays.defer(chatBounds, panel.current), foreground, occluded)
 }
@@ -2330,7 +2360,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (presentSurface.current === present) presentSurface.current = null
           stopWarmup(); seatVisibility.disconnect(); overlays.dispose(); interaction.disconnect(); resize.disconnect(); composerMount?.disconnect(); chromeLayout.disconnect(); theme.disconnect(); unsubscribeLocale(); window.removeEventListener('resize', present)
         }
-      }, [mode, waitingForContent, state.documentFailed, morph, workLanding, libraryActive, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
+      }, [mode, waitingForContent, state.documentFailed, state.phase, morph, workLanding, libraryActive, usesModuleFrame, macLoadingFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
       React.useEffect(() => { surfacePresenter.current?.invalidate() }, [state.path, state.pageId, state.phase])
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})
@@ -2338,6 +2368,13 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
       const showModePicker = mode === 'chat'
         ? !state.pageId && state.conversationId === 'new' && state.landing !== false
         : hasWorkLanding(state)
+      // The native WebContentsView is not available while the enterprise page is
+      // loading (or has failed). Keep a host-owned macOS drag strip in that gap;
+      // once the page is ready, the module, Chat header, or Work panel owns it.
+      const showLoadingDragStrip = macLoadingFrame
+      const showTopDragStrip = document.documentElement.dataset.platform === 'darwin' &&
+        (showLoadingDragStrip || mode === 'work') && !settingsOpen && !state.approvalsOpen && !state.accountDialogOpen &&
+        !state.signInPromptOpen && !projectDialogOpen && !cloudDeleteOpen && !cloudRenameOpen
       const chooseMode = (next) => {
         const before = navigation.snapshot()
         const request = ++modeIntent.current
@@ -2375,13 +2412,8 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         void measure().then(measured, () => measured())
         return true
       }
-      const keyDown = (event) => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-        event.preventDefault()
-        const next = event.key === 'Home' ? 'chat' : event.key === 'End' ? 'work' : mode === 'chat' ? 'work' : 'chat'
-        if (chooseMode(next)) tabs.current[next]?.focus()
-      }
-      return React.createElement('div', { className: 'dshModes' },
+      return React.createElement('div', { className: 'dshModes', 'data-dsh-loading-drag-strip': showLoadingDragStrip ? '' : undefined, 'data-dsh-top-drag-strip': showTopDragStrip ? '' : undefined },
+        showTopDragStrip && React.createElement('div', { className: 'dshLoadingDragStrip', 'aria-hidden': 'true' }),
         state.signInPromptOpen && React.createElement(Modal, {
           open: true, title: t('signInTitle'), closeLabel: t('close'), onClose: navigation.dismissSignIn,
           footer: React.createElement('div', { className: 'dshChatSignInActions' },
@@ -2390,11 +2422,15 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         }, React.createElement('p', { className: 'dshChatSignInDescription' }, t('signInDescription'))),
         waitingForContent && React.createElement('div', { className: 'dshChatStatus', role: 'progressbar', 'aria-label': t('loading') }),
         !waitingForContent && showModePicker && React.createElement('header', { className: 'dshModesHeader' },
-          React.createElement('div', { role: 'tablist', 'aria-label': t('label'), className: 'dshModesTabs', onKeyDown: keyDown },
-            ...['chat', 'work'].map((key) => React.createElement('button', { key, id: `dsh-mode-${key}`, type: 'button', role: 'tab', 'aria-selected': mode === key, 'aria-controls': `dsh-panel-${key}`, tabIndex: mode === key ? 0 : -1, ref: (node) => { tabs.current[key] = node }, onClick: () => chooseMode(key) }, t(key))))),
+          React.createElement(SegmentedTabs, {
+            size: 'sm', className: 'dshModesTabs', label: t('label'), value: mode, onChange: chooseMode,
+            items: ['chat', 'work'].map(value => ({
+              value, label: t(value), id: `dsh-mode-${value}`, panelId: `dsh-panel-${value}`
+            }))
+          })),
         React.createElement('div', { className: 'dshModeStage', style: waitingForContent ? { visibility: 'hidden' } : undefined }, React.createElement('section', {
           ref: workPanel, id: 'dsh-panel-work', role: 'tabpanel', 'aria-label': t('work'), hidden: mode !== 'work' && !morph,
-          inert: mode !== 'work' || morph ? '' : undefined, 'aria-hidden': mode !== 'work' || undefined,
+          inert: mode !== 'work' || morph ? '' : undefined, 'aria-hidden': mode !== 'work' || undefined, 'aria-labelledby': showModePicker ? 'dsh-mode-work' : undefined,
           'data-keep-landing-layout': hasWorkLanding(state) ? '' : undefined,
           className: 'dshModeBody dshWorkContent', 'data-reveal-controls': mode === 'work' && animateWork,
           onAnimationEnd: event => {
@@ -2402,7 +2438,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           },
           style: { gridTemplateColumns: columns }
         }, work, resizeHandle),
-        React.createElement('section', { ref: panel, id: 'dsh-panel-chat', 'data-dsh-native-surface': '', role: 'tabpanel', 'aria-label': t('chat'), hidden: mode !== 'chat' || Boolean(morph), className: 'dshModeBody' },
+        React.createElement('section', { ref: panel, id: 'dsh-panel-chat', 'data-dsh-native-surface': '', role: 'tabpanel', 'aria-label': t('chat'), 'aria-labelledby': showModePicker ? 'dsh-mode-chat' : undefined, hidden: mode !== 'chat' || Boolean(morph), className: 'dshModeBody' },
           React.createElement('div', { className: 'dshChatStatus', role: 'status' },
             React.createElement('p', null, state.documentFailed ? t('documentError') : state.phase === 'error' ? t('error') : state.phase === 'ready' ? '' : t('loading')),
             state.connected && (state.documentFailed || state.phase === 'error') && React.createElement('button', { type: 'button', onClick: () => { void window.dshEnterpriseChat.retry().catch(() => {}) } }, t(state.documentFailed ? 'reloadPage' : 'retry'))))))
@@ -2743,17 +2779,23 @@ function installDesktopModes(ctx) {
             .dshNavigationMenuEntry:hover>div>button,.dshNavigationMenuEntry:hover>button[role=menuitem]{background-color:var(--dsw-alias-interactive-bg-hover)}
             .dshNavigationMenuEntry .dshNavigationPinButton:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:transparent;border:0;box-shadow:none}
           }
-          .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
+          .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;position:relative;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
+          /* Before the embedded BiSheng page paints, the host still owns the titlebar. */
+          html[data-platform=darwin] .dshLoadingDragStrip{position:fixed;inset:0 0 auto;height:48px;z-index:100;-webkit-app-region:drag}
+          html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip] :is(button,a[href],input,textarea,select,[role=button],[role=link],[tabindex],[contenteditable]){-webkit-app-region:no-drag}
+          html[data-platform=darwin] .dshModes[data-dsh-top-drag-strip] .dshWorkContent{position:relative;z-index:101;pointer-events:none}
+          html[data-platform=darwin] .dshModes[data-dsh-top-drag-strip] .dshWorkContent :is(button,a[href],input,textarea,select,[role=button],[role=link],[tabindex],[contenteditable]){pointer-events:auto;-webkit-app-region:no-drag}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
-          .dshModesTabs{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(2,1fr);padding:3px;border-radius:24px;background:var(--dsw-alias-bg-layer-2);-webkit-app-region:no-drag}
-          /* Keep one indicator mounted so it can slide without delaying the mode change. */
-          .dshModesTabs::before{content:'';position:absolute;inset-block:3px;inset-inline-start:3px;width:calc(50% - 3px);z-index:-1;border-radius:20px;background:var(--dsw-alias-interactive-bg-hover-solid);pointer-events:none;transform:translateX(0);transition:transform 200ms cubic-bezier(.35,0,.25,1)}
-          .dshModesTabs:has(>#dsh-mode-work[aria-selected=true])::before{transform:translateX(100%)}
-          .dshModesTabs:dir(rtl):has(>#dsh-mode-work[aria-selected=true])::before{transform:translateX(-100%)}
-          .dshModesTabs button{font:inherit;font-size:13px;min-width:96px;height:30px;padding:0 20px;border:0;border-radius:20px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
-          .dshModesTabs button[aria-selected=true]{color:var(--dsw-alias-label-primary)}
-          .dshModes button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+          /* The loading strip is a positioned drag surface. Raise the mode switcher
+             above it so its no-drag buttons keep receiving clicks during failures. */
+          html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip] .dshModesHeader{position:relative;z-index:101}
+          .dshModesTabs{box-sizing:border-box;width:fit-content;min-width:min(240px,100%);-webkit-app-region:no-drag}
+          .dshModesFallbackTabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:2px;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-module-platform);-webkit-app-region:no-drag}
+          .dshModesFallbackTabs button{font:inherit;height:30px;padding:0 12px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+          .dshModesFallbackTabs button[aria-selected=true]{background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font-weight:500}
+          .dshModesFallbackTabs button:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          .dshModesTabs button:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
           .dshModeStage{flex:1;min-width:0;min-height:0;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr)}
           .dshModeBody{grid-area:1/1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}.dshModeBody[hidden]{display:none}
           /* Chat is measured and revealed before its DOM panel is unhidden. Keep the grip
@@ -2802,7 +2844,6 @@ function installDesktopModes(ctx) {
             to { opacity: 1; translate: 0 0; clip-path: inset(-8px); }
           }
           @media(prefers-reduced-motion:reduce){
-            .dshModesTabs::before{transition:none}
             .dshWorkContent[data-reveal-controls=true] [data-content-phase="hero"] :has(> [data-slot="conversation.hero.workspace"]){animation:none}
           }
           .dshSharedCollection{min-width:0}

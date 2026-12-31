@@ -714,7 +714,7 @@ export function installWorkFiles(ctx, React, { Modal, Button, Menu, Checkbox, To
       .bsLibrary header{min-height:32px;align-items:flex-start;justify-content:space-between}
       html[data-platform=darwin] .bsLibrary header{padding-left:max(0px,calc(var(--dsh-frame-leading-clearance,0px) - var(--library-gutter)))}
       .bsFilesDrag{display:none}
-      html[data-platform=darwin]:not([data-fullscreen]) [data-dsh-library-active] .bsFilesDrag:not([inert] *){display:block;flex:1 0 32px;min-width:32px;align-self:stretch;-webkit-app-region:drag}
+      html[data-platform=darwin]:not([data-fullscreen]) [data-dsh-library-active] .bsFilesDrag:not([inert] *){position:relative;z-index:102;display:block;flex:1 0 32px;min-width:32px;align-self:stretch;pointer-events:auto;-webkit-app-region:drag}
       .bsLibrary header span{min-height:28px}
       /* Collapsed macOS sidebars leave ~160px leading clearance. Keep a drag gap
          between the title and privacy label; the label shrinks before the gap does. */

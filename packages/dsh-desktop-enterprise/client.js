@@ -2293,6 +2293,27 @@ window.__ModuleLoader__.load({
       return { summary, storage }
     }
 
+    function UsageSkeleton({ label }) {
+      const block = (className, key) => h('span', { key, className: `dshUsageSkeletonBlock ${className}`, 'data-slot': 'skeleton', 'aria-hidden': 'true' })
+      return h('div', { className: 'dshUsageSkeleton', role: 'status', 'aria-label': label },
+        h('div', { className: 'dshUsageSkeletonOverview', 'aria-hidden': 'true' }, ...[0, 1, 2].map(index => h('div', { key: index },
+          block('dshUsageSkeletonValue', `value-${index}`), block('dshUsageSkeletonLabel', `label-${index}`)))),
+        h('div', { className: 'dshUsageSkeletonPeriod', 'aria-hidden': 'true' }, block('dshUsageSkeletonPeriodLine', 'period')),
+        h('div', { className: 'dshUsageSkeletonModel', 'aria-hidden': 'true' },
+          h('div', { className: 'dshUsageSkeletonHeader' }, block('dshUsageSkeletonTitle', 'title'), block('dshUsageSkeletonControl', 'control')),
+          h('div', { className: 'dshUsageSkeletonCalendar' },
+            h('div', { className: 'dshUsageSkeletonMonths' }, ...Array.from({ length: 12 }, (_, index) => block('dshUsageSkeletonMonth', `month-${index}`))),
+            h('div', { className: 'dshUsageSkeletonGrid' }, ...Array.from({ length: 364 }, (_, index) => block('dshUsageSkeletonDay', `day-${index}`))),
+            h('div', { className: 'dshUsageSkeletonFooter' }, block('dshUsageSkeletonFooterLine', 'footer'), block('dshUsageSkeletonLegend', 'legend')))),
+        )
+    }
+
+    function UsageStorageSkeleton() {
+      const block = (className, key) => h('span', { key, className: `dshUsageSkeletonBlock ${className}`, 'data-slot': 'skeleton', 'aria-hidden': 'true' })
+      return h('div', { className: 'dshUsageSkeletonStorage', 'aria-hidden': 'true' },
+        block('dshUsageSkeletonStorageLabel', 'storage-label'), block('dshUsageSkeletonStorageValue', 'storage-value'), block('dshUsageSkeletonStorageProgress', 'storage-progress'))
+    }
+
     function Usage({ t, credits, creditsLabel, creditsHelp, models, usage, usageIdentity }) {
       const [state, setState] = useState({ phase: 'loading' })
       const [metric, setMetric] = useState('tokens')
@@ -2354,7 +2375,8 @@ window.__ModuleLoader__.load({
       const failure = key => h('div', { className: 'dshSettingsStatus', role: 'alert' }, h('p', null, t(key)), h('button', { type: 'button', onClick: () => setAttempt(value => value + 1) }, t('again')))
       let content
       if (current.phase === 'signedOut') content = h('div', { className: 'dshSettingsStatus' }, h('p', null, t('signIn')), h('button', { type: 'button', onClick: openAccount }, t('openAccount')))
-      else if (current.phase !== 'ready') content = h('div', { className: 'dshSettingsStatus', role: current.phase === 'error' ? 'alert' : 'status' }, h('p', null, t(current.phase === 'unsupported' ? 'restart' : current.phase === 'error' ? 'usageError' : 'loading')), current.phase === 'error' && h('button', { type: 'button', onClick: () => setAttempt(value => value + 1) }, t('again')))
+      else if (current.phase === 'loading') content = h(UsageSkeleton, { label: t('loading') })
+      else if (current.phase !== 'ready') content = h('div', { className: 'dshSettingsStatus', role: current.phase === 'error' ? 'alert' : 'status' }, h('p', null, t(current.phase === 'unsupported' ? 'restart' : 'usageError')), current.phase === 'error' && h('button', { type: 'button', onClick: () => setAttempt(value => value + 1) }, t('again')))
       else if (!data) content = failure('usageError')
       else {
         const value = point => metric === 'tokens' ? point.total_tokens : point.message_count
@@ -2397,7 +2419,7 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'dshSettingsSection dshUsage', 'aria-busy': current.phase === 'loading' },
         content,
         models,
-        storage?.status === 'error' ? failure('storageError') : storage?.status === 'ready' && h(React.Fragment, null,
+        current.phase === 'loading' ? h(UsageStorageSkeleton) : storage?.status === 'error' ? failure('storageError') : storage?.status === 'ready' && h(React.Fragment, null,
           h('div', { className: 'dshUsageStorage' }, h('span', null, t('storage')), h('span', null, quota ? t('storageValue', { used: size(quota.used, unit), limit: quota.limit === -1 ? t('unlimited') : size(quota.limit, unit) }) : t('unavailable'))),
           quota && quota.limit !== -1 && h('progress', { className: 'dshUsageProgress', value: quota.limit > 0 ? Math.min(1, quota.used / quota.limit) : 1, max: 1, 'aria-label': t('storage') })))
     }
@@ -2786,6 +2808,9 @@ window.__ModuleLoader__.load({
       .dshUsage{min-width:0}.dshUsageStorage{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:14px}.dshUsageStorage>span:last-child,.dshUsage .dshSettingsHint{color:var(--dsw-alias-label-secondary)}.dshUsageProgress{width:100%;height:6px;margin-top:10px;accent-color:var(--dsw-alias-state-business-primary)}
       .dshUsageModel{margin-top:28px}.dshUsageHeader{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px}.dshUsageHeader h3{margin:0;font-size:16px;font-weight:600}.dshUsageCalendarScroll{overflow-x:auto;padding-bottom:4px}.dshUsageMonths{display:grid;min-width:440px;gap:3px;margin-bottom:8px;color:var(--dsw-alias-label-secondary);font-size:12px}.dshUsageMonths span{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:clip}.dshUsageMonths span:last-child{text-align:right}.dshUsageGrid{display:grid;grid-template-rows:repeat(7,1fr);min-width:440px;gap:3px}.dshUsageDay{aspect-ratio:1;border-radius:2px;background:var(--dsw-alias-interactive-bg-hover)}.dshUsageDay[data-level='1']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 25%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='2']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='3']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,var(--dsw-alias-interactive-bg-hover))}.dshUsageDay[data-level='4']{background:var(--dsw-alias-state-business-primary)}.dshUsageDay[data-level='unknown']{outline:1px dashed var(--dsw-alias-border-l2);outline-offset:-1px;background:transparent}.dshUsageTotals{margin:26px 0 12px}.dshUsageTotals dt{font-size:14px;color:var(--dsw-alias-label-secondary)}.dshUsageTotals dd{margin:8px 0 0;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}.dshUsage .dshSettingsHint{font-size:12px;line-height:1.6}
       .dshUsageOverview{display:flex;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:14px 0;gap:0}.dshUsageOverview>div{flex:1;min-width:0;text-align:center;padding:0 10px;display:flex;flex-direction:column-reverse;gap:6px}.dshUsageOverview>div+div{border-left:1px solid var(--dsw-alias-border-l2)}.dshUsageOverview dt{font-size:12px;color:var(--dsw-alias-label-secondary)}.dshUsageOverview dd{margin:0;font-size:18px;font-weight:500;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.dshUsagePeriod{margin:10px 0 0}.dshUsageCalendarScroll{display:flex;flex-direction:column}.dshUsageMonths{order:1;margin:8px 0 0}.dshUsageFooter{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin-top:10px}.dshUsageFooter>.dshSettingsHint{margin:0}.dshUsageLegend{display:flex;align-items:center;justify-content:flex-end;flex:none;margin-left:auto;gap:4px;font-size:11px;color:var(--dsw-alias-label-secondary)}.dshUsageLegend .dshUsageDay{width:9px;height:9px}.dshUsageStorage{margin-top:24px;padding-top:20px;border-top:1px solid var(--dsw-alias-border-l2)}
+       .dshUsageSkeleton{display:flex;flex-direction:column;min-width:0}.dshUsageSkeletonBlock{display:block;max-width:100%;height:12px;border-radius:4px;background-color:var(--dsw-alias-interactive-bg-hover);animation:none}.dshUsageSkeletonOverview{display:flex;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:14px 0;gap:0}.dshUsageSkeletonOverview>div{flex:1;min-width:0;padding:0 10px;display:flex;flex-direction:column;align-items:center;gap:6px}.dshUsageSkeletonOverview>div+div{border-left:1px solid var(--dsw-alias-border-l2)}.dshUsageSkeletonValue{width:42%;height:18px}.dshUsageSkeletonLabel{width:56%;height:12px}.dshUsageSkeletonPeriod{margin:10px 0 0}.dshUsageSkeletonPeriodLine{width:48%;height:12px}.dshUsageSkeletonModel{margin-top:28px}.dshUsageSkeletonHeader{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}.dshUsageSkeletonTitle{width:76px;height:16px}.dshUsageSkeletonControl{width:112px;height:34px;border-radius:6px}.dshUsageSkeletonCalendar{display:flex;flex-direction:column;overflow-x:auto;padding-bottom:4px}.dshUsageSkeletonMonths{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));min-width:440px;gap:3px;margin:8px 0}.dshUsageSkeletonMonth{width:70%;height:12px}.dshUsageSkeletonGrid{display:grid;grid-template-columns:repeat(52,minmax(0,1fr));grid-template-rows:repeat(7,1fr);min-width:440px;gap:3px}.dshUsageSkeletonDay{width:100%;height:auto;min-height:7px;aspect-ratio:1;border-radius:2px}.dshUsageSkeletonFooter{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:10px}.dshUsageSkeletonFooterLine{width:38%;height:12px}.dshUsageSkeletonLegend{width:25%;height:12px}.dshUsageSkeletonStorage{display:grid;grid-template-columns:1fr auto;gap:10px 12px;margin-top:24px;padding-top:20px;border-top:1px solid var(--dsw-alias-border-l2)}.dshUsageSkeletonStorageLabel{width:90px}.dshUsageSkeletonStorageValue{width:140px;justify-self:end}.dshUsageSkeletonStorageProgress{grid-column:1 / -1;width:100%;height:6px}@keyframes dshUsageSkeletonBreathe{50%{opacity:.4}}
+       @media(prefers-reduced-motion:no-preference){.dshUsageSkeletonBlock{animation:dshUsageSkeletonBreathe 1.6s ease-in-out infinite}}
+       @media(prefers-reduced-motion:reduce){.dshUsageSkeletonBlock{animation:none}}
       .dshSettingsSection{color:var(--dsw-alias-label-primary)}.dshSettingsSection h2{font-size:18px;font-weight:600;margin:0 0 20px}.dshSettingsRemote{height:max(360px,calc(min(800px,100vh - 80px) - 220px));position:relative;min-width:0}
       .dshRemoteLoading{position:absolute;inset:0;display:grid;place-items:center;color:var(--dsh-enterprise-loading-color,var(--dsw-alias-state-business-primary));pointer-events:none}
       .dshRemoteLoading svg{transform-origin:center;mask-image:conic-gradient(from 90deg,transparent,currentColor);animation:dshRemoteSpin 1.1s linear infinite,dshRemoteBreathe .72s ease-in-out infinite}

@@ -23,18 +23,27 @@ vi.mock('electron', async () => {
   return {
     // chat-view re-reads projects on browser-window-focus.
     app: Object.assign(new EventEmitter(), { getAppPath: () => process.cwd() }),
-    session: { fromPartition: () => {
-      const isolated = { webRequest: { onCompleted: vi.fn() }, fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })), cookies: { set: vi.fn(async () => {}) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
+     session: { fromPartition: () => {
+       const isolated = Object.assign(new EventEmitter(), {
+         webRequest: { onCompleted: vi.fn(), onBeforeRequest: vi.fn() },
+         resolveHost: vi.fn(async () => ({ endpoints: [{ address: '93.184.216.34', family: 'ipv4' }] })),
+         fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })),
+         cookies: { set: vi.fn(async () => {}) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}),
+         setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), setDevicePermissionHandler: vi.fn(), setDisplayMediaRequestHandler: vi.fn()
+       })
       fake.sessions.push(isolated)
       return isolated
     } },
-    shell: { openExternal: vi.fn(async () => {}) },
-    BrowserWindow: class extends EventEmitter {
-      constructor(public options: Electron.BrowserWindowConstructorOptions) {
-        super()
-        fake.windows.push(this)
-      }
-      webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+     shell: { openExternal: vi.fn(async () => {}) },
+     BrowserWindow: class extends EventEmitter {
+       destroyed = false
+       webContents: any
+       constructor(public options: Electron.BrowserWindowConstructorOptions) {
+         super()
+         fake.windows.push(this)
+         this.webContents = Object.assign(new EventEmitter(), { session: options.webPreferences?.session, setWindowOpenHandler: vi.fn(), isDestroyed: () => this.destroyed })
+       }
+       getBounds = () => ({ x: 0, y: 0, width: 1280, height: 860 })
       loadURL = vi.fn(async (url: string) => {
         if (fake.appFailures && url.startsWith('https:')) {
           fake.appFailures -= 1
@@ -42,9 +51,9 @@ vi.mock('electron', async () => {
         }
         Object.assign(this.webContents, { getURL: () => url })
       })
-      isDestroyed = () => false
-      close = vi.fn(() => this.emit('closed'))
-      destroy = vi.fn(() => this.emit('closed'))
+       isDestroyed = () => this.destroyed
+       close = vi.fn(() => { this.destroyed = true; this.emit('closed') })
+       destroy = vi.fn(() => { this.destroyed = true; this.emit('closed') })
     },
     WebContentsView: class {
       webContents: any
@@ -58,7 +67,8 @@ vi.mock('electron', async () => {
       constructor(public options: any) {
         let url = ''
         let zoom = 1
-        this.webContents = Object.assign(new EventEmitter(), { id: fake.views.length + 100, session: options.webPreferences.session, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), focus: vi.fn(), send: vi.fn(), mainFrame: {}, getURL: () => url, setURL: (next: string) => { url = next }, getZoomFactor: () => zoom, setZoomFactor: vi.fn((value: number) => { zoom = value }), capturePage: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,fixture' })), close: vi.fn(() => { if (fake.emitCloseAsGone) { const contents = this.webContents; setTimeout(() => contents.emit('render-process-gone'), 0) } }), executeJavaScript: vi.fn(async () => {}), executeJavaScriptInIsolatedWorld: vi.fn(async () => {}), insertCSS: vi.fn(async () => 'key'), loadURL: vi.fn(async (next: string) => {
+         let destroyed = false
+         this.webContents = Object.assign(new EventEmitter(), { id: fake.views.length + 100, session: options.webPreferences.session, isDestroyed: () => destroyed, setWindowOpenHandler: vi.fn(), focus: vi.fn(), send: vi.fn(), mainFrame: {}, getURL: () => url, setURL: (next: string) => { url = next }, getZoomFactor: () => zoom, setZoomFactor: vi.fn((value: number) => { zoom = value }), capturePage: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,fixture' })), close: vi.fn(() => { destroyed = true; if (fake.emitCloseAsGone) { const contents = this.webContents; setTimeout(() => contents.emit('render-process-gone'), 0) } }), executeJavaScript: vi.fn(async () => {}), executeJavaScriptInIsolatedWorld: vi.fn(async () => {}), insertCSS: vi.fn(async () => 'key'), loadURL: vi.fn(async (next: string) => {
           if (fake.hangLoads) return await new Promise<void>(() => {})
           if (fake.loadFailures > 0) { fake.loadFailures -= 1; throw Object.assign(new Error('load failed'), { code: fake.loadErrorCode }) }
           url = fake.loadLanding ?? next
@@ -128,6 +138,9 @@ describe('enterprise Chat host boundary', () => {
         open({ url: link })
         expect(shell.openExternal).toHaveBeenCalledWith(link)
       }
+      const externalCalls = vi.mocked(shell.openExternal).mock.calls.length
+      for (const link of ['https://10.0.0.8/help', 'https://intranet.local/docs', 'http://127.0.0.1:51568/', 'https://[::ffff:a00:8]/']) open({ url: link })
+      expect(shell.openExternal).toHaveBeenCalledTimes(externalCalls)
       contents.setURL(base + '/workspace/c/new')
       open({ url })
       expect(shell.openExternal).toHaveBeenCalledWith(url)
@@ -135,6 +148,117 @@ describe('enterprise Chat host boundary', () => {
       f.change({ connected: false, connectionKey: '' })
       expect(child.destroy).toHaveBeenCalledOnce()
     } finally { f.host.dispose() }
+  })
+
+  it('opens external apps in separate sandboxed windows without enterprise cookies', async () => {
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      const url = 'https://enterprise.example/workspace/external-apps/070a415586db47ef8241445705d223e0/open?view=mine#today'
+      contents.setURL('https://enterprise.example/workspace/apps?embed=dsh')
+      const calls = vi.mocked(shell.openExternal).mock.calls.length
+      for (const link of ['file:///tmp/test', 'javascript:void(0)', 'https://user:pass@tasks.example/']) open({ url: link })
+      expect(fake.windows).toHaveLength(0)
+      expect(open({ url })).toEqual({ action: 'deny' })
+      open({ url: 'https://enterprise.example/workspace/external-apps/another/open' })
+      expect(shell.openExternal).toHaveBeenCalledTimes(calls)
+      const [child, other] = fake.windows
+      if (!child || !other) throw new Error('Missing external windows')
+      const relay = fake.views[1].webContents
+      expect(relay.session).toBe(contents.session)
+      expect(relay.loadURL).toHaveBeenCalledWith(url)
+      const redirect = { preventDefault: vi.fn() }
+      const destination = 'https://external.example/workspace/c?view=mine#today'
+      relay.emit('will-navigate', redirect, destination)
+      await flush()
+      expect(redirect.preventDefault).toHaveBeenCalledOnce()
+      expect(relay.close).toHaveBeenCalledOnce()
+      expect(child.loadURL).toHaveBeenCalledWith(destination)
+      expect(child.options).toMatchObject({ width: 1280, height: 860 })
+      const prefs = child.options.webPreferences
+      expect(prefs).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true })
+      expect(prefs?.preload).toBeUndefined()
+      expect(prefs?.session).toBeDefined()
+      expect(prefs?.session).not.toBe(contents.session)
+      expect(other.options.webPreferences?.session).not.toBe(contents.session)
+      expect(other.options.webPreferences?.session).toBe(prefs?.session)
+      const event = { preventDefault: vi.fn() }
+      child.webContents.emit('will-redirect', event, 'https://login.example/signin')
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      child.webContents.emit('will-navigate', event, 'file:///tmp/test')
+      child.webContents.emit('will-redirect', event, 'custom:launch')
+      expect(event.preventDefault).toHaveBeenCalledTimes(2)
+      child.close()
+      expect(prefs?.session?.clearStorageData).not.toHaveBeenCalled()
+      expect(contents.session.clearStorageData).not.toHaveBeenCalled()
+      contents.setURL('https://enterprise.example/workspace/c/new')
+      open({ url })
+      expect(shell.openExternal).toHaveBeenCalledWith(url)
+      f.change({ connected: false, connectionKey: '' })
+      expect(other.destroy).toHaveBeenCalledOnce()
+    } finally { f.host.dispose() }
+  })
+
+  it('keeps external app popups in the same BiSheng window session and reports a direct launch response', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    try {
+      f.host.present(f.owner, presentation)
+      await flush()
+      const contents = fake.views[0].webContents
+      contents.setURL('https://enterprise.example/workspace/apps?embed=dsh')
+      const open = contents.setWindowOpenHandler.mock.calls[0][0]
+      const launch = 'https://enterprise.example/workspace/external-apps/070a415586db47ef8241445705d223e0/open'
+      open({ url: launch })
+      const child = fake.windows[0]
+      if (!child) throw new Error('Missing external app window')
+      await flush()
+      const relay = fake.views[1].webContents
+      relay.emit('did-finish-load')
+      await vi.advanceTimersByTimeAsync(500)
+      await flush()
+      expect(relay.close).not.toHaveBeenCalled()
+      const redirect = { preventDefault: vi.fn() }
+      relay.emit('will-redirect', redirect, 'https://enterprise.example/workspace/external-apps/070a415586db47ef8241445705d223e0/open/', false, true)
+      expect(redirect.preventDefault).not.toHaveBeenCalled()
+      relay.emit('will-navigate', redirect, 'https://external.example/workspace/c?view=mine')
+      await flush()
+      expect(redirect.preventDefault).toHaveBeenCalledOnce()
+      expect(relay.close).toHaveBeenCalledOnce()
+      expect(child.loadURL).toHaveBeenCalledWith('https://external.example/workspace/c?view=mine')
+      const popupOpen = (child.webContents as any).setWindowOpenHandler.mock.calls[0][0]
+      const popupResult = popupOpen({ url: 'https://external.example/oauth/authorize', postBody: { contentType: 'application/x-www-form-urlencoded', data: 'code=fixture' } })
+      expect(popupResult.action).toBe('allow')
+      expect(popupResult.overrideBrowserWindowOptions.webPreferences.session).toBe(child.options.webPreferences?.session)
+      expect(child.loadURL).toHaveBeenCalledTimes(1)
+      const popup = Object.assign(new EventEmitter(), {
+        webContents: Object.assign(new EventEmitter(), { session: child.options.webPreferences?.session, setWindowOpenHandler: vi.fn(), getURL: () => 'https://external.example/oauth/authorize', isDestroyed: () => false }),
+        isDestroyed: () => false,
+        destroy: vi.fn()
+      })
+      child.webContents.emit('did-create-window', popup, { url: 'https://external.example/oauth/authorize' })
+      expect(popup.webContents.setWindowOpenHandler).toHaveBeenCalledOnce()
+      const isolated = fake.sessions.find(session => session.webRequest.onBeforeRequest.mock.calls.length > 0)
+      if (!isolated) throw new Error('Missing external session')
+      const requestGuard = isolated.webRequest.onBeforeRequest.mock.calls[0][0]
+      const requestDecision = (url: string) => new Promise(resolve => requestGuard({ url }, resolve))
+      expect(await requestDecision('https://external.example/resource')).toEqual({ cancel: false })
+       isolated.resolveHost.mockResolvedValueOnce({ endpoints: [{ address: '10.0.0.8', family: 'ipv4' }] })
+       expect(await requestDecision('https://alias.example/resource')).toEqual({ cancel: true })
+       isolated.resolveHost.mockResolvedValueOnce({ endpoints: [{ address: '::ffff:10.0.0.8', family: 'ipv6' }] })
+       expect(await requestDecision('https://alias.example/resource')).toEqual({ cancel: true })
+       isolated.resolveHost.mockResolvedValueOnce({ endpoints: [{ address: '93.184.216.34', family: 'ipv4' }, { address: '192.168.1.10', family: 'ipv4' }] })
+       expect(await requestDecision('https://alias.example/resource')).toEqual({ cancel: true })
+       expect(await requestDecision('https://localhost/resource')).toEqual({ cancel: true })
+       expect(await requestDecision('https://intranet.local/resource')).toEqual({ cancel: true })
+       expect(await requestDecision('https://external.example:8080/resource')).toEqual({ cancel: true })
+      const externalDownload = { preventDefault: vi.fn() }
+      isolated.emit('will-download', externalDownload)
+      expect(externalDownload.preventDefault).toHaveBeenCalledOnce()
+    } finally { f.host.dispose(); vi.useRealTimers() }
   })
 
   it.each(['retry', 'crash', 'network retry'])('preserves the hosted document and refreshes its session on Chat %s', async reason => {
@@ -840,7 +964,10 @@ it('requests a fresh project conversation even when the same draft URL is alread
     const view = fake.views[0]
     const loads = view.webContents.loadURL.mock.calls.length
     view.webContents.executeJavaScript.mockClear()
-    view.webContents.executeJavaScript.mockResolvedValue(true)
+    view.webContents.executeJavaScript.mockImplementation(async (code: string) => {
+      if (code.includes('dsh:navigate')) view.webContents.setURL('https://enterprise.example/workspace/c/new?projectId=' + projectId)
+      return true
+    })
     await f.host.open('new', projectId)
     expect(view.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(`path: "/c/new?projectId=${projectId}"`))
     expect(view.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('resetDraft: true'))
@@ -855,7 +982,10 @@ it('uses in-document conversation navigation and preserves view geometry while W
     await flush()
     await f.host.history(1)
     const view = fake.views[0]
-    view.webContents.executeJavaScript.mockResolvedValue(true)
+    view.webContents.executeJavaScript.mockImplementation(async (code: string) => {
+      if (code.includes('dsh:navigate')) view.webContents.setURL('https://enterprise.example/workspace/c/cloud-a')
+      return true
+    })
     view.setBounds.mockClear()
     view.setBackgroundColor.mockClear()
     f.host.present(f.owner, { ...presentation, visible: false, theme: 'light', bounds: { x: 0, y: 48, width: 0, height: 0 } })

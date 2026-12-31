@@ -73,7 +73,8 @@ export class EnterpriseLoginGateView {
 
   constructor(private readonly window: BrowserWindow, private readonly onAction: LoginGateActionHandler, options: LoginGateOptions = {}) {
     const nonce = randomBytes(16).toString('base64url')
-    this.dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(loginGatePage(nonce, options.chinese === true, usesDesktopCaption(process.platform)))
+    const desktopCaption = usesDesktopCaption(process.platform)
+    this.dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(loginGatePage(nonce, options.chinese === true, desktopCaption, process.platform === 'darwin'))
     this.view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, webSecurity: true, nodeIntegration: false } })
     this.view.setBackgroundColor('#0c121c')
     this.view.webContents.on('will-navigate', this.navigateHandler)

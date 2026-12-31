@@ -14,10 +14,18 @@ const illustration = `<svg width="120" height="120" viewBox="0 0 400 400" fill="
 // Keep the original URL and its query out of this document.
 export const RETRY_LINK = 'https://retry.invalid/'
 
-export function hostedAppErrorPage(appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>): string {
+export function hostedAppErrorPage(appearance?: Pick<EnterpriseChatPresentation, 'theme' | 'locale'>, kind: 'load' | 'timeout' | 'unexpected' = 'load'): string {
   const en = appearance?.locale === 'en'
-  const title = en ? 'Unable to load the app' : '应用暂时无法访问'
-  const hint = en ? 'Check your network connection or try again later.' : '请检查网络连接，或稍后重试。'
+  const title = kind === 'timeout'
+    ? (en ? 'The app took too long to open' : '应用打开超时')
+    : kind === 'unexpected'
+      ? (en ? 'The app did not return a valid page' : '应用启动返回异常')
+      : (en ? 'Unable to load the app' : '应用暂时无法访问')
+  const hint = kind === 'timeout'
+    ? (en ? 'Check your network connection and try again.' : '请检查网络连接后重试。')
+    : kind === 'unexpected'
+      ? (en ? 'The app service did not return a usable destination. Try again later.' : '应用服务没有返回可用页面，请稍后重试。')
+      : (en ? 'Check your network connection or try again later.' : '请检查网络连接，或稍后重试。')
   const html = `<!doctype html><html lang="${en ? 'en' : 'zh-CN'}"><head>
 <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>${title}</title><style>
