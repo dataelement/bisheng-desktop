@@ -33,6 +33,18 @@ afterEach(() => {
   delete window.dshEnterpriseChat
   vi.useRealTimers()
 })
+it('keeps a macOS drag strip available while the enterprise page is loading or disconnected', async () => {
+  document.documentElement.dataset.platform = 'darwin'
+  const f = fixture({ initialState: { phase: 'loading', connected: false } })
+  const modes = document.querySelector('.dshModes')
+  expect(modes?.hasAttribute('data-dsh-loading-drag-strip')).toBe(true)
+  await f.change({ phase: 'ready', connected: true })
+  expect(modes?.hasAttribute('data-dsh-loading-drag-strip')).toBe(false)
+  await f.change({ phase: 'error', connected: false })
+  expect(modes?.hasAttribute('data-dsh-loading-drag-strip')).toBe(true)
+  await f.change({ settingsOpen: true })
+  expect(modes?.hasAttribute('data-dsh-loading-drag-strip')).toBe(false)
+})
 function fixture({ capture, palette, initialState = {} } = {}) {
   // Vitest compiles the primitive’s TSX source with the classic JSX runtime.
   vi.stubGlobal('React', React)

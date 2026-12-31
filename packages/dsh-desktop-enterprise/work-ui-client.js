@@ -2116,6 +2116,13 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
         !projectDialogOpen && !cloudDeleteOpen ? candidate : undefined
       const squarePage = /^\/square\/?$/u.test(state.path ?? '')
       const usesModuleFrame = squarePage || /^\/(?:knowledge|channel)(?:\/|$)|^\/(?:apps|skills|capabilities)\/?$/u.test(state.path ?? '')
+      // Keep a host-owned top band even before the remote document is ready. The
+      // native view must start below the band, otherwise it would cover the CSS
+      // drag hit area while Chromium is still painting or recovering the page.
+      const macLoadingFrame = document.documentElement.dataset.platform === 'darwin' &&
+        (waitingForContent || !state.connected || state.phase !== 'ready' || state.documentFailed) &&
+        !settingsOpen && !state.approvalsOpen && !state.accountDialogOpen && !state.signInPromptOpen &&
+        !projectDialogOpen && !cloudDeleteOpen && !cloudRenameOpen
       React.useEffect(() => navigation.start(), [navigation])
       const panel = React.useRef(null)
       const workPanel = React.useRef(null)
@@ -2214,7 +2221,7 @@ function DesktopModes({ work, columns, resizeHandle, navigation, t, locale }) {
         const bridge = window.dshEnterpriseChat
         if (!bridge) return
         const appRoot = document.getElementById('root')
-        const macModuleFrame = usesModuleFrame && document.documentElement.dataset.platform === 'darwin'
+        const macModuleFrame = (usesModuleFrame || macLoadingFrame) && document.documentElement.dataset.platform === 'darwin'
         let observedLeading, observedComposer, observedScrollport, observedSeat
         const presenter = surfacePresenter.current || (surfacePresenter.current = createNativeSurfacePresenter(bridge, value => value.settings
           ? document.querySelector(`[data-dsh-native-surface="${value.settings}"]`) : panel.current))
@@ -2262,7 +2269,7 @@ const chatBounds = reserveSidebarResizeBounds({ x, y, width: Math.max(0, rect.ri
 const bounds = remote ? reserveSidebarResizeBounds(remote.bounds) : chatBounds
 const chatHandoff = mode === 'chat' && morph && revealMorph.current === morph
 const keepChatUntilWorkPaints = morph?.to === 'work' && yieldedWorkMorph.current !== morph
-const chatVisible = !state.documentFailed && !waitingForContent && ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
+ const chatVisible = !state.documentFailed && state.connected && state.phase === 'ready' && !waitingForContent && ((mode === 'chat' && (!morph || chatHandoff)) || keepChatUntilWorkPaints) && !surfaceOpen && !safeModePageOpen
 // Native siblings do not inherit a hidden DOM page. Ignore opacity during landing
 // animation, but require a connected, laid out host seat before revealing the view.
 const seat = remote ? surface : panel.current?.hidden ? workPanel.current : panel.current
@@ -2345,7 +2352,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
           if (presentSurface.current === present) presentSurface.current = null
           stopWarmup(); seatVisibility.disconnect(); overlays.dispose(); interaction.disconnect(); resize.disconnect(); composerMount?.disconnect(); chromeLayout.disconnect(); theme.disconnect(); unsubscribeLocale(); window.removeEventListener('resize', present)
         }
-      }, [mode, waitingForContent, state.documentFailed, morph, workLanding, usesModuleFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
+      }, [mode, waitingForContent, state.documentFailed, state.phase, morph, workLanding, usesModuleFrame, macLoadingFrame, squarePage, settingsOpen, state.approvalsOpen, state.accountDialogOpen, settingsSurface, state.connected, state.epoch, state.settingsProtocolVersion, projectDialogOpen, cloudDeleteOpen, cloudRenameOpen, locale])
       React.useEffect(() => { surfacePresenter.current?.invalidate() }, [state.path, state.pageId, state.phase])
       React.useEffect(() => () => {
         void window.dshEnterpriseChat?.present({ visible: false, bounds: { x: 0, y: 48, width: 0, height: 0 }, theme: 'light' }).catch(() => {})
@@ -2353,6 +2360,10 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
       const showModePicker = mode === 'chat'
         ? !state.pageId && state.conversationId === 'new' && state.landing !== false
         : hasWorkLanding(state)
+      // The native WebContentsView is not available while the enterprise page is
+      // loading (or has failed). Keep a host-owned macOS drag strip in that gap;
+      // once the page is ready, the module, Chat header, or Work panel owns it.
+      const showLoadingDragStrip = macLoadingFrame
       const chooseMode = (next) => {
         const before = navigation.snapshot()
         const request = ++modeIntent.current
@@ -2390,7 +2401,7 @@ interaction.observe(document.documentElement, { attributes: true, attributeFilte
         void measure().then(measured, () => measured())
         return true
       }
-      return React.createElement('div', { className: 'dshModes' },
+      return React.createElement('div', { className: 'dshModes', 'data-dsh-loading-drag-strip': showLoadingDragStrip ? '' : undefined },
         state.signInPromptOpen && React.createElement(Modal, {
           open: true, title: t('signInTitle'), closeLabel: t('close'), onClose: navigation.dismissSignIn,
           footer: React.createElement('div', { className: 'dshChatSignInActions' },
@@ -2756,7 +2767,10 @@ function installDesktopModes(ctx) {
             .dshNavigationMenuEntry:hover>div>button,.dshNavigationMenuEntry:hover>button[role=menuitem]{background-color:var(--dsw-alias-interactive-bg-hover)}
             .dshNavigationMenuEntry .dshNavigationPinButton:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:transparent;border:0;box-shadow:none}
           }
-          .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
+          .dshModes{grid-column:2 / -1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;position:relative;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
+          /* Before the embedded BiSheng page paints, the host still owns the titlebar. */
+          html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip]::before{content:'';position:absolute;inset:0 0 auto;height:48px;z-index:100;-webkit-app-region:drag}
+          html[data-platform=darwin] .dshModes[data-dsh-loading-drag-strip] :is(button,a[href],input,textarea,select,[role=button],[role=link],[tabindex],[contenteditable]){-webkit-app-region:no-drag}
           .dshModesHeader{height:56px;flex:none;display:flex;align-items:center;justify-content:center}
           html[data-platform=darwin] .dshModesHeader{-webkit-app-region:drag}
           .dshModesTabs{box-sizing:border-box;width:fit-content;min-width:min(240px,100%);-webkit-app-region:no-drag}

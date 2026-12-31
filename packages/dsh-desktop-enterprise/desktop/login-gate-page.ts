@@ -8,6 +8,8 @@ const gateStyle = `
     display: flex; align-items: center; gap: 8px; padding: 0 12px;
     -webkit-app-region: drag; z-index: 2;
   }
+  .login-caption.macos-caption { right: 0; height: 48px; }
+  .login-caption.macos-caption .caption-drag { width: 100%; }
   .login-caption .caption-title { font-size: 12px; color: var(--dsw-alias-label-secondary); }
   .login-caption .caption-drag { flex: 1; min-width: 24px; height: 100%; }
   .login-caption button {
@@ -179,7 +181,7 @@ const HTTP_COPY = {
   }
 }
 
-export function loginGatePage(nonce: string, chinese: boolean, overlayCaption = false): string {
+export function loginGatePage(nonce: string, chinese: boolean, overlayCaption = false, macosDragCaption = false): string {
   const copy = chinese ? { title: '登录 BISHENG', checking: '正在验证登录状态…', locked: '请登录企业账号后继续使用', waiting: '请在浏览器中完成授权，完成后将自动进入。', serverLabel: '企业服务地址', codeLabel: '一次性授权码', codeHint: '可在授权成功页面中复制', captchaHint: '请输入右侧验证码', login: '在浏览器中登录', retry: '重新验证', cancel: '取消本次授权', manual: '提交授权码', reopen: '重新打开浏览器', required: '当前没有可验证的登录状态，请点击“在浏览器中登录”。', verificationFailed: '登录状态验证未通过，请检查网络后重试，或在浏览器中重新登录。', failed: '操作未完成，请检查网络或重新登录。' } : { title: 'Sign in to BISHENG', checking: 'Verifying your session…', locked: 'Sign in with your enterprise account to continue', waiting: 'Complete authorization in your browser. This window will continue automatically.', serverLabel: 'Enterprise server URL', codeLabel: 'One-time authorization code', codeHint: 'Copy from the authorization success page', captchaHint: 'Enter code at right', login: 'Sign in in browser', retry: 'Verify again', cancel: 'Cancel authorization', manual: 'Submit authorization code', reopen: 'Reopen browser', required: 'No saved session is available to verify. Sign in in your browser.', verificationFailed: 'Session verification failed. Check your connection and retry, or sign in again in your browser.', failed: 'The action could not complete. Check your connection or sign in again.' }
   const lang = chinese ? 'zh' : 'en'
   const script = 'window.__copy=' + JSON.stringify({ ...copy, ...PASSWORD_COPY[lang], ...HTTP_COPY[lang], errors: ERROR_COPY[lang] }) + ';' + [
@@ -341,7 +343,7 @@ export function loginGatePage(nonce: string, chinese: boolean, overlayCaption = 
     '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;nonce-' + nonce + '&#39;">',
     '<style>' + controls.css + gateStyle + '</style></head>',
     '<body' + (overlayCaption ? ' class="overlay-caption"' : '') + '>',
-    overlayCaption ? '<div class="login-caption" id="loginCaption"><span class="caption-title">BISHENG</span><div class="caption-drag"></div><button type="button" id="about">' + (chinese ? '关于' : 'About') + '</button><button type="button" id="checkForUpdates">' + (chinese ? '检查更新' : 'Check for Updates') + '</button></div>' : '',
+    overlayCaption ? '<div class="login-caption" id="loginCaption"><span class="caption-title">BISHENG</span><div class="caption-drag"></div><button type="button" id="about">' + (chinese ? '关于' : 'About') + '</button><button type="button" id="checkForUpdates">' + (chinese ? '检查更新' : 'Check for Updates') + '</button></div>' : macosDragCaption ? '<div class="login-caption macos-caption" aria-hidden="true"><div class="caption-drag"></div></div>' : '',
     '<main id="panel" class="intro" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="title">',
     '<canvas class="side-wave" aria-hidden="true" inert></canvas>',
     '<div class="brand">', controls.brand, '</div>',
