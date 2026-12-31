@@ -38,6 +38,16 @@ it('rejects alternate paths and insecure origins before sending credentials', as
   expect(request).not.toHaveBeenCalled()
 })
 
+it('rejects HTTP settings before sending a token if confirmation is missing or belongs to another deployment', async () => {
+  const origin = 'http://enterprise.invalid:13001/site'
+  const request = vi.fn(async () => Response.json({}))
+  for (const confirmedHttpBase of [undefined, origin + '-other', 'http://enterprise.invalid:13002/site', 'http://other.invalid:13001/site']) {
+    await expect(enterprisePolicy(request, origin, { token: 'fixture', confirmedHttpBase },
+      new AbortController().signal, '1.7.0', 'win32', 'x64')).rejects.toThrow('Invalid update service')
+  }
+  expect(request).not.toHaveBeenCalled()
+})
+
 it('switches one standard client between signed-out, enterprise and signed-out checks without sharing credentials', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'standard-update-'))
   const root = 'https://dshdesktop.com/work/updates/'
@@ -54,7 +64,7 @@ it('switches one standard client between signed-out, enterprise and signed-out c
   const service = new EnterpriseService({ vault, fetchImpl, allowInsecureLoopback: false })
   const subscribe = vi.spyOn(service, 'subscribeMobileAccessAccount')
   const auth = vi.spyOn(service, 'authState')
-  const access = vi.spyOn(service, 'updateAccess').mockResolvedValue('private-token')
+  const access = vi.spyOn(service, 'updateAccess').mockResolvedValue({ token: 'private-token', confirmedHttpBase: undefined })
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' }, arch: { value: 'arm64' } }))
   const binding = bindUpdateSession(service, fetchImpl, '1.7.0', directory, directory)
   try {
@@ -90,4 +100,58 @@ it('switches one standard client between signed-out, enterprise and signed-out c
     await rm(directory, { recursive: true, force: true })
   }
   expect(enterpriseUpdates.current()).toBeUndefined()
+})
+
+it('limits a restored HTTP login to its own settings endpoint and keeps every feed on HTTPS', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'update-http-'))
+  const origin = 'http://enterprise.invalid:13001/site'
+  const root = 'https://dshdesktop.com/work/updates/'
+  const vault = new SecureEnterpriseCredentialVault(join(directory, 'vault'), {
+    isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'keychain',
+    encryptString: text => Buffer.from(text), decryptString: bytes => bytes.toString()
+  })
+  const expires = new Date(Date.now() + 86_400_000).toISOString()
+  await vault.replace(0, {
+    base: origin, access_token: 'fixture', refresh_token: 'refresh',
+    access_expires_at: expires, refresh_expires_at: expires, session_id: 'session', session_expires_at: expires,
+    user: { id: '42', username: 'member', display_name: 'Member' }, tenant: { id: '6', name: 'Test' }
+  })
+  const service = new EnterpriseService({ vault, allowInsecureLoopback: false, fetchImpl: async () => Response.json({}) })
+  const settings = (source: string | null) => Response.json({ status_code: 200, data: {
+    source, edition: 'standard', revision: '1', auto_check: true, feed_path: 'api/v1/dsh/updates/feed/macos/arm64/'
+  } })
+  const request = vi.fn(async () => settings(null))
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' }, arch: { value: 'arm64' } }))
+  const binding = bindUpdateSession(service, request, '1.7.0-test4', directory, directory)
+  try {
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ dshDesktopUpdates: { strategy: 'feed', updatesBaseUrl: root } }))
+    await service.restore()
+    const session = enterpriseUpdates.current()
+    if (!session || session.scope === 'signed-out') throw new Error('Expected a restored enterprise session')
+    const resolve = () => session.resolve(new AbortController().signal)
+    expect(await resolve()).toEqual({ root, auto: true })
+    expect(request).toHaveBeenCalledWith(origin + '/api/v1/dsh/update-settings?edition=standard&version=1.7.0-test4&platform=macos&arch=arm64',
+      expect.objectContaining({ headers: { authorization: 'Bearer fixture' }, redirect: 'error', credentials: 'omit', cache: 'no-store' }))
+    request.mockResolvedValueOnce(settings('official'))
+    expect(await resolve()).toEqual({ root, auto: true })
+    request.mockResolvedValueOnce(settings('local'))
+    expect(await resolve()).toBe('unmatched')
+    request.mockResolvedValueOnce(new Response('Not Found', { status: 404 }))
+    expect(await resolve()).toBe('unmatched')
+    for (const status of [302, 401, 503]) {
+      request.mockResolvedValueOnce(new Response(null, { status }))
+      await expect(resolve()).rejects.toThrow('Update service unavailable')
+    }
+    const { sessionVersion } = service.authState()
+    await expect(service.updateAccess(sessionVersion, origin + '-other')).rejects.toThrow()
+    await expect(service.updateAccess(sessionVersion, 'http://other.invalid/site')).rejects.toThrow()
+    await service.logout()
+    await expect(resolve()).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(7)
+  } finally {
+    binding.dispose()
+    vi.unstubAllGlobals()
+    await service.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
 })
