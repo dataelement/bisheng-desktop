@@ -31,6 +31,8 @@ window.addEventListener('pagehide', () => {
 
 /** Presentation-only channel. Remote Chat receives no local execution or account APIs. */
 contextBridge.exposeInMainWorld('dshChatPresentation', Object.freeze({
+  readSidebarLayout: (scope: string) => ipcRenderer.invoke('enterprise-chat:sidebar-layout', scope),
+  writeSidebarLayout: (scope: string, value: string | null) => ipcRenderer.invoke('enterprise-chat:sidebar-layout', scope, value),
   onProfileChanged(listener: unknown): () => void {
     if (typeof listener !== 'function') throw new TypeError('Profile listener must be a function.')
     const receive = (): void => { (listener as () => void)() }

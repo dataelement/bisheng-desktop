@@ -64,6 +64,7 @@ describe('enterprise desktop preload bridge', () => {
       ['prepareSettings', 'prepare-settings', ['my-tasks']],
       ['focusSettings', 'focus-settings', []], ['present', 'present', [{ visible: true }]],
       ['capture', 'capture', []], ['state', 'state', []], ['retry', 'retry', []], ['usage', 'usage', []],
+      ['editSidebar', 'edit-sidebar', [{ action: 'reset' }]],
       ['history', 'history', [2]], ['openPage', 'open-page', ['page']], ['open', 'open', ['conversation', 'project']],
       ['remove', 'remove', ['conversation', 3]], ['rename', 'rename', ['conversation', 'Title', 3]],
       ['projectsState', 'projects-state', []], ['projectAction', 'project-action', [{ kind: 'select' }, 3]],

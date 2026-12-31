@@ -8,6 +8,7 @@ import { app, session, shell, WebContentsView, type BrowserWindow, type Session,
 import { parseEnterpriseNavigation, parseEnterpriseSettingsSection, parseChatPage, parseChatId, parseChatName, parseChatPresentation, parseRunningConversations, type EnterpriseSettingsSection, type EnterpriseChatFrame, type EnterpriseChatHistory, type EnterpriseChatLandingGeometry, type EnterpriseChatPresentation, type EnterpriseChatViewState } from './shared/enterprise-chat-view'
 import type { EnterpriseWebSession } from './web-session'
 import type { EnterpriseDesktopRuntime } from './enterprise-desktop'
+import { SidebarWorkspace, sidebarLayout } from './sidebar-workspace'
 import { HostedAppWindows } from './hosted-app-window'
 import { MODULE_ROUTE_PATTERN, MODULE_THEME_CSS, moduleThemeScript } from './chat-module-theme'
 import { chatDialogViewportScript, guardChatDialogViewportScript } from './chat-dialog-viewport'
@@ -178,6 +179,14 @@ export class EnterpriseChatView {
   // This belongs to the document, independently of the signed-in session.
   private documentFailed = false
   private isolated?: Session
+  private sidebar?: SidebarWorkspace
+  private closeSidebar(): void {
+    if (!this.sidebar) return
+    const { view } = this.sidebar
+    if (this.owner && !this.owner.isDestroyed()) this.owner.contentView.removeChildView(view)
+    this.sidebar.dispose()
+    this.sidebar = undefined
+  }
   private readonly hostedApps = new HostedAppWindows(line => this.note(line))
   private owner?: BrowserWindow
   private ownerContents?: WebContents
@@ -265,7 +274,9 @@ export class EnterpriseChatView {
       settingsSection: this.presentation?.settings === this.settingsSection ? this.settingsSection : undefined,
       settingsReady: Boolean(this.presentation?.settings && this.presentation.settings === this.settingsSection && this.isSettingsReady()),
       settingsFailure: this.presentation?.settings === this.settingsSection ? this.settingsFailure : undefined,
-      navigation: this.navigation,
+      navigation: this.sidebar && this.navigation ? {
+        ...this.navigation, entries: this.navigation.entries.map(entry => ({ ...entry, active: entry.id === this.sidebar?.entry.id }))
+      } : this.navigation,
       path: url?.pathname.replace(/^\/workspace/u, ''),
       landing: this.landing,
       epoch: this.generation,
@@ -589,6 +600,7 @@ export class EnterpriseChatView {
   }
 
   async history(input: unknown): Promise<EnterpriseChatHistory> {
+    if (this.navigation?.v2 && this.navigation.v2.homeAccess !== 'granted') throw new Error('Home is unavailable.')
     const page = parseChatPage(input)
     const epoch = this.generation
     if (this.state.phase !== 'ready') await this.connect()
@@ -597,6 +609,7 @@ export class EnterpriseChatView {
     if (!response.ok) throw new Error('Chat history unavailable.')
     const result = await response.json() as { data?: unknown }
     if (epoch !== this.generation) throw new Error('Chat identity changed.')
+    if (this.navigation?.v2 && this.navigation.v2.homeAccess !== 'granted') throw new Error('Home is unavailable.')
     if (!Array.isArray(result.data) || result.data.length > 40) throw new Error('Invalid Chat history.')
     const items = result.data.filter((row: Record<string, unknown>) => !this.deletedConversations.has(String(row.chat_id))).map((row: Record<string, unknown>) => {
       const id = parseChatId(row.chat_id)
@@ -676,6 +689,10 @@ export class EnterpriseChatView {
 
   async open(input: unknown, projectInput?: unknown): Promise<void> {
     const id = parseChatId(input)
+    if (this.navigation?.v2 && this.navigation.v2.homeAccess !== 'granted') {
+      if (id === 'new' && this.navigation.v2.homeAccess === 'apply') return this.navigate('/workspace/menu-unavailable?plugin=home')
+      throw new Error('Home is unavailable.')
+    }
     const projectId = projectInput === undefined ? undefined : projectUuid(projectInput)
     if (projectId && id !== 'new') throw new Error('A project can only be selected for a new Chat draft.')
     const epoch = this.generation
@@ -686,11 +703,85 @@ export class EnterpriseChatView {
     await this.navigate(route, id === 'new')
   }
 
+  private editingSidebar = false
+
+  /** Edit only the authenticated workspace's layout, even while an app covers it. */
+  async editSidebar(input: unknown): Promise<boolean> {
+    const nav = this.navigation?.v2
+    const account = this.enterprise.snapshot()
+    const view = this.view
+    if (this.editingSidebar || !view || !nav?.inlineEditor || nav.state !== 'ready' || !account.connected ||
+        nav.userId !== account.user?.id || nav.tenantId !== account.tenant?.id ||
+        !input || typeof input !== 'object') return false
+    const page = this.pageURL(view.webContents.getURL() || 'about:blank')
+    if (page.origin !== this.origin || !page.pathname.startsWith('/workspace/')) return false
+    const { tenantId, userId, revision, action, id, group, index } = input as Record<string, unknown>
+    if (tenantId !== nav.tenantId || userId !== nav.userId || revision !== nav.revision ||
+        (action !== 'move' && action !== 'reset')) return false
+    const rows = this.navigation?.entries ?? []
+    const key = rows.find(row => row.id === id)?.layoutKey
+    if (action === 'move' && (!key || (group !== 'sidebar' && group !== 'more') ||
+        typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 ||
+        index > rows.filter(row => row.id !== id && row.primary === (group === 'sidebar')).length)) return false
+    const edit = action === 'reset' ? { action } : { action, key, group, index }
+    const detail = JSON.stringify({ tenantId, userId, revision, edit })
+    this.editingSidebar = true
+    try {
+      const result = await view.webContents.executeJavaScript(`(() => {
+        const detail = ${detail}
+        window.dispatchEvent(new CustomEvent('dsh:edit-sidebar', { detail }))
+        return detail.result
+      })()`)
+      return result === true && view === this.view
+    } finally {
+      this.editingSidebar = false
+    }
+  }
+
   /** Only current, account-published module identities can be opened by the host. */
   async openPage(input: unknown): Promise<void> {
     const id = parseChatId(input)
+    const nav = this.navigation?.v2
+    if (id === 'closeSidebar' && this.sidebar) {
+      this.closeSidebar()
+      this.layout()
+      this.notify()
+      return
+    }
+    if (id === 'retrySidebar' && nav?.state === 'error' && this.view) {
+      const view = this.view
+      const unhandled = await view.webContents.executeJavaScript("window.dispatchEvent(new CustomEvent('dsh:retry-sidebar', { cancelable: true }))")
+      // Only legacy documents need a reload. A handled retry preserves the active draft.
+      if (unhandled === true && this.view === view && this.navigation?.v2 === nav && !view.webContents.isDestroyed()) {
+        view.webContents.reload()
+      }
+      return
+    }
+    if (id === 'customizeSidebar' && nav?.state === 'ready' && this.view && this.enterprise.snapshot().connected) {
+      this.closeSidebar()
+      this.layout()
+      this.notify()
+      await this.view.webContents.executeJavaScript("window.dispatchEvent(new CustomEvent('dsh:customize-sidebar'))")
+      return
+    }
     const entry = this.navigation?.entries.find(item => item.id === id)
     if (!entry || !this.enterprise.snapshot().connected) throw new Error('Enterprise page unavailable.')
+    if (entry.applicationId) {
+      if (!nav || !this.owner || !this.isolated || !this.base || this.owner.isDestroyed()) throw new Error('Application unavailable.')
+      this.closeSidebar()
+      const scope = 'sidebar:' + nav.tenantId + ':' + nav.userId + ':desktop'
+      const workspace: SidebarWorkspace = new SidebarWorkspace(entry, scope, this.isolated, this.base, this.owner, () => {
+        if (workspace !== this.sidebar) return
+        this.closeSidebar()
+        this.layout()
+        this.notify()
+      }, this.presentation?.locale === 'en')
+      this.sidebar = workspace
+      this.layout()
+      this.notify()
+      await workspace.load()
+      return
+    }
     await this.navigate(`/workspace${entry.path}`)
   }
 
@@ -930,6 +1021,11 @@ export class EnterpriseChatView {
   }
 
   private async navigate(route: string, resetDraft = false): Promise<void> {
+    if (this.sidebar) {
+      this.closeSidebar()
+      this.layout()
+      this.notify()
+    }
     const view = this.view, origin = this.origin, epoch = this.generation
     if (!view || !origin) throw new Error('Enterprise page unavailable.')
     const current = this.pageURL(view.webContents.getURL())
@@ -1031,6 +1127,18 @@ export class EnterpriseChatView {
     const x = Math.max(0, Math.round(bounds.x * zoom))
     const y = Math.max(0, Math.round(bounds.y * zoom))
     const contentBounds = { x, y, width: Math.max(0, Math.min(width - x, Math.round(bounds.width * zoom))), height: Math.max(0, Math.min(height - y, Math.round(bounds.height * zoom))) }
+    if (this.sidebar) {
+      const surface = this.sidebar.view
+      const show = visible && !this.presentation.settings && this.state.phase === 'ready'
+      surface.setVisible(show)
+      if (show) {
+        this.discardDialogBacking()
+        this.view.setVisible(false)
+        surface.setBounds(contentBounds)
+        if (surface.webContents.getZoomFactor() !== zoom) surface.webContents.setZoomFactor(zoom)
+        return
+      }
+    }
     const fallback = theme === 'dark' ? '#141416' : '#ffffff'
     const surface = this.presentation.palette?.surface
     const moduleBackground = surface ? `#${surface.map(channel => channel.toString(16).padStart(2, '0')).join('')}` : fallback
@@ -1208,6 +1316,14 @@ export class EnterpriseChatView {
           }
         })
         view.setBackgroundColor(this.presentation?.theme === 'dark' ? '#141416' : '#ffffff')
+        view.webContents.ipc?.handle('enterprise-chat:sidebar-layout', (event, scope: unknown, value?: unknown) => {
+          const user = this.enterprise.snapshot()
+          const url = this.pageURL(view.webContents.getURL())
+          if (this.view !== view || generation !== this.generation || event.senderFrame !== view.webContents.mainFrame ||
+              url.origin !== origin || !url.pathname.startsWith('/workspace/') || !user.connected || !user.tenant?.id || !user.user?.id ||
+              scope !== 'sidebar:' + user.tenant.id + ':' + user.user.id + ':desktop') throw new Error('Sidebar scope mismatch.')
+          return sidebarLayout(credential.base, String(scope), value)
+        })
         view.webContents.on('ipc-message', (event, channel, input: unknown) => {
           if (generation !== this.generation || this.view !== view || event.senderFrame !== view.webContents.mainFrame) return
           const url = this.pageURL(view.webContents.getURL())
@@ -1257,11 +1373,31 @@ export class EnterpriseChatView {
           if (channel === 'enterprise-chat:navigation') {
             try {
               const initial = !this.navigation
-              this.navigation = parseEnterpriseNavigation(report.navigation)
+              const next = parseEnterpriseNavigation(report.navigation)
+              const nav = next.v2
+              const account = this.enterprise.snapshot()
+              if (nav?.state === 'ready' && (nav.tenantId !== account.tenant?.id || nav.userId !== account.user?.id)) {
+                throw new Error('Invalid sidebar account.')
+              }
+              this.navigation = next
+              if (nav && nav.homeAccess !== 'granted') this.routes.clear()
+              if (this.sidebar && (!nav || this.sidebar.scope !== 'sidebar:' + nav.tenantId + ':' + nav.userId + ':desktop' ||
+                !this.navigation.entries.some(row => row.id === this.sidebar?.entry.id))) {
+                this.closeSidebar()
+                this.layout()
+              }
               if (initial) this.scheduleSettingsSeat()
               this.notify()
             }
-            catch { this.note('[enterprise-chat] invalid_navigation_report') }
+            catch {
+              if (this.navigation?.v2 || (report.navigation && typeof report.navigation === 'object' && 'navigationV2' in report.navigation)) {
+                this.closeSidebar()
+                this.navigation = { entries: [], homeLabel: '', v2: { tenantId: '', userId: '', revision: '', state: 'error', homeAccess: 'hidden' } }
+                this.layout()
+                this.notify()
+              }
+              this.note('[enterprise-chat] invalid_navigation_report')
+            }
             return
           }
           if (channel === 'enterprise-chat:running') {
@@ -1572,6 +1708,7 @@ export class EnterpriseChatView {
     this.brandPrimary = undefined
     this.landing = undefined
     this.landingPath = undefined
+    this.closeSidebar()
     this.navigation = undefined
     this.navigationRequest++
     this.generation += 1

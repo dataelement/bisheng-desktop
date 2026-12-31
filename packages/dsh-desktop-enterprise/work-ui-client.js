@@ -513,8 +513,8 @@ const MODES_NS = 'desktop.chatWork';
 const UNGROUPED_COPY = { zh: { ungrouped: '未分组' }, en: { ungrouped: 'Ungrouped' } }
 
 const MODES_COPY = {
-      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新建对话', navigation: '导航', moreNavigation: '更多', library: '资料库', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', documentError: '页面暂时无法加载，请稍后重试', reloadPage: '重新加载', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
-      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', library: 'Library', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', documentError: 'This page is temporarily unavailable. Try again later.', reloadPage: 'Reload page', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
+      zh: { welcomeMessage: '来一起创造', welcome: '欢迎来到', newConversation: '新会话', navigation: '导航', moreNavigation: '更多', closeSidebar: '返回工作区', customizeSidebar: '自定义侧边栏', sidebarDone: '完成', sidebarReset: '恢复企业默认', sidebarConfirmReset: '确认恢复默认', sidebarResetTitle: '恢复企业默认布局？', sidebarResetDetail: '将清除你在当前端的个人排序和分组，按照管理员最新发布的导航布局和你的权限重新展示。', sidebarCancel: '取消', sidebarGroup: '侧边栏', sidebarDrop: '拖到这里显示在侧边栏', moreDrop: '拖到这里收入更多', sidebarSortHint: '拖动或按上下方向键排序', sidebarRetry: '重试', sidebarSaveFailed: '保存失败', moreEntries: '更多入口', noMoreEntries: '暂无其他入口', applyNavigation: '可申请', pendingNavigation: '审批中', navigationFailed: '导航加载失败，重试', library: '资料库', unpinFromSidebar: '从左侧栏取消固定', unpinFromSidebarName: '从侧边栏取消固定{name}', pinToSidebar: '固定到左侧栏', pinToSidebarName: '将{name}固定到侧边栏', plugins: '插件', recent: '对话', projects: '工作区', all: '所有会话', results: '搜索结果', cloud: '云端聊天', local: '本地工作', recentEmpty: '暂无最近会话', recentSearchEmpty: '当前列表没有匹配的会话', chat: '对话', work: '工作', label: '对话与工作', loading: '正在连接企业聊天…', error: '企业聊天连接失败，请重试', documentError: '页面暂时无法加载，请稍后重试', reloadPage: '重新加载', retry: '重新连接', refresh: '刷新聊天记录', historyLoading: '正在加载聊天记录…', historyError: '加载失败，点击重试', empty: '暂无聊天记录', more: '加载更多', newChat: '新聊天', signIn: '登录企业账号', signInTitle: '登录后使用聊天', signInDescription: '聊天由企业平台提供。登录后，即可使用平台中的模型和对话记录。', continueWork: '继续使用工作', close: '关闭', 'time.now': '刚刚', 'time.minutes': '{n}分钟', 'time.hours': '{n}小时', 'time.days': '{n}天', 'time.months': '{n}个月', 'time.years': '{n}年', 'time.ago': '{t}前' },
+      en: { welcomeMessage: "Let's Create Together", welcome: 'Welcome', newConversation: 'New conversation', navigation: 'Navigation', moreNavigation: 'More', closeSidebar: 'Back to workspace', customizeSidebar: 'Customize sidebar', sidebarDone: 'Done', sidebarReset: 'Restore company defaults', sidebarConfirmReset: 'Confirm reset', sidebarResetTitle: 'Restore company defaults?', sidebarResetDetail: 'Your custom order and groups on this client will be cleared. The sidebar will use the latest company layout and your current permissions.', sidebarCancel: 'Cancel', sidebarGroup: 'Sidebar', sidebarDrop: 'Drag here to show in sidebar', moreDrop: 'Drag here to move to More', sidebarSortHint: 'Drag or use arrow keys to reorder', sidebarRetry: 'Retry', sidebarSaveFailed: 'Save failed', moreEntries: 'More entries', noMoreEntries: 'No other entries', applyNavigation: 'Request access', pendingNavigation: 'Pending', navigationFailed: 'Navigation unavailable, retry', library: 'Library', unpinFromSidebar: 'Unpin from left sidebar', unpinFromSidebarName: 'Unpin {name} from sidebar', pinToSidebar: 'Pin to left sidebar', pinToSidebarName: 'Pin {name} to sidebar', plugins: 'Plugins', recent: 'Conversations', projects: 'Workspaces', all: 'All conversations', results: 'Search results', cloud: 'Cloud chat', local: 'Local work', recentEmpty: 'No recent conversations', recentSearchEmpty: 'No matches in the current list', chat: 'Chat', work: 'Work', label: 'Chat and Work', loading: 'Connecting to enterprise Chat…', error: 'Could not connect to enterprise Chat. Try again.', documentError: 'This page is temporarily unavailable. Try again later.', reloadPage: 'Reload page', retry: 'Reconnect', refresh: 'Refresh Chat history', historyLoading: 'Loading history…', historyError: 'Loading failed. Retry', empty: 'No chats yet', more: 'Load more', newChat: 'New chat', signIn: 'Sign in to your enterprise account', signInTitle: 'Sign in to use Chat', signInDescription: 'Chat is provided by your enterprise platform. Sign in to use its models and conversations.', continueWork: 'Continue in Work', close: 'Close', 'time.now': 'now', 'time.minutes': '{n}min', 'time.hours': '{n}h', 'time.days': '{n}d', 'time.months': '{n}mo', 'time.years': '{n}y', 'time.ago': '{t} ago' }
     };
 
 const PALETTE_TOKENS = {
@@ -702,8 +702,9 @@ function createChatNavigation(ctx) {
       // All project drafts use /c/new. Keep the host's committed project
       // separate from the selected draft while an older route is still visible.
       let committedDraftProjectId
-      const matchesConversation = (route, target) => route.conversationId === target.id &&
-        (target.id !== 'new' || (route.draftProjectId || undefined) === target.projectId)
+      const matchesConversation = (route, target) => target.applyHome
+        ? route.path === '/menu-unavailable'
+        : route.conversationId === target.id && (target.id !== 'new' || (route.draftProjectId || undefined) === target.projectId)
       const select = (mode, landingMorph, target) => {
         if (mode === 'chat' && !value.connected) {
           publish({ signInPromptOpen: true })
@@ -720,6 +721,7 @@ function createChatNavigation(ctx) {
         return true
       }
       const refreshHistory = async (more = false) => {
+        if (value.navigation?.v2 && value.navigation.v2.homeAccess !== 'granted') return
         if (!value.connected || !window.dshEnterpriseChat) return
         if (value.historyPhase === 'loading') { if (!more) historyDirty = true; return }
         const request = ++historyRequest, epoch = value.epoch
@@ -766,9 +768,9 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
       const open = async (id, projectId) => {
         // Dispatch acknowledgement is not a committed route. A double click
         // must keep the original wait (including its paint frames and deadline).
-        const target = { id, projectId: projectId || undefined }
+        const target = { id, projectId: projectId || undefined, applyHome: id === 'new' && value.navigation?.v2?.homeAccess === 'apply' }
         if (reveal?.target && reveal.target.id === id && reveal.target.projectId === target.projectId) return
-        const committed = { conversationId: value.conversationId, draftProjectId: committedDraftProjectId }
+        const committed = { path: value.path, conversationId: value.conversationId, draftProjectId: committedDraftProjectId }
         const changing = value.path && !matchesConversation(committed, target) && (id === 'new' || value.mode !== 'chat' || reveal)
         if (!select('chat', undefined, changing ? target : undefined)) return
         const epoch = value.epoch
@@ -833,11 +835,13 @@ publish({ items: [...new Map(items.map(item => [item.id, item])).values()], page
           ((target?.workbench && target.mode === 'work') || (landing && unused)))
         if (waiting) awaitWorkbench(Boolean(wb))
         else if (signedIn || !next.connected) window.clearTimeout(workbenchDeadline)
-        const clearHistory = identityChanged || !next.connected
-if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; deletion.reset(); renaming.reset() }
+        const noHome = next.navigation?.v2 && next.navigation.v2.homeAccess !== 'granted'
+        const restoredHome = value.navigation?.v2 && value.navigation.v2.homeAccess !== 'granted' && !noHome
+        const clearHistory = identityChanged || !next.connected || noHome
+        if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; deletion.reset(); renaming.reset() }
         committedDraftProjectId = next.draftProjectId || undefined
         observeRoute(next)
-        projects.setScope(next.connected ? next.projectScope : undefined, next.epoch)
+        projects.setScope(next.connected && !noHome ? next.projectScope : undefined, next.epoch)
         publish({
           ...next,
           draftProjectId: reveal?.target?.id === 'new' ? reveal.target.projectId : committedDraftProjectId,
@@ -854,7 +858,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
         // A conversation started (or running) in the Chat signing in landed on is the employee's.
         else if (landedOnChat && ((conversationChanged && next.conversationId && next.conversationId !== 'new') || (Array.isArray(next.running) && next.running.length))) landedOnChat = false
         if (signedIn && !target && !chosen) window.dispatchEvent(new CustomEvent('dsh-desktop:close-settings'))
-        if (next.connected && next.phase === 'ready' && (refresh || identityChanged || signedIn || conversationChanged || becameReady)) void refreshHistory()
+        if (next.connected && next.phase === 'ready' && (refresh || restoredHome || identityChanged || signedIn || conversationChanged || becameReady)) void refreshHistory()
       }
       const readEnterpriseState = async (recover) => {
         const request = ++revision
@@ -969,7 +973,8 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
           window.dispatchEvent(new CustomEvent('dsh-desktop:open-settings-section', { detail: { id: 'enterprise-account' } }))
         },
         async openPage(id) {
-          const entry = value.navigation?.entries.find(item => item.id === id)
+          const entry = value.navigation?.v2 && (id === 'customizeSidebar' || id === 'retrySidebar' || id === 'closeSidebar')
+            ? { id } : value.navigation?.entries.find(item => item.id === id)
           if (!value.connected || !entry) return
           const request = ++openRequest
           chosen = true
@@ -1016,7 +1021,7 @@ if (clearHistory) { historyRequest++; openRequest++; historyDirty = false; delet
 const hasNavigationHandler = typeof ctx.uiWorkspace.registerNavigationHandler === 'function'
 const disposeNavigation = hasNavigationHandler
   ? ctx.uiWorkspace.registerNavigationHandler((intent, workspaceId) => {
-    if (intent === 'new' && workspaceId === undefined && value.mode === 'chat') { void open('new'); return true }
+    if (intent === 'new' && workspaceId === undefined && value.mode === 'chat' && value.navigation?.v2?.homeAccess !== 'hidden') { void open('new'); return true }
     select('work')
   })
   : () => {}
@@ -1321,7 +1326,7 @@ function SharedCollection({ projects, items, mode, query, archivedOnly, searchPe
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
       const projectState = React.useSyncExternalStore(navigation.projects.subscribe, navigation.projects.snapshot)
       // Cloud Chat has no workbench ownership; keep its rows and controls in the native scope.
-      const showCloud = state.nativeWork !== false && !archivedOnly
+      const showCloud = state.nativeWork !== false && !archivedOnly && (!state.navigation?.v2 || state.navigation.v2.homeAccess === 'granted')
       const initialHistoryLoading = showCloud && state.historyPhase === 'loading' && state.page === 0
       const resultsPending = initialHistoryLoading || (mode === 'search' && searchPending) || (showCloud && projectState.search.phase === 'loading')
       const search = query.trim().toLocaleLowerCase()
@@ -2434,6 +2439,13 @@ const NAV_ICON_PATHS = {
         { d: 'M2.08667 15.126L5.89716 4.16945C6.15075 3.75352 6.69146 3.25708 7.80375 3.25708C8.91469 3.25708 9.81633 3.85817 9.81633 4.5988V16.7186' },
         { d: 'M14.1833 11.4682V8.22583H9.81665V11.4682V14.7106H14.1833V11.4682ZM14.1833 11.4682H9.91222' }
       ],
+      globe: [{ d: 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M2 12h20M12 2q-9 10 0 20 9-10 0-20' }],
+      box: [{ d: 'M12 2 4 6l8 4 8-4-8-4zM4 6 1 10l8 4 3-4 3 4 8-4-3-4M4 12v6l8 4 8-4v-6M12 12v10' }],
+      chart: [{ d: 'M3 3v18h18M8 16v-5m5 5V5m5 11V9' }],
+      file: [{ d: 'M9 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3M9 2h6v4H9zM8 11h.1M11 11h5M8 16h.1M11 16h5' }],
+      customize: [{ d: 'M3 7h3m4 0h11M3 17h11m4 0h3M6 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0M14 17a2 2 0 1 1 4 0 2 2 0 1 1-4 0' }],
+      link: [{ d: 'M9 7H7a5 5 0 0 0 0 10h2m6 0h2a5 5 0 0 0 0-10h-2M8 12h8' }],
+      folder: [{ d: 'M4 6h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2M9 6V3h6v3M2 11q10 5 20 0M12 12v3' }],
       more: [{ d: 'M5 12h.01M12 12h.01M19 12h.01' }],
       tools: [{ d: 'M14.7 6.3a5.5 5.5 0 0 0-7 7L3 18a2.1 2.1 0 0 0 3 3l4.7-4.7a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3 3.5-3.5Z' }],
       new: [{ d: 'M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7M16 16v6m-3-3h6M7 8h10M7 12h5' }],
@@ -2462,6 +2474,143 @@ function ResourceIcon({ id, size = 16, className }) {
         strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
       }, RESOURCE_ICON_PATHS[id].map(path => React.createElement('path', { key: path, d: path })))
     }
+
+/* BiSheng Colored.VibeApp and Colored.ExternalApp from the reviewed design.
+ * Alpha4's pinned icon package predates these two assets.
+ * MIT License
+ *
+ * Copyright (c) 2026 Dataelement
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+const navigationAppIcons = {
+  hosted: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 25">
+<path d="M2.18164 11.2102C2.18164 8.24091 2.18164 6.75626 2.7595 5.62214C3.26781 4.62454 4.07888 3.81346 5.07648 3.30516C6.2106 2.72729 7.69525 2.72729 10.6645 2.72729H13.1387C16.108 2.72729 17.5927 2.72729 18.7268 3.30516C19.7244 3.81346 20.5355 4.62454 21.0438 5.62214C21.6216 6.75626 21.6216 8.24091 21.6216 11.2102V12.8007C21.6216 15.77 21.6216 17.2547 21.0438 18.3888C20.5355 19.3864 19.7244 20.1975 18.7268 20.7058C17.5927 21.2837 16.108 21.2837 13.1387 21.2837H10.6645C7.69525 21.2837 6.2106 21.2837 5.07648 20.7058C4.07888 20.1975 3.26781 19.3864 2.7595 18.3888C2.18164 17.2547 2.18164 15.77 2.18164 12.8007V11.2102Z" fill="url(#paint0_linear_330730_393)">
+</path>
+<g filter="url(#filter0_f_330730_393)">
+<path d="M2.62354 13.7726C2.62354 11.7171 2.62354 10.6894 2.8836 9.85477C3.44516 8.05267 4.85632 6.64151 6.65842 6.07995C7.49301 5.81989 8.52076 5.81989 10.5763 5.81989H13.2272C15.2827 5.81989 16.3104 5.81989 17.145 6.07995C18.9471 6.64151 20.3583 8.05267 20.9198 9.85477C21.1799 10.6894 21.1799 11.7171 21.1799 13.7726V13.7726C21.1799 15.8281 21.1799 16.8559 20.9198 17.6905C20.3583 19.4926 18.9471 20.9037 17.145 21.4653C16.3104 21.7253 15.2827 21.7253 13.2272 21.7253H10.5763C8.52076 21.7253 7.49301 21.7253 6.65842 21.4653C4.85632 20.9037 3.44516 19.4926 2.8836 17.6905C2.62354 16.8559 2.62354 15.8281 2.62354 13.7726V13.7726Z" fill="url(#paint1_linear_330730_393)">
+</path>
+</g>
+<g filter="url(#filter1_f_330730_393)">
+<ellipse cx="11.902" cy="12.0053" rx="7.51091" ry="6.18545" fill="#0EC25B" fill-opacity="0.32">
+</ellipse>
+</g>
+<path d="M10.4621 8.8479H9.27658C8.73874 8.8479 8.30273 9.2839 8.30273 9.82174V11.0073C8.30273 11.5451 8.73874 11.9811 9.27658 11.9811H10.4621C11 11.9811 11.436 11.5451 11.436 11.0073V9.82174C11.436 9.2839 11 8.8479 10.4621 8.8479Z" fill="white">
+</path>
+<path d="M10.4621 12.9128H9.27658C8.73874 12.9128 8.30273 13.3488 8.30273 13.8866V15.0722C8.30273 15.61 8.73874 16.046 9.27658 16.046H10.4621C11 16.046 11.436 15.61 11.436 15.0722V13.8866C11.436 13.3488 11 12.9128 10.4621 12.9128Z" fill="white">
+</path>
+<path d="M14.5271 12.9128H13.3415C12.8037 12.9128 12.3677 13.3488 12.3677 13.8866V15.0722C12.3677 15.61 12.8037 16.046 13.3415 16.046H14.5271C15.0649 16.046 15.5009 15.61 15.5009 15.0722V13.8866C15.5009 13.3488 15.0649 12.9128 14.5271 12.9128Z" fill="white">
+</path>
+<path d="M13.9343 11.9811C14.7995 11.9811 15.5009 11.2797 15.5009 10.4145C15.5009 9.5493 14.7995 8.8479 13.9343 8.8479C13.0691 8.8479 12.3677 9.5493 12.3677 10.4145C12.3677 11.2797 13.0691 11.9811 13.9343 11.9811Z" fill="white" fill-opacity="0.92">
+</path>
+<defs>
+<filter id="filter0_f_330730_393" x="0.193535" y="3.38989" width="23.4162" height="20.7655" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix">
+</feFlood>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape">
+</feBlend>
+<feGaussianBlur stdDeviation="1.215" result="effect1_foregroundBlur_330730_393">
+</feGaussianBlur>
+</filter>
+<filter id="filter1_f_330730_393" x="1.7402" y="3.16898" width="20.3238" height="17.6727" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix">
+</feFlood>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape">
+</feBlend>
+<feGaussianBlur stdDeviation="1.32545" result="effect1_foregroundBlur_330730_393">
+</feGaussianBlur>
+</filter>
+<linearGradient id="paint0_linear_330730_393" x1="11.9016" y1="2.72729" x2="11.9016" y2="21.2837" gradientUnits="userSpaceOnUse">
+<stop stop-color="#08BD56">
+</stop>
+<stop offset="0.38" stop-color="#1ED26B" stop-opacity="0.78">
+</stop>
+<stop offset="0.92" stop-color="#64EB9B" stop-opacity="0">
+</stop>
+</linearGradient>
+<linearGradient id="paint1_linear_330730_393" x1="11.9017" y1="5.81989" x2="11.9017" y2="29.4572" gradientUnits="userSpaceOnUse">
+<stop stop-color="#10C55D" stop-opacity="0.82">
+</stop>
+<stop offset="0.55" stop-color="#45DF84" stop-opacity="0.55">
+</stop>
+<stop offset="1" stop-color="#94F4BA" stop-opacity="0.14">
+</stop>
+</linearGradient>
+</defs>
+</svg>`),
+  external: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 25 25">
+<path d="M1.74561 11.9563C1.74561 8.84039 1.74561 7.28243 2.35201 6.0923C2.88541 5.04544 3.73654 4.19431 4.7834 3.6609C5.97353 3.0545 7.5315 3.0545 10.6474 3.0545H12.9165C16.0324 3.0545 17.5904 3.0545 18.7805 3.6609C19.8274 4.19431 20.6785 5.04544 21.2119 6.0923C21.8183 7.28243 21.8183 8.84039 21.8183 11.9563V14.2254C21.8183 17.3413 21.8183 18.8993 21.2119 20.0894C20.6785 21.1363 19.8274 21.9874 18.7805 22.5208C17.5904 23.1272 16.0324 23.1272 12.9165 23.1272H10.6474C7.53149 23.1272 5.97353 23.1272 4.7834 22.5208C3.73654 21.9874 2.88541 21.1363 2.35201 20.0894C1.74561 18.8993 1.74561 17.3413 1.74561 14.2254V11.9563Z" fill="url(#paint0_linear_330780_371)">
+</path>
+<g filter="url(#filter0_f_330780_371)">
+<path d="M2.83643 12C2.83643 10.1241 2.83643 9.18619 3.00637 8.40894C3.62094 5.5981 5.81636 3.40268 8.6272 2.78811C9.40445 2.61816 10.3424 2.61816 12.2182 2.61816H12.6546C14.5305 2.61816 15.4684 2.61816 16.2457 2.78811C19.0565 3.40268 21.2519 5.5981 21.8665 8.40894C22.0364 9.18619 22.0364 10.1241 22.0364 12V12C22.0364 13.8758 22.0364 14.8138 21.8665 15.591C21.2519 18.4019 19.0565 20.5973 16.2457 21.2119C15.4684 21.3818 14.5305 21.3818 12.6546 21.3818H12.2182C10.3424 21.3818 9.40445 21.3818 8.6272 21.2119C5.81636 20.5973 3.62094 18.4019 3.00637 15.591C2.83643 14.8138 2.83643 13.8758 2.83643 12V12Z" fill="url(#paint1_linear_330780_371)">
+</path>
+</g>
+<g filter="url(#filter1_f_330780_371)">
+<ellipse cx="12.0271" cy="12.709" rx="7.77273" ry="7.36364" fill="#733DFF" fill-opacity="0.34">
+</ellipse>
+</g>
+<path d="M12.5315 11.6855C12.7126 11.5048 13.0058 11.5047 13.1868 11.6855C13.3679 11.8665 13.3679 12.1607 13.1868 12.3417L11.469 14.0595C11.288 14.2406 10.9939 14.2406 10.8128 14.0595C10.632 13.8785 10.6321 13.5852 10.8128 13.4042L12.5315 11.6855Z" fill="white">
+</path>
+<path d="M13.0081 9.49017C13.9051 8.5932 15.3445 8.5932 16.2415 9.49017C17.1384 10.3871 17.1385 11.8266 16.2415 12.7236L15.4778 13.4872C15.2968 13.6682 15.0026 13.6683 14.8216 13.4872C14.6406 13.3062 14.6406 13.0121 14.8216 12.831L15.5853 12.0673C16.1201 11.5325 16.1201 10.6813 15.5853 10.1464C15.0504 9.61157 14.1992 9.61157 13.6644 10.1464L12.9007 10.9091C12.7196 11.0902 12.4255 11.0902 12.2444 10.9091C12.0638 10.7281 12.0636 10.4348 12.2444 10.2538L13.0081 9.49017Z" fill="white">
+</path>
+<path d="M8.52234 12.2582C8.70328 12.0773 8.99655 12.0775 9.17761 12.2582C9.35867 12.4392 9.35867 12.7334 9.17761 12.9144L8.41492 13.6781C7.88007 14.2129 7.88007 15.0641 8.41492 15.599C8.94977 16.1338 9.80098 16.1338 10.3358 15.599L11.0995 14.8353C11.2805 14.6544 11.5747 14.6543 11.7557 14.8353C11.9368 15.0163 11.9367 15.3105 11.7557 15.4916L10.9921 16.2552C10.0951 17.1522 8.65564 17.1522 7.75867 16.2552C6.86169 15.3583 6.86169 13.9188 7.75867 13.0218L8.52234 12.2582Z" fill="white">
+</path>
+<defs>
+<filter id="filter0_f_330780_371" x="0.218244" y="-1.78814e-05" width="24.4366" height="24" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix">
+</feFlood>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape">
+</feBlend>
+<feGaussianBlur stdDeviation="1.30909" result="effect1_foregroundBlur_330780_371">
+</feGaussianBlur>
+</filter>
+<filter id="filter1_f_330780_371" x="1.41803" y="2.50903" width="21.2181" height="20.4" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix">
+</feFlood>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape">
+</feBlend>
+<feGaussianBlur stdDeviation="1.41818" result="effect1_foregroundBlur_330780_371">
+</feGaussianBlur>
+</filter>
+<linearGradient id="paint0_linear_330780_371" x1="4.81227" y1="20.0606" x2="18.7517" y2="6.12117" gradientUnits="userSpaceOnUse">
+<stop stop-color="#733DFF">
+</stop>
+<stop offset="0.42" stop-color="#8E5FFF" stop-opacity="0.82">
+</stop>
+<stop offset="0.92" stop-color="#C9B3FF" stop-opacity="0">
+</stop>
+</linearGradient>
+<linearGradient id="paint1_linear_330780_371" x1="5.76976" y1="18.5151" x2="18.7966" y2="5.18532" gradientUnits="userSpaceOnUse">
+<stop stop-color="#7D4AFF" stop-opacity="0.86">
+</stop>
+<stop offset="0.55" stop-color="#A682FF" stop-opacity="0.58">
+</stop>
+<stop offset="1" stop-color="#DDD0FF" stop-opacity="0.16">
+</stop>
+</linearGradient>
+</defs>
+</svg>`),
+}
+const NAV_ALIASES = new Map([
+  ['book', 'knowledge'], ['bell', 'channel'], ['apps', 'apps'], ['tool', 'skills'], ['compass', 'square'],
+  ['star', 'knowledge'], ...['globe', 'box', 'chart', 'file', 'link', 'folder'].map(key => [key, key])
+])
 
 function NavigationIcon({ id, size = 16 }) {
       if (id === 'knowledge') return React.createElement(ResourceIcon, { id, size })
@@ -2534,6 +2683,167 @@ function NavigationPinIcon(filled) {
       return typeof Icon === 'function' ? React.createElement(Icon, { size: 14 }) : null
     }
 
+function SidebarEditor({ entries, v2, t, iconFor, statusFor, onClose }) {
+      const h = React.createElement
+      const box = React.useRef(null)
+      const [confirm, setConfirm] = React.useState(false)
+      const [pending, setPending] = React.useState(false)
+      const [failed, setFailed] = React.useState(null)
+      const [drag, setDrag] = React.useState(null)
+      const [over, setOver] = React.useState(null)
+      React.useLayoutEffect(() => {
+        const panel = box.current
+        const nav = panel.closest('nav')
+        const place = () => {
+          const rect = nav.getBoundingClientRect()
+          panel.style.left = rect.left + 'px'
+          panel.style.width = rect.width + 'px'
+          const top = Math.max(8, Math.min(rect.top, window.innerHeight - 175))
+          panel.style.top = top + 'px'
+          panel.style.maxHeight = (window.innerHeight - top - 10) + 'px'
+        }
+        place()
+        panel.showPopover?.()
+        panel.querySelector('button')?.focus({ preventScroll: true })
+        const resize = new window.ResizeObserver(place)
+        resize.observe(nav)
+        const outside = event => { if (!panel.contains(event.target)) onClose() }
+        document.addEventListener('pointerdown', outside, true)
+        window.addEventListener('resize', place)
+        window.addEventListener('blur', onClose)
+        return () => {
+          resize.disconnect()
+          document.removeEventListener('pointerdown', outside, true)
+          window.removeEventListener('resize', place)
+          window.removeEventListener('blur', onClose)
+        }
+      }, [onClose])
+      const save = async edit => {
+        if (pending) return
+        setPending(true)
+        setFailed(null)
+        const { tenantId, userId, revision } = v2
+        try {
+          if (await window.dshEnterpriseChat.editSidebar({ tenantId, userId, revision, ...edit })) setConfirm(false)
+          else setFailed(edit)
+        } catch { setFailed(edit) }
+        finally { setPending(false) }
+      }
+      const endDrag = () => { setDrag(null); setOver(null) }
+      const finish = () => {
+        const trigger = box.current.closest('nav').querySelector('[data-navigation-id="more"]')
+        onClose()
+        trigger?.focus({ preventScroll: true })
+      }
+      const disabled = pending || confirm
+      React.useEffect(() => {
+        const escape = event => {
+          if (event.key !== 'Escape' || drag) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (confirm) { setConfirm(false); setFailed(null) }
+          else finish()
+        }
+        document.addEventListener('keydown', escape, true)
+        return () => document.removeEventListener('keydown', escape, true)
+      })
+      const groups = {
+        sidebar: entries.filter(row => row.primary),
+        more: entries.filter(row => !row.primary)
+      }
+      // The insertion point is a gap in the original list. Persist a group-local
+      // index after removing the dragged row, just like the web layout helper.
+      const place = (id, group, gap) => {
+        if (!id || disabled) return
+        const source = groups[group].findIndex(row => row.id === id)
+        const index = source >= 0 && source < gap ? gap - 1 : gap
+        if (source !== index) void save({ action: 'move', id, group, index })
+      }
+      const dropZone = (name, position) => ({
+        'data-drop': over?.name === name ? over.edge : undefined,
+        onDragOver: event => {
+          if (!drag || disabled) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+          const { edge } = position(event)
+          if (over?.name !== name || over.edge !== edge) setOver({ name, edge })
+        },
+        onDrop: event => {
+          event.preventDefault()
+          const { group, gap } = position(event)
+          place(drag, group, gap)
+          endDrag()
+        }
+      })
+      const upperHalf = event => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        return event.clientY < rect.top + rect.height / 2
+      }
+      const rows = group => {
+        const items = groups[group]
+        if (!items.length) return [h('div', {
+          key: 'empty:' + group, className: 'dshEditorEmpty', 'data-empty': group,
+          ...dropZone('empty:' + group, () => ({ group, gap: 0, edge: 'inside' }))
+        }, t(group === 'sidebar' ? 'sidebarDrop' : 'moreDrop'))]
+        return items.map((entry, index) => {
+          const status = statusFor(entry)
+          const id = entry.id
+          return h('button', {
+            key: id, type: 'button', className: 'dshEditorRow', 'data-entry': id, 'data-group': group,
+            draggable: !disabled, disabled: confirm, 'aria-disabled': disabled,
+            'aria-label': (group === 'sidebar' ? t('sidebarGroup') : t('moreNavigation')) + ' · ' + entry.label + (status ? ' · ' + status : ''),
+            title: entry.label + ' · ' + t('sidebarSortHint'), 'aria-keyshortcuts': 'ArrowUp ArrowDown',
+            ...dropZone(id, event => upperHalf(event)
+              ? { group, gap: index, edge: 'before' }
+              : { group, gap: index + 1, edge: 'after' }),
+            onDragStart: event => {
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData('text/plain', id)
+              setDrag(id)
+            },
+            onDragEnd: endDrag,
+            onKeyDown: event => {
+              if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+              event.preventDefault()
+              event.stopPropagation()
+              if (event.key === 'ArrowUp') {
+                if (index > 0) place(id, group, index - 1)
+                else if (group === 'more') place(id, 'sidebar', groups.sidebar.length)
+              } else if (index < items.length - 1) place(id, group, index + 2)
+              else if (group === 'sidebar') place(id, 'more', 0)
+            }
+          }, iconFor(entry), h('span', { className: 'dshEditorLabel' }, entry.label),
+          status && h('span', { className: 'dshNavigationBadge' }, status),
+          h('span', { className: 'dshEditorGrip', 'aria-hidden': true }))
+        })
+      }
+      const divider = h('div', {
+        key: 'divider', role: 'separator', className: 'dshEditorDivider', 'aria-label': t('moreNavigation'),
+        ...dropZone('divider', event => upperHalf(event)
+          ? { group: 'sidebar', gap: groups.sidebar.length, edge: 'before' }
+          : { group: 'more', gap: 0, edge: 'after' })
+      }, t('moreNavigation'))
+      return h('section', {
+        className: 'dshSidebarEditor', ref: box, popover: 'manual', role: 'dialog',
+        'aria-label': t(confirm ? 'sidebarResetTitle' : 'customizeSidebar'), 'aria-busy': pending
+      },
+      h('header', null, t(confirm ? 'sidebarResetTitle' : 'customizeSidebar'), !confirm && h('button', { type: 'button', onClick: finish, disabled: pending }, t('sidebarDone'))),
+      h('div', {
+        className: 'dshEditorList',
+        onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(null) }
+      }, confirm ? h('div', { role: 'status', className: 'dshEditorResetDetail' }, t('sidebarResetDetail'))
+        : entries.length ? [...rows('sidebar'), divider, ...rows('more')]
+        : h('div', { className: 'dshNavigationMenuEmpty' }, t('noMoreEntries'))),
+      failed && h('div', { role: 'alert' }, t('sidebarSaveFailed'), h('button', { type: 'button', onClick: () => void save(failed) }, t('sidebarRetry'))),
+      h('footer', null,
+        confirm && h('button', { type: 'button', disabled: pending, onClick: () => { setConfirm(false); setFailed(null) } }, t('sidebarCancel')),
+        h('button', { type: 'button', disabled: pending, onClick: () => {
+          if (confirm) void save({ action: 'reset' })
+          else { setFailed(null); setConfirm(true) }
+        } },
+          t(confirm ? 'sidebarConfirmReset' : 'sidebarReset'))))
+    }
+
 function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigation, t }) {
       const state = React.useSyncExternalStore(navigation.subscribe, navigation.snapshot)
       const unpinned = React.useSyncExternalStore(navigationPins.subscribe, navigationPins.snapshot)
@@ -2551,7 +2861,12 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       const entries = state.connected ? state.navigation?.entries || [] : []
       const activeId = state.mode === 'chat' ? entries.find(entry => entry.active)?.id : undefined
       const library = state.connected && state.workFiles
-      const knowledge = library && entries.find(entry => entry.id === 'knowledge')
+      const v2 = state.connected && state.navigation?.v2
+      const [editing, setEditing] = React.useState(false)
+      const closeEditor = React.useCallback(() => setEditing(false), [])
+      const inlineEditor = v2?.inlineEditor && v2.state === 'ready' && typeof window.dshEnterpriseChat?.editSidebar === 'function'
+      React.useEffect(() => { setEditing(false) }, [state.epoch, wide, v2?.tenantId, v2?.userId, inlineEditor])
+      const knowledge = !v2 && library && entries.find(entry => entry.id === 'knowledge')
       const localPanels = panels.filter(panel => panel.id !== 'enterprise-work-files')
       const moreLabel = t('moreNavigation')
       // New hosts expose Plugins as a settings section; older hosts still supply a panel.
@@ -2560,23 +2875,50 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
       const pinnedPanels = localPanels.filter(panel => panel.id !== 'plugins' && !unpinned.includes(panel.id))
       const unpinnedPanels = localPanels.filter(panel => panel.id !== 'plugins' && unpinned.includes(panel.id))
       const activePanel = state.mode === 'work' && !state.settingsOpen ? state.activePanelId : undefined
-      const webItems = entries.filter(entry => entry !== knowledge).map(entry => ({ id: `web:${entry.id}`, label: entry.label, icon: React.createElement(NavigationIcon, { id: entry.id }) }))
+      const statusFor = entry => entry.apply ? t(entry.pending ? 'pendingNavigation' : 'applyNavigation') : undefined
+      const labelWithStatus = (label, status) => React.createElement('span', { className: 'dshNavigationLabelRow' },
+        React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label),
+        status && React.createElement('span', { className: 'dshNavigationBadge' }, status))
+      const iconFor = entry => {
+        const icon = NAV_ALIASES.get(entry.icon)
+        if (!icon && (entry.kind === 'hosted' || entry.kind === 'external')) {
+          return React.createElement('img', { alt: '', width: 18, height: 18, src: navigationAppIcons[entry.kind] })
+        }
+        return React.createElement(NavigationIcon, { id: icon || entry.id })
+      }
+      const webItems = entries.filter(entry => v2 ? !entry.primary : entry !== knowledge).map(entry => ({
+        id: 'web:' + entry.id, label: entry.label, status: statusFor(entry), icon: iconFor(entry)
+      }))
       const localItems = unpinnedPanels.map(panel => ({ id: `local:${panel.id}`, panelId: panel.id, label: panel.label, icon: React.createElement(PanelNavigationIcon, { id: panel.id }), pinnable: true }))
       const menuItems = [...webItems, ...localItems]
+      if (v2 && entries.some(row => row.active && row.applicationId)) menuItems.push({ id: 'web:closeSidebar', label: t('closeSidebar'), icon: React.createElement(NavigationIcon, { id: 'apps' }) })
+      if (v2?.state === 'ready') menuItems.push({ id: 'web:customizeSidebar', label: t('customizeSidebar'), icon: React.createElement(NavigationIcon, { id: 'customize' }) })
+      if (v2?.state === 'error') menuItems.push({ id: 'web:retrySidebar', label: t('navigationFailed'), icon: React.createElement(NavigationIcon, { id: 'tools' }) })
       const hasMore = menuItems.length > 0
       React.useEffect(() => { if (!hasMore) setMenuOpen(false) }, [hasMore])
       const selectedId = state.settingsOpen ? undefined : activeId ? `web:${activeId}` : activePanel ? `local:${activePanel}` : undefined
       const openPanel = id => { navigation.select('work'); selectPanel(id) }
       const sidebarPanels = [pluginRow, ...pinnedPanels]
-      const trigger = (id, label, onClick, current = activePanel === id, icon = React.createElement(PanelNavigationIcon, { id })) => React.createElement(Tooltip, { label, delayMs: 500, side: 'right', disabled: wide },
+      const trigger = (id, label, onClick, current = activePanel === id, icon = React.createElement(PanelNavigationIcon, { id }), status) => {
+        const accessible = status ? label + ' · ' + status : label
+        return React.createElement(Tooltip, { label: accessible, delayMs: 500, side: 'right', disabled: wide },
         React.createElement('button', {
-          type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': id, 'aria-label': label,
+          type: 'button', className: 'dshNavigationTrigger', 'data-navigation-id': id, 'aria-label': accessible,
           'aria-current': current || (id === 'plugins' && state.settingsOpen && state.settingsSurface?.section === 'plugins') ? 'page' : undefined,
           onClick
-        }, icon, wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, label)))
-      return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'aria-label': t('navigation') },
+        }, icon, wide && labelWithStatus(label, status)))
+      }
+      return React.createElement('nav', { className: 'dshPrimaryNavigation', 'data-wide': wide, 'data-enterprise-layout': v2 ? 'true' : undefined, 'aria-label': t('navigation') },
+        editing && wide && inlineEditor && React.createElement(SidebarEditor, {
+          key: v2.revision, entries, v2, t, iconFor, statusFor, onClose: closeEditor
+        }),
+        v2?.homeAccess === 'apply' && trigger('homeRequest', t('newConversation'), () => { setMenuOpen(false); void navigation.open('new') },
+          false, React.createElement(NavigationIcon, { id: 'new' }), statusFor({ apply: true, pending: v2.homePending })),
         library && trigger('library', t('library'), () => { setMenuOpen(false); openPanel('enterprise-work-files') },
           activePanel === 'enterprise-work-files', React.createElement(NavigationIcon, { id: 'library' })),
+        v2 && entries.filter(entry => entry.primary).map(entry => React.createElement(React.Fragment, { key: entry.id },
+          trigger(entry.id, entry.label, () => { setMenuOpen(false); void navigation.openPage(entry.id) },
+            !state.settingsOpen && activeId === entry.id, iconFor(entry), statusFor(entry)))),
         knowledge && trigger('knowledge', knowledge.label, () => { setMenuOpen(false); void navigation.openPage(knowledge.id) },
           !state.settingsOpen && activeId === knowledge.id, React.createElement(NavigationIcon, { id: 'knowledge' })),
         sidebarPanels.map(({ id, label }) => {
@@ -2606,7 +2948,7 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
         React.createElement(Menu, {
           open: hasMore && menuOpen, onClose: () => setMenuOpen(false), autoFocus: true, dense: true,
           // Escape the macOS sidebar backdrop so the menu blur samples the full page.
-          portal: document.documentElement.dataset.platform === 'darwin', minWidthFromAnchor: true,
+          portal: Boolean(v2) || document.documentElement.dataset.platform === 'darwin', minWidthFromAnchor: true,
           className: 'dshNavigationMenu', listClassName: 'dshNavigationMenuList',
           // The sidebar's renderAction recreates its row component on every resize. Keep this anchor mounted.
           anchor: React.createElement(Tooltip, { label: moreLabel, delayMs: 500, side: 'right', disabled: wide },
@@ -2616,15 +2958,19 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
               onClick: () => { if (!wide) expandSidebar(); setMenuOpen(open => !open) }
             }, React.createElement(NavigationIcon, { id: 'more' }),
             wide && React.createElement('span', { className: 'dshNavigationTriggerLabel' }, moreLabel))),
-          children: menuItems.map(item => React.createElement('div', { key: item.id, className: 'dshNavigationMenuEntry' },
+          children: React.createElement(React.Fragment, null,
+            v2 && React.createElement('div', { className: 'dshNavigationMenuHeading', role: 'presentation' }, t('moreEntries')),
+            v2?.state === 'ready' && !webItems.length && !localItems.length && React.createElement('div', { className: 'dshNavigationMenuEmpty', role: 'presentation' }, t('noMoreEntries')),
+            menuItems.map(item => React.createElement('div', { key: item.id, className: 'dshNavigationMenuEntry' + (item.id === 'web:customizeSidebar' ? ' dshNavigationCustomize' : '') },
             NavigationMenuButton({
               'data-id': item.id, current: item.id === selectedId, 'aria-current': item.id === selectedId ? 'page' : undefined,
               onSelect: () => {
                 setMenuOpen(false)
-                if (item.id.startsWith('web:')) void navigation.openPage(item.id.slice(4))
+                if (inlineEditor && item.id === 'web:customizeSidebar') setEditing(true)
+                else if (item.id.startsWith('web:')) void navigation.openPage(item.id.slice(4))
                 else openPanel(item.panelId)
               }
-            }, item.icon, item.label),
+            }, item.icon, item.status ? labelWithStatus(item.label, item.status) : item.label),
             item.pinnable && React.createElement('span', { className: 'dshNavigationPinAnchor' },
               React.createElement(Tooltip, { label: t('pinToSidebar'), side: 'bottom', align: 'end', delayMs: 500, portal: true },
                 React.createElement(typeof Button === 'function' ? Button : 'button', {
@@ -2635,7 +2981,7 @@ function PrimaryNavigation({ wide, expandSidebar, panels, selectPanel, navigatio
                     setMenuOpen(false)
                     navigationPins.setPinned(item.panelId, true)
                   }
-                }, NavigationPinIcon(false))))))
+                }, NavigationPinIcon(false)))))))
         }))
     }
 
@@ -2687,7 +3033,7 @@ function installDesktopModes(ctx) {
         style.dataset.plugin = 'bisheng-work-ui'
         style.textContent = `
           /* Match the native sidebar panel list's grid seat. */
-          .dshPrimaryNavigation{grid-area:3/2;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
+          .dshPrimaryNavigation{grid-area:3/2;max-height:50vh;overflow-y:auto;min-width:0;display:flex;flex-direction:column;flex:none;gap:4px;padding:0 0 12px}
           /* The quick-switcher slot anchor is display:contents and sits between the seat and the row.
              Upstream switcher margin follows the native 2px panel gap. These rows are 4px apart. */
           [data-dsh-sidebar-quick-switcher] .dshWbSidebarSwitcher{margin-bottom:4px}
@@ -2703,7 +3049,7 @@ function installDesktopModes(ctx) {
             background:transparent;background-clip:padding-box;color:var(--dsw-alias-label-primary);font:inherit;line-height:22px;text-align:start;cursor:pointer;
           }
           .dshNavigationTrigger>svg{flex:none}
-          .dshNavigationTriggerLabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+          .dshNavigationTriggerLabel,.dshEditorLabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
           @media(prefers-reduced-motion:no-preference){
             .dshNavigationTriggerLabel{animation:dshNavigationLabelIn 200ms var(--ds-ease-in-out,ease-in-out)}
             @keyframes dshNavigationLabelIn{from{opacity:0}}
@@ -2717,8 +3063,43 @@ function installDesktopModes(ctx) {
           .dshNavigationEntry>.dshNavigationTrigger{flex:1;min-width:0;width:100%;border-inline:0;background:transparent;padding-inline-end:38px}
           .dshNavigationUnpin{border-radius:var(--dsw-radius-sm);width:28px;height:28px;color:var(--dsw-alias-label-caption);cursor:pointer;background:transparent;border:0;justify-content:center;align-items:center;padding:0;display:inline-flex;position:absolute;top:2px;inset-inline-end:0}
           .dshNavigationUnpin:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+          .dshNavigationLabelRow{min-width:0;display:flex;align-items:center;gap:6px;flex:1}
+          .dshNavigationBadge{flex:none;margin-inline-start:auto;padding:1px 5px;border-radius:4px;font-size:11px;line-height:17px;white-space:nowrap}
+          .dshPrimaryNavigation[data-enterprise-layout] .dshNavigationTrigger,.dshPrimaryNavigation[data-enterprise-layout] .dshNavigationEntry{border-radius:8px;min-height:35px}
+          .dshPrimaryNavigation[data-enterprise-layout] .dshNavigationTrigger{gap:10px;font-size:14px}
+          .dshPrimaryNavigation[data-enterprise-layout] .dshNavigationTrigger[aria-current=page],.dshNavigationMenuEntry:has([data-id^="web:"][aria-current=page]) [role=menuitem][aria-current=page],.dshNavigationBadge{background-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#1854db) 11%,transparent);color:var(--dsw-alias-state-business-primary,#1854db)}
+          .dshNavigationMenuHeading,.dshNavigationMenuEmpty{padding:6px 10px;color:var(--dsw-alias-label-caption);font-size:12px;line-height:18px}
+          .dshNavigationMenuEmpty{font-size:13px}
+          .dshNavigationCustomize{border-top:1px solid color-mix(in srgb,currentColor 12%,transparent);padding-top:6px;margin-top:6px}
+          .dshSidebarEditor{
+            position:fixed;inset:auto;margin:0;box-sizing:border-box;display:flex;flex-direction:column;
+            background:var(--dsw-alias-bg-layer-3,Canvas);color:var(--dsw-alias-label-primary,CanvasText);
+            border:1px solid var(--dsw-alias-border-l2,#0002);border-radius:14px;padding:4px 6px;
+            box-shadow:0 4px 16px #0001,0 1px 4px #0001;overflow:hidden;user-select:none;-webkit-app-region:no-drag;
+            font-size:14px;line-height:20px;--editor-blue:var(--dsw-alias-state-business-primary,#0675e8)
+          }
+          .dshSidebarEditor button{font:inherit;border:0;padding:0;background:none;cursor:pointer;color:var(--editor-blue);border-radius:5px}
+          .dshSidebarEditor button:focus-visible{outline:2px solid var(--editor-blue);outline-offset:-2px}
+          .dshSidebarEditor button:disabled{opacity:.6;cursor:default}
+          .dshSidebarEditor header,.dshSidebarEditor footer,.dshSidebarEditor [role=alert]{display:flex;align-items:center;justify-content:space-between;flex:none;min-height:32px;padding:0 7px;color:var(--dsw-alias-label-secondary,#767676);font-size:13px}
+          .dshSidebarEditor footer{border-top:1px solid var(--dsw-alias-border-l2,#0001);margin-top:4px;font-size:12px}
+          .dshSidebarEditor footer button:only-child{color:inherit}
+          .dshSidebarEditor footer button:hover,.dshSidebarEditor header button:hover{text-decoration:underline}
+          .dshEditorResetDetail{padding:6px 7px;font-size:13px;line-height:20px;white-space:normal}
+          .dshEditorList{overflow-y:auto;overscroll-behavior:contain;min-height:0;scrollbar-width:thin}
+          .dshSidebarEditor .dshEditorRow{display:flex;align-items:center;width:100%;min-width:0;height:32px;padding:0 7px;gap:9px;border-radius:7px;cursor:grab;color:inherit;text-align:left;font-size:14px}
+          .dshEditorRow:hover{background:var(--dsw-alias-interactive-bg-hover,#8881)}
+          .dshSidebarEditor .dshEditorRow:active{cursor:grabbing}
+          .dshEditorRow>:is(img,svg){flex:none;width:16px;height:16px;pointer-events:none}
+          .dshEditorGrip{flex:none;margin-left:auto;width:8px;height:12px;color:var(--dsw-alias-label-tertiary,#999);background:radial-gradient(circle,currentColor 1px,transparent 1.2px) 0 0/4px 4px;pointer-events:none}
+          .dshEditorDivider{display:flex;align-items:center;gap:9px;height:32px;padding:0 7px;color:var(--dsw-alias-label-secondary,#767676);font-size:12px}
+          .dshEditorDivider:after{content:'';flex:1;height:1px;background:var(--dsw-alias-border-l2,#0002)}
+          .dshEditorEmpty{margin:2px 5px;min-height:36px;padding:8px 4px;border:1px dashed var(--dsw-alias-border-l2,#0002);border-radius:7px;color:var(--dsw-alias-label-secondary,#767676);text-align:center;font-size:12px}
+          .dshEditorList [data-drop=inside]{border-color:var(--editor-blue);color:var(--editor-blue)}
+          .dshEditorList [data-drop=before]{box-shadow:inset 0 2px var(--editor-blue)}
+          .dshEditorList [data-drop=after]{box-shadow:inset 0 -2px var(--editor-blue)}
           .dshNavigationMenuEntry{position:relative}
-          .dshNavigationMenuEntry>button[role=menuitem],.dshNavigationMenuEntry>div>button{padding-inline-end:34px}
+          .dshNavigationMenuEntry:has(.dshNavigationPinAnchor) [role=menuitem]:not(.dshNavigationPinButton){padding-inline-end:34px}
           .dshNavigationPinAnchor{align-items:center;display:flex;position:absolute;top:0;bottom:0;inset-inline-end:6px}
           .dshNavigationMenuEntry .dshNavigationPinButton{appearance:none;box-sizing:border-box;width:22px;height:22px;min-width:22px;margin:0;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;box-shadow:none;outline:none;color:var(--dsw-alias-label-tertiary)}
           .dshNavigationMenuEntry .dshNavigationPinButton:is(:hover,:active,:focus):not(:disabled){border:0;background:transparent;box-shadow:none}

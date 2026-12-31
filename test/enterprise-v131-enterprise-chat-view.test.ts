@@ -24,7 +24,7 @@ vi.mock('electron', async () => {
     // chat-view re-reads projects on browser-window-focus.
     app: Object.assign(new EventEmitter(), { getAppPath: () => process.cwd() }),
     session: { fromPartition: () => {
-      const isolated = { webRequest: { onCompleted: vi.fn() }, fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })), cookies: { set: vi.fn(async () => {}) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
+      const isolated = { on: vi.fn(), webRequest: { onCompleted: vi.fn() }, fetch: vi.fn(async (url: string) => url.endsWith('usage-summary') || url.endsWith('quota/effective') ? usageResponse(url) : ({ ok: true, json: async () => ({ data: [{ chat_id: 'cloud-a', name: 'Cloud A', flow_type: 15, update_time: '2026-10-16' }] }) })), cookies: { set: vi.fn(async () => {}) }, clearStorageData: vi.fn(async () => {}), closeAllConnections: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
       fake.sessions.push(isolated)
       return isolated
     } },
@@ -76,7 +76,7 @@ const elapse = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); aw
 const presentation = { visible: true, theme: 'dark', bounds: { x: 0, y: 56, width: 1100, height: 700 } }
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 function fixture(hasMainWindow = false) {
-  let state: { connected: boolean; connectionKey: string; revision?: number; user?: { id: string; display_name: string; avatar?: string } } = { connected: true, connectionKey: 'tenant-a' }
+  let state: { connected: boolean; connectionKey: string; revision?: number; tenant?: { id: string }; user?: { id: string; display_name: string; avatar?: string } } = { connected: true, connectionKey: 'tenant-a' }
   let change: (state: any) => void = () => {}
   const enterprise = { snapshot: () => state, subscribe: (listener: typeof change) => { change = listener; return vi.fn() }, profileUpdated: vi.fn(async () => {}), profileWindowFocused: vi.fn(async () => {}), webSession: vi.fn(async () => ({ base: 'https://enterprise.example', cookie: 'test-cookie', cookieName: 'bs_credits_3007', connectionKey: 'tenant-a', expiresAt: Date.now() + 300_000 })) }
   const owner: any = Object.assign(new EventEmitter(), { isDestroyed: () => false, getBounds: vi.fn(() => ({ x: 80, y: 50, width: 1280, height: 860 })), getContentSize: () => [1100, 800], contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }, webContents: Object.assign(new EventEmitter(), { send: vi.fn(), focus: vi.fn(), getZoomFactor: () => 1, isDestroyed: () => false, executeJavaScript: vi.fn(async () => true) }) })
@@ -3067,4 +3067,118 @@ describe('workspace document HTTP errors', () => {
       expect(f.host.snapshot()).toMatchObject({ documentFailed: false, path: '/' + id })
     } finally { f.host.dispose() }
   })
+})
+
+it('isolates external apps launched by the app center without a sidebar grant or enterprise cookies', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const chat = fake.views[0].webContents
+    const open = chat.setWindowOpenHandler.mock.calls[0][0]
+    chat.setURL('https://enterprise.example/workspace/apps')
+    const account = fake.sessions[0]
+    account.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ status_code: 200, data: { url: 'https://orders.example/start' } }) })
+    open({ url: 'https://enterprise.example/workspace/external-apps/abc/open' })
+    await flush()
+    expect(account.fetch).toHaveBeenCalledWith('https://enterprise.example/api/v1/workstation/external-apps/abc/open', expect.objectContaining({ method: 'POST', redirect: 'error' }))
+    const child = fake.windows[0]!
+    expect(child.options.webPreferences?.session).not.toBe(account)
+    expect(child.options.webPreferences).toMatchObject({ nodeIntegration: false, sandbox: true, contextIsolation: true })
+    expect(child.options.webPreferences?.preload).toBeUndefined()
+    expect(child.loadURL).toHaveBeenCalledWith('https://orders.example/start')
+    f.change({ connected: false, connectionKey: 'tenant-a' })
+    expect(child.destroy).toHaveBeenCalled()
+  } finally { f.host.dispose() }
+})
+
+it('dispatches customization and closes a live sidebar app on a grant change', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const chat = fake.views[0].webContents
+    f.change({ connected: true, connectionKey: 'tenant-a', user: { id: '2', display_name: 'A' }, tenant: { id: '1' } })
+    const row = { kind: 'external', id: 'abc', label: 'Orders', group: 'more', access: 'granted', active: false }
+    const report = (entries: unknown[]) => chat.emit('ipc-message', { senderFrame: chat.mainFrame }, 'enterprise-chat:navigation', {
+      path: '/workspace/', navigation: { entries: [], navigationV2: {
+        version: 2, inlineEditor: 'groups', state: 'ready', revision: 'r', userId: '2', tenantId: '1', homeAccess: 'hidden', entries
+      } }
+    })
+    report([row])
+    await f.host.openPage('customizeSidebar')
+    expect(chat.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('dsh:customize-sidebar'))
+    await expect(f.host.open('new')).rejects.toThrow()
+    await expect(f.host.history(1)).rejects.toThrow()
+    fake.sessions[0].fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ status_code: 200, data: { user_id: 2, tenant_id: 1, entries: [row] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ status_code: 200, data: { url: 'https://orders.example/start' } }) })
+    await f.host.openPage('external_abc')
+    const surface = fake.views.find(view => view.webContents.getURL() === 'https://orders.example/start')
+    expect(surface.getVisible()).toBe(true)
+    expect(surface.webContents.session).not.toBe(fake.sessions[0])
+    const command = { action: 'move', group: 'sidebar', index: 0, id: 'external_abc', userId: '2', tenantId: '1', revision: 'r' }
+    chat.executeJavaScript.mockClear()
+    for (const mismatch of [{ tenantId: '3' }, { userId: '1' }, { revision: 'old' }, { id: 'hidden' },
+      { group: 'hidden' }, { index: -1 }, { index: 1 }, { index: 0.1 }, { action: 'toggle' }, { action: 'publish' }]) {
+      expect(await f.host.editSidebar({ ...command, ...mismatch })).toBe(false)
+    }
+    expect(chat.executeJavaScript).not.toHaveBeenCalled()
+    chat.executeJavaScript.mockResolvedValueOnce(true)
+    expect(await f.host.editSidebar(command)).toBe(true)
+    expect(chat.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('external:abc'))
+    expect(surface.getVisible()).toBe(true)
+    report([])
+    expect(surface.webContents.close).toHaveBeenCalled()
+    await expect(f.host.openPage('external_abc')).rejects.toThrow('unavailable')
+  } finally { f.host.dispose() }
+})
+
+it('retries sidebar data in place and only reloads a legacy document without a handler', async () => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const chat = fake.views[0].webContents
+    chat.emit('ipc-message', { senderFrame: chat.mainFrame }, 'enterprise-chat:navigation', {
+      path: '/workspace/', navigation: { entries: [], navigationV2: {
+        version: 2, state: 'error', revision: '', userId: '2', tenantId: '1', homeAccess: 'hidden', entries: []
+      } }
+    })
+    const page = new EventTarget()
+    const refetch = vi.fn((event: Event) => event.preventDefault())
+    page.addEventListener('dsh:retry-sidebar', refetch, { once: true })
+    chat.reload = vi.fn()
+    chat.executeJavaScript.mockImplementation(async (script: string) => runInNewContext(script, { window: page, CustomEvent }))
+    await f.host.openPage('retrySidebar')
+    expect(refetch).toHaveBeenCalledOnce()
+    expect(chat.reload).not.toHaveBeenCalled()
+    await f.host.openPage('retrySidebar')
+    expect(chat.reload).toHaveBeenCalledOnce()
+  } finally { f.host.dispose() }
+})
+
+it.each([
+  [24006, '应用暂时无法打开'], [16146, '应用暂时无法打开'], [500, '应用暂时无法打开'],
+  [16142, '没有访问权限'], [16144, '没有访问权限'], [403, '没有访问权限']
+] as const)('classifies sidebar business error %i without exposing a browser fallback', async (status_code, message) => {
+  const f = fixture()
+  try {
+    f.host.present(f.owner, presentation)
+    await flush()
+    const chat = fake.views[0].webContents
+    f.change({ connected: true, connectionKey: 'tenant-a', user: { id: '2', display_name: 'A' }, tenant: { id: '1' } })
+    const row = { kind: 'external', id: 'abc', label: 'Orders', group: 'sidebar', access: 'granted', active: false }
+    chat.emit('ipc-message', { senderFrame: chat.mainFrame }, 'enterprise-chat:navigation', {
+      path: '/workspace/', navigation: { entries: [], navigationV2: {
+        version: 2, inlineEditor: 'groups', state: 'ready', revision: 'r', userId: '2', tenantId: '1', homeAccess: 'hidden', entries: [row]
+      } }
+    })
+    fake.sessions[0].fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ status_code: 200, data: { user_id: 2, tenant_id: 1, entries: [row] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ status_code, data: { url: 'https://orders.example/start' } }) })
+    await f.host.openPage('external_abc')
+    const result = decodeURIComponent(fake.views.at(-1).webContents.getURL())
+    expect(result).toContain(message)
+    expect(result).not.toContain('浏览器打开')
+    expect(result).not.toContain('orders.example')
+  } finally { f.host.dispose() }
 })
