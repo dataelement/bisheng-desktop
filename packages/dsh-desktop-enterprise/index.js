@@ -20,6 +20,7 @@ import { applyEnterpriseSearchPolicy } from './search-policy.js'
 import { applyWorkCapabilities } from './work-capabilities.js'
 import { enterpriseImageRequestTarget } from './request-images.js'
 import { applyEnterpriseMarket } from './market.js'
+import { installPluginMentions } from './plugin-mention.js'
 import { applyEnterpriseWorkbenchMarket } from './workbench-market.js'
 import { applyWorkbenchFavorites } from './workbench-favorites.js'
 import { applyEnterpriseWorkbenchAccess } from './workbench-access.js'
@@ -962,6 +963,8 @@ export function apply(ctx, config) {
   }
   const accountController = {
     state: () => account,
+    // Unlike a full account refresh, typing @ must not warm tools or sync policies.
+    readReferenceIdentity: () => broker ? brokerJson('/v1/state') : account,
     refreshState: readBrokerState,
     refreshProfile: readBrokerState,
     marketRequest,
@@ -974,6 +977,17 @@ export function apply(ctx, config) {
     auth,
     authorizationAvailable: Boolean(broker || sessionAuth || process.env.DSH_WEB_RUNTIME === '1')
   })
+  if (typeof ctx.on === 'function') {
+    ctx.effect(() => installPluginMentions(ctx, market), 'enterprise-market: referenced plugin context')
+  }
+  for (const name of ['plugin-mention-client.js', 'plugin-mention-grammar.js']) {
+    connection.fetch.register({
+      path: '/api/enterprise.market/' + name, methods: ['GET'], requestBody: 'buffered',
+      fetch: () => new Response(readFileSync(new URL('./' + name, import.meta.url)), {
+        headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' }
+      })
+    })
+  }
   for (const [name, type] of [['audit-indicator-client.js', 'text/javascript'], ['work-ui-client.js', 'text/javascript'], ['work-files-client.js', 'text/javascript'], ['welcome-cases-client.js', 'text/javascript'], ['welcome-cases.json', 'application/json']]) {
     connection.fetch.register({ path: `/api/enterprise.workbenches/${name}`, methods: ['GET'], requestBody: 'buffered', fetch: () => new Response(readFileSync(new URL(`./${name}`, import.meta.url)), { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' } }) })
   }

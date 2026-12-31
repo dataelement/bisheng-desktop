@@ -14,6 +14,7 @@ import { createManagedMarketSource, performMarketAction } from './managed-market
 const PREFIX = '/api/v1/dsh/market'
 const MAX_CATALOG_PAGES = 100
 const MAX_CATALOG_SIZE = MAX_CATALOG_PAGES * 100
+const REFERENCE_TIMEOUT_MS = 5_000
 
 const hostRequire = createRequire(import.meta.url)
 
@@ -53,6 +54,9 @@ function marketFailure(message, code) {
   return Object.assign(new Error(message), code ? { code } : {})
 }
 
+const invalidReferences = () => marketFailure('Invalid enterprise plugin references.', 'invalid_references')
+const referencesUnavailable = () => marketFailure('Enterprise plugin references are unavailable.', 'market_unavailable')
+
 function rememberedInstall(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { device_id: randomUUID(), installed: [], tombstones: [] }
   const installed = Array.isArray(value.installed) ? value.installed : []
@@ -82,6 +86,7 @@ export function createMarketController(ctx, accountController, options = {}) {
   let account, capability, policy, lastError, failureCode, queue = Promise.resolve(), epoch = 0
   let online = false, cancellation = 0, operationGeneration = 0, cleaning = false
   const running = new Map()
+  const retiring = new WeakSet()
   const directory = home ? join(home, 'enterprise-market') : null
   const serialized = (task, cleanup = false) => {
     const generation = cancellation
@@ -142,7 +147,12 @@ export function createMarketController(ctx, accountController, options = {}) {
   }
   const stopRecord = async record => {
     const fiber = running.get(record.plugin_id)
-    if (fiber) { await fiber.dispose(); running.delete(record.plugin_id) }
+    if (fiber) {
+      // The runtime may still report active while asynchronous cleanup runs.
+      retiring.add(fiber)
+      await fiber.dispose()
+      running.delete(record.plugin_id)
+    }
     record.status = 'disabled'
   }
   const startRecord = async (record, startedEpoch) => {
@@ -204,8 +214,8 @@ export function createMarketController(ctx, accountController, options = {}) {
     assertCurrentOperation()
     for (const record of document.installed) record.status = 'disabled'
   }
-  const synchronize = async () => {
-    await bind()
+  let pendingPolicy
+  const refreshPolicy = async () => {
     online = false
     const bindingEpoch = epoch
     try {
@@ -224,6 +234,11 @@ export function createMarketController(ctx, accountController, options = {}) {
       lastError = error.message
       failureCode = error.code
     }
+  }
+  const synchronize = async () => {
+    await bind()
+    pendingPolicy = refreshPolicy()
+    try { await pendingPolicy } finally { pendingPolicy = undefined }
     await enforce()
     const startedEpoch = epoch
     for (const record of document.installed) {
@@ -244,6 +259,54 @@ export function createMarketController(ctx, accountController, options = {}) {
       accountKey: currentKey,
       error: lastError, failureCode: sameAccount ? failureCode : undefined }
   }
+  // A reference is a lookup key, never an authorization or an installation target.
+  // Do not call catalog/synchronize here: both can change the running plugins.
+  const references = async refs => {
+    const startedEpoch = epoch, startedIdentity = identityKey(accountController.state())
+    let identity, timer
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(referencesUnavailable()), REFERENCE_TIMEOUT_MS)
+      timer.unref?.()
+    })
+    try {
+      // Join only the current policy read, never the mutation queue: teardown
+      // may itself wait for a reference read. A new sync supersedes a broker read.
+      do {
+        if (pendingPolicy) await Promise.race([pendingPolicy, timeout])
+        identity = accountController.readReferenceIdentity
+          ? await Promise.race([accountController.readReferenceIdentity(), timeout])
+          : accountController.state()
+      } while (pendingPolicy)
+    } catch { throw referencesUnavailable() }
+    finally { clearTimeout(timer) }
+    const current = accountController.state()
+    const expired = value => !value?.connected || (value.sessionExpiresAt && !(Date.parse(value.sessionExpiresAt) > Date.now()))
+    if (expired(identity) || expired(current) || failureCode === 'session_expired') {
+      throw marketFailure('Enterprise session expired.', 'session_expired')
+    }
+    if (!key || startedEpoch !== epoch || startedIdentity !== key || identityKey(current) !== key || identityKey(identity) !== key ||
+        identity.connectionKey !== current.connectionKey || current.connectionKey !== account?.connectionKey ||
+        cleaning || operationGeneration !== cancellation) throw referencesUnavailable()
+    try { acceptMarketSnapshot(requireOnline(), current, document.device_id) }
+    catch { throw referencesUnavailable() }
+
+    const items = new Map()
+    for (const record of document.installed) {
+      const fiber = running.get(record.plugin_id)
+      if (!record.enabled || record.status !== 'enabled' || !authorized(record) ||
+          retiring.has(fiber) || fiber?.state !== 2 || !semver.valid(record.version)) continue
+      const ref = sha256(`bisheng-plugin:v1:${key}:${record.plugin_id}`)
+      const title = (typeof record.display_name === 'string' && record.display_name.trim().slice(0, 256)) || record.name
+      const description = typeof record.description === 'string' && record.description.trim().slice(0, 1024)
+      items.set(ref, {
+        ref, title, name: record.name, version: record.version,
+        ...(description ? { description } : {}),
+        // Only the resolver needs the existing settings navigation identity.
+        ...(refs ? { bundle: `enterprise:${key}:${record.plugin_id}` } : {})
+      })
+    }
+    return refs ? refs.map(ref => items.get(ref) ?? { ref, unavailable: true }) : [...items.values()]
+  }
   const audit = async (input, result) => {
     if (!directory || !account) return
     await mkdir(directory, { recursive: true })
@@ -253,6 +316,11 @@ export function createMarketController(ctx, accountController, options = {}) {
 
   return {
     state,
+    listReferences: () => references(),
+    async resolveReferences(refs) {
+      if (!Array.isArray(refs) || !refs.every(ref => typeof ref === 'string' && /^[a-f0-9]{64}$/u.test(ref))) throw invalidReferences()
+      return references(refs)
+    },
     synchronize: () => serialized(synchronize),
     catalog: (query = '', page = 1) => serialized(async () => {
       if (!accountController.state().connected) return { ...state(), data: [], total: 0 }
@@ -398,6 +466,28 @@ export function applyEnterpriseMarket(ctx, accountController, options = {}) {
       return Response.json({ error: error instanceof Error ? error.message : 'Enterprise market request failed.', ...(code ? { errorCode: code } : {}) }, { status: 400 })
     }
   } })
+  // Reference reads recheck the account inside the controller, including direct
+  // pre-step calls. Keep their error statuses separate from legacy market APIs.
+  const referenceRoute = (path, method, read) => ctx.connection.fetch.register({
+    path, methods: [method], requestBody: 'buffered', fetch: async request => {
+      const headers = { 'cache-control': 'no-store' }
+      try { return Response.json({ items: await read(request) }, { headers }) }
+      catch (error) {
+        const status = error?.code === 'invalid_references' ? 400 : error?.code === 'session_expired' ? 401 : 503
+        const failure = status === 503 ? referencesUnavailable() : error
+        return Response.json({ error: failure.message, errorCode: failure.code }, { status, headers })
+      }
+    }
+  })
+  referenceRoute('/api/enterprise.market.references', 'GET', () => market.listReferences())
+  referenceRoute('/api/enterprise.market.references/resolve', 'POST', async request => {
+    const body = await request.text()
+    if (Buffer.byteLength(body) > 70000) throw invalidReferences()
+    let input
+    try { input = JSON.parse(body) } catch { throw invalidReferences() }
+    if (!input || Object.keys(input).length !== 1) throw invalidReferences()
+    return market.resolveReferences(input.refs)
+  })
   register('/api/enterprise.market.state', ['GET'], () => market.state())
   register('/api/enterprise.market.catalog', ['GET'], async request => {
     const url = new URL(request.url)

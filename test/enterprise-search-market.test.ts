@@ -153,6 +153,8 @@ describe('enterprise search market installation', () => {
   it('preserves later user selection and waits for asynchronous plugin cleanup', async () => {
     const { ctx, market, dispose, webFiber } = await fixture()
     await install(market)
+    const [item] = await market.listReferences()
+    expect(item).toMatchObject({ title: 'Enterprise Search', description: 'Enterprise search', name: 'bs-web-search' })
     webFiber.update({ searchProvider: 'previous', fetchProvider: 'changed' }, true)
     await webFiber.await()
     let release: (() => void) | undefined
@@ -162,8 +164,12 @@ describe('enterprise search market installation', () => {
     const stopping = market.act({ action: 'disable', plugin_id: pluginId }).then(() => { stopped = true })
     await vi.waitFor(() => expect(dispose).toHaveBeenCalled())
     expect(stopped).toBe(false)
-    release?.()
-    await stopping
+    try {
+      expect(await market.resolveReferences([item!.ref])).toEqual([{ ref: item!.ref, unavailable: true }])
+    } finally {
+      release?.()
+      await stopping
+    }
     expect(readConfig(webFiber.config)).toMatchObject({ searchProvider: 'previous', fetchProvider: 'changed' })
     await expect(ctx.web.search({ query: 'test' })).resolves.toMatchObject({ content: 'previous result' })
   })
