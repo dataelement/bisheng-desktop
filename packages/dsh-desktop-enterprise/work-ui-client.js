@@ -3489,6 +3489,159 @@ function installWorkCompletionNotifications(ctx, navigation) {
         return () => { unsubscribe(); unclick(); observed.clear() }
       })
     }
+const MESSAGE_EDIT_NS = 'desktop.workMessageEdit';
+
+const MESSAGE_EDIT_COPY = {
+      zh: {
+        edit: '编辑', editMessage: '编辑消息', editDescription: '发送后将基于这条消息之前的对话创建新的会话分支，并重新发送编辑后的内容。',
+        cancel: '取消', send: '发送', sending: '正在发送…', close: '关闭', emptyMessage: '请输入消息内容。', editFailed: '无法重新发送这条消息，请稍后重试。'
+      },
+      en: {
+        edit: 'Edit', editMessage: 'Edit message', editDescription: 'Sending creates a new conversation branch from before this message and resends the edited content.',
+        cancel: 'Cancel', send: 'Send', sending: 'Sending…', close: 'Close', emptyMessage: 'Enter a message.', editFailed: 'Could not resend this message. Try again.'
+      }
+    };
+
+function findUserMessageNode(snapshot, messageId) {
+      const order = snapshot?.order;
+      const nodes = snapshot?.nodes;
+      if (!Array.isArray(order) || typeof nodes?.get !== 'function') return undefined;
+      for (const key of order) {
+        const node = nodes.get(key);
+        if (node?.kind === 'user' && node.data?.messageId === messageId) return node;
+      }
+      return undefined;
+    }
+
+function extractUserMessageText(node) {
+      const content = node?.data?.content;
+      if (!Array.isArray(content)) return '';
+      return content.filter(block => block && block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
+    }
+
+function createWorkMessageEditResender(ctx, fallbackError) {
+      return async (sessionId, seq, text) => {
+        const value = typeof text === 'string' ? text.trim() : '';
+        if (!value) throw new Error(fallbackError);
+        const cut = Number.isSafeInteger(seq) && seq > 0 ? seq - 1 : -1;
+        let childId;
+        if (cut >= 0) {
+          childId = await ctx.uiWorkspace.forkSession(sessionId, undefined, { atSeq: cut });
+        } else {
+          const workspaces = (typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined) ?? ctx.workspaces;
+          const state = workspaces?.list?.getSnapshot?.();
+          const workspace = Array.isArray(state?.items)
+            ? state.items.find(item => Array.isArray(item.sessionIds) && item.sessionIds.includes(sessionId))
+            : undefined;
+          if (!workspace?.workspaceId) throw new Error(fallbackError);
+          childId = await ctx.uiWorkspace.connectWorkspace(workspace.workspaceId);
+        }
+        ctx.uiWorkspace.openSession(childId);
+        await ctx.sessions.using(childId, { source: 'workMessageEdit' }, async reference => {
+          const input = ctx.conversation.input.for(reference.binding.ctx);
+          input.setDraft(value);
+          input.submit();
+        });
+        return childId;
+      };
+    }
+
+function WorkMessageEditAction({ messageId, useChat, t, resend }) {
+      const message = typeof useChat === 'function'
+        ? useChat(snapshot => findUserMessageNode(snapshot, messageId))
+        : undefined;
+      const original = extractUserMessageText(message);
+      const seq = Number.isSafeInteger(message?.data?.seq) ? message.data.seq : undefined;
+      const [editing, setEditing] = React.useState(false);
+      const [draft, setDraft] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const close = React.useCallback(() => {
+        if (busy) return;
+        setEditing(false);
+        setError('');
+      }, [busy]);
+      const begin = React.useCallback(() => {
+        setDraft(original);
+        setError('');
+        setEditing(true);
+      }, [original]);
+      const submit = React.useCallback(async () => {
+        const value = draft.trim();
+        if (!value || busy || seq === undefined) return;
+        setBusy(true);
+        setError('');
+        try {
+          await resend(seq, value);
+          setEditing(false);
+        } catch (reason) {
+          setError(reason instanceof Error && reason.message ? reason.message : t('editFailed'));
+        } finally {
+          setBusy(false);
+        }
+      }, [busy, draft, resend, seq, t]);
+      if (!message || original.trim() === '' || seq === undefined) return null;
+      return React.createElement(React.Fragment, null,
+        React.createElement(Tooltip, { label: t('edit'), side: 'bottom' },
+          React.createElement('button', {
+            type: 'button', className: 'dshWorkMessageEditAction', 'aria-label': t('edit'),
+            'data-action-ongoing': editing || undefined, onClick: begin
+          }, React.createElement(IconEditOutlineRegular, { size: 15 }))),
+        React.createElement(Modal, {
+          open: editing,
+          onClose: close,
+          title: t('editMessage'),
+          closeLabel: t('close'),
+          description: t('editDescription'),
+          footer: React.createElement(React.Fragment, null,
+            React.createElement(Button, { variant: 'outline', disabled: busy, onClick: close }, t('cancel')),
+            React.createElement(Button, {
+              variant: 'primary', disabled: busy || draft.trim() === '', onClick: () => { void submit() }
+            }, t(busy ? 'sending' : 'send')))
+        },
+          React.createElement('textarea', {
+            className: 'dshWorkMessageEditInput', value: draft, disabled: busy, maxLength: 20000,
+            'aria-label': t('editMessage'), 'data-modal-autofocus': true,
+            onChange: event => setDraft(event.target.value),
+            onKeyDown: event => {
+              if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent?.isComposing) return;
+              event.preventDefault();
+              void submit();
+            }
+          }),
+          error && React.createElement('p', { role: 'alert', className: 'dshWorkMessageEditError' }, error)));
+    }
+
+function installWorkMessageEdit(ctx) {
+      if (typeof ctx.slots?.inject !== 'function' || typeof ctx.slots?.register !== 'function') return;
+      const t = ctx.locale.bind(MESSAGE_EDIT_NS);
+      ctx.effect?.(() => ctx.locale.register(MESSAGE_EDIT_NS, MESSAGE_EDIT_COPY), 'desktop message edit locale');
+      const resend = createWorkMessageEditResender(ctx, t('editFailed'));
+      ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
+        name: 'conversation.chat.user-actions',
+        id: 'desktop-work-message-edit',
+        order: 20,
+        locale: MESSAGE_EDIT_NS,
+        inject: sessionId => ({ t, resend: (seq, text) => resend(sessionId, seq, text) })
+      }, WorkMessageEditAction));
+      ctx.effect?.(() => {
+        if (document.getElementById('desktop-work-message-edit-style')) return;
+        const style = document.createElement('style');
+        style.dataset.plugin = 'bisheng-work-ui';
+        style.id = 'desktop-work-message-edit-style';
+        style.textContent = `
+          .dshWorkMessageEditAction{display:inline-flex;align-items:center;justify-content:center;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));padding:6px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+          .dshWorkMessageEditAction:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+          .dshWorkMessageEditAction svg{width:calc(15px + var(--dsh-content-font-delta,0px));height:calc(15px + var(--dsh-content-font-delta,0px))}
+          .dshWorkMessageEditInput{box-sizing:border-box;width:100%;min-height:140px;max-height:60vh;resize:vertical;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:20px;outline:none}
+          .dshWorkMessageEditInput:focus{border-color:var(--dsw-alias-border-l3)}
+          .dshWorkMessageEditError{margin:8px 0 0;color:var(--dsw-alias-state-error-primary);font-size:12px;overflow-wrap:anywhere}
+        `;
+        document.head.appendChild(style);
+        return () => style.remove();
+      }, 'desktop message edit styles');
+    }
+
 function apply(ctx) {
   ctx.effect(observeCloudHostOcclusion, 'enterprise: native cloud overlays')
   const navigation = installDesktopModes(ctx)
@@ -3496,9 +3649,10 @@ function apply(ctx) {
   ctx.inject(['desktopWorkbenches'], scoped => scoped.effect(() => navigation.bindWorkbench(scoped.desktopWorkbenches)))
   ctx.inject(['uiConversation'], installWorkToolMessages)
   ctx.inject(['commandUi', 'inputTriggers', 'conversation', 'remote.skills'], installWorkResources)
+  ctx.inject(['slots', 'locale', 'sessions', 'uiWorkspace', 'conversation', 'workspaces'], installWorkMessageEdit)
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark', id: 'enterprise-welcome-mark', priority: -100, inject: () => ({ navigation }) }, ConversationBrandMark))
   ctx.slots.inject('conversation.hero.brand.title', () => ctx.slots.register({ name: 'conversation.hero.brand.title', id: 'enterprise-welcome-title', inject: () => ({ navigation, t: ctx.locale.bind(MODES_NS) }) }, ConversationBrandTitle))
   return navigation
 }
-return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource: createToolReferenceSource(), installWorkCompletionNotifications }
+return { apply, createWorkKnowledgeComposer, skillReferenceSource, toolReferenceSource: createToolReferenceSource(), installWorkCompletionNotifications, WorkMessageEditAction, createWorkMessageEditResender, installWorkMessageEdit }
 }
